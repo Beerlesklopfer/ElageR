@@ -280,6 +280,8 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "ini_path": st.ini_path,
         "files_enabled": st.files.enabled(),
         "open_local": st.loopback_only && st.files.enabled(),
+        // ElageR runs on this machine: desktop actions (open in KiCad) make sense
+        "local": st.loopback_only,
         "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
         "exe_path": std::env::current_exe().ok().map(|p| p.display().to_string()),
     })))
@@ -850,7 +852,10 @@ async fn open_kicad(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> 
         return Err(DomainError::Conflict("KiCad öffnen geht nur, wenn ElageR auf diesem Rechner läuft (--bind 127.0.0.1)".into()).into());
     }
     if !st.files.enabled() {
-        return Err(DomainError::Conflict("Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten)".into()).into());
+        return Err(DomainError::Conflict(
+            "Der Projektordner ist nicht freigegeben: unter Einstellungen → ElageR.ini → Dateien → DocRoot den Ordner eintragen (z. B. ~/Nextcloud/KiCAD) und ElageR neu starten".into(),
+        )
+        .into());
     }
     let path = resolve_blocking(&st, &b.path)
         .await?

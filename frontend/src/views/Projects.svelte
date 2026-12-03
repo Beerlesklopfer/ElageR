@@ -175,7 +175,7 @@
           <h1>{d.projekt.bezeichnung}</h1>
           {#if d.projekt.beschreibung}<p class="desc">{d.projekt.beschreibung}</p>{/if}
         </div>
-        {#if app.info?.open_local && d.projekt.handbuch}
+        {#if app.info?.local && d.projekt.handbuch}
           <button class="btn" onclick={openKicad}>{t('projects.open_kicad')}</button>
         {/if}
         <button class="btn" onclick={editProject}>{t('common.edit')}</button>
