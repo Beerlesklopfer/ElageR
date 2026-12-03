@@ -826,11 +826,12 @@ mod origin_tests {
 // Settings files (EleLa.ini, ElageR.ini) and the server-side path chooser
 // ---------------------------------------------------------------------------
 
-/// Folder browser and connection test only for this computer, or with a token:
-/// otherwise anyone in the network could look around the server or probe hosts.
+/// Settings, folder browser and connection test only for this computer, or with a
+/// token: otherwise anyone in the network could rewrite the settings, look around
+/// the server or probe hosts.
 fn server_tools_allowed(st: &AppState) -> Result<(), ApiError> {
     if !st.loopback_only && st.token.is_none() {
-        return Err(DomainError::Conflict("Im Netzwerk ohne --token gesperrt: Ordnerauswahl und Verbindungstest nur lokal oder mit Token".into()).into());
+        return Err(DomainError::Conflict("Im Netzwerk ohne --token gesperrt: Einstellungen, Ordnerauswahl und Verbindungstest nur lokal oder mit Token".into()).into());
     }
     Ok(())
 }
@@ -844,6 +845,7 @@ fn settings_file(st: &AppState, id: &str) -> Result<(Option<std::path::PathBuf>,
 }
 
 async fn settings_get(State(st): State<Shared>) -> R<J> {
+    server_tools_allowed(&st)?;
     let st2 = st.clone();
     let (elela, elager) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let (p, schema, _) = settings_file(&st2, "elela").map_err(|e| e.0)?;
@@ -860,6 +862,7 @@ async fn settings_get(State(st): State<Shared>) -> R<J> {
 }
 
 async fn settings_put(State(st): State<Shared>, User(a): User, Path(id): Path<String>, Json(b): Json<crate::settings::Save>) -> R<J> {
+    server_tools_allowed(&st)?;
     if let Some(why) = &st.settings_locked {
         return Err(DomainError::Conflict(why.clone()).into());
     }

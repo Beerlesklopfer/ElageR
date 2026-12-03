@@ -20,9 +20,17 @@
   let adding = $state({ section: '', key: '', value: '' });
   let test = $state(null);
   let addedNames = $state({}); // K → original spelling of entries added here
+  let removed = $state({}); // secrets marked for removal (survive typing and clearing again)
+  function secretInput(key, x) {
+    if (x) edits[key] = x;
+    else if (removed[key]) edits[key] = null;
+    else delete edits[key];
+  }
+  function removeSecret(key) { removed[key] = true; edits[key] = null; }
+  function undoSecret(key) { delete removed[key]; delete edits[key]; }
   let testing = $state(false);
 
-  $effect(() => { file.fingerprint; edits = {}; addedNames = {}; test = null; });
+  $effect(() => { file.fingerprint; edits = {}; addedNames = {}; removed = {}; test = null; });
 
   const ro = $derived(!file.writable);
   // first occurrence wins, like EleLa's TIniFile reads the file
@@ -88,8 +96,10 @@
   }
   function fromServer(p) {
     if (file.id !== 'elela') return p;
-    const m = [...maps].sort((a, b) => b.to.length - a.to.length).find((x) => under(p, x.to));
+    const sp = slash(p); // Windows server: C:\\Data → C:/Data, like the maps
+    const m = [...maps].sort((a, b) => b.to.length - a.to.length).find((x) => under(sp, x.to));
     if (!m) return p;
+    p = sp;
     const out = m.from + p.slice(m.to.length);
     // Windows forms (\\server\share, H:) get backslashes again
     return /^(\/\/|[A-Za-z]:)/.test(m.from) ? out.replace(/\//g, '\\') : out;
@@ -206,11 +216,11 @@
                 <input id={id(p)} type="password" class="grow" autocomplete="new-password" disabled={ro}
                   value={typeof edits[K(p.section, p.key)] === 'string' ? edits[K(p.section, p.key)] : ''}
                   placeholder={t(`ini.secret_${s}`)}
-                  oninput={(e) => { const x = e.currentTarget.value; if (x) edits[K(p.section, p.key)] = x; else if (edits[K(p.section, p.key)] !== null) delete edits[K(p.section, p.key)]; }} />
+                  oninput={(e) => secretInput(K(p.section, p.key), e.currentTarget.value)} />
                 {#if s === 'set'}
-                  <button type="button" class="btn small quiet danger" disabled={ro} onclick={() => (edits[K(p.section, p.key)] = null)}>{t('ini.remove')}</button>
+                  <button type="button" class="btn small quiet danger" disabled={ro} onclick={() => removeSecret(K(p.section, p.key))}>{t('ini.remove')}</button>
                 {:else if s === 'remove' || s === 'new'}
-                  <button type="button" class="btn small quiet" onclick={() => delete edits[K(p.section, p.key)]}>{t('ini.undo')}</button>
+                  <button type="button" class="btn small quiet" onclick={() => undoSecret(K(p.section, p.key))}>{t('ini.undo')}</button>
                 {/if}
               </div>
             {:else if p.type === 'auto'}
@@ -232,15 +242,15 @@
                 <input id={`x-${file.id}-${e.section}-${e.key}`} type="password" class="grow" autocomplete="new-password" disabled={ro}
                   value={typeof edits[K(e.section, e.key)] === 'string' ? edits[K(e.section, e.key)] : ''}
                   placeholder={t(`ini.secret_${secretState(e.section, e.key)}`)}
-                  oninput={(ev) => { const x = ev.currentTarget.value; if (x) edits[K(e.section, e.key)] = x; else if (edits[K(e.section, e.key)] !== null) delete edits[K(e.section, e.key)]; }} />
+                  oninput={(ev) => secretInput(K(e.section, e.key), ev.currentTarget.value)} />
               {:else}
                 <input id={`x-${file.id}-${e.section}-${e.key}`} type="text" class="mono grow" disabled={ro || edits[K(e.section, e.key)] === null}
                   value={current(e.section, e.key)} oninput={(ev) => setVal(e.section, e.key, ev.currentTarget.value)} />
               {/if}
               {#if edits[K(e.section, e.key)] === null}
-                <button type="button" class="btn small quiet" onclick={() => delete edits[K(e.section, e.key)]}>{t('ini.undo')}</button>
+                <button type="button" class="btn small quiet" onclick={() => undoSecret(K(e.section, e.key))}>{t('ini.undo')}</button>
               {:else if stored[K(e.section, e.key)]}
-                <button type="button" class="btn small quiet danger" disabled={ro} onclick={() => (edits[K(e.section, e.key)] = null)}>{t('ini.remove')}</button>
+                <button type="button" class="btn small quiet danger" disabled={ro} onclick={() => removeSecret(K(e.section, e.key))}>{t('ini.remove')}</button>
               {/if}
             </div>
           </div>
@@ -271,7 +281,7 @@
   {#if count}
     <div class="savebar panel" role="region" aria-label={t('ini.unsaved', { n: count })}>
       <span class="grow">{t('ini.unsaved', { n: count })}</span>
-      <button class="btn" onclick={() => { edits = {}; addedNames = {}; }} disabled={saving}>{t('ini.discard')}</button>
+      <button class="btn" onclick={() => { edits = {}; addedNames = {}; removed = {}; }} disabled={saving}>{t('ini.discard')}</button>
       <button class="btn primary" onclick={save} disabled={saving || ro}>{t('common.save')}</button>
     </div>
   {/if}

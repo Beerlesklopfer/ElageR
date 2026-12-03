@@ -180,7 +180,8 @@ pub fn fingerprint(bytes: &[u8]) -> String {
 static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Creates a new file that is never more readable than `mode` (Unix), not even briefly.
-fn create_with_mode(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
+/// `exact`: set exactly `mode` (copy of an existing file); otherwise the umask applies.
+fn create_with_mode(path: &Path, mode: u32, exact: bool) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
@@ -192,11 +193,13 @@ fn create_with_mode(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
     let _ = mode;
     let f = o.open(path)?;
     #[cfg(unix)]
-    {
+    if exact {
         use std::os::unix::fs::PermissionsExt;
         // the umask may have taken bits away; set exactly what the original had
         f.set_permissions(std::fs::Permissions::from_mode(mode))?;
     }
+    #[cfg(not(unix))]
+    let _ = exact;
     Ok(f)
 }
 
@@ -216,25 +219,39 @@ pub fn write_file(path: &Path, bytes: &[u8], private: bool, backup_dir: &Path) -
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt;
-        existing.as_ref().map(|m| m.permissions().mode() & 0o7777).unwrap_or(if private { 0o600 } else { 0o644 })
+        existing.as_ref().map(|m| m.permissions().mode() & 0o7777).unwrap_or(if private { 0o600 } else { 0o666 })
     };
+    let exact = existing.is_some() || private;
     #[cfg(not(unix))]
     let mode = 0u32;
     if existing.is_none() {
         std::fs::create_dir_all(&dir).with_context(|| format!("Verzeichnis {} nicht anlegbar", dir.display()))?;
     }
-    if dir_is_writable(&dir) {
+    // A file owned by someone else (shared EleLa.ini) keeps owner and group only if
+    // written in place: after a rename it would belong to us.
+    #[cfg(unix)]
+    let foreign = existing.as_ref().is_some_and(|m| {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: plain libc call without arguments.
+        let me = unsafe { libc::geteuid() };
+        me != 0 && m.uid() != me
+    });
+    #[cfg(not(unix))]
+    let foreign = false;
+    if dir_is_writable(&dir) && !foreign {
         let tmp = dir.join(format!(".{name}.{}.elager-tmp", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         let written = (|| -> Result<()> {
-            let mut f = create_with_mode(&tmp, mode)?;
+            let mut f = create_with_mode(&tmp, mode, exact)?;
             f.write_all(bytes)?;
             f.sync_all()?;
             #[cfg(unix)]
             if let Some(m) = &existing {
                 use std::os::unix::fs::MetadataExt;
-                // keeps a shared group (EleLa users) when another user saves; may fail, then ours
-                let _ = std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid()));
+                // root keeps the owner; otherwise at least the (shared) group, if we belong to it
+                if std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid())).is_err() {
+                    let _ = std::os::unix::fs::fchown(&f, None, Some(m.gid()));
+                }
             }
             Ok(())
         })();
@@ -256,10 +273,12 @@ pub fn write_file(path: &Path, bytes: &[u8], private: bool, backup_dir: &Path) -
         Ok(())
     } else if existing.is_some() {
         std::fs::create_dir_all(backup_dir).with_context(|| format!("Sicherungsordner {} nicht anlegbar", backup_dir.display()))?;
-        let bak = backup_dir.join(format!("{name}.bak"));
+        // one backup per original file (two EleLa.ini from different folders do not collide)
+        let tag = &fingerprint(dir.as_os_str().to_string_lossy().as_bytes())[..8];
+        let bak = backup_dir.join(format!("{name}.{tag}.bak"));
         let _ = std::fs::remove_file(&bak);
         let old = std::fs::read(&target)?;
-        let mut b = create_with_mode(&bak, 0o600).with_context(|| format!("Sicherung {} nicht schreibbar", bak.display()))?;
+        let mut b = create_with_mode(&bak, 0o600, true).with_context(|| format!("Sicherung {} nicht schreibbar", bak.display()))?;
         b.write_all(&old)?;
         b.sync_all()?;
         let mut f = std::fs::OpenOptions::new()
@@ -267,8 +286,9 @@ pub fn write_file(path: &Path, bytes: &[u8], private: bool, backup_dir: &Path) -
             .truncate(true)
             .open(&target)
             .with_context(|| format!("{} nicht schreibbar", target.display()))?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+        f.write_all(bytes)
+            .and_then(|_| f.sync_all())
+            .with_context(|| format!("{} unvollständig geschrieben – der vorige Inhalt liegt in {}", target.display(), bak.display()))?;
         Ok(())
     } else {
         bail!("{} ist nicht beschreibbar", dir.display())
@@ -567,29 +587,20 @@ pub fn view(id: &'static str, path: Option<&Path>, schema: &'static [Param], loc
 }
 
 /// The stored database password may only stay if the server it belongs to stays.
-fn check_password_kept(doc: &IniDoc, changes: &[Change]) -> Result<()> {
-    let stored = doc.get("DB", "Password").is_some_and(|p| !p.trim().is_empty());
-    let pw_changed = changes.iter().any(|c| c.section.eq_ignore_ascii_case("DB") && c.key.eq_ignore_ascii_case("Password"));
-    if !stored || pw_changed {
-        return Ok(());
+/// Compares the document before and after all changes (so repeated or reordered
+/// changes in one request cannot sneak past).
+fn check_password_kept(before: &IniDoc, after: &IniDoc) -> Result<()> {
+    let val = |d: &IniDoc, k: &str| d.get("DB", k).map(|v| v.trim().to_string()).unwrap_or_default();
+    let pw = val(before, "Password");
+    if pw.is_empty() || val(after, "Password") != pw {
+        return Ok(()); // nothing stored, or replaced/removed in this save
     }
     // SQLite (before and after) sends the password nowhere
-    let proto_after = changes
-        .iter()
-        .find(|c| c.section.eq_ignore_ascii_case("DB") && c.key.eq_ignore_ascii_case("Protocol"))
-        .map(|c| c.value.clone().unwrap_or_default())
-        .or_else(|| doc.get("DB", "Protocol"))
-        .unwrap_or_else(|| "sqlite-3".into());
-    let proto_before = doc.get("DB", "Protocol").unwrap_or_else(|| "sqlite-3".into());
-    let sqlite = |p: &str| p.trim().is_empty() || p.trim().to_lowercase().starts_with("sqlite");
-    if sqlite(&proto_before) && sqlite(&proto_after) {
+    let sqlite = |p: String| p.is_empty() || p.to_lowercase().starts_with("sqlite");
+    if sqlite(val(before, "Protocol")) && sqlite(val(after, "Protocol")) {
         return Ok(());
     }
-    let moved = changes.iter().any(|c| {
-        c.section.eq_ignore_ascii_case("DB")
-            && ["Protocol", "HostName", "Port", "User"].iter().any(|k| c.key.eq_ignore_ascii_case(k))
-            && !c.value.as_deref().unwrap_or("").trim().eq_ignore_ascii_case(doc.get("DB", &c.key).as_deref().unwrap_or("").trim())
-    });
+    let moved = ["Protocol", "HostName", "Port", "User"].iter().any(|k| !val(before, k).eq_ignore_ascii_case(&val(after, k)));
     if moved {
         bail!(crate::domain::DomainError::Invalid(
             "Datenbanktyp, Server, Port oder Benutzer geändert: bitte das Passwort neu eingeben (oder entfernen), \
@@ -630,9 +641,7 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
             value: c.value.clone().filter(|v| !(v.trim().is_empty() && find_param(schema, &c.section, &c.key).is_some())),
         })
         .collect();
-    if find_param(schema, "DB", "Password").is_some() {
-        check_password_kept(&doc, &changes)?;
-    }
+    let before = doc.clone();
     let mut n = 0;
     for c in &changes {
         if let Some(p) = find_param(schema, &c.section, &c.key) {
@@ -644,6 +653,9 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
         }
         doc.set(&c.section, &c.key, c.value.as_deref()).map_err(|e| crate::domain::DomainError::Invalid(format!("{e:#}")))?;
         n += 1;
+    }
+    if find_param(schema, "DB", "Password").is_some() {
+        check_password_kept(&before, &doc)?;
     }
     if n > 0 {
         let out = doc.to_bytes().map_err(|e| crate::domain::DomainError::Invalid(format!("{e:#}")))?;
@@ -920,6 +932,14 @@ mod tests {
         let ok = Save { fingerprint: fp(&f), changes: vec![ch("DB", "HostName", Some("x.lan")), ch("DB", "Password", None)] };
         assert!(save(&f, ELELA, &ok, false).is_ok());
         assert!(!std::fs::read_to_string(&f).unwrap().contains("Password"));
+        // repeated changes in one request: what counts is the result
+        std::fs::write(&f, "[DB]\nProtocol=sqlite-3\nPassword=alt\n").unwrap();
+        let bad = Save {
+            fingerprint: fp(&f),
+            changes: vec![ch("DB", "Protocol", Some("sqlite-3")), ch("DB", "Protocol", Some("postgresql")), ch("DB", "HostName", Some("evil"))],
+        };
+        assert!(save(&f, ELELA, &bad, false).is_err());
+        assert!(std::fs::read_to_string(&f).unwrap().contains("sqlite-3"));
     }
 
     #[test]
@@ -957,8 +977,10 @@ mod tests {
         write_file(&f, b"[DB]\nPort=2\n", false, &backup).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "[DB]\nPort=2\n");
-        assert_eq!(std::fs::read_to_string(backup.join("EleLa.ini.bak")).unwrap(), "[DB]\nPort=1\n");
-        assert_eq!(std::fs::metadata(backup.join("EleLa.ini.bak")).unwrap().permissions().mode() & 0o777, 0o600);
+        let bak = std::fs::read_dir(&backup).unwrap().flatten().next().unwrap().path();
+        assert!(bak.file_name().unwrap().to_string_lossy().starts_with("EleLa.ini."));
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "[DB]\nPort=1\n");
+        assert_eq!(std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[cfg(unix)]
