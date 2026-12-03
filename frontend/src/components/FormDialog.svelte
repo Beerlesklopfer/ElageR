@@ -3,6 +3,7 @@
 <script>
   // Generic edit dialog driven by a field list.
   import Modal from './Modal.svelte';
+  import PathField from './PathField.svelte';
   import { t } from '../lib/i18n.svelte.js';
   let { open = $bindable(false), title, fields, values = {}, onsave, saveLabel, ondelete = null } = $props();
   let v = $state({});
@@ -34,6 +35,13 @@
     {#each fields as f}
       {#if f.type === 'checkbox'}
         <label class="check" class:wide={f.wide}><input type="checkbox" bind:checked={v[f.key]} /> {f.label}</label>
+      {:else if f.type === 'dir' || f.type === 'file'}
+        <!-- no <label> around it: the chooser dialog inside would forward clicks to the input -->
+        <div class="field" class:wide={f.wide}>
+          <label for={`fd-${f.key}`}>{f.label}</label>
+          <PathField id={`fd-${f.key}`} mode={f.type} ext={f.ext ?? ''} bind:value={v[f.key]} />
+          {#if f.hint}<small class="hint">{f.hint}</small>{/if}
+        </div>
       {:else}
         <label class="field" class:wide={f.wide || f.type === 'textarea'}>
           {f.label}
@@ -67,5 +75,7 @@
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
   .wide { grid-column: 1 / -1; }
   .hint { color: var(--ink-3); font-size: 0.8rem; }
+  div.field { display: grid; gap: 2px; font-size: 0.86rem; color: var(--ink-2); }
+  div.field :global(input) { font-size: 0.95rem; color: var(--ink); }
   .check { display: flex; align-items: center; gap: var(--s2); align-self: end; height: 34px; }
 </style>

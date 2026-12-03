@@ -300,6 +300,8 @@ export default {
   'projects.tab.pictures': "Imagens",
   'projects.tab.folder': "Pasta do projeto",
   'projects.folder': "Pasta do projeto",
+  'projects.open_kicad': "Abrir no KiCad",
+  'projects.kicad_opened': "Aberto no KiCad: {file}",
   'projects.folder_hint': "Como no EleLa, p. ex. ($P)\\Meu projeto\\ – ($P) é o diretório de projetos das configurações do EleLa.",
   'projects.no_pictures': "Nenhuma imagem para este projeto.",
   'docs.new': "Adicionar documento",

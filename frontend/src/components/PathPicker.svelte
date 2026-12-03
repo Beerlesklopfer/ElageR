@@ -15,15 +15,23 @@
   let typed = $state('');
   let req = 0;
 
-  function load(path) {
+  // fallback: a start value that is no folder here (URL, EleLa placeholder, gone)
+  // opens the default folder instead of an empty dialog
+  function load(path, fallback = false) {
     const n = ++req;
     error = '';
     api.get(`/fs${qs({ path, files: mode === 'file', ext })}`)
       .then((r) => { if (n === req) { listing = r; typed = r.path; } })
-      .catch((e) => { if (n === req) error = e.message; });
+      .catch((e) => {
+        if (n !== req) return;
+        const parent = path.replace(/[\\/][^\\/]*[\\/]?$/, '');
+        if (fallback && parent && parent !== path) load(parent, true);
+        else if (fallback && path) load('');
+        else error = e.message;
+      });
   }
 
-  $effect(() => { if (open) load(start); });
+  $effect(() => { if (open) load(start, true); });
 
   function pick(path) {
     onpick?.(path);
@@ -36,23 +44,25 @@
 </script>
 
 <Modal bind:open title={t(mode === 'dir' ? 'picker.title_dir' : 'picker.title_file')} width={680}>
-  <form class="row" onsubmit={(e) => { e.preventDefault(); load(typed); }}>
-    <input type="text" class="mono grow" bind:value={typed} spellcheck="false" aria-label={t('picker.path')} />
-    <button class="btn small" type="submit">{t('picker.go')}</button>
-  </form>
+  <!-- no <form> and only type="button": the chooser may sit inside another form (FormDialog) -->
+  <div class="row">
+    <input type="text" class="mono grow" bind:value={typed} spellcheck="false" aria-label={t('picker.path')}
+      onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); load(typed); } }} />
+    <button class="btn small" type="button" onclick={() => load(typed)}>{t('picker.go')}</button>
+  </div>
   <div class="cols">
     <nav class="places" aria-label={t('picker.places')}>
       {#each listing?.places ?? [] as p}
-        <button class="btn quiet small mono" onclick={() => load(p.path)} title={p.path}>{p.name}</button>
+        <button type="button" class="btn quiet small mono" onclick={() => load(p.path)} title={p.path}>{p.name}</button>
       {/each}
     </nav>
     <ul class="list" role="listbox" aria-label={listing?.path ?? ''}>
       {#if listing?.parent}
-        <li><button class="entry" onclick={() => load(listing.parent)}><span class="ico" aria-hidden="true">↰</span>..</button></li>
+        <li><button type="button" class="entry" onclick={() => load(listing.parent)}><span class="ico" aria-hidden="true">↰</span>..</button></li>
       {/if}
       {#each listing?.entries ?? [] as e (e.path)}
         <li>
-          <button class="entry" class:file={!e.dir} ondblclick={() => mode === 'dir' && e.dir && pick(e.path)} onclick={() => choose(e)}>
+          <button type="button" class="entry" class:file={!e.dir} ondblclick={() => mode === 'dir' && e.dir && pick(e.path)} onclick={() => choose(e)}>
             <span class="ico" aria-hidden="true">{e.dir ? '▸' : '·'}</span>{e.name}
           </button>
         </li>
@@ -63,9 +73,9 @@
   </div>
   {#if error}<p class="err">{error}</p>{/if}
   {#snippet actions()}
-    <button class="btn" onclick={() => (open = false)}>{t('common.cancel')}</button>
+    <button type="button" class="btn" onclick={() => (open = false)}>{t('common.cancel')}</button>
     {#if mode === 'dir'}
-      <button class="btn primary" disabled={!listing} onclick={() => pick(listing.path)}>{t('picker.use_dir')}</button>
+      <button type="button" class="btn primary" disabled={!listing} onclick={() => pick(listing.path)}>{t('picker.use_dir')}</button>
     {/if}
   {/snippet}
 </Modal>

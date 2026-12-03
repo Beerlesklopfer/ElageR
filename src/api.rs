@@ -224,6 +224,7 @@ pub fn router(state: Shared) -> Router {
         .route("/projects/{id}/availability", get(project_availability))
         .route("/projects/{id}/produce", post(project_produce))
         .route("/projects/{id}/order-missing", post(project_order_missing))
+        .route("/open-kicad", post(open_kicad))
         .route("/projects/{id}/bom", post(project_bom).layer(axum::extract::DefaultBodyLimit::max(kicad_body_limit())))
         .route("/positions", post(create_position))
         .route("/positions/{id}", put(update_position).delete(delete_position))
@@ -277,6 +278,7 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "ai_readonly": st.ai_readonly,
         "ini_path": st.ini_path,
         "files_enabled": st.files.enabled(),
+        "open_local": st.loopback_only && st.files.enabled(),
         "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
         "exe_path": std::env::current_exe().ok().map(|p| p.display().to_string()),
     })))
@@ -829,6 +831,35 @@ mod origin_tests {
 /// Settings, folder browser and connection test only for this computer, or with a
 /// token: otherwise anyone in the network could rewrite the settings, look around
 /// the server or probe hosts.
+#[derive(Deserialize)]
+struct OpenKicad {
+    /// Project folder or KiCad file as stored (EleLa form, placeholders allowed).
+    path: String,
+}
+
+/// Opens the KiCad project of a folder/file with the desktop's default program.
+/// Only when ElageR listens on loopback (a remote browser would start KiCad on the
+/// server, not on its own machine) and only inside the released document folders.
+async fn open_kicad(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> {
+    if !st.loopback_only {
+        return Err(DomainError::Conflict("KiCad öffnen geht nur, wenn ElageR auf diesem Rechner läuft (--bind 127.0.0.1)".into()).into());
+    }
+    if !st.files.enabled() {
+        return Err(DomainError::Conflict("Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten)".into()).into());
+    }
+    let path = resolve_blocking(&st, &b.path)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Projektordner nicht gefunden oder nicht freigegeben".into()))?;
+    let fa = st.files.clone();
+    let file = tokio::task::spawn_blocking(move || crate::domain::kicad::project_file(&path).filter(|f| fa.allowed(f)))
+        .await
+        .map_err(anyhow::Error::from)?
+        .ok_or_else(|| DomainError::NotFound("Kein KiCad-Projekt (.kicad_pro) im Projektordner".into()))?;
+    open::that_detached(&file).map_err(|e| anyhow::anyhow!("KiCad nicht startbar: {e}"))?;
+    tracing::info!("KiCad geöffnet: {}", file.display());
+    Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()) })))
+}
+
 fn server_tools_allowed(st: &AppState) -> Result<(), ApiError> {
     if !st.loopback_only && st.token.is_none() {
         return Err(DomainError::Conflict("Im Netzwerk ohne --token gesperrt: Einstellungen, Ordnerauswahl und Verbindungstest nur lokal oder mit Token".into()).into());

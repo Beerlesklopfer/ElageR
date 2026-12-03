@@ -8,6 +8,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 - `deploy.sh`/`deploy.fish` brechen beim Bauen als root (`sudo ./deploy.sh`) mit klarer Meldung ab: sonst baut roots Rust-Toolchain (zu alt für `konnect-sexp`) und `frontend/` bzw. `target/` gehören danach root. `sudo` holt das Skript nur zum Installieren selbst; `--install-only` darf als root laufen.
 - Hintergrundserver: Die PID-Datei heißt jetzt wie die Logdatei mit `.pid` (Standard weiterhin `elager.pid`). Vorher hieß sie immer `elager.pid`, sodass Instanzen mit Logs im selben Ordner sich die PID-Datei gegenseitig überschrieben und beim Beenden löschten. Handbuchseiten in allen Sprachen angepasst.
+- Projektansicht: Die Reiterleiste (Stückliste, Dokumente, Bilder, Projektordner) war unsichtbar – als scrollende Flex-Zeile im scrollenden Raster auf 0 px Höhe gedrückt. Reiter brechen jetzt um statt zu scrollen (auch Bauteil-Details und Einstellungen).
+- Formulare: Projektordner bekommt einen Ordner-Auswahlknopf, Dokument-/PDF-Pfade und Datenblätter einen Datei-Auswahlknopf (`FormDialog`-Typen `dir`/`file`). Die Auswahl öffnet bei unbrauchbarem Startwert (URL, `($P)\…`, gelöschter Ordner) im übergeordneten bzw. Standardordner.
+- Ordnerauswahl in Formularen: Ihre Knöpfe schickten das umgebende Formular ab (Speichern ohne Absicht); jetzt `type="button"` und kein verschachteltes `<form>` mehr.
+- „In KiCad öffnen“ in der Projektansicht (`POST /api/open-kicad`): öffnet die `.kicad_pro` des Projektordners (gleichnamige bevorzugt; Schaltplan/Platine öffnen ihr Projekt) mit dem Standardprogramm. Nur wenn ElageR auf `127.0.0.1` lauscht und der Ordner per `--doc-root`/`DocRoot` freigegeben ist.
+- `build.rs`: `cargo build` bettet die Oberfläche neu ein, sobald sich `frontend/dist` ändert (vorher konnte eine veraltete Oberfläche im Programm landen).
 
 ### 2026-12-03 – Deploy-Skripte (PR `feat/lieferanten-api`)
 

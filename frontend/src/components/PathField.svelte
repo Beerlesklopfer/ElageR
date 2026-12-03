@@ -7,7 +7,7 @@
   import { t } from '../lib/i18n.svelte.js';
 
   // toServer: stored value → path to open the chooser at; fromServer: chosen path → stored value
-  let { value = $bindable(''), mode = 'dir', ext = '', multi = false, disabled = false, placeholder = '', id,
+  let { value = $bindable(), mode = 'dir', ext = '', multi = false, disabled = false, placeholder = '', id,
     toServer = (v) => v, fromServer = (p) => p } = $props();
 
   let open = $state(false);

@@ -300,6 +300,8 @@ export default {
   'projects.tab.pictures': "Pictures",
   'projects.tab.folder': "Project folder",
   'projects.folder': "Project folder",
+  'projects.open_kicad': "Open in KiCad",
+  'projects.kicad_opened': "Opened in KiCad: {file}",
   'projects.folder_hint': "As in EleLa, e.g. ($P)\\My project\\ – ($P) is the project directory from the EleLa settings.",
   'projects.no_pictures': "No pictures for this project.",
   'docs.new': "Add document",

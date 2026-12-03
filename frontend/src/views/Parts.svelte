@@ -102,7 +102,7 @@
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
     { key: 'tree_typ_id', label: t('parts.type'), type: 'select', options: lookups.types, numeric: true, required: true, always: true, wide: true },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
-    { key: 'handbuch', label: t('common.datasheet'), wide: true },
+    { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
   ]}
   onsave={createPart}
 />

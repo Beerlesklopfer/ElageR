@@ -49,7 +49,7 @@
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
     { key: 'tree_typ_id', label: t('parts.type'), type: 'select', options: lookups.types, numeric: true, required: true, wide: true },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
-    { key: 'handbuch', label: t('common.datasheet'), wide: true },
+    { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
     { key: 'info', label: t('common.info'), wide: true },
   ]);
   const variantFields = $derived([
@@ -64,7 +64,7 @@
     { key: 'epreis', label: t('variant.unit_price'), type: 'number' },
     { key: 'mengebestellen', label: t('variant.order_qty'), type: 'number' },
     { key: 'status', label: t('common.status'), type: 'select', options: statusOpts, numeric: true, required: true },
-    { key: 'handbuch', label: t('common.datasheet'), wide: true },
+    { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
     { key: 'info', label: t('common.info'), wide: true },
     ...(varId ? [] : [
       { key: 'menge', label: t('storage.quantity'), type: 'number' },
@@ -341,7 +341,7 @@
   .total { display: grid; justify-items: end; padding: var(--s2) var(--s4); border-left: 3px solid var(--copper); }
   .total strong { font-size: 2rem; line-height: 1; font-variant-numeric: tabular-nums; }
   .actions { flex-wrap: wrap; }
-  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line-2); overflow-x: auto; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line-2); }
   .tabs button { border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; }
   .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--copper); }
   .n { margin-left: 6px; font-size: 0.8rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }

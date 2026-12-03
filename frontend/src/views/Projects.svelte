@@ -13,6 +13,7 @@
   import BomImport from '../components/BomImport.svelte';
   import DocLink from '../components/DocLink.svelte';
   import FileBrowser from '../components/FileBrowser.svelte';
+  import { app } from '../lib/app.svelte.js';
 
   let list = $state([]);
   let q = $state('');
@@ -75,11 +76,15 @@
     { key: 'adr_id', label: t('projects.customer'), type: 'select', options: opts(lookups.addresses), numeric: true },
     { key: 'termin', label: t('projects.due') },
     { key: 'auftrag', label: t('orders.order_no') },
-    { key: 'handbuch', label: t('projects.folder'), wide: true, hint: t('projects.folder_hint') },
+    { key: 'handbuch', label: t('projects.folder'), type: 'dir', wide: true, hint: t('projects.folder_hint') },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
   ]);
   function newProject() { projId = null; projValues = {}; projOpen = true; }
   function editProject() { projId = sel; projValues = { ...d.projekt }; projOpen = true; }
+  // KiCad opens on the machine ElageR runs on: only offered when that is this one (loopback)
+  async function openKicad() {
+    try { const r = await api.post('/open-kicad', { path: d.projekt.handbuch }); toast(t('projects.kicad_opened', { file: r.opened })); } catch (e) { fail(e); }
+  }
   async function saveProject(v) {
     try {
       if (projId) await api.put(`/projects/${projId}`, v);
@@ -117,8 +122,8 @@
     { key: 'revision', label: t('docs.revision') },
     { key: 'bearbeiter', label: t('docs.editor') },
     { key: 'datum', label: t('common.date') },
-    { key: 'handbuchpdf', label: t('docs.pdf'), wide: true },
-    { key: 'handbuch', label: t('docs.file'), wide: true },
+    { key: 'handbuchpdf', label: t('docs.pdf'), type: 'file', ext: 'pdf', wide: true },
+    { key: 'handbuch', label: t('docs.file'), type: 'file', wide: true },
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
   ]);
   function newDoc() { docId = null; docValues = { datum: new Date().toISOString().slice(0, 10) }; docOpen = true; }
@@ -169,6 +174,9 @@
           <h1>{d.projekt.bezeichnung}</h1>
           {#if d.projekt.beschreibung}<p class="desc">{d.projekt.beschreibung}</p>{/if}
         </div>
+        {#if app.info?.open_local && d.projekt.handbuch}
+          <button class="btn" onclick={openKicad}>{t('projects.open_kicad')}</button>
+        {/if}
         <button class="btn" onclick={editProject}>{t('common.edit')}</button>
       </header>
 
@@ -317,7 +325,7 @@
   .miss { color: var(--red); font-weight: 700; }
   tr.unlinked td { color: var(--ink-3); }
   .rowbtns { white-space: nowrap; }
-  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line-2); overflow-x: auto; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line-2); }
   .tabs button { border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; }
   .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--copper); }
   .n { margin-left: 6px; font-size: 0.8rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }

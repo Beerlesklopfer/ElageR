@@ -333,6 +333,37 @@ pub fn schematic_text(text: &str) -> Result<Schematic> {
 }
 
 /// Sort key for designators: C2 before C10.
+/// The KiCad project to open for a project folder or file: a `.kicad_pro` is taken as
+/// it is; a schematic or board opens its sibling `.kicad_pro` if there is one, else
+/// itself; in a folder the `.kicad_pro` named like the folder wins, otherwise the
+/// first one by name. KiCad's own backups (`*-backups`, `~` files) are skipped.
+pub fn project_file(path: &Path) -> Option<PathBuf> {
+    let ext = |p: &Path| p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if path.is_file() {
+        return match ext(path).as_deref() {
+            Some("kicad_pro") => Some(path.to_path_buf()),
+            Some("kicad_sch" | "kicad_pcb") => {
+                let pro = path.with_extension("kicad_pro");
+                Some(if pro.is_file() { pro } else { path.to_path_buf() })
+            }
+            _ => None,
+        };
+    }
+    let mut pros: Vec<PathBuf> = std::fs::read_dir(path)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file() && ext(p).as_deref() == Some("kicad_pro"))
+        .filter(|p| !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('~') || n.starts_with('_')))
+        .collect();
+    pros.sort();
+    let folder = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_lowercase();
+    let same = pros.iter().position(|p| p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.to_lowercase() == folder));
+    match same {
+        Some(i) => Some(pros.swap_remove(i)),
+        None => pros.into_iter().next(),
+    }
+}
+
 pub fn natural(r: &str) -> (String, u64, String) {
     let prefix: String = r.chars().take_while(|c| !c.is_ascii_digit()).collect();
     let rest = &r[prefix.len()..];
@@ -500,6 +531,27 @@ mod tests {
         // parentheses inside strings do not count
         assert!(check_nesting(&format!("(a \"{}\")", "(".repeat(1000))).is_ok());
         assert!(schematic_text("(kicad_pcb (version 1))").is_err());
+    }
+
+    #[test]
+    fn finds_project_file() {
+        let d = tmp("pro");
+        assert_eq!(project_file(&d), None);
+        let name = d.file_name().unwrap().to_str().unwrap().to_string();
+        std::fs::write(d.join("andere.kicad_pro"), "{}").unwrap();
+        std::fs::write(d.join("~gesperrt.kicad_pro"), "{}").unwrap();
+        assert_eq!(project_file(&d), Some(d.join("andere.kicad_pro")));
+        // the project named like its folder wins
+        std::fs::write(d.join(format!("{name}.kicad_pro")), "{}").unwrap();
+        assert_eq!(project_file(&d), Some(d.join(format!("{name}.kicad_pro"))));
+        // a schematic opens its sibling project, a lone board opens itself
+        std::fs::write(d.join("andere.kicad_sch"), "").unwrap();
+        assert_eq!(project_file(&d.join("andere.kicad_sch")), Some(d.join("andere.kicad_pro")));
+        std::fs::write(d.join("sub/einzeln.kicad_pcb"), "").unwrap();
+        assert_eq!(project_file(&d.join("sub/einzeln.kicad_pcb")), Some(d.join("sub/einzeln.kicad_pcb")));
+        std::fs::write(d.join("liesmich.txt"), "").unwrap();
+        assert_eq!(project_file(&d.join("liesmich.txt")), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
