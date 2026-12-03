@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 export default {
   'app.tagline': 'Inventário de eletrónica',
   'nav.overview': 'Resumo',
@@ -331,6 +333,16 @@ export default {
   'files.gerber_zip': "Gerber “{name}” como ZIP",
   'files.no_folder': "Nenhuma pasta de projeto. Informe-a em Editar.",
   'files.disabled': "O servidor ainda não entrega arquivos. Inicie-o com --doc-root (e --path-map para caminhos do Windows) para abrir aqui PDFs, arquivos KiCad e Gerber.",
+  'bom.source': "Origem",
+  'bom.from_folder': "Esquema na pasta do projeto",
+  'bom.from_file': "Enviar arquivo",
+  'bom.from_csv': "Colar CSV",
+  'bom.schematic': "Esquema do KiCad",
+  'bom.folder_hint': "Lido diretamente do esquema, incluindo subfolhas. Componentes marcados como “não montar” ficam de fora.",
+  'bom.no_schematic': "Nenhum esquema do KiCad (.kicad_sch) encontrado na pasta do projeto.",
+  'bom.file_hint': "Um esquema do KiCad (.kicad_sch, KiCad 6 ou mais recente) ou uma exportação de lista de materiais (CSV/TSV). De um esquema enviado, só a folha principal é lida.",
+  'bom.is_schematic': "Esquema do KiCad",
+  'bom.is_csv': "Exportação de lista (CSV)",
   'ai.scope': "Onde o Claude Code registra o servidor",
   'ai.scope.local': "Somente esta pasta",
   'ai.scope.user': "Para o usuário",

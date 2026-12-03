@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! REST API for the GUI. Thin layer over `domain`.
 
 use crate::db::crud::data_from_json;
@@ -217,7 +220,7 @@ pub fn router(state: Shared) -> Router {
         .route("/projects/{id}/availability", get(project_availability))
         .route("/projects/{id}/produce", post(project_produce))
         .route("/projects/{id}/order-missing", post(project_order_missing))
-        .route("/projects/{id}/bom", post(project_bom))
+        .route("/projects/{id}/bom", post(project_bom).layer(axum::extract::DefaultBodyLimit::max(kicad_body_limit())))
         .route("/positions", post(create_position))
         .route("/positions/{id}", put(update_position).delete(delete_position))
         .route("/search", get(do_search))
@@ -487,8 +490,58 @@ async fn project_order_missing(State(st): State<Shared>, User(a): User, Path(id)
     Ok(Json(json!({"created": r})))
 }
 
-async fn project_bom(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<projects::BomImport>) -> R<projects::BomResult> {
-    Ok(Json(projects::import_bom(&st.db, &a, id, &b).await?))
+async fn project_bom(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(mut b): Json<projects::BomImport>) -> R<projects::BomResult> {
+    let warnings = schematic_rows(&st, &mut b).await?;
+    let mut r = projects::import_bom(&st.db, &a, id, &b).await?;
+    r.warnings = warnings;
+    Ok(Json(r))
+}
+
+/// Room for an uploaded schematic of MAX_FILE plus JSON escaping (default limit: 2 MB).
+fn kicad_body_limit() -> usize {
+    crate::domain::kicad::MAX_FILE as usize * 3 / 2
+}
+
+/// Reads `schematic` (path, with sub-sheets) or `schematic_text` (upload) into
+/// `b.rows` for the BOM import. Returns hints for the user; nothing to do for CSV.
+pub async fn schematic_rows(st: &AppState, b: &mut projects::BomImport) -> anyhow::Result<Vec<String>> {
+    use crate::domain::kicad;
+    let path = b.schematic.take().filter(|p| !p.trim().is_empty());
+    let text = b.schematic_text.take().filter(|t| !t.trim().is_empty());
+    if [path.is_some(), text.is_some(), !b.csv.trim().is_empty()].iter().filter(|x| **x).count() > 1 {
+        return Err(domain::invalid("Bitte nur eine Quelle angeben: Schaltplan-Pfad, hochgeladener Schaltplan oder CSV"));
+    }
+    // Parsing takes memory and CPU: at most two schematic imports at a time.
+    static PARSING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    if path.is_none() && text.is_none() {
+        return Ok(vec![]);
+    }
+    let _permit = PARSING.acquire().await?;
+    let sch = if let Some(path) = path {
+        if !st.files.enabled() {
+            return Err(domain::conflict("Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten) – Schaltplan stattdessen hochladen"));
+        }
+        let file = resolve_blocking(st, &path)
+            .await?
+            .filter(|p| p.is_file())
+            .ok_or_else(|| domain::not_found("Schaltplan nicht gefunden oder nicht freigegeben"))?;
+        let fa = st.files.clone();
+        tokio::task::spawn_blocking(move || kicad::schematic_parts(&file, &|p| fa.allowed(p))).await??
+    } else if let Some(text) = text {
+        tokio::task::spawn_blocking(move || kicad::schematic_text(&text)).await??
+    } else {
+        return Ok(vec![]);
+    };
+    if sch.parts.is_empty() {
+        let mut msg = String::from("Im Schaltplan sind keine Bauteile für die Stückliste");
+        if !sch.warnings.is_empty() {
+            msg.push_str(": ");
+            msg.push_str(&sch.warnings.join("; "));
+        }
+        return Err(domain::invalid(msg));
+    }
+    b.rows = Some(kicad::to_rows(&sch.parts));
+    Ok(sch.warnings)
 }
 
 async fn create_position(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {

@@ -1,7 +1,11 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Fachlogik von ElageR. GUI (REST) und KI-Schnittstelle (MCP) rufen
 //! ausschließlich diese Funktionen auf – es gibt nur eine Wahrheit.
 
 pub mod codes;
+pub mod kicad;
 pub mod misc;
 pub mod orders;
 pub mod parts;

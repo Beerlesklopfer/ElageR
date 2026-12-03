@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Datenbankschicht: ein Pool für SQLite, PostgreSQL oder MySQL/MariaDB mit
 //! einheitlicher Abfrage-Schnittstelle auf Basis von [`Value`]/[`Row`].
 //!

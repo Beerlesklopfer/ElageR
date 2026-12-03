@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Addresses, packages and knowledge: simple searchable lists with a generic editor.
   import { api, qs } from '../lib/api.js';

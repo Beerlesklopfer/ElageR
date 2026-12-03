@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 // Short confirmations and errors at the bottom of the screen.
 export const toasts = $state([]);
 let next = 1;

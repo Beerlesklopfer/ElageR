@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 // Per-browser settings: acting user, language, API token, path to EleLa.ini
 // (used in the AI setup snippet; empty = the server's own EleLa.ini).
 const stored = JSON.parse(localStorage.getItem('elager.session') || '{}');

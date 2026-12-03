@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   import { route, go } from './lib/router.svelte.js';
   import { t } from './lib/i18n.svelte.js';

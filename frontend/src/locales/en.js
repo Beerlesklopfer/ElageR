@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 export default {
   'app.tagline': 'Electronics inventory',
   'nav.overview': 'Overview',
@@ -331,6 +333,16 @@ export default {
   'files.gerber_zip': "Gerber “{name}” as ZIP",
   'files.no_folder': "No project folder set. Enter it under Edit.",
   'files.disabled': "The server does not deliver files yet. Start it with --doc-root (and --path-map for Windows paths) to open PDFs, KiCad and Gerber files here.",
+  'bom.source': "Source",
+  'bom.from_folder': "Schematic in project folder",
+  'bom.from_file': "Upload file",
+  'bom.from_csv': "Paste CSV",
+  'bom.schematic': "KiCad schematic",
+  'bom.folder_hint': "Read directly from the schematic, including sub-sheets. Parts marked “do not populate” are left out.",
+  'bom.no_schematic': "No KiCad schematic (.kicad_sch) found in the project folder.",
+  'bom.file_hint': "A KiCad schematic (.kicad_sch, KiCad 6 or newer) or a BOM export (CSV/TSV). From an uploaded schematic only the main sheet is read.",
+  'bom.is_schematic': "KiCad schematic",
+  'bom.is_csv': "BOM export (CSV)",
   'ai.scope': "Where Claude Code stores the server",
   'ai.scope.local': "This folder only",
   'ai.scope.user': "User-wide",

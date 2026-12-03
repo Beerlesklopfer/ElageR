@@ -4,6 +4,26 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – SPDX-Kennungen (PR `feat/kicad-schaltplan-stueckliste`)
+
+- Alle Quelldateien (Rust, Svelte, JavaScript, CSS, HTML, `Cargo.toml`) tragen einen SPDX-Kopf: `SPDX-FileCopyrightText: 2026 ElageR contributors` und `SPDX-License-Identifier: AGPL-3.0-only`.
+- `REUSE.toml` versieht Dateien ohne Kommentarmöglichkeit (JSON, Lock-Dateien, Markdown, `.gitignore`, Bilder/Schriften) mit denselben Angaben.
+- Lizenztext zusätzlich unter `LICENSES/AGPL-3.0-only.txt` (REUSE-Konvention); `LICENSE` bleibt unverändert.
+- EleLa-Schema (`reference/elela_v4_schema_sqlite.sql`) als Fremdwerk von EleLa (MMVisual) unter AGPL-3.0-or-later ausgewiesen (`REUSE.toml`, `LICENSES/AGPL-3.0-or-later.txt`).
+
+### 2026-12-03 – Stückliste direkt aus dem KiCad-Schaltplan (PR `feat/kicad-schaltplan-stueckliste`)
+
+- Stücklisten-Import liest `.kicad_sch` (KiCad 6–10) direkt – kein CSV-Export aus KiCad mehr nötig. Quellen: Schaltplan im Projektordner (mit allen Unterplänen), hochgeladene Datei (nur Hauptplan) oder wie bisher CSV/TSV.
+- Mehrteilige Bauteile (U1A/U1B) zählen einmal, mehrfach verwendete Unterpläne liefern je Instanz eine Position (R10, R20 …); Versorgungssymbole fallen weg; „nicht bestücken“ (DNP) und nicht annotierte Bauteile werden als Hinweis gemeldet, fehlende Unterpläne ebenso.
+- Gleiche Bauteile werden zusammengefasst und einmal mit dem Lager abgeglichen; Positionen werden natürlich sortiert (C2 vor C10) – gilt auch für den CSV-Import.
+- KI-Schnittstelle: `import_bom` nimmt alternativ `schematic` (Pfad, z. B. aus `project_files`).
+- Referenzen werden wie in KiCad über den Blattpfad aufgelöst (KiCad 7+: `instances`, KiCad 6: `symbol_instances`) – unabhängig vom gespeicherten Projektnamen, auch bei umbenannten Dateien. Abgeglichen mit `kicad-cli` an acht echten Projekten: identische Bauteillisten.
+- „Nicht bestücken“ / „nicht in Stückliste“ an einem Unterplan-Blatt gilt für alles darunter. Unterpläne werden neben dem verweisenden Blatt und im Projektordner gesucht, nur innerhalb der freigegebenen Ordner.
+- Schutz gegen fehlerhafte oder böswillige Dateien: je Schaltplan max. 6 MB, zusammen max. 20 MB, Verschachtelungstiefe begrenzt, zyklische Unterpläne werden erkannt, höchstens zwei Importe gleichzeitig; Eingabefehler kommen als 400 statt 500 zurück.
+- Gleiche Referenz mit unterschiedlichen Werten wird gemeldet. Bezeichner wie `SW1-4` bleiben beim Schaltplan-Import unverändert. Wird mehr als eine Quelle geschickt, lehnt der Server ab.
+- Import-Dialog beginnt bei jedem Öffnen leer; eine hochgeladene Datei überschreibt nicht mehr den eingefügten CSV-Text.
+- Lizenz: ElageR steht jetzt unter **AGPL-3.0-only** (vorher MIT), weil KiCad-Dateien mit `konnect-sexp` aus Konnect gelesen werden.
+
 ### 2026-12-03 – PostgreSQL: leere Felder; Bereich für `claude mcp add` (PR `feat/mcp-scope`)
 
 - **Behoben:** Auf PostgreSQL schlug das Speichern fehl, wenn ein Zahlen-, Datums- oder Auswahlfeld leer war (z. B. „Neues Projekt“ ohne Kunde: `column "adr_id" is of type integer but expression is of type text`). Leere Werte werden jetzt mit dem Typ der Spalte als NULL übergeben.

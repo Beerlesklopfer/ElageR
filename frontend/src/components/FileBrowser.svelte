@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Browses a folder EleLa references (project folder): one level at a time, or a
   // flat, recursive list filtered by kind (PDF, KiCad, Gerber …). Files open in a

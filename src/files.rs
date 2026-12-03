@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Access to documents EleLa references by path (project folders, PDFs, datasheets).
 //!
 //! EleLa stores paths as the Windows client saw them (`\\PDC\Users\…`, `H:\…`,
@@ -167,7 +170,6 @@ pub fn find_files(fa: &FileAccess, dir: &Path, max_depth: usize, limit: usize) -
 
 /// Zips all files below `dir` (paths relative to `dir`).
 pub fn zip_dir(fa: &FileAccess, dir: &Path, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
-    use std::io::Write;
     let files = find_files(fa, dir, 8, 20_000);
     let total: u64 = files.iter().map(|(_, m)| m.len()).sum();
     if total > max_bytes {

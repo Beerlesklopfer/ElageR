@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Schema-Erkennung der angebundenen EleLa-Datenbank.
 //!
 //! ElageR verändert das EleLa-Schema nicht. Stattdessen wird beim Start gelesen,

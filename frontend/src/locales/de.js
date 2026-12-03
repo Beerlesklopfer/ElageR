@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 export default {
   'app.tagline': 'Elektronik-Lagerverwaltung',
   'nav.overview': 'Übersicht',
@@ -331,6 +333,16 @@ export default {
   'files.gerber_zip': "Gerber „{name}“ als ZIP",
   'files.no_folder': "Kein Projektordner eingetragen. Trage ihn unter Bearbeiten ein.",
   'files.disabled': "Der Server liefert noch keine Dateien aus. Starte ihn mit --doc-root (und --path-map für Windows-Pfade), um PDFs, KiCad- und Gerber-Dateien hier zu öffnen.",
+  'bom.source': "Quelle",
+  'bom.from_folder': "Schaltplan im Projektordner",
+  'bom.from_file': "Datei hochladen",
+  'bom.from_csv': "CSV einfügen",
+  'bom.schematic': "KiCad-Schaltplan",
+  'bom.folder_hint': "Wird direkt aus dem Schaltplan gelesen, inklusive Unterplänen. Als „nicht bestücken“ markierte Bauteile bleiben weg.",
+  'bom.no_schematic': "Im Projektordner wurde kein KiCad-Schaltplan (.kicad_sch) gefunden.",
+  'bom.file_hint': "Ein KiCad-Schaltplan (.kicad_sch, ab KiCad 6) oder ein Stücklisten-Export (CSV/TSV). Aus einem hochgeladenen Schaltplan wird nur der Hauptplan gelesen.",
+  'bom.is_schematic': "KiCad-Schaltplan",
+  'bom.is_csv': "Stücklisten-Export (CSV)",
   'ai.scope': "Wo Claude Code den Server einträgt",
   'ai.scope.local': "Nur dieser Ordner",
   'ai.scope.user': "Benutzerweit",

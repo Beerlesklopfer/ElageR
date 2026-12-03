@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Lagerbuchungen: jede Mengenänderung in `bauteilkiste` erzeugt eine Zeile
 //! in `bauteilbewegung` – genau wie EleLa (PMMenge = Buchungsmenge, Menge =
 //! Bestand nach der Buchung).

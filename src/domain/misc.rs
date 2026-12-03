@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Overview, lookup lists (boxes, packages, addresses, knowledge base),
 //! photos and the audit trail.
 

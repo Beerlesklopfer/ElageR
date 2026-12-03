@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Global search across all EleLa areas (parts, variants, order numbers,
 //! boxes, projects, addresses, packages, knowledge base).
 

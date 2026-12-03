@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! AI interface: Model Context Protocol (MCP) server.
 //!
 //! Transports: Streamable HTTP (`POST /mcp`, JSON responses) and stdio
@@ -66,7 +69,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "project_availability", description: "Can we build N boards? Need vs. available stock per variant, incl. related (interchangeable) variants.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number", "default": 1}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "produce_project", description: "Book all parts for N boards out of stock (fails without change if anything is missing).", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number"}, "use_related": {"type": "boolean"}}), &["project_id", "quantity"]), read_only: false, destructive: true },
         Tool { name: "order_missing", description: "Create order lines for all parts missing to build N boards.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number"}}), &["project_id", "quantity"]), read_only: false, destructive: false },
-        Tool { name: "import_bom", description: "Import a KiCad BOM (CSV/TSV) into a project; matches parts by MPN or value+footprint. Use dry_run first.", schema: || obj(json!({"project_id": {"type": "integer"}, "csv": {"type": "string"}, "replace": {"type": "boolean"}, "dry_run": {"type": "boolean", "default": true}}), &["project_id", "csv"]), read_only: false, destructive: true },
+        Tool { name: "import_bom", description: "Import a bill of materials into a project: either csv (KiCad BOM export, CSV/TSV) or schematic (path of a .kicad_sch, e.g. from project_files; sub-sheets are read too). Matches parts by MPN or value+footprint. Use dry_run first.", schema: || obj(json!({"project_id": {"type": "integer"}, "csv": {"type": "string"}, "schematic": {"type": "string"}, "replace": {"type": "boolean"}, "dry_run": {"type": "boolean", "default": true}}), &["project_id"]), read_only: false, destructive: true },
         Tool { name: "audit_trail", description: "Who changed what and when (requires the ElageR DDL extension).", schema: || obj(json!({"table": {"type": "string"}, "row_id": {"type": "integer"}, "limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
     ]
 }
@@ -323,20 +326,22 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
             projects::produce(db, &actor, need_i(a, "project_id")?, need_f(a, "quantity")?, arg_b(a, "use_related").unwrap_or(false)).await?,
         )?,
         "order_missing" => json!({"created": projects::order_missing(db, &actor, need_i(a, "project_id")?, need_f(a, "quantity")?).await?}),
-        "import_bom" => serde_json::to_value(
-            projects::import_bom(
-                db,
-                &actor,
-                need_i(a, "project_id")?,
-                &projects::BomImport {
-                    csv: arg_s(a, "csv").unwrap_or_default(),
-                    replace: arg_b(a, "replace").unwrap_or(false),
-                    dry_run: arg_b(a, "dry_run").unwrap_or(true),
-                    ..Default::default()
-                },
-            )
-            .await?,
-        )?,
+        "import_bom" => {
+            let mut b = projects::BomImport {
+                csv: arg_s(a, "csv").unwrap_or_default(),
+                replace: arg_b(a, "replace").unwrap_or(false),
+                dry_run: arg_b(a, "dry_run").unwrap_or(true),
+                schematic: arg_s(a, "schematic"),
+                ..Default::default()
+            };
+            let warnings = crate::api::schematic_rows(st, &mut b).await?;
+            if b.rows.is_none() && b.csv.trim().is_empty() {
+                return Err(domain::invalid("csv oder schematic angeben"));
+            }
+            let mut r = projects::import_bom(db, &actor, need_i(a, "project_id")?, &b).await?;
+            r.warnings = warnings;
+            serde_json::to_value(r)?
+        }
         "audit_trail" => rows(misc::audit(db, arg_s(a, "table").as_deref(), arg_i(a, "row_id"), arg_i(a, "limit").unwrap_or(50)).await?),
         _ => return Err(anyhow!("Unbekanntes Werkzeug: {name}")),
     };

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Projects and bills of material (`projekt`, `projektpos`): availability
 //! check, production booking, ordering missing parts, KiCad BOM import.
 
@@ -413,7 +416,16 @@ pub async fn delete_position(db: &Db, actor: &Actor, id: i64) -> Result<()> {
 #[derive(Debug, Default, Deserialize)]
 pub struct BomImport {
     /// CSV/TSV text as exported by KiCad (BOM or position file).
+    #[serde(default)]
     pub csv: String,
+    /// KiCad schematic by path (project folder, needs --doc-root); sub-sheets are read too.
+    pub schematic: Option<String>,
+    /// KiCad schematic content (uploaded file); only this sheet.
+    pub schematic_text: Option<String>,
+    /// Lines read from a schematic (set by the server, never from the request):
+    /// designators stay as they are, no CSV splitting.
+    #[serde(skip)]
+    pub rows: Option<Vec<BomRow>>,
     /// Remove existing positions of the project first.
     #[serde(default)]
     pub replace: bool,
@@ -426,6 +438,15 @@ pub struct BomImport {
     /// Only report what would be imported.
     #[serde(default)]
     pub dry_run: bool,
+}
+
+/// One BOM line before matching: all designators of one part type.
+#[derive(Debug, Clone, Default)]
+pub struct BomRow {
+    pub refs: Vec<String>,
+    pub value: String,
+    pub footprint: String,
+    pub mpn: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -441,6 +462,9 @@ pub struct BomLine {
 
 #[derive(Debug, Serialize)]
 pub struct BomResult {
+    /// Hints from reading a schematic (DNP parts, missing sub-sheets …).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub lines: Vec<BomLine>,
     pub imported: usize,
     pub matched: usize,
@@ -478,10 +502,8 @@ fn split_refs(s: &str) -> Vec<String> {
     out
 }
 
-pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Result<BomResult> {
-    if crud::get(db, "projekt", id).await?.is_none() {
-        return Err(not_found(format!("Projekt #{id} nicht gefunden")));
-    }
+/// Lines of a KiCad BOM export (CSV/TSV/semicolon).
+fn csv_rows(imp: &BomImport) -> Result<Vec<BomRow>> {
     let delim = if imp.csv.lines().next().map(|l| l.contains('\t')).unwrap_or(false) {
         b'\t'
     } else if imp.csv.lines().next().map(|l| l.matches(';').count() > l.matches(',').count()).unwrap_or(false) {
@@ -499,21 +521,33 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
     let c_val = find_col(&headers, imp.col_value.as_deref(), &["value", "val", "wert"]);
     let c_fp = find_col(&headers, imp.col_footprint.as_deref(), &["footprint", "package", "gehäuse", "gehause"]);
     let c_qty = find_col(&headers, imp.col_quantity.as_deref(), &["qty", "quantity", "menge", "anzahl"]);
-    let c_mpn = find_col(&headers, imp.col_mpn.as_deref(), &["mpn", "manufacturer_part_number", "artikelnr", "part number", "mfr part"]);
+    let c_mpn = find_col(&headers, imp.col_mpn.as_deref(), &["mpn", "manufacturer_part_number", "manufacturer_pn", "mfr_pn", "mfr. part #", "artikelnr", "part number", "mfr part"]);
 
-    let mut lines = Vec::new();
+    let mut rows = Vec::new();
     for rec in rdr.records() {
         let rec = rec?;
         let get = |c: Option<usize>| c.and_then(|c| rec.get(c)).unwrap_or("").trim().to_string();
-        let refs = split_refs(&get(Some(c_ref)));
         let _ = get(c_qty); // quantity is implied by the number of designators
-        let value = get(c_val);
-        let footprint = get(c_fp)
-            .rsplit(':')
-            .next()
-            .unwrap_or("")
-            .to_string();
-        let mpn = get(c_mpn);
+        rows.push(BomRow {
+            refs: split_refs(&get(Some(c_ref))),
+            value: get(c_val),
+            footprint: get(c_fp).rsplit(':').next().unwrap_or("").to_string(),
+            mpn: get(c_mpn),
+        });
+    }
+    Ok(rows)
+}
+
+pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Result<BomResult> {
+    if crud::get(db, "projekt", id).await?.is_none() {
+        return Err(not_found(format!("Projekt #{id} nicht gefunden")));
+    }
+    let rows = match &imp.rows {
+        Some(r) => r.clone(),
+        None => csv_rows(imp)?,
+    };
+    let mut lines = Vec::new();
+    for BomRow { refs, value, footprint, mpn } in rows {
         // Match: MPN against ArtikelNr/ArtikelNr2, else value+footprint against variant/part names.
         let mut variant: Option<Row> = None;
         let mut match_by = None;
@@ -555,9 +589,10 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
             });
         }
     }
+    lines.sort_by_cached_key(|l| super::kicad::natural(&l.symbol));
     let matched = lines.iter().filter(|l| l.variante_id.is_some()).count();
     if imp.dry_run {
-        return Ok(BomResult { lines, imported: 0, matched });
+        return Ok(BomResult { warnings: vec![], lines, imported: 0, matched });
     }
     let mut tx = db.begin(&actor.user).await?;
     if imp.replace {
@@ -586,6 +621,7 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
     }
     tx.commit().await?;
     Ok(BomResult {
+        warnings: vec![],
         imported: lines.len(),
         matched,
         lines,

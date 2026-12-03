@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! DDL der ElageR-Erweiterung: Zeitstempel- und Benutzer-Trigger plus Audit.
 //!
 //! Die Erweiterung ist rein additiv. Neue Objekte tragen das Präfix

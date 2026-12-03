@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 export default {
   'app.tagline': 'Stock de composants électroniques',
   'nav.overview': 'Aperçu',
@@ -331,6 +333,16 @@ export default {
   'files.gerber_zip': "Gerber « {name} » en ZIP",
   'files.no_folder': "Aucun dossier de projet. Saisissez-le sous Modifier.",
   'files.disabled': "Le serveur ne fournit pas encore de fichiers. Démarrez-le avec --doc-root (et --path-map pour les chemins Windows) pour ouvrir ici PDF, fichiers KiCad et Gerber.",
+  'bom.source': "Source",
+  'bom.from_folder': "Schéma du dossier projet",
+  'bom.from_file': "Téléverser un fichier",
+  'bom.from_csv': "Coller du CSV",
+  'bom.schematic': "Schéma KiCad",
+  'bom.folder_hint': "Lu directement depuis le schéma, sous-feuilles comprises. Les composants « ne pas monter » sont exclus.",
+  'bom.no_schematic': "Aucun schéma KiCad (.kicad_sch) trouvé dans le dossier du projet.",
+  'bom.file_hint': "Un schéma KiCad (.kicad_sch, KiCad 6 ou plus récent) ou un export de nomenclature (CSV/TSV). D’un schéma téléversé, seule la feuille principale est lue.",
+  'bom.is_schematic': "Schéma KiCad",
+  'bom.is_csv': "Export de nomenclature (CSV)",
   'ai.scope': "Où Claude Code enregistre le serveur",
   'ai.scope.local': "Ce dossier uniquement",
   'ai.scope.user': "Pour l’utilisateur",

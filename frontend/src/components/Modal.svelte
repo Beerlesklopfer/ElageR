@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Native <dialog>: focus trap, Esc and backdrop come for free.
   let { title, open = $bindable(false), width = 480, children, actions } = $props();

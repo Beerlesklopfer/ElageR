@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! ElageR – platform-independent electronics inventory, drop-in compatible
 //! with EleLa (MMVisual), with an AI interface (MCP).
 

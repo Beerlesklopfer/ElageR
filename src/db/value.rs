@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Datenbank-unabhängige Werte und Zeilen.
 //!
 //! ElageR arbeitet direkt auf dem EleLa-Schema. Da dieselbe Datenbank je nach
