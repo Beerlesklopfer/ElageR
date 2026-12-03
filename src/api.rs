@@ -16,6 +16,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct AppState {
     pub db: Db,
+    /// Server listens on a loopback address only (enables the DNS-rebinding check).
+    pub loopback_only: bool,
     /// EleLa.ini the server was started with (absolute), for the AI setup snippet.
     pub ini_path: Option<String>,
     /// Fallback user for requests without `X-ElageR-User`.
@@ -119,6 +121,47 @@ fn photo_token_ok(state: &AppState, req: &axum::extract::Request) -> bool {
         .unwrap_or(false)
 }
 
+/// Browser origin check for /api and /mcp (MCP spec: servers must validate Origin).
+/// - Requests without Origin (CLI tools, AI clients) pass; the token still applies.
+/// - A browser Origin must match the Host header (same origin) – blocks foreign web pages.
+/// - Loopback-only servers also require a loopback host name, which blocks DNS rebinding
+///   (a foreign domain resolving to 127.0.0.1); loopback origins on other ports
+///   (e.g. the Vite dev server) are allowed there.
+pub fn origin_allowed(headers: &HeaderMap, loopback_only: bool) -> bool {
+    fn host_name(authority: &str) -> &str {
+        if let Some(rest) = authority.strip_prefix('[') {
+            return rest.split(']').next().unwrap_or("");
+        }
+        authority.rsplit_once(':').map(|(h, _)| h).unwrap_or(authority)
+    }
+    fn is_loopback(h: &str) -> bool {
+        // Only real IP literals or the reserved name localhost: "127.evil.com" is a DNS name.
+        let h = h.to_ascii_lowercase();
+        h == "localhost" || h.ends_with(".localhost")
+            || h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    }
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if loopback_only && !is_loopback(host_name(host)) {
+        return false;
+    }
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let Some(authority) = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) else {
+        return false; // "null", file://, …
+    };
+    let authority = authority.trim_end_matches('/');
+    authority.eq_ignore_ascii_case(host) || (loopback_only && is_loopback(host_name(authority)))
+}
+
+async fn guard(State(st): State<Shared>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = req.uri().path();
+    if (path.starts_with("/api") || path.starts_with("/mcp")) && !origin_allowed(req.headers(), st.loopback_only) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "Zugriff von fremder Herkunft (Origin) abgelehnt"}))).into_response();
+    }
+    next.run(req).await
+}
+
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
@@ -188,6 +231,7 @@ pub fn router(state: Shared) -> Router {
         .nest("/api", api)
         .route("/mcp", post(crate::mcp::http_handler).get(crate::mcp::http_get))
         .fallback(crate::web::static_handler)
+        .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
 }
 
@@ -520,4 +564,41 @@ struct AuditQ {
 
 async fn audit(State(st): State<Shared>, Query(q): Query<AuditQ>) -> R<Vec<crate::db::Row>> {
     Ok(Json(misc::audit(&st.db, q.table.as_deref(), q.row_id, q.limit.unwrap_or(200)).await?))
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+
+    fn h(host: &str, origin: Option<&str>) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        m.insert(header::HOST, host.parse().unwrap());
+        if let Some(o) = origin {
+            m.insert(header::ORIGIN, o.parse().unwrap());
+        }
+        m
+    }
+
+    #[test]
+    fn same_origin_and_tools_pass() {
+        assert!(origin_allowed(&h("127.0.0.1:8484", Some("http://127.0.0.1:8484")), true));
+        assert!(origin_allowed(&h("localhost:8484", None), true));
+        assert!(origin_allowed(&h("lager.lan:8484", Some("http://lager.lan:8484")), false));
+        // Vite dev server proxying to a loopback server
+        assert!(origin_allowed(&h("127.0.0.1:8484", Some("http://localhost:5173")), true));
+        assert!(origin_allowed(&h("[::1]:8484", Some("http://[::1]:8484")), true));
+    }
+
+    #[test]
+    fn foreign_pages_and_rebinding_are_blocked() {
+        assert!(!origin_allowed(&h("127.0.0.1:8484", Some("https://evil.example")), true));
+        assert!(!origin_allowed(&h("lager.lan:8484", Some("http://evil.example")), false));
+        assert!(!origin_allowed(&h("127.0.0.1:8484", Some("null")), true));
+        // DNS rebinding: evil.example resolves to 127.0.0.1, same "origin" as Host
+        assert!(!origin_allowed(&h("evil.example:8484", Some("http://evil.example:8484")), true));
+        assert!(!origin_allowed(&h("evil.example:8484", None), true));
+        assert!(!origin_allowed(&h("127.evil.com:8484", Some("http://127.evil.com:8484")), true));
+        assert!(!origin_allowed(&h("127.0.0.1.nip.io:8484", None), true));
+        assert!(origin_allowed(&h("127.1.2.3:8484", None), true));
+    }
 }

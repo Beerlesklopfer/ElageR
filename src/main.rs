@@ -160,13 +160,15 @@ async fn run() -> Result<()> {
             }
             let state = Arc::new(api::AppState {
                 db,
+                loopback_only: bind.ip().is_loopback(),
                 ini_path: ini_path.clone(),
                 default_user: user.unwrap_or_else(domain::os_user),
                 ai_user,
                 ai_readonly,
                 token,
             });
-            let app = api::router(state).layer(tower_http::cors::CorsLayer::permissive());
+            // No CORS: the GUI is served from the same origin; foreign pages get no access.
+            let app = api::router(state);
             let listener = tokio::net::TcpListener::bind(bind)
                 .await
                 .with_context(|| format!("Port {bind} belegt?"))?;
@@ -184,6 +186,7 @@ async fn run() -> Result<()> {
         Cmd::Mcp { ai_user, ai_readonly } => {
             let state = Arc::new(api::AppState {
                 db,
+                loopback_only: true,
                 ini_path: ini_path.clone(),
                 default_user: ai_user.clone(),
                 ai_user,
