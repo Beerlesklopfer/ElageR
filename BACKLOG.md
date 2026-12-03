@@ -15,3 +15,4 @@ Offene Arbeitspakete. Jedes Paket wird als eigener PR umgesetzt (inkl. Eintrag i
 | 11 | Haltbarkeit | `bauteilkiste.Haltbar` anzeigen/pflegen; 30.12.1899 (Delphi-Null) als „kein Datum“ behandeln (EleLa zeigt dort „Restdauer −1545 Monate“). | EleLa-Screenshots |
 | 12 | Projektversionen | Projektversionen und Filter „Nur aktuelle Projekte“ wie in EleLa. | EleLa-Screenshots |
 | 13 | Netzbetrieb absichern | Bei `--bind 0.0.0.0` ohne `--token` schützt nur der Vergleich Origin = Host; eine Rebinding-Domain erfüllt ihn. Optionale Liste `--allowed-host` oder Netzbindung nur mit Token erlauben. | Review PR `fix/cors` |
+| 14 | Projekt-Firmware | Firmware zum Projekt: lokaler Ordner und/oder Git-Repository (URL, Branch/Tag, Commit), Anzeige auf der Projektseite und über MCP. | Vorgabe 03.12.2026 |

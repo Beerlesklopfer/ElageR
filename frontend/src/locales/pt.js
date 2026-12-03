@@ -343,4 +343,13 @@ export default {
   'bom.file_hint': "Um esquema do KiCad (.kicad_sch, KiCad 6 ou mais recente) ou uma exportação de lista de materiais (CSV/TSV). De um esquema enviado, só a folha principal é lida.",
   'bom.is_schematic': "Esquema do KiCad",
   'bom.is_csv': "Exportação de lista (CSV)",
+  'ai.scope': "Onde o Claude Code registra o servidor",
+  'ai.scope.local': "Somente esta pasta",
+  'ai.scope.user': "Para o usuário",
+  'ai.scope.project': "Para o projeto (.mcp.json)",
+  'ai.scope.local_hint': "Disponível apenas quando o Claude Code roda na pasta atual. Salvo só para você.",
+  'ai.scope.user_hint': "Disponível em todas as suas pastas e projetos.",
+  'ai.scope.project_hint': "Gravado em .mcp.json na pasta do projeto: todos que trabalham no repositório o recebem. Os caminhos do programa e do EleLa.ini precisam valer para todos.",
+  'ai.scope.project_token': "O token não vai para o .mcp.json: defina a variável de ambiente ELAGER_TOKEN antes de iniciar o Claude Code.",
+  'ai.scope.project_json': "Ou coloque este conteúdo no .mcp.json da pasta do projeto (funciona com qualquer shell). O Claude Code pede aprovação uma vez para servidores de projeto.",
 };

@@ -343,4 +343,13 @@ export default {
   'bom.file_hint': "Un schéma KiCad (.kicad_sch, KiCad 6 ou plus récent) ou un export de nomenclature (CSV/TSV). D’un schéma téléversé, seule la feuille principale est lue.",
   'bom.is_schematic': "Schéma KiCad",
   'bom.is_csv': "Export de nomenclature (CSV)",
+  'ai.scope': "Où Claude Code enregistre le serveur",
+  'ai.scope.local': "Ce dossier uniquement",
+  'ai.scope.user': "Pour l’utilisateur",
+  'ai.scope.project': "Pour le projet (.mcp.json)",
+  'ai.scope.local_hint': "Disponible uniquement quand Claude Code tourne dans le dossier actuel. Enregistré pour vous seul.",
+  'ai.scope.user_hint': "Disponible dans tous vos dossiers et projets.",
+  'ai.scope.project_hint': "Écrit dans .mcp.json du dossier projet : tous ceux qui travaillent sur le dépôt l’obtiennent. Les chemins du programme et d’EleLa.ini doivent alors être valables pour tous.",
+  'ai.scope.project_token': "Le jeton n’est pas écrit dans .mcp.json : définissez la variable d’environnement ELAGER_TOKEN avant de lancer Claude Code.",
+  'ai.scope.project_json': "Ou placez ce contenu dans .mcp.json du dossier projet (indépendant du shell). Claude Code demande une fois l’autorisation pour les serveurs de projet.",
 };

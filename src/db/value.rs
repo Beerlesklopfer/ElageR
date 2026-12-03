@@ -17,6 +17,9 @@ use serde::ser::{Serialize, Serializer};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Null,
+    /// NULL for a column of known type. PostgreSQL needs the parameter type:
+    /// an untyped NULL is sent as text and refused for integer/date columns.
+    NullOf(super::schema::ColKind),
     Bool(bool),
     Int(i64),
     Float(f64),
@@ -35,7 +38,7 @@ pub const ELELA_DATE_FMT: &str = "%Y-%m-%d";
 
 impl Value {
     pub fn is_null(&self) -> bool {
-        matches!(self, Value::Null)
+        matches!(self, Value::Null | Value::NullOf(_))
     }
 
     pub fn as_i64(&self) -> Option<i64> {
@@ -67,7 +70,7 @@ impl Value {
     /// Textdarstellung für Anzeige, Suche und Export.
     pub fn to_text(&self) -> Option<String> {
         match self {
-            Value::Null => None,
+            Value::Null | Value::NullOf(_) => None,
             Value::Bool(b) => Some(if *b { "1".into() } else { "0".into() }),
             Value::Int(i) => Some(i.to_string()),
             Value::Float(f) => Some(fmt_float(*f)),
@@ -112,7 +115,7 @@ fn fmt_float(f: f64) -> String {
 impl Serialize for Value {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
-            Value::Null => s.serialize_none(),
+            Value::Null | Value::NullOf(_) => s.serialize_none(),
             Value::Bool(b) => s.serialize_bool(*b),
             Value::Int(i) => s.serialize_i64(*i),
             Value::Float(f) => {
