@@ -34,9 +34,11 @@ pub fn parse_value(s: &str, hint: Option<Kind>) -> Option<(f64, Kind)> {
     let mut s = s.trim().replace(',', ".").replace(['µ', 'μ'], "u").replace('Ω', "Ohm");
     let mut hint = hint;
     // EleLa resistor naming: "R 33 KOhm"
-    if s.len() > 2 && s[..2].eq_ignore_ascii_case("r ") && s.as_bytes()[2].is_ascii_digit() {
-        s = s[2..].to_string();
-        hint = Some(Kind::Ohm);
+    if let Some(rest) = s.strip_prefix("R ").or_else(|| s.strip_prefix("r ")) {
+        if rest.starts_with(|c: char| c.is_ascii_digit()) {
+            s = rest.to_string();
+            hint = Some(Kind::Ohm);
+        }
     }
     // only the first quantity: "10 uF / 50V" → "10 uF", "100/1%" → "100"
     let s = s.split(['/', '(']).next()?.trim();
@@ -120,13 +122,20 @@ enum Category {
     Unknown,
 }
 
+/// Words marking resistive/capacitive parts that are not plain R/C/L (category or part name).
+const EXCLUDE: &[&str] = &[
+    "poti", "potentiom", "trimm", "ntc", "ptc", "ldr", "foto", "photo", "varistor", "heiz", "sensor", "thermist", "netzwerk", "array",
+    "sicherung", "fuse", "shunt", "dms", "drehko", "variabel",
+];
+
+fn excluded(s: &str) -> bool {
+    let s = s.to_lowercase();
+    EXCLUDE.iter().any(|w| s.contains(w))
+}
+
 fn category(c: &str) -> Category {
     let c = c.to_lowercase();
-    const EXCLUDE: &[&str] = &[
-        "poti", "potentiom", "trimm", "ntc", "ptc", "ldr", "foto", "photo", "varistor", "heiz", "sensor", "thermist", "netzwerk", "array",
-        "sicherung", "fuse", "shunt", "dms", "drehko", "variabel",
-    ];
-    if EXCLUDE.iter().any(|w| c.contains(w)) {
+    if excluded(&c) {
         Category::Exclude
     } else if c.contains("widerst") || c.contains("resistor") {
         Category::Kind(Kind::Ohm)
@@ -261,9 +270,10 @@ impl Stock {
         let mut index: HashMap<i64, usize> = HashMap::new();
         for r in parts {
             let (Some(id), Some(name)) = (r.int("id"), r.text("bezeichnung")) else { continue };
+            // "47k Poti" in a plain resistor category is still no resistor
             let value = match part_kind(r.text("typ").as_deref(), r.text("typ2").as_deref()) {
-                Ok(hint) => parse_value(&name, hint),
-                Err(()) => None,
+                Ok(hint) if !excluded(&name) => parse_value(&name, hint),
+                _ => None,
             };
             index.insert(id, out.len());
             out.push(Part { id, key: name_key(&name), value, variants: vec![] });
@@ -312,8 +322,10 @@ impl Stock {
             let cands: Vec<&Part> = self.parts.iter().filter(|p| p.value.is_some_and(|(v, k)| k == kind && same_value(v, want))).collect();
             return choose(&cands, |p| best_variant(p, None), "wert+gehäuse", "wert (Gehäuse fehlt)");
         }
-        // looks like a value but its kind is unknown (RV1 "10k", RN1 "4k7"): no guessing by name
-        if parse_value(value, Some(Kind::Ohm)).is_some() {
+        // potentiometers, arrays, thermistors with a plain value (RV1 "10k", RN1 "4k7"): no guessing by name.
+        // Other designators keep the name match (D1 "1N4148", U1 "555").
+        let prefix: String = first_ref.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_uppercase();
+        if (prefix.starts_with('R') || prefix == "VR" || prefix == "TH") && parse_value(value, Some(Kind::Ohm)).is_some() {
             return None;
         }
         // 3) part number against part and variant names
@@ -326,19 +338,7 @@ impl Stock {
             .iter()
             .filter(|p| p.value.is_none() && (p.key == key || p.variants.iter().any(|v| v.key == key)))
             .collect();
-        choose(&cands, |p| best_variant(p, Some(&key)).or_else(|| if p.key == key { None } else { p.variants.iter().position(|v| v.key == key) }), "name+gehäuse", "name (Gehäuse fehlt)")
-            .map(|mut h| {
-                // a variant found by its name but without a fitting package
-                if h.by == "name+gehäuse" {
-                    let p = cands.iter().find(|p| p.id == h.part_id).unwrap();
-                    if let Some(v) = p.variants.iter().find(|v| Some(v.id) == h.variant_id) {
-                        if !fits(v) {
-                            h.by = "name (Gehäuse fehlt)";
-                        }
-                    }
-                }
-                h
-            })
+        choose(&cands, |p| best_variant(p, Some(&key)), "name+gehäuse", "name (Gehäuse fehlt)")
     }
 }
 
@@ -409,6 +409,10 @@ mod tests {
         assert_eq!(val("DNP", ohm), None);
         assert_eq!(val("~", ohm), None);
         assert_eq!(val("10k", None), None); // no kind without hint
+        // multibyte characters after "R" must not panic
+        assert_eq!(val("Röhre ECC83", None), None);
+        assert_eq!(val("R–Netz", None), None);
+        assert_eq!(val("r€", None), None);
     }
 
     #[test]
@@ -454,6 +458,11 @@ mod tests {
             p(80, "100u", "Elkos", N),
             p(81, "100µF", "Keramische Kondensatoren", N),
             p(90, "R 4,7 mOhm", "Shunt-Widerstände", N),
+            p(42, "1N4148", "Dioden", N),
+            p(43, "555", "Timer", N),
+            p(44, "47k Poti", "Widerstände", N),
+            p(45, "Röhre ECC83", "Röhren", N),
+            p(46, "r€", "Widerstände", N),
         ];
         let v = |id: i64, part: i64, name: Value, pkg: &str, art: Value, stock: f64| {
             row(&[("id", I(id)), ("bauteil_id", I(part)), ("bezeichnung", name), ("artikelnr", art), ("artikelnr2", N), ("gehause", t(pkg)), ("menge", F(stock))])
@@ -498,7 +507,12 @@ mod tests {
         // part numbers, normalised; variant names count too
         assert_eq!(s.find("BSS123", "SOT-23", "", "Q1"), Some(Hit { part_id: 40, variant_id: Some(80), by: "name+gehäuse" }));
         assert_eq!(s.find("BC547B", "TO-92_Wide", "", "Q2"), Some(Hit { part_id: 41, variant_id: Some(85), by: "name+gehäuse" }));
-        assert_eq!(s.find("BC547B", "SOT-23", "", "Q2"), Some(Hit { part_id: 41, variant_id: Some(85), by: "name (Gehäuse fehlt)" }));
+        assert_eq!(s.find("BC547B", "SOT-23", "", "Q2"), Some(Hit { part_id: 41, variant_id: None, by: "name (Gehäuse fehlt)" }));
+        // numbers that look like values are still part numbers outside R designators
+        assert_eq!(s.find("1N4148", "D_DO-35", "", "D1").map(|h| h.part_id), Some(42));
+        assert_eq!(s.find("555", "DIP-8_W7.62mm", "", "U1").map(|h| h.part_id), Some(43));
+        // a "47k Poti" filed under resistors is no resistor
+        assert_eq!(s.find("47k", "R_0805", "", "R3"), None);
         // MPN wins
         assert_eq!(s.find("whatever", "", "BSS123LT1G", "Q1").map(|h| h.by), Some("mpn"));
         assert_eq!(s.find("TL082", "DIP-8_W7.62mm", "", "U2"), None);
