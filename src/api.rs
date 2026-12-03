@@ -135,8 +135,10 @@ pub fn origin_allowed(headers: &HeaderMap, loopback_only: bool) -> bool {
         authority.rsplit_once(':').map(|(h, _)| h).unwrap_or(authority)
     }
     fn is_loopback(h: &str) -> bool {
+        // Only real IP literals or the reserved name localhost: "127.evil.com" is a DNS name.
         let h = h.to_ascii_lowercase();
-        h == "localhost" || h.ends_with(".localhost") || h == "::1" || h.starts_with("127.")
+        h == "localhost" || h.ends_with(".localhost")
+            || h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
     }
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
     if loopback_only && !is_loopback(host_name(host)) {
@@ -595,5 +597,8 @@ mod origin_tests {
         // DNS rebinding: evil.example resolves to 127.0.0.1, same "origin" as Host
         assert!(!origin_allowed(&h("evil.example:8484", Some("http://evil.example:8484")), true));
         assert!(!origin_allowed(&h("evil.example:8484", None), true));
+        assert!(!origin_allowed(&h("127.evil.com:8484", Some("http://127.evil.com:8484")), true));
+        assert!(!origin_allowed(&h("127.0.0.1.nip.io:8484", None), true));
+        assert!(origin_allowed(&h("127.1.2.3:8484", None), true));
     }
 }

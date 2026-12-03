@@ -7,7 +7,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 ### 2026-12-03 – Schutz vor Zugriffen fremder Webseiten (PR `fix/cors`)
 
 - Permissive CORS entfernt: Bisher konnte jede im Browser geöffnete Webseite über `localhost:8484` Daten lesen und Lager buchen. Die GUI kommt vom selben Ursprung und braucht kein CORS.
-- Origin-/Host-Prüfung für `/api` und `/mcp` (MCP-Spezifikation): fremde `Origin` → 403; bei Bindung an Loopback zusätzlich nur Loopback-Hostnamen (schützt vor DNS-Rebinding). Werkzeuge ohne `Origin` (Claude Code, curl) und der Vite-Dev-Server funktionieren weiter.
+- Origin-/Host-Prüfung für `/api` und `/mcp` (MCP-Spezifikation): fremde `Origin` → 403; bei Bindung an Loopback zusätzlich nur Loopback-Hostnamen – echte IP-Adressen oder `localhost`, nicht etwa `127.evil.com` (schützt vor DNS-Rebinding). Werkzeuge ohne `Origin` (Claude Code, curl) und der Vite-Dev-Server funktionieren weiter.
 
 ### 2026-12-03 – Pfad zur EleLa.ini als lokale Einstellung (PR `feat/ini-pfad-einstellung`)
 
