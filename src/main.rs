@@ -161,6 +161,7 @@ async fn run() -> Result<()> {
             return daemon::detach(bind, &cli.log.clone().unwrap_or_else(daemon::default_log));
         }
     }
+    let log_file = cli.log.clone().unwrap_or_else(daemon::default_log);
     let stdio_mcp = matches!(cli.cmd, Some(Cmd::Mcp { .. }));
     // Logs go to stderr so the stdio MCP transport stays clean (and into the log file in the background).
     use std::io::IsTerminal;
@@ -230,6 +231,9 @@ async fn run() -> Result<()> {
                 let _ = open::that_detached(&url);
             }
             axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+            if daemon::is_child() {
+                daemon::remove_pid_file(&log_file);
+            }
             tracing::info!("ElageR beendet");
         }
         Cmd::Mcp { ai_user, ai_readonly } => {

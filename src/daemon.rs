@@ -39,9 +39,16 @@ pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
     }
     let out = std::fs::OpenOptions::new().create(true).append(true).open(log).with_context(|| format!("Logdatei {}", log.display()))?;
     let start_len = out.metadata().map(|m| m.len()).unwrap_or(0);
-    let probe = if bind.ip().is_unspecified() { SocketAddr::new([127, 0, 0, 1].into(), bind.port()) } else { bind };
+    let probe = match bind.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), bind.port()),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), bind.port()),
+        _ => bind,
+    };
+    if bind.port() == 0 {
+        bail!("Im Hintergrund wird ein fester Port gebraucht (--bind …:8484); mit Port 0 nur zusammen mit -f");
+    }
     if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
-        bail!("Port {probe} ist schon belegt – läuft ElageR bereits? (PID siehe {})", log.with_file_name("elager.pid").display());
+        bail!("Port {probe} ist schon belegt – läuft ElageR bereits? (PID siehe {})", pid_file(log).display());
     }
     let exe = std::env::current_exe().context("Programmpfad nicht ermittelbar")?;
     let mut cmd = Command::new(exe);
@@ -85,12 +92,13 @@ pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
             break;
         }
         if Instant::now() > deadline {
-            bail!("ElageR antwortet nach 30 s nicht auf {probe} (PID {pid}).\n{}", log_tail(log, start_len));
+            let _ = child.kill();
+            bail!("ElageR antwortet nach 30 s nicht auf {probe} und wurde wieder beendet (PID {pid}).\n{}", log_tail(log, start_len));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    let pid_file = log.with_file_name("elager.pid");
-    let _ = std::fs::write(&pid_file, format!("{pid}\n"));
+    let pid_path = pid_file(log);
+    let _ = std::fs::write(&pid_path, format!("{pid}\n"));
     let url = format!("http://{probe}");
     let stop = if cfg!(windows) { format!("taskkill /F /PID {pid}") } else { format!("kill {pid}") };
     println!("ElageR läuft im Hintergrund (PID {pid}): {url}");
@@ -108,5 +116,18 @@ fn log_tail(log: &Path, from: u64) -> String {
         format!("Log: {}", log.display())
     } else {
         format!("Aus {}:\n{tail}", log.display())
+    }
+}
+
+/// PID file of the background server (next to the log file).
+pub fn pid_file(log: &Path) -> PathBuf {
+    log.with_file_name("elager.pid")
+}
+
+/// Removes the PID file when the background server stops (only if it is still ours).
+pub fn remove_pid_file(log: &Path) {
+    let f = pid_file(log);
+    if std::fs::read_to_string(&f).ok().and_then(|s| s.trim().parse::<u32>().ok()) == Some(std::process::id()) {
+        let _ = std::fs::remove_file(f);
     }
 }

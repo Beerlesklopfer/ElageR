@@ -117,9 +117,9 @@
         <thead><tr><th>{t('projects.designator')}</th><th>{t('projects.value')}</th><th>{t('projects.package')}</th><th>MPN</th><th>{t('projects.matched_by')}</th></tr></thead>
         <tbody>
           {#each preview.lines as l}
-            <tr class:nomatch={!l.variante_id}>
+            <tr class:nomatch={!l.bauteil_id} class:partial={l.bauteil_id && !l.variante_id}>
               <td class="mono">{l.symbol}</td><td>{l.wert}</td><td class="muted small">{l.gehause}</td><td class="mono small">{l.mpn}</td>
-              <td>{#if l.variante_id}<a href={`#/parts/${l.bauteil_id}`} target="_blank">{l.match_by}</a>{:else}—{/if}</td>
+              <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`} target="_blank">{l.match_by}</a>{:else}—{/if}</td>
             </tr>
           {/each}
         </tbody>
@@ -137,6 +137,7 @@
   textarea { width: 100%; font-size: 0.82rem; }
   .prev { max-height: 320px; border: 1px solid var(--line); }
   tr.nomatch td { color: var(--ink-3); }
+  tr.partial td:last-child { background: var(--amber-tint); }
   .seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: var(--r-s); overflow: hidden; justify-self: start; }
   .seg button { border: 0; background: var(--silk); padding: 4px 10px; cursor: pointer; color: var(--ink-2); }
   .seg button + button { border-left: 1px solid var(--line-2); }
