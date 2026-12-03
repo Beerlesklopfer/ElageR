@@ -11,7 +11,7 @@
 //! "do not populate" / "exclude from BOM" apply to everything below the sheet.
 
 use super::projects::BomRow;
-use anyhow::{bail, Result};
+use anyhow::Result;
 use konnect_sexp::{parse_sexp, SexpNode};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -20,8 +20,16 @@ use std::rc::Rc;
 /// Real KiCad files nest less than 15 levels; deep input would overflow the
 /// recursive parser's stack.
 const MAX_NESTING: usize = 200;
-/// Largest schematic file accepted (disk or upload).
-pub const MAX_FILE: u64 = 32 * 1024 * 1024;
+/// Largest single schematic file (disk or upload). Real sheets are well below
+/// 1 MB; the parsed tree takes many times the file size in memory.
+pub const MAX_FILE: u64 = 6 * 1024 * 1024;
+/// Total text of all sheets read for one import.
+const MAX_TOTAL: usize = 20 * 1024 * 1024;
+
+/// User-input problems are reported as 400, not as server errors.
+macro_rules! invalid {
+    ($($t:tt)*) => { return Err(super::invalid(format!($($t)*))) };
+}
 /// Sheet hierarchy depth and total sheet instances (guards against cycles).
 const MAX_SHEET_DEPTH: usize = 32;
 const MAX_SHEET_INSTANCES: usize = 5000;
@@ -29,12 +37,12 @@ const MAX_SHEET_INSTANCES: usize = 5000;
 /// Parses a KiCad S-expression document after checking size and nesting depth.
 pub fn parse(src: &str) -> Result<SexpNode> {
     if src.len() as u64 > MAX_FILE {
-        bail!("Schaltplan ist zu groß ({} MB)", src.len() / 1_048_576);
+        invalid!("Schaltplan ist zu groß ({:.1} MB, höchstens {} MB)", src.len() as f64 / 1_048_576.0, MAX_FILE / 1_048_576);
     }
     check_nesting(src)?;
     parse_sexp(src).map_err(|e| {
         let msg: String = e.to_string().chars().take(200).collect();
-        anyhow::anyhow!("Schaltplan nicht lesbar: {msg}")
+        super::invalid(format!("Schaltplan nicht lesbar: {msg}"))
     })
 }
 
@@ -55,7 +63,7 @@ fn check_nesting(src: &str) -> Result<()> {
             '(' => {
                 depth += 1;
                 if depth > MAX_NESTING {
-                    bail!("Schaltplan ist zu tief verschachtelt – keine gültige KiCad-Datei");
+                    invalid!("Schaltplan ist zu tief verschachtelt – keine gültige KiCad-Datei");
                 }
             }
             ')' => depth = depth.saturating_sub(1),
@@ -124,6 +132,8 @@ struct Walk<'a> {
     /// KiCad 6: `symbol_instances` of the root, "/sheet…/symbol" → reference.
     k6: HashMap<String, String>,
     cache: HashMap<PathBuf, Rc<SexpNode>>,
+    /// Text read so far (sub-sheets), against MAX_TOTAL.
+    bytes: usize,
     by_ref: BTreeMap<String, Part>,
     instances: usize,
     dnp: usize,
@@ -143,7 +153,7 @@ impl Walk<'_> {
     fn sheet(&mut self, node: &SexpNode, file: Option<&Path>, path: &str, k6: &str, flags: Flags, depth: usize) -> Result<()> {
         self.instances += 1;
         if self.instances > MAX_SHEET_INSTANCES || depth > MAX_SHEET_DEPTH {
-            bail!("Schaltplan-Hierarchie zu groß oder zyklisch");
+            invalid!("Schaltplan-Hierarchie zu groß oder zyklisch");
         }
         for sym in node.find_all("symbol").into_iter().filter(|s| s.find("lib_id").is_some()) {
             if flags.exclude || yes(sym, "in_bom") == Some(false) {
@@ -175,7 +185,7 @@ impl Walk<'_> {
             let footprint = prop(sym, &["Footprint"]);
             self.add(Part {
                 value: prop(sym, &["Value"]),
-                footprint: footprint.split_once(':').map(|(_, f)| f.to_string()).unwrap_or(footprint),
+                footprint: footprint.rsplit_once(':').map(|(_, f)| f.to_string()).unwrap_or(footprint),
                 mpn: prop(sym, MPN_FIELDS),
                 reference,
             });
@@ -202,9 +212,13 @@ impl Walk<'_> {
             let child = match self.cache.get(&child_file) {
                 Some(n) => n.clone(),
                 None => {
+                    self.bytes += text.len();
+                    if self.bytes > MAX_TOTAL {
+                        invalid!("Schaltpläne zusammen zu groß (höchstens {} MB)", MAX_TOTAL / 1_048_576);
+                    }
                     let n = parse(&text)?;
                     if n.head() != Some("kicad_sch") {
-                        bail!("{sf} ist kein KiCad-Schaltplan");
+                        invalid!("{sf} ist kein KiCad-Schaltplan");
                     }
                     let n = Rc::new(n);
                     self.cache.insert(child_file.clone(), n.clone());
@@ -254,7 +268,7 @@ impl Walk<'_> {
 
 fn walk(root: &SexpNode, file: Option<&Path>, loader: Option<&Loader>) -> Result<Schematic> {
     if root.head() != Some("kicad_sch") {
-        bail!("Die Datei ist kein KiCad-Schaltplan (KiCad 6 oder neuer)");
+        invalid!("Die Datei ist kein KiCad-Schaltplan (KiCad 6 oder neuer)");
     }
     let k6 = root
         .find("symbol_instances")
@@ -269,6 +283,7 @@ fn walk(root: &SexpNode, file: Option<&Path>, loader: Option<&Loader>) -> Result
         loader,
         k6,
         cache: HashMap::new(),
+        bytes: 0,
         by_ref: BTreeMap::new(),
         instances: 0,
         dnp: 0,
@@ -291,12 +306,13 @@ fn read_capped(p: &Path) -> Option<String> {
 /// may be read (document roots, checked on the canonical path). Sub-sheets are
 /// looked up next to the referring sheet, then in the project (root) folder.
 pub fn schematic_parts(file: &Path, allowed: &dyn Fn(&Path) -> bool) -> Result<Schematic> {
-    let root_file = std::fs::canonicalize(file)?;
-    let len = std::fs::metadata(&root_file)?.len();
+    let unreadable = |e: std::io::Error| super::invalid(format!("Schaltplan nicht lesbar: {e}"));
+    let root_file = std::fs::canonicalize(file).map_err(unreadable)?;
+    let len = std::fs::metadata(&root_file).map_err(unreadable)?.len();
     if len > MAX_FILE {
-        bail!("Schaltplan ist zu groß ({} MB)", len / 1_048_576);
+        invalid!("Schaltplan ist zu groß ({:.1} MB, höchstens {} MB)", len as f64 / 1_048_576.0, MAX_FILE / 1_048_576);
     }
-    let root = parse(&std::fs::read_to_string(&root_file)?)?;
+    let root = parse(&std::fs::read_to_string(&root_file).map_err(unreadable)?)?;
     let root_dir = root_file.parent().unwrap_or(Path::new("/")).to_path_buf();
     let loader = move |from: &Path, sf: &str| -> Option<(PathBuf, String)> {
         let near = from.parent().map(|d| d.join(sf));

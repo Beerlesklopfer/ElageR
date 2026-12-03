@@ -497,9 +497,9 @@ async fn project_bom(State(st): State<Shared>, User(a): User, Path(id): Path<i64
     Ok(Json(r))
 }
 
-/// Uploaded schematics can be several MB; the default JSON limit is 2 MB.
+/// Room for an uploaded schematic of MAX_FILE plus JSON escaping (default limit: 2 MB).
 fn kicad_body_limit() -> usize {
-    crate::domain::kicad::MAX_FILE as usize / 2
+    crate::domain::kicad::MAX_FILE as usize * 3 / 2
 }
 
 /// Reads `schematic` (path, with sub-sheets) or `schematic_text` (upload) into
@@ -511,6 +511,12 @@ pub async fn schematic_rows(st: &AppState, b: &mut projects::BomImport) -> anyho
     if [path.is_some(), text.is_some(), !b.csv.trim().is_empty()].iter().filter(|x| **x).count() > 1 {
         return Err(domain::invalid("Bitte nur eine Quelle angeben: Schaltplan-Pfad, hochgeladener Schaltplan oder CSV"));
     }
+    // Parsing takes memory and CPU: at most two schematic imports at a time.
+    static PARSING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    if path.is_none() && text.is_none() {
+        return Ok(vec![]);
+    }
+    let _permit = PARSING.acquire().await?;
     let sch = if let Some(path) = path {
         if !st.files.enabled() {
             return Err(domain::conflict("Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten) – Schaltplan stattdessen hochladen"));

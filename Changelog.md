@@ -19,7 +19,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - KI-Schnittstelle: `import_bom` nimmt alternativ `schematic` (Pfad, z. B. aus `project_files`).
 - Referenzen werden wie in KiCad über den Blattpfad aufgelöst (KiCad 7+: `instances`, KiCad 6: `symbol_instances`) – unabhängig vom gespeicherten Projektnamen, auch bei umbenannten Dateien. Abgeglichen mit `kicad-cli` an acht echten Projekten: identische Bauteillisten.
 - „Nicht bestücken“ / „nicht in Stückliste“ an einem Unterplan-Blatt gilt für alles darunter. Unterpläne werden neben dem verweisenden Blatt und im Projektordner gesucht, nur innerhalb der freigegebenen Ordner.
-- Schutz gegen fehlerhafte Dateien: Größe max. 32 MB, Verschachtelungstiefe begrenzt, zyklische Unterpläne werden erkannt; Uploads bis 16 MB.
+- Schutz gegen fehlerhafte oder böswillige Dateien: je Schaltplan max. 6 MB, zusammen max. 20 MB, Verschachtelungstiefe begrenzt, zyklische Unterpläne werden erkannt, höchstens zwei Importe gleichzeitig; Eingabefehler kommen als 400 statt 500 zurück.
 - Gleiche Referenz mit unterschiedlichen Werten wird gemeldet. Bezeichner wie `SW1-4` bleiben beim Schaltplan-Import unverändert. Wird mehr als eine Quelle geschickt, lehnt der Server ab.
 - Import-Dialog beginnt bei jedem Öffnen leer; eine hochgeladene Datei überschreibt nicht mehr den eingefügten CSV-Text.
 - Lizenz: ElageR steht jetzt unter **AGPL-3.0-only** (vorher MIT), weil KiCad-Dateien mit `konnect-sexp` aus Konnect gelesen werden.
