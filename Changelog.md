@@ -4,7 +4,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
-### 2026-12-03 – SPDX-Kennungen (PR `chore/spdx-header`)
+### 2026-12-03 – SPDX-Kennungen (PR `feat/kicad-schaltplan-stueckliste`)
 
 - Alle Quelldateien (Rust, Svelte, JavaScript, CSS, HTML, `Cargo.toml`) tragen einen SPDX-Kopf: `SPDX-FileCopyrightText: 2026 ElageR contributors` und `SPDX-License-Identifier: AGPL-3.0-only`.
 - `REUSE.toml` versieht Dateien ohne Kommentarmöglichkeit (JSON, Lock-Dateien, Markdown, `.gitignore`, Bilder/Schriften) mit denselben Angaben.
