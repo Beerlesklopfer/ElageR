@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Web-Oberfläche (direkt committet, vor Einführung des PR-Workflows)
+
+- Svelte-5-GUI, ins Programm eingebettet: Übersicht, Bauteile (Typbaum, Liste, Detail mit Varianten, Lagerplätzen, Lieferanten, Bewegungen, Verwendung, Änderungsprotokoll), Lager mit Fächer-Raster, Bestellungen nach Lieferant mit Einlagern, Projekte mit Verfügbarkeitsprüfung, Produktion, Fehlteilbestellung und KiCad-BOM-Import, Adressen/Gehäuse/Wissen, KI-Seite mit MCP-Konfiguration, Einstellungen.
+- Lokalisierung EN (Standard), DE, FR, ES, PT.
+- README für ElageR neu geschrieben.
+
 ### 2026-12-03 – Fundament (direkt committet, vor Einführung des PR-Workflows)
 
 - Rust-Kern mit Datenbankschicht für SQLite, PostgreSQL und MySQL/MariaDB auf dem unveränderten EleLa-V4.2-Schema; Verbindung direkt aus `EleLa.ini` (Drop-in-Betrieb).

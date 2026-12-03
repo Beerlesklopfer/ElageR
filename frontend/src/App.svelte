@@ -1,0 +1,148 @@
+<script>
+  import { route, go } from './lib/router.svelte.js';
+  import { t } from './lib/i18n.svelte.js';
+  import { session, saveSession } from './lib/session.svelte.js';
+  import { toasts } from './lib/toast.svelte.js';
+  import { api } from './lib/api.js';
+  import { app } from './lib/app.svelte.js';
+  import GlobalSearch from './components/GlobalSearch.svelte';
+  import Overview from './views/Overview.svelte';
+  import Parts from './views/Parts.svelte';
+  import Storage from './views/Storage.svelte';
+  import Orders from './views/Orders.svelte';
+  import Projects from './views/Projects.svelte';
+  import Directory from './views/Directory.svelte';
+  import AiInterface from './views/AiInterface.svelte';
+  import Settings from './views/Settings.svelte';
+
+  const nav = [
+    { view: 'overview', icon: 'M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z' },
+    { view: 'parts', icon: 'M2 12h5M17 12h5M7 8h10v8H7zM10 8v8M13.5 8v8' },
+    { view: 'storage', icon: 'M3 4h18v16H3zM3 9.3h18M3 14.6h18M10 4v16' },
+    { view: 'orders', icon: 'M3 5h2l2.5 10h11L21 8H7M9 20a1 1 0 1 0 0-.01M18 20a1 1 0 1 0 0-.01' },
+    { view: 'projects', icon: 'M4 4h16v16H4zM8 8h3v3H8zM14 13h2v3h-2zM11 9.5h5M9.5 11v3.5h4.5' },
+    { view: 'addresses', icon: 'M4 20c0-4 4-6 8-6s8 2 8 6M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z' },
+    { view: 'packages', icon: 'M6 6h12v12H6zM2 9h4M2 15h4M18 9h4M18 15h4M9 2v4M15 2v4M9 18v4M15 18v4' },
+    { view: 'knowledge', icon: 'M5 4h11l3 3v13H5zM8 10h8M8 14h8M8 18h5' },
+  ];
+
+  $effect(() => {
+    document.documentElement.lang = session.lang;
+  });
+
+  // Load server info once (DB, read-only flag, default user).
+  $effect(() => {
+    api.get('/info').then((i) => {
+      app.info = i;
+      if (!session.user) {
+        session.user = i.default_user;
+        saveSession();
+      }
+    }).catch(() => {});
+  });
+</script>
+
+<div class="shell">
+  <nav class="rail" aria-label="Main">
+    <a class="brand" href="#/overview" aria-label="ElageR">
+      <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+        <rect x="3" y="12" width="26" height="8" rx="4" fill="var(--copper)" />
+        <rect x="10" y="12" width="2.4" height="8" fill="var(--silk)" />
+        <rect x="15" y="12" width="2.4" height="8" fill="var(--silk)" />
+        <rect x="20" y="12" width="2.4" height="8" fill="#1d1d1d" opacity=".55" />
+      </svg>
+      <span class="brand-text">ElageR</span>
+    </a>
+    <ul>
+      {#each nav as n}
+        <li>
+          <a href={`#/${n.view}`} class:active={route.view === n.view} aria-current={route.view === n.view ? 'page' : undefined}>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d={n.icon} /></svg>
+            <span>{t(`nav.${n.view}`)}</span>
+          </a>
+        </li>
+      {/each}
+    </ul>
+    <ul class="bottom">
+      <li>
+        <a href="#/ai" class:active={route.view === 'ai'}>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M7 7h10v10H7zM10 10h4v4h-4z" /></svg>
+          <span>{t('nav.ai')}</span>
+        </a>
+      </li>
+      <li>
+        <a href="#/settings" class:active={route.view === 'settings'}>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12l2-1-1-3-2 .3-1.3-1.3L17 5l-3-1-1 2h-2L10 4 7 5l.3 2L6 8.3 4 8 3 11l2 1v0l-2 1 1 3 2-.3L7.3 17 7 19l3 1 1-2h2l1 2 3-1-.3-2 1.3-1.3 2 .3 1-3z" /></svg>
+          <span>{t('nav.settings')}</span>
+        </a>
+      </li>
+    </ul>
+  </nav>
+
+  <div class="main">
+    <header class="top">
+      <GlobalSearch />
+      <div class="who">
+        {#if app.info?.readonly}<span class="chip warn">{t('common.readonly')}</span>{/if}
+        <button class="btn quiet small" onclick={() => go('settings')} title={t('settings.user')}>{session.user || '—'}</button>
+      </div>
+    </header>
+    <main class="view">
+      {#if route.view === 'overview'}<Overview />
+      {:else if route.view === 'parts'}<Parts />
+      {:else if route.view === 'storage'}<Storage />
+      {:else if route.view === 'orders'}<Orders />
+      {:else if route.view === 'projects'}<Projects />
+      {:else if route.view === 'addresses' || route.view === 'packages' || route.view === 'knowledge'}<Directory kind={route.view} />
+      {:else if route.view === 'ai'}<AiInterface />
+      {:else if route.view === 'settings'}<Settings />
+      {:else}<Overview />{/if}
+    </main>
+  </div>
+</div>
+
+<div class="toasts" role="status" aria-live="polite">
+  {#each toasts as m (m.id)}
+    <div class="toast" class:error={m.kind === 'error'}>{m.text}</div>
+  {/each}
+</div>
+
+<style>
+  .shell { display: grid; grid-template-columns: 208px 1fr; height: 100%; }
+  .rail {
+    background: var(--mask); color: var(--mask-ink);
+    display: flex; flex-direction: column; padding: var(--s3) var(--s2);
+    /* faint copper traces, like routed tracks on a board */
+    background-image:
+      linear-gradient(90deg, transparent 22px, rgba(184,105,46,.18) 22px, rgba(184,105,46,.18) 24px, transparent 24px);
+  }
+  .brand { display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3) var(--s4); color: #fff; text-decoration: none; }
+  .brand-text { font-weight: 700; font-size: 1.25rem; letter-spacing: 0.01em; }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+  ul.bottom { margin-top: auto; }
+  .rail a:not(.brand) {
+    display: flex; align-items: center; gap: var(--s3);
+    padding: 8px var(--s3); border-radius: var(--r-s);
+    color: var(--mask-ink); text-decoration: none;
+  }
+  .rail a:not(.brand):hover { background: var(--mask-2); color: #fff; }
+  .rail a.active { background: var(--silk); color: var(--mask); font-weight: 700; }
+  .rail svg path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .main { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
+  .top { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) var(--s5); background: var(--silk); border-bottom: 1px solid var(--line); }
+  .who { display: flex; align-items: center; gap: var(--s2); }
+  .view { min-height: 0; overflow: auto; }
+  .toasts { position: fixed; bottom: var(--s5); left: 50%; transform: translateX(-50%); display: grid; gap: var(--s2); z-index: 50; }
+  .toast { background: var(--ink); color: #fff; padding: var(--s3) var(--s4); border-radius: var(--r-m); max-width: 560px; border-left: 4px solid var(--copper); }
+  .toast.error { border-left-color: #ff8a7a; }
+
+  @media (max-width: 820px) {
+    .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    .rail { flex-direction: row; overflow-x: auto; padding: var(--s2); background-image: none; }
+    .rail ul { display: flex; }
+    .rail ul.bottom { margin: 0; }
+    .rail a span { display: none; }
+    .brand-text { display: none; }
+    .brand { padding: var(--s2); }
+  }
+</style>

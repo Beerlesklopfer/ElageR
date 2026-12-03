@@ -1,0 +1,19 @@
+// Per-browser settings: acting user, language, API token.
+const stored = JSON.parse(localStorage.getItem('elager.session') || '{}');
+
+function detectLang() {
+  const supported = ['en', 'de', 'fr', 'es', 'pt'];
+  const nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
+  return supported.includes(nav) ? nav : 'en';
+}
+
+export const session = $state({
+  user: stored.user || '',
+  lang: stored.lang || detectLang(),
+  token: stored.token || '',
+});
+
+export function saveSession() {
+  localStorage.setItem('elager.session', JSON.stringify(session));
+  document.documentElement.lang = session.lang;
+}

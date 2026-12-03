@@ -1,0 +1,29 @@
+import { session } from './session.svelte.js';
+
+const locales = { en: 'en-GB', de: 'de-DE', fr: 'fr-FR', es: 'es-ES', pt: 'pt-PT' };
+const loc = () => locales[session.lang] || 'en-GB';
+
+export function qty(v) {
+  if (v === null || v === undefined || v === '') return '';
+  return (Number(v) + 0).toLocaleString(loc(), { maximumFractionDigits: 3 });
+}
+
+export function money(v) {
+  if (v === null || v === undefined || v === '') return '';
+  const n = Number(v);
+  return n.toLocaleString(loc(), { minimumFractionDigits: n < 1 ? 3 : 2, maximumFractionDigits: 4 });
+}
+
+export function date(v) {
+  if (!v) return '';
+  const d = new Date(String(v).replace(' ', 'T'));
+  if (isNaN(d)) return String(v);
+  return d.toLocaleDateString(loc());
+}
+
+export function dateTime(v) {
+  if (!v) return '';
+  const d = new Date(String(v).replace(' ', 'T'));
+  if (isNaN(d)) return String(v);
+  return d.toLocaleString(loc(), { dateStyle: 'short', timeStyle: 'short' });
+}

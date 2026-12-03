@@ -1,0 +1,41 @@
+<script>
+  import TypeTree from './TypeTree.svelte';
+  let { nodes, selected, onselect, depth = 0 } = $props();
+  let openIds = $state(new Set());
+  const toggle = (id) => {
+    const s = new Set(openIds);
+    s.has(id) ? s.delete(id) : s.add(id);
+    openIds = s;
+  };
+</script>
+
+<ul class:root={depth === 0}>
+  {#each nodes as n (n.id)}
+    <li>
+      <div class="node" class:sel={selected === n.id} style:padding-left={`${depth * 14 + 4}px`}>
+        {#if n.children.length}
+          <button class="tw" onclick={() => toggle(n.id)} aria-label="toggle" aria-expanded={openIds.has(n.id)}>{openIds.has(n.id) ? '▾' : '▸'}</button>
+        {:else}<span class="tw"></span>{/if}
+        <button class="label" onclick={() => onselect(n.id)}>
+          <span class="grow">{n.bezeichnung}</span>
+          <span class="n muted">{n.anzahl_gesamt}</span>
+        </button>
+      </div>
+      {#if n.children.length && openIds.has(n.id)}
+        <TypeTree nodes={n.children} {selected} {onselect} depth={depth + 1} />
+      {/if}
+    </li>
+  {/each}
+</ul>
+
+<style>
+  ul { list-style: none; margin: 0; padding: 0; }
+  .node { display: flex; align-items: center; border-radius: var(--r-s); }
+  .node.sel { background: var(--copper-tint); }
+  .node:hover { background: #eef2f0; }
+  .node.sel:hover { background: var(--copper-tint); }
+  .tw { width: 18px; flex: none; border: 0; background: none; color: var(--ink-3); cursor: pointer; padding: 0; font-size: 0.8rem; }
+  .label { display: flex; flex: 1; min-width: 0; gap: var(--s2); border: 0; background: none; text-align: left; padding: 4px var(--s2) 4px 2px; cursor: pointer; }
+  .sel .label { font-weight: 700; }
+  .n { font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+</style>

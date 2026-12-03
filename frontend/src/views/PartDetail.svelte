@@ -1,0 +1,327 @@
+<script>
+  import { api, qs, photoUrl } from '../lib/api.js';
+  import { t, codeText } from '../lib/i18n.svelte.js';
+  import { qty, money, dateTime } from '../lib/format.js';
+  import { go } from '../lib/router.svelte.js';
+  import { fail, toast } from '../lib/toast.svelte.js';
+  import { lookups, opts } from '../lib/lookups.svelte.js';
+  import { app } from '../lib/app.svelte.js';
+  import FormDialog from '../components/FormDialog.svelte';
+  import StockDialog from '../components/StockDialog.svelte';
+  import AuditTable from '../components/AuditTable.svelte';
+
+  let { id, onchange } = $props();
+  let d = $state(null);
+  let tab = $state('variants');
+
+  // dialogs
+  let partOpen = $state(false);
+  let varOpen = $state(false);
+  let varValues = $state({});
+  let varId = $state(null);
+  let supOpen = $state(false);
+  let supValues = $state({});
+  let supId = $state(null);
+  let entryOpen = $state(false);
+  let entryValues = $state({});
+  let entryId = $state(null);
+  let stockOpen = $state(false);
+  let stockMode = $state('in');
+  let stockEntry = $state(null);
+  let stockVariant = $state(null);
+
+  async function load() {
+    try { d = await api.get(`/parts/${id}`); } catch (e) { fail(e); }
+  }
+  $effect(() => { load(); });
+  const refresh = () => { load(); onchange?.(); };
+
+  const statusOpts = Array.from({ length: 8 }, (_, i) => ({ value: i, label: codeText('variante_status', i) }));
+  const manufacturers = $derived(opts(lookups.addresses.filter((a) => a.hersteller)));
+  const suppliers = $derived(opts(lookups.addresses.filter((a) => a.lieferant)));
+  const variantOpts = $derived((d?.varianten ?? []).map((v) => ({ value: v.id, label: [v.bezeichnung, v.gehause].filter(Boolean).join(' · ') || `#${v.id}` })));
+
+  const partFields = $derived([
+    { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+    { key: 'tree_typ_id', label: t('parts.type'), type: 'select', options: lookups.types, numeric: true, required: true, wide: true },
+    { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
+    { key: 'handbuch', label: t('common.datasheet'), wide: true },
+    { key: 'info', label: t('common.info'), wide: true },
+  ]);
+  const variantFields = $derived([
+    { key: 'bezeichnung', label: t('variant.name'), wide: true },
+    { key: 'gehause_id', label: t('variant.package'), type: 'select', options: opts(lookups.packages), numeric: true },
+    { key: 'adr_id', label: t('variant.manufacturer'), type: 'select', options: manufacturers, numeric: true },
+    { key: 'artikelnr', label: t('variant.article_no') },
+    { key: 'barcode', label: t('variant.barcode') },
+    { key: 'smd', label: t('variant.smd'), type: 'checkbox' },
+    { key: 'smd_text', label: t('variant.smd_code') },
+    { key: 'epreis', label: t('variant.unit_price'), type: 'number' },
+    { key: 'mengebestellen', label: t('variant.order_qty'), type: 'number' },
+    { key: 'status', label: t('common.status'), type: 'select', options: statusOpts, numeric: true, required: true },
+    { key: 'handbuch', label: t('common.datasheet'), wide: true },
+    ...(varId ? [] : [
+      { key: 'menge', label: t('storage.quantity'), type: 'number' },
+      { key: 'kiste_id', label: t('storage.box'), type: 'select', options: opts(lookups.boxes), numeric: true },
+      { key: 'menge_min', label: t('storage.minimum'), type: 'number' },
+    ]),
+  ]);
+  const supplierFields = $derived([
+    { key: 'adr_id', label: t('supplier.supplier'), type: 'select', options: suppliers, numeric: true, required: true, always: true },
+    { key: 'bauteilvariante_id', label: t('variant.name'), type: 'select', options: variantOpts, numeric: true },
+    { key: 'bestellnr', label: t('supplier.order_no'), wide: true },
+    { key: 'epreis', label: t('supplier.price'), type: 'number' },
+    { key: 'vpemenge', label: t('supplier.pack'), type: 'number' },
+    { key: 'mengeep', label: t('supplier.from_qty'), type: 'number' },
+    { key: 'rabatt', label: t('supplier.discount'), type: 'number' },
+  ]);
+  const entryFields = $derived([
+    { key: 'lagernr', label: t('storage.compartment') },
+    { key: 'mengemin', label: t('storage.minimum'), type: 'number' },
+    { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
+  ]);
+
+  async function savePart(v) { try { await api.put(`/parts/${id}`, v); toast(t('common.saved')); refresh(); } catch (e) { fail(e); throw e; } }
+  async function deletePart() {
+    if (!confirm(t('common.confirm_delete', { name: d.bauteil.bezeichnung }))) return;
+    try { await api.del(`/parts/${id}`); toast(t('common.deleted')); onchange?.(); go('parts'); } catch (e) { fail(e); }
+  }
+
+  function newVariant() { varId = null; varValues = { status: 0, smd: 0 }; varOpen = true; }
+  function editVariant(v) { varId = v.id; varValues = { ...v }; varOpen = true; }
+  async function saveVariant(v) {
+    try {
+      if (varId) await api.put(`/variants/${varId}`, v);
+      else await api.post('/variants', { ...v, bauteil_id: id });
+      toast(t('common.saved')); refresh();
+    } catch (e) { fail(e); throw e; }
+  }
+  async function deleteVariant(v) {
+    if (!confirm(t('common.confirm_delete', { name: v.bezeichnung || `#${v.id}` }))) return;
+    try { await api.del(`/variants/${v.id}`); toast(t('common.deleted')); refresh(); } catch (e) { fail(e); }
+  }
+  async function orderVariant(v) {
+    try { await api.post('/orders', { variante_id: v.id }); toast(t('variant.ordered')); refresh(); } catch (e) { fail(e); }
+  }
+
+  function newSupplier() { supId = null; supValues = { bauteilvariante_id: d.varianten[0]?.id ?? null, vpemenge: 1, mengeep: 1 }; supOpen = true; }
+  function editSupplier(s) { supId = s.id; supValues = { ...s }; supOpen = true; }
+  async function saveSupplier(v) {
+    try {
+      if (supId) await api.put(`/suppliers/${supId}`, v);
+      else await api.post('/suppliers', { ...v, bauteil_id: id });
+      toast(t('common.saved')); refresh();
+    } catch (e) { fail(e); throw e; }
+  }
+  async function deleteSupplier(s) {
+    if (!confirm(t('common.confirm_delete', { name: `${s.lieferant ?? ''} ${s.bestellnr ?? ''}` }))) return;
+    try { await api.del(`/suppliers/${s.id}`); toast(t('common.deleted')); refresh(); } catch (e) { fail(e); }
+  }
+
+  function editEntry(e) { entryId = e.id; entryValues = { ...e }; entryOpen = true; }
+  async function saveEntry(v) { try { await api.put(`/stock/${entryId}`, v); toast(t('common.saved')); refresh(); } catch (e) { fail(e); throw e; } }
+
+  function stock(mode, entry = null, variant = null) {
+    stockMode = mode; stockEntry = entry; stockVariant = variant; stockOpen = true;
+  }
+
+  const tabs = ['variants', 'storage', 'suppliers', 'movements', 'usage', 'history'];
+  const count = (k) => ({ variants: d?.varianten.length, storage: d?.lager.length, suppliers: d?.lieferanten.length, movements: d?.bewegungen.length, usage: (d?.projekte.length ?? 0) + (d?.bestellungen.length ?? 0) })[k];
+  const statusClass = (s) => (s === 0 || s === 1 ? 'ok' : s >= 6 ? 'bad' : s === 2 || s === 3 || s === 4 ? 'warn' : '');
+</script>
+
+{#if d}
+  <article class="part">
+    <header class="head">
+      {#if d.bauteil.foto_id}<img class="photo" src={photoUrl(d.bauteil.foto_id)} alt="" />{/if}
+      <div class="grow">
+        <p class="muted small">{d.typ_pfad}</p>
+        <h1>{d.bauteil.bezeichnung}</h1>
+        {#if d.bauteil.beschreibung}<p class="desc">{d.bauteil.beschreibung}</p>{/if}
+        {#if d.bauteil.handbuch}<a class="small" href={d.bauteil.handbuch} target="_blank" rel="noopener">{t('common.datasheet')}</a>{/if}
+      </div>
+      <div class="total">
+        <span class="muted small">{t('part.total')}</span>
+        <strong>{qty(d.menge_gesamt)}</strong>
+      </div>
+    </header>
+    <div class="row actions">
+      <button class="btn primary" onclick={() => stock('in', null, d.varianten[0] ?? null)} disabled={!d.varianten.length}>{t('storage.book_in')}</button>
+      <button class="btn" onclick={() => (partOpen = true)}>{t('common.edit')}</button>
+      <button class="btn quiet danger" onclick={deletePart}>{t('common.delete')}</button>
+    </div>
+
+    <div class="tabs" role="tablist">
+      {#each tabs as k}
+        <button role="tab" aria-selected={tab === k} class:on={tab === k} onclick={() => (tab = k)}>
+          {t(`part.tab.${k}`)}{#if count(k)}<span class="n">{count(k)}</span>{/if}
+        </button>
+      {/each}
+    </div>
+
+    <div class="tab">
+      {#if tab === 'variants'}
+        {#if d.varianten.length}
+          <table class="data">
+            <thead><tr><th>{t('variant.name')}</th><th>{t('variant.manufacturer')}</th><th>{t('common.status')}</th><th class="num">{t('variant.stock')}</th><th class="num">{t('variant.available')}</th><th></th></tr></thead>
+            <tbody>
+              {#each d.varianten as v (v.id)}
+                <tr>
+                  <td>
+                    <strong>{v.bezeichnung || '—'}</strong> {#if v.gehause}<span class="chip">{v.gehause}</span>{/if}
+                    {#if v.artikelnr}<div class="mono muted">{v.artikelnr}</div>{/if}
+                  </td>
+                  <td>{v.hersteller ?? ''}</td>
+                  <td><span class="chip {statusClass(v.status)}">{codeText('variante_status', v.status)}</span></td>
+                  <td class="num mono">{qty(v.menge)}{#if v.menge_min > 0}<div class="muted small">min {qty(v.menge_min)}</div>{/if}</td>
+                  <td class="num mono">{qty(v.menge_verfuegbar)}</td>
+                  <td class="num rowbtns">
+                    <button class="btn small" onclick={() => stock('in', null, v)}>{t('storage.book_in')}</button>
+                    <button class="btn small" onclick={() => orderVariant(v)}>{t('variant.order')}</button>
+                    <button class="btn small quiet" onclick={() => editVariant(v)}>{t('common.edit')}</button>
+                    <button class="btn small quiet danger" onclick={() => deleteVariant(v)} aria-label={t('common.delete')}>✕</button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {:else}
+          <p class="empty">{t('part.no_variants')}</p>
+        {/if}
+        <div><button class="btn" onclick={newVariant}>{t('part.new_variant')}</button></div>
+
+      {:else if tab === 'storage'}
+        {#if d.lager.length}
+          <table class="data">
+            <thead><tr><th>{t('storage.box')}</th><th>{t('storage.compartment')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th></th></tr></thead>
+            <tbody>
+              {#each d.lager as e (e.id)}
+                <tr class:low={e.mengemin > 0 && e.mengemin >= (e.menge ?? 0)}>
+                  <td>{#if e.kiste_id}<a href={`#/storage/${e.kiste_id}`}>{e.kiste}</a>{:else}<span class="muted">{t('storage.without_box')}</span>{/if}
+                    {#if e.lagerort}<div class="muted small">{e.lagerort}</div>{/if}</td>
+                  <td class="mono">{e.lagernr ?? ''}</td>
+                  <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span></td>
+                  <td class="num mono big">{qty(e.menge)}</td>
+                  <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
+                  <td class="num rowbtns">
+                    <button class="btn small" onclick={() => stock('in', e)} title={t('storage.book_in')}>+</button>
+                    <button class="btn small" onclick={() => stock('out', e)} title={t('storage.book_out')}>−</button>
+                    <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
+                    <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
+                    <button class="btn small quiet" onclick={() => editEntry(e)} aria-label={t('storage.entry_settings')}>⋯</button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {:else}
+          <p class="empty">{t('part.no_storage')}</p>
+        {/if}
+
+      {:else if tab === 'suppliers'}
+        {#if d.lieferanten.length}
+          <table class="data">
+            <thead><tr><th>{t('supplier.supplier')}</th><th>{t('supplier.order_no')}</th><th>{t('variant.name')}</th><th class="num">{t('supplier.price')}</th><th class="num">{t('supplier.pack')}</th><th class="num">{t('supplier.from_qty')}</th><th></th></tr></thead>
+            <tbody>
+              {#each d.lieferanten as s (s.id)}
+                <tr>
+                  <td><strong>{s.lieferant ?? '—'}</strong></td>
+                  <td class="mono">{#if s.lieferant_internet && s.bestellnr}<a href={s.lieferant_internet} target="_blank" rel="noopener">{s.bestellnr}</a>{:else}{s.bestellnr ?? ''}{/if}</td>
+                  <td class="muted">{s.variante ?? ''}</td>
+                  <td class="num mono">{money(s.epreis)}</td>
+                  <td class="num mono">{qty(s.vpemenge)}</td>
+                  <td class="num mono">{qty(s.mengeep)}</td>
+                  <td class="num rowbtns">
+                    <button class="btn small quiet" onclick={() => editSupplier(s)}>{t('common.edit')}</button>
+                    <button class="btn small quiet danger" onclick={() => deleteSupplier(s)} aria-label={t('common.delete')}>✕</button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {:else}
+          <p class="empty">{t('part.no_suppliers')}</p>
+        {/if}
+        <div><button class="btn" onclick={newSupplier}>{t('supplier.new')}</button></div>
+
+      {:else if tab === 'movements'}
+        {#if d.bewegungen.length}
+          <table class="data">
+            <thead><tr><th>{t('common.date')}</th><th>{t('variant.name')}</th><th>{t('storage.box')}</th><th class="num">{t('movement.delta')}</th><th class="num">{t('movement.after')}</th><th>{t('movement.user')}</th><th>{t('movement.reason')}</th></tr></thead>
+            <tbody>
+              {#each d.bewegungen as m (m.id)}
+                <tr>
+                  <td class="muted">{dateTime(m.datum)}</td>
+                  <td>{m.variante ?? ''}</td>
+                  <td>{m.kiste ?? ''}</td>
+                  <td class="num mono" class:pos={m.pmmenge > 0} class:neg={m.pmmenge < 0}>{m.pmmenge > 0 ? '+' : ''}{qty(m.pmmenge)}</td>
+                  <td class="num mono">{qty(m.menge)}</td>
+                  <td>{m.username ?? ''}</td>
+                  <td class="muted">{m.grund ?? ''}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {:else}
+          <p class="empty">{t('part.no_movements')}</p>
+        {/if}
+
+      {:else if tab === 'usage'}
+        {#if d.projekte.length}
+          <table class="data">
+            <thead><tr><th>{t('projects.title')}</th><th class="num">{t('projects.positions')}</th><th class="num">{t('common.quantity')}</th></tr></thead>
+            <tbody>
+              {#each d.projekte as p (p.id)}
+                <tr class="click" onclick={() => go('projects', p.id)}><td><strong>{p.bezeichnung}</strong></td><td class="num">{p.positionen}</td><td class="num mono">{qty(p.menge)}</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        {:else}
+          <p class="empty">{t('part.no_usage')}</p>
+        {/if}
+        {#if d.bestellungen.length}
+          <h3>{t('part.open_orders')}</h3>
+          <table class="data">
+            <thead><tr><th>{t('orders.item')}</th><th>{t('orders.supplier')}</th><th class="num">{t('orders.packs')}</th><th>{t('common.status')}</th></tr></thead>
+            <tbody>
+              {#each d.bestellungen as o (o.id)}
+                <tr class="click" onclick={() => go('orders')}><td>{o.bezeichnung ?? ''}</td><td>{o.lieferant ?? ''}</td><td class="num mono">{qty(o.menge)}</td><td><span class="chip">{codeText('bestell_status', o.status)}</span></td></tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+
+      {:else if tab === 'history'}
+        <AuditTable table="bauteil" rowId={id} />
+      {/if}
+    </div>
+  </article>
+
+  <FormDialog bind:open={partOpen} title={t('common.edit')} fields={partFields} values={d.bauteil} onsave={savePart} />
+  <FormDialog bind:open={varOpen} title={varId ? t('common.edit') : t('part.new_variant')} fields={variantFields} values={varValues} onsave={saveVariant} />
+  <FormDialog bind:open={supOpen} title={supId ? t('common.edit') : t('supplier.new')} fields={supplierFields} values={supValues} onsave={saveSupplier} />
+  <FormDialog bind:open={entryOpen} title={t('storage.entry_settings')} fields={entryFields} values={entryValues} onsave={saveEntry} />
+  <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} variant={stockVariant} boxes={lookups.boxes} ondone={refresh} />
+{:else}
+  <p class="empty">{t('common.loading')}</p>
+{/if}
+
+<style>
+  .part { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }
+  .head { display: flex; gap: var(--s4); align-items: flex-start; }
+  .photo { width: 88px; height: 88px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: var(--r-s); }
+  .desc { color: var(--ink-2); margin-top: var(--s1); white-space: pre-line; max-width: 70ch; }
+  .total { display: grid; justify-items: end; padding: var(--s2) var(--s4); border-left: 3px solid var(--copper); }
+  .total strong { font-size: 2rem; line-height: 1; font-variant-numeric: tabular-nums; }
+  .actions { flex-wrap: wrap; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line-2); overflow-x: auto; }
+  .tabs button { border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+  .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--copper); }
+  .n { margin-left: 6px; font-size: 0.8rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .tab { display: grid; gap: var(--s3); }
+  .rowbtns { white-space: nowrap; }
+  .big { font-size: 1.05rem; font-weight: 700; }
+  tr.low td { background: var(--amber-tint); }
+  .pos { color: var(--green); }
+  .neg { color: var(--red); }
+</style>

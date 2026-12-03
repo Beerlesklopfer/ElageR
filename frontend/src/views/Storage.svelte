@@ -1,0 +1,216 @@
+<script>
+  import { api } from '../lib/api.js';
+  import { t } from '../lib/i18n.svelte.js';
+  import { qty } from '../lib/format.js';
+  import { route, go } from '../lib/router.svelte.js';
+  import { fail, toast } from '../lib/toast.svelte.js';
+  import { lookups, loadLookups } from '../lib/lookups.svelte.js';
+  import FormDialog from '../components/FormDialog.svelte';
+  import StockDialog from '../components/StockDialog.svelte';
+
+  let boxes = $state([]);
+  let filter = $state('');
+  let contents = $state([]);
+  let boxOpen = $state(false);
+  let boxValues = $state({});
+  let editId = $state(null);
+  let stockOpen = $state(false);
+  let stockMode = $state('in');
+  let stockEntry = $state(null);
+  let hover = $state(null);
+
+  // route.id: box id, "0" = entries without box
+  const sel = $derived(route.id !== null && route.id !== undefined ? Number(route.id) : null);
+  const box = $derived(boxes.find((b) => b.id === sel) ?? null);
+
+  async function loadBoxes() {
+    try { boxes = await api.get('/boxes'); } catch (e) { fail(e); }
+  }
+  async function loadContents() {
+    if (sel === null) { contents = []; return; }
+    try { contents = await api.get(`/boxes/${sel}/contents`); } catch (e) { fail(e); }
+  }
+  $effect(() => { loadBoxes(); if (!lookups.boxes.length) loadLookups().catch(() => {}); });
+  $effect(() => { sel; loadContents(); });
+  const refresh = () => { loadBoxes(); loadContents(); };
+
+  const shown = $derived(
+    filter.trim()
+      ? boxes.filter((b) => `${b.bezeichnung} ${b.lagerort ?? ''} ${b.nummer ?? ''}`.toLowerCase().includes(filter.trim().toLowerCase()))
+      : boxes,
+  );
+  // Group boxes by location (Lagerort) – shelves in the workshop.
+  const groups = $derived.by(() => {
+    const m = new Map();
+    for (const b of shown) {
+      const k = b.lagerort || '';
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(b);
+    }
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  });
+
+  // Compartment grid: entries carry LagerPosX/LagerPosY (1-based). Only drawn when positions exist.
+  const grid = $derived.by(() => {
+    const placed = contents.filter((e) => e.lagerposx > 0 && e.lagerposy > 0);
+    if (!placed.length) return null;
+    const cols = Math.max(...placed.map((e) => e.lagerposx));
+    const rows = Math.max(...placed.map((e) => e.lagerposy));
+    if (cols > 40 || rows > 40) return null;
+    const cells = [];
+    for (let y = 1; y <= rows; y++)
+      for (let x = 1; x <= cols; x++)
+        cells.push({ x, y, items: placed.filter((e) => e.lagerposx === x && e.lagerposy === y) });
+    return { cols, rows, cells };
+  });
+
+  const boxFields = $derived([
+    { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+    { key: 'nummer', label: t('storage.number') },
+    { key: 'lagerort', label: t('storage.location') },
+    { key: 'groesse', label: t('storage.size') },
+    { key: 'barcode', label: t('variant.barcode') },
+    { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
+  ]);
+  function newBox() { editId = null; boxValues = {}; boxOpen = true; }
+  async function editBox() {
+    try { boxValues = await api.get(`/t/kiste/${sel}`); editId = sel; boxOpen = true; } catch (e) { fail(e); }
+  }
+  async function saveBox(v) {
+    try {
+      if (editId) await api.put(`/t/kiste/${editId}`, v);
+      else { const r = await api.post('/t/kiste', v); go('storage', r.id); }
+      toast(t('common.saved')); loadBoxes(); loadLookups().catch(() => {});
+    } catch (e) { fail(e); throw e; }
+  }
+  async function deleteBox() {
+    if (!confirm(t('common.confirm_delete', { name: box?.bezeichnung }))) return;
+    try { await api.del(`/t/kiste/${sel}`); toast(t('common.deleted')); go('storage'); loadBoxes(); } catch (e) { fail(e); }
+  }
+  function stock(mode, e) { stockMode = mode; stockEntry = { ...e, kiste: box?.bezeichnung }; stockOpen = true; }
+  const low = (e) => e.mengemin > 0 && e.mengemin >= (e.menge ?? 0);
+</script>
+
+<div class="layout" class:has-detail={sel !== null}>
+  <aside class="boxes">
+    <div class="tools">
+      <input type="search" class="grow" bind:value={filter} placeholder={t('common.filter')} aria-label={t('common.filter')} />
+      <button class="btn" onclick={newBox}>{t('storage.new_box')}</button>
+    </div>
+    <div class="scroll">
+      <button class="boxrow" class:sel={sel === 0} onclick={() => go('storage', 0)}>
+        <span class="grow muted">{t('storage.without_box')}</span>
+      </button>
+      {#each groups as [loc, list]}
+        {#if loc}<h3 class="loc">{loc}</h3>{/if}
+        {#each list as b (b.id)}
+          <button class="boxrow" class:sel={sel === b.id} onclick={() => go('storage', b.id)}>
+            <span class="grow"><strong>{b.bezeichnung}</strong>{#if b.nummer} <span class="mono muted">{b.nummer}</span>{/if}</span>
+            <span class="num muted small">{b.eintraege}</span>
+          </button>
+        {/each}
+      {/each}
+    </div>
+  </aside>
+
+  <section class="content scroll">
+    {#if sel === null}
+      <p class="empty">{t('storage.select')}</p>
+    {:else}
+      <header class="head">
+        <div class="grow">
+          {#if box?.lagerort}<p class="muted small">{box.lagerort}</p>{/if}
+          <h1>{sel === 0 ? t('storage.without_box') : (box?.bezeichnung ?? '')}</h1>
+          <p class="muted">{t('storage.entries')}: {contents.length} · {t('storage.pieces')}: {qty(contents.reduce((s, e) => s + (e.menge ?? 0), 0))}</p>
+        </div>
+        {#if sel > 0}
+          <button class="btn" onclick={editBox}>{t('common.edit')}</button>
+          <button class="btn quiet danger" onclick={deleteBox} disabled={contents.length > 0}>{t('common.delete')}</button>
+        {/if}
+      </header>
+
+      {#if grid}
+        <div class="tray" style:--cols={grid.cols} aria-label={t('storage.compartments')}>
+          {#each grid.cells as c (c.x + ':' + c.y)}
+            <div class="cell" class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
+              {#each c.items as e (e.id)}
+                <a href={`#/parts/${e.bauteil_id}`} title={`${e.bauteil} ${e.variante ?? ''}`}>
+                  <span class="cname">{e.bauteil}</span>
+                  <span class="cqty mono">{qty(e.menge)}</span>
+                </a>
+              {/each}
+              {#if !c.items.length}<span class="pos mono">{c.x}/{c.y}</span>{/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      {#if contents.length}
+        <table class="data">
+          <thead><tr><th>{t('storage.compartment')}</th><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th></th></tr></thead>
+          <tbody>
+            {#each contents as e (e.id)}
+              <tr class:low={low(e)} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)}>
+                <td class="mono">{e.lagernr ?? ''}{#if e.lagerposx} <span class="muted">({e.lagerposx}/{e.lagerposy})</span>{/if}</td>
+                <td><a href={`#/parts/${e.bauteil_id}`}><strong>{e.bauteil}</strong></a></td>
+                <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
+                <td class="num mono strong">{qty(e.menge)}</td>
+                <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
+                <td class="num rowbtns">
+                  <button class="btn small" onclick={() => stock('in', e)} title={t('storage.book_in')}>+</button>
+                  <button class="btn small" onclick={() => stock('out', e)} title={t('storage.book_out')}>−</button>
+                  <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
+                  <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <p class="empty">{t('storage.empty_box')}</p>
+      {/if}
+    {/if}
+  </section>
+</div>
+
+<FormDialog bind:open={boxOpen} title={editId ? t('common.edit') : t('storage.new_box')} fields={boxFields} values={boxValues} onsave={saveBox} />
+<StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} ondone={refresh} />
+
+<style>
+  .layout { display: grid; grid-template-columns: 300px 1fr; height: 100%; min-height: 0; }
+  .boxes { display: grid; grid-template-rows: auto 1fr; min-height: 0; border-right: 1px solid var(--line); background: var(--silk); }
+  .tools { display: flex; gap: var(--s2); padding: var(--s3); border-bottom: 1px solid var(--line); }
+  .loc { font-size: 0.84rem; color: var(--ink-3); padding: var(--s3) var(--s3) var(--s1); font-weight: 700; }
+  .boxrow { display: flex; width: 100%; gap: var(--s2); align-items: baseline; text-align: left; border: 0; background: none; padding: 6px var(--s3); cursor: pointer; border-left: 3px solid transparent; }
+  .boxrow:hover { background: #eef2f0; }
+  .boxrow.sel { background: var(--copper-tint); border-left-color: var(--copper); }
+  .content { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }
+  .head { display: flex; gap: var(--s2); align-items: flex-start; }
+
+  /* The compartment tray: a sorting box seen from above. */
+  .tray {
+    display: grid; grid-template-columns: repeat(var(--cols), minmax(84px, 1fr)); gap: 6px;
+    padding: 10px; background: #2a3532; border-radius: var(--r-m);
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
+    max-width: 1100px;
+  }
+  .cell {
+    min-height: 64px; border-radius: 3px; padding: 6px; display: grid; align-content: space-between; gap: 2px;
+    background: #3a4643; color: #9fb0ab;
+  }
+  .cell.filled { background: var(--silk); color: var(--ink); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.4) inset; }
+  .cell.low { background: var(--amber-tint); box-shadow: inset 0 0 0 2px var(--amber); }
+  .cell.hl { box-shadow: inset 0 0 0 2px var(--copper); }
+  .cell a { color: inherit; text-decoration: none; display: grid; gap: 2px; }
+  .cname { font-size: 0.82rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .cqty { font-size: 1rem; color: var(--copper-2); }
+  .pos { font-size: 0.72rem; align-self: end; }
+  .strong { font-weight: 700; }
+  .rowbtns { white-space: nowrap; }
+  tr.low td { background: var(--amber-tint); }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    .layout.has-detail .boxes { display: none; }
+    .layout:not(.has-detail) .content { display: none; }
+  }
+</style>

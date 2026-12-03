@@ -1,0 +1,115 @@
+/* ElageR design tokens – colours taken from the printed circuit board:
+   solder mask green, copper, silkscreen white, bench grey. */
+:root {
+  --mask: #0f4f46;        /* solder mask: navigation rail */
+  --mask-2: #0b3d36;
+  --mask-ink: #d8e6e2;
+  --copper: #b8692e;      /* primary action, selection */
+  --copper-2: #9a5523;
+  --copper-tint: #f4e6da;
+  --silk: #f7f9f8;        /* surfaces */
+  --bench: #e6ebe9;       /* background */
+  --line: #cfd8d5;
+  --line-2: #b9c5c1;
+  --ink: #17201e;
+  --ink-2: #4b5956;
+  --ink-3: #6f7d79;
+  --amber: #c8901a;       /* below minimum */
+  --amber-tint: #fbf0d6;
+  --red: #a83224;
+  --red-tint: #f8e1dd;
+  --green: #2f7a45;
+  --green-tint: #e0f0e4;
+
+  --font: 'Atkinson Hyperlegible', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, monospace;
+
+  --r-s: 4px;
+  --r-m: 8px;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--bench);
+  -webkit-font-smoothing: antialiased;
+}
+
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.2rem; line-height: 1.25; margin: 0; font-weight: 700; }
+h3 { font-size: 1rem; margin: 0; font-weight: 700; }
+p { margin: 0; }
+a { color: var(--copper-2); }
+
+.mono { font-family: var(--mono); font-size: 0.86em; letter-spacing: -0.01em; }
+.num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.muted { color: var(--ink-3); }
+.small { font-size: 0.86rem; }
+
+/* Buttons: one primary (copper), secondary is an outline, quiet is text only. */
+.btn {
+  display: inline-flex; align-items: center; gap: var(--s2);
+  height: 34px; padding: 0 var(--s4);
+  border: 1px solid var(--line-2); border-radius: var(--r-s);
+  background: var(--silk); cursor: pointer; white-space: nowrap;
+}
+.btn:hover { border-color: var(--ink-3); }
+.btn.primary { background: var(--copper); border-color: var(--copper); color: #fff; font-weight: 700; }
+.btn.primary:hover { background: var(--copper-2); }
+.btn.quiet { border-color: transparent; background: transparent; }
+.btn.quiet:hover { background: rgba(23, 32, 30, 0.06); }
+.btn.danger { color: var(--red); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn.small { height: 28px; padding: 0 var(--s3); font-size: 0.9rem; }
+
+:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+
+input[type=text], input[type=number], input[type=search], input[type=date], select, textarea {
+  height: 34px; padding: 0 var(--s3);
+  border: 1px solid var(--line-2); border-radius: var(--r-s);
+  background: #fff; min-width: 0;
+}
+textarea { height: auto; padding: var(--s2) var(--s3); resize: vertical; }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--copper); box-shadow: 0 0 0 3px var(--copper-tint); }
+
+label.field { display: grid; gap: 2px; font-size: 0.86rem; color: var(--ink-2); }
+label.field > input, label.field > select, label.field > textarea { font-size: 0.95rem; color: var(--ink); }
+
+/* Dense data tables – the main working surface. */
+table.data { width: 100%; border-collapse: collapse; font-size: 0.93rem; }
+table.data th {
+  position: sticky; top: 0; z-index: 1;
+  text-align: left; font-weight: 700; color: var(--ink-2); font-size: 0.84rem;
+  background: var(--silk); border-bottom: 1px solid var(--line-2);
+  padding: var(--s2) var(--s3);
+}
+table.data td { padding: 6px var(--s3); border-bottom: 1px solid var(--line); vertical-align: top; }
+table.data tr.sel td { background: var(--copper-tint); }
+table.data tbody tr:hover td { background: #eef2f0; }
+table.data tbody tr.sel:hover td { background: var(--copper-tint); }
+table.data tr.click { cursor: pointer; }
+
+.chip {
+  display: inline-block; padding: 0 6px; border-radius: 3px;
+  font-size: 0.8rem; line-height: 1.5; border: 1px solid var(--line-2); color: var(--ink-2); white-space: nowrap;
+}
+.chip.warn { background: var(--amber-tint); border-color: var(--amber); color: #6d4c06; }
+.chip.ok { background: var(--green-tint); border-color: var(--green); color: #1d4f2c; }
+.chip.bad { background: var(--red-tint); border-color: var(--red); color: var(--red); }
+.chip.copper { background: var(--copper-tint); border-color: var(--copper); color: var(--copper-2); }
+
+.panel { background: var(--silk); border: 1px solid var(--line); border-radius: var(--r-m); }
+.empty { padding: var(--s6) var(--s5); color: var(--ink-3); text-align: center; }
+
+.row { display: flex; gap: var(--s2); align-items: center; }
+.grow { flex: 1; min-width: 0; }
+.scroll { overflow: auto; min-height: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

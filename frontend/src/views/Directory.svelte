@@ -1,0 +1,167 @@
+<script>
+  // Addresses, packages and knowledge: simple searchable lists with a generic editor.
+  import { api, qs } from '../lib/api.js';
+  import { t } from '../lib/i18n.svelte.js';
+  import { fail, toast } from '../lib/toast.svelte.js';
+  import { loadLookups } from '../lib/lookups.svelte.js';
+  import FormDialog from '../components/FormDialog.svelte';
+
+  let { kind } = $props();
+  let q = $state('');
+  let role = $state('');
+  let rows = $state([]);
+  let open = $state(false);
+  let values = $state({});
+  let editId = $state(null);
+  let timer;
+
+  const table = $derived({ addresses: 'adr', packages: 'gehause', knowledge: 'wissen' }[kind]);
+
+  const cfg = $derived({
+    addresses: {
+      cols: [
+        { key: 'bezeichnung', label: t('common.name'), strong: true },
+        { key: 'firma', label: t('addresses.company') },
+        { key: 'ort', label: t('addresses.city') },
+        { key: 'telefon', label: t('addresses.phone') },
+        { key: 'email', label: t('addresses.email'), link: (v) => `mailto:${v}` },
+        { key: 'internet', label: t('addresses.web'), link: (v) => (/^https?:/.test(v) ? v : `https://${v}`) },
+      ],
+      fields: [
+        { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+        { key: 'firma', label: t('addresses.company'), wide: true },
+        { key: 'name', label: t('addresses.contact') },
+        { key: 'kundnr', label: t('addresses.customer_no') },
+        { key: 'strasse', label: t('addresses.street'), wide: true },
+        { key: 'plz', label: t('addresses.zip') },
+        { key: 'ort', label: t('addresses.city') },
+        { key: 'land', label: t('addresses.country') },
+        { key: 'telefon', label: t('addresses.phone') },
+        { key: 'email', label: t('addresses.email') },
+        { key: 'internet', label: t('addresses.web') },
+        { key: 'rabatt', label: t('supplier.discount'), type: 'number' },
+        { key: 'lieferant', label: t('addresses.is_supplier'), type: 'checkbox' },
+        { key: 'hersteller', label: t('addresses.is_manufacturer'), type: 'checkbox' },
+        { key: 'kunde', label: t('addresses.is_customer'), type: 'checkbox' },
+        { key: 'gesperrt', label: t('addresses.blocked'), type: 'checkbox' },
+        { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
+      ],
+    },
+    packages: {
+      cols: [
+        { key: 'bezeichnung', label: t('common.name'), strong: true },
+        { key: 'typ', label: t('packages.type') },
+        { key: 'normbez', label: t('packages.standard') },
+        { key: 'pins', label: t('packages.pins'), num: true },
+        { key: 'raster', label: t('packages.pitch'), num: true },
+        { key: 'varianten', label: t('overview.variants'), num: true },
+      ],
+      fields: [
+        { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+        { key: 'typ', label: t('packages.type') },
+        { key: 'normbez', label: t('packages.standard') },
+        { key: 'herstellerbez', label: t('packages.vendor_name') },
+        { key: 'library', label: t('packages.library') },
+        { key: 'pins', label: t('packages.pins'), type: 'number' },
+        { key: 'raster', label: t('packages.pitch'), type: 'number' },
+        { key: 'smd', label: t('variant.smd'), type: 'checkbox' },
+        { key: 'handbuch', label: t('common.datasheet'), wide: true },
+        { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
+      ],
+    },
+    knowledge: {
+      cols: [
+        { key: 'bezeichnung', label: t('common.name'), strong: true },
+        { key: 'thema', label: t('knowledge.topic') },
+        { key: 'beschreibung', label: t('common.description'), clip: true },
+      ],
+      fields: [
+        { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+        { key: 'thema', label: t('knowledge.topic'), wide: true },
+        { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
+        { key: 'handbuch', label: t('common.datasheet'), wide: true },
+      ],
+    },
+  }[kind]);
+
+  async function load() {
+    try {
+      const path = { addresses: '/addresses', packages: '/packages', knowledge: '/knowledge' }[kind];
+      rows = await api.get(`${path}${qs({ q, role: kind === 'addresses' ? role : '' })}`);
+    } catch (e) { fail(e); }
+  }
+  $effect(() => { kind; role; load(); });
+  $effect(() => { kind; q = ''; role = ''; });
+  function onQ() { clearTimeout(timer); timer = setTimeout(load, 200); }
+
+  function create() { editId = null; values = {}; open = true; }
+  async function edit(r) {
+    try { values = await api.get(`/t/${table}/${r.id}`); editId = r.id; open = true; } catch (e) { fail(e); }
+  }
+  async function save(v) {
+    try {
+      if (editId) await api.put(`/t/${table}/${editId}`, v);
+      else await api.post(`/t/${table}`, v);
+      toast(t('common.saved')); load(); loadLookups().catch(() => {});
+    } catch (e) { fail(e); throw e; }
+  }
+  async function del() {
+    if (!confirm(t('common.confirm_delete', { name: values.bezeichnung }))) return;
+    try { await api.del(`/t/${table}/${editId}`); toast(t('common.deleted')); open = false; load(); } catch (e) { fail(e); }
+  }
+</script>
+
+<div class="page">
+  <header class="head">
+    <h1>{t(`${kind}.title`)}</h1>
+    {#if kind === 'addresses'}
+      <div class="seg">
+        {#each ['', 'lieferant', 'hersteller', 'kunde'] as r}
+          <button class:on={role === r} onclick={() => (role = r)}>{r ? t(`addresses.role.${r}`) : t('common.all')}</button>
+        {/each}
+      </div>
+    {/if}
+    <input type="search" class="grow" bind:value={q} oninput={onQ} placeholder={t('common.filter')} aria-label={t('common.filter')} />
+    <button class="btn primary" onclick={create}>{t('common.new')}</button>
+  </header>
+
+  {#if rows.length}
+    <div class="panel scroll">
+      <table class="data">
+        <thead><tr>{#each cfg.cols as c}<th class:num={c.num}>{c.label}</th>{/each}</tr></thead>
+        <tbody>
+          {#each rows as r (r.id)}
+            <tr class="click" onclick={() => edit(r)} class:blocked={r.gesperrt}>
+              {#each cfg.cols as c}
+                <td class:num={c.num} class:clip={c.clip}>
+                  {#if c.link && r[c.key]}<a href={c.link(r[c.key])} target="_blank" rel="noopener" onclick={(e) => e.stopPropagation()}>{r[c.key]}</a>
+                  {:else if c.strong}<strong>{r[c.key] ?? ''}</strong>
+                    {#if kind === 'addresses'}
+                      {#if r.lieferant}<span class="chip copper">{t('addresses.is_supplier')}</span>{/if}
+                      {#if r.hersteller}<span class="chip">{t('addresses.is_manufacturer')}</span>{/if}
+                    {/if}
+                  {:else}{r[c.key] ?? ''}{/if}
+                </td>
+              {/each}
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {:else}
+    <p class="empty">{t('common.nothing')}</p>
+  {/if}
+</div>
+
+<FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} />
+
+<style>
+  .page { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; max-width: 1400px; }
+  .head { display: flex; gap: var(--s4); align-items: center; flex-wrap: wrap; }
+  .seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: var(--r-s); overflow: hidden; }
+  .seg button { border: 0; background: var(--silk); padding: 6px var(--s3); cursor: pointer; }
+  .seg button.on { background: var(--ink); color: #fff; font-weight: 700; }
+  .clip { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  tr.blocked td { color: var(--ink-3); text-decoration: line-through; }
+  .chip { margin-left: 4px; }
+</style>

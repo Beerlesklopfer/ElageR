@@ -1,0 +1,123 @@
+<script>
+  import { api, qs } from '../lib/api.js';
+  import { t } from '../lib/i18n.svelte.js';
+  import { qty } from '../lib/format.js';
+  import { route, go } from '../lib/router.svelte.js';
+  import { fail, toast } from '../lib/toast.svelte.js';
+  import { lookups, loadLookups } from '../lib/lookups.svelte.js';
+  import TypeTree from '../components/TypeTree.svelte';
+  import PartDetail from './PartDetail.svelte';
+  import FormDialog from '../components/FormDialog.svelte';
+
+  let tree = $state([]);
+  let typ = $state(null);
+  let q = $state('');
+  let inStock = $state(false);
+  let belowMin = $state(false);
+  let page = $state({ total: 0, rows: [] });
+  let newOpen = $state(false);
+  let timer;
+
+  const selected = $derived(route.id ? Number(route.id) : null);
+
+  $effect(() => {
+    loadLookups().then((tr) => (tree = tr)).catch(fail);
+  });
+
+  async function load() {
+    try {
+      page = await api.get(`/parts${qs({ typ, q, nur_bestand: inStock, unter_min: belowMin, limit: 500 })}`);
+    } catch (e) { fail(e); }
+  }
+  $effect(() => {
+    // re-run when filters change
+    typ; inStock; belowMin;
+    load();
+  });
+  function onQ() { clearTimeout(timer); timer = setTimeout(load, 200); }
+
+  async function createPart(v) {
+    try {
+      const r = await api.post('/parts', v);
+      toast(t('parts.created'));
+      await load();
+      go('parts', r.id);
+    } catch (e) { fail(e); throw e; }
+  }
+</script>
+
+<div class="layout" class:has-detail={selected}>
+  <aside class="types scroll">
+    <button class="all" class:sel={typ === null} onclick={() => (typ = null)}>{t('parts.all_types')}</button>
+    <TypeTree nodes={tree} selected={typ} onselect={(id) => (typ = id)} />
+  </aside>
+
+  <section class="list">
+    <div class="tools">
+      <input type="search" class="grow" bind:value={q} oninput={onQ} placeholder={t('common.filter')} aria-label={t('common.filter')} />
+      <label class="row small"><input type="checkbox" bind:checked={inStock} />{t('parts.in_stock_only')}</label>
+      <label class="row small"><input type="checkbox" bind:checked={belowMin} />{t('parts.below_min_only')}</label>
+      <button class="btn primary" onclick={() => (newOpen = true)}>{t('parts.new')}</button>
+    </div>
+    <div class="scroll">
+      {#if page.rows.length}
+        <table class="data">
+          <thead><tr><th>{t('common.name')}</th><th>{t('parts.type')}</th><th class="num">{t('parts.variants_n')}</th><th class="num">{t('parts.stock')}</th></tr></thead>
+          <tbody>
+            {#each page.rows as p (p.id)}
+              <tr class="click" class:sel={p.id === selected} onclick={() => go('parts', p.id)}>
+                <td><strong>{p.bezeichnung}</strong>{#if p.unter_min > 0} <span class="chip warn">min</span>{/if}</td>
+                <td class="muted">{p.typ ?? ''}</td>
+                <td class="num">{p.varianten}</td>
+                <td class="num mono" class:zero={!p.menge}>{qty(p.menge)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <p class="empty">{t('parts.empty')}</p>
+      {/if}
+    </div>
+    <footer class="muted small">{t('parts.count', { n: qty(page.total) })}</footer>
+  </section>
+
+  <section class="detail scroll">
+    {#if selected}
+      {#key selected}<PartDetail id={selected} onchange={load} />{/key}
+    {:else}
+      <p class="empty">{t('parts.select')}</p>
+    {/if}
+  </section>
+</div>
+
+<FormDialog
+  bind:open={newOpen}
+  title={t('parts.new')}
+  values={{ tree_typ_id: typ }}
+  fields={[
+    { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+    { key: 'tree_typ_id', label: t('parts.type'), type: 'select', options: lookups.types, numeric: true, required: true, always: true, wide: true },
+    { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
+    { key: 'handbuch', label: t('common.datasheet'), wide: true },
+  ]}
+  onsave={createPart}
+/>
+
+<style>
+  .layout { display: grid; grid-template-columns: 240px minmax(360px, 1fr) minmax(420px, 1.25fr); height: 100%; min-height: 0; }
+  .types { padding: var(--s3) var(--s2); border-right: 1px solid var(--line); background: var(--silk); }
+  .all { width: 100%; text-align: left; border: 0; background: none; padding: 4px var(--s2) 4px 22px; border-radius: var(--r-s); cursor: pointer; }
+  .all.sel { background: var(--copper-tint); font-weight: 700; }
+  .list { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; border-right: 1px solid var(--line); background: var(--silk); }
+  .tools { display: flex; gap: var(--s3); align-items: center; padding: var(--s3); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .list footer { padding: var(--s2) var(--s3); border-top: 1px solid var(--line); }
+  .zero { color: var(--ink-3); }
+  .detail { min-height: 0; }
+  @media (max-width: 1200px) {
+    .layout { grid-template-columns: 200px 1fr; }
+    .detail { display: none; }
+    .layout.has-detail { grid-template-columns: 1fr; }
+    .layout.has-detail .types, .layout.has-detail .list { display: none; }
+    .layout.has-detail .detail { display: block; }
+  }
+</style>

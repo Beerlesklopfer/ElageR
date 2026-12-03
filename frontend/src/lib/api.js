@@ -1,0 +1,40 @@
+// Thin client for the ElageR REST API. Errors carry the server's (German) message.
+import { session } from './session.svelte.js';
+
+async function request(method, path, body) {
+  const headers = { 'X-ElageR-User': encodeURIComponent(session.user || '') };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (session.token) headers['Authorization'] = `Bearer ${session.token}`;
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!res.ok) {
+    const err = new Error((data && data.error) || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export function qs(params) {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '' && v !== false) p.set(k, v);
+  }
+  const s = p.toString();
+  return s ? `?${s}` : '';
+}
+
+export const api = {
+  get: (p) => request('GET', p),
+  post: (p, b = {}) => request('POST', p, b),
+  put: (p, b = {}) => request('PUT', p, b),
+  del: (p) => request('DELETE', p),
+};
+
+export const photoUrl = (id) => (id ? `/api/photos/${id}` : null);

@@ -1,83 +1,77 @@
 # ElageR
 
-**Moderne, plattformübergreifende Elektronik-Lagerverwaltung – inspiriert von EleLa, angetrieben von Rust & Flutter.**
+Plattformunabhängige Elektronik-Lagerverwaltung, **drop-in kompatibel zu EleLa** (MMVisual), mit moderner Web-Oberfläche und **KI-Schnittstelle (MCP)**.
 
-ElageR verwaltet elektronische Bauteile, Lagerplätze (Sortimentskästen, Rollen, Magazine), Bestellungen, Datenblätter und Projekt-Stücklisten (BOMs). Durch den in Rust geschriebenen Datenbank-Kern läuft die Anwendung lokal als portable Einzelplatz-Lösung (SQLite) oder im Netzwerk im Mehrbenutzerbetrieb (PostgreSQL / MariaDB) – komplett ohne externe Treiber-DLLs.
+ElageR arbeitet direkt auf einer bestehenden EleLa-Datenbank (SQLite, PostgreSQL, MySQL/MariaDB). EleLa kann parallel weiterlaufen: Tabellen, Spalten, IDs, `IDGUID`/`IDGUIDT`/`AendDatum` und Lagerbuchungen werden so geschrieben, wie EleLa sie erwartet.
 
----
+Ein einzelnes Programm (`elager`) enthält Datenbank-Kern, REST-API, Web-GUI und MCP-Server.
 
-## Kernfunktionen
+## Schnellstart
 
-* **Bauteilverwaltung:** Strukturierte Kategorien, Parameter (Wert, Gehäuse/Footprint, Toleranz, Spannung/Leistung), Hersteller- und Bestellnummern.
-* **Lagerplatz-System:** Hierarchische Verwaltung von Schränken, Schubladen, Sortimentskästen und SMD-Rollen inklusive Mindestbestands-Warnung.
-* **Stücklisten (BOM) & Projekte:** Import von KiCad-Stücklisten (CSV/XML), automatischer Bestandsabgleich, Reservierung und Ausbuchung für Platinen-Chargen.
-* **Distributor-Anbindung:** Abruf von Metadaten, Preisen und Datenblättern über APIs (z. B. DigiKey, Mouser, LCSC/Octopart).
-* **Etiketten- & Barcode-Druck:** Generierung von QR-/Barcodes für Lagerfächer und Bauteilbeutel sowie direkter Scan am Regal (via Smartphone-App oder Handscanner).
-* **Zero-DLL Datenbank-Flexibilität:**
-  * **SQLite:** Statisch einkompiliert (`bundled`) für sofortigen Start ohne Installation.
-  * **PostgreSQL & MariaDB/MySQL:** Native Rust-Treiber (`sqlx` + `rustls`) für den Mehrplatzbetrieb im Heimnetz oder Unternehmen.
+```sh
+# neben der EleLa.ini starten – Verbindung wird aus der INI übernommen
+elager                      # GUI auf http://127.0.0.1:8484, öffnet den Browser
 
----
+# oder mit expliziter Datenbank
+elager --db sqlite:///pfad/EleLa.sq3
+elager --db 'postgres://user:pass@host/EleLa'
 
-## Architektur
-
-Das Projekt trennt die Geschäfts- und Datenbanklogik strikt von der Benutzeroberfläche:
-
-```text
-┌───────────────────────────────────────────────────────────┐
-│                Frontend (Flutter / Dart)                  │
-│   Desktop (Windows, Linux, macOS) & Mobile (iOS/Android)  │
-└─────────────────────────────┬─────────────────────────────┘
-                              │ flutter_rust_bridge (FFI)
-                              │ oder REST-API (axum)
-┌─────────────────────────────▼─────────────────────────────┐
-│                   ElageR Core (Rust)                     │
-│  • Domain-Logik (Bestandsbuchung, BOM-Abgleich, Parser)   │
-│  • Distributor-Clients (reqwest + serde)                  │
-│  • Datenbank-Abstraktion (sqlx / SeaORM)                  │
-└───────────┬─────────────────┬─────────────────┬───────────┘
-            │                 │                 │
-     ┌──────▼──────┐   ┌──────▼──────┐   ┌──────▼──────┐
-     │   SQLite    │   │ PostgreSQL  │   │ MariaDB /   │
-     │  (bundled)  │   │  (nativ)    │   │ MySQL       │
-     └─────────────┘   └─────────────┘   └─────────────┘
+# neue, leere EleLa-kompatible Datenbank
+elager new-db Lager.sq3
 ```
 
----
+Wichtige Optionen von `elager serve`:
 
-## Schnellstart (Entwicklung)
+| Option | Bedeutung |
+|---|---|
+| `--bind 0.0.0.0:8484` | im Netz erreichbar machen (dann unbedingt `--token` setzen) |
+| `--token GEHEIM` | Bearer-Token für `/api` und `/mcp` |
+| `--user NAME` | Standard-Benutzername für Buchungen (sonst OS-Benutzer) |
+| `--readonly` | Datenbank nur lesen |
+| `--ai-readonly` | KI darf nur lesen |
+| `--ai-user NAME` | Benutzername für KI-Änderungen (Standard `KI-Agent`) |
 
-### Voraussetzungen
-* [Rust Toolchain](https://rustup.rs) (aktuelles Stable-Release)
-* [Flutter SDK](https://flutter.dev) (inkl. Desktop-Support für Linux/Windows/macOS)
-* `flutter_rust_bridge_codegen` (`cargo install flutter_rust_bridge_codegen`)
+## Oberfläche
 
-### Projekt bauen & starten
-```bash
-# 1. Repository klonen
-git clone https://github.com
-cd ElageR
+Übersicht, Bauteile (Typbaum, Varianten, Lagerplätze, Lieferanten, Bewegungen, Verwendung, Änderungsprotokoll), Lager (Kisten mit Fächer-Raster), Bestellungen (nach Lieferant gruppiert, Einlagern mit VPE und gewichtetem Einkaufspreis), Projekte (Stückliste, Verfügbarkeitsprüfung, Produktion buchen, Fehlteile bestellen, KiCad-BOM-Import), Adressen, Gehäuse, Wissen.
 
-# 2. Rust-Bindings für Flutter generieren
-flutter_rust_bridge_codegen generate
+Sprachen: Englisch (Standard), Deutsch, Französisch, Spanisch, Portugiesisch.
 
-# 3. Flutter-Anwendung starten (z. B. Linux oder Windows)
-cd app
-flutter run -d linux   # bzw. -d windows / -d macos
+## KI-Schnittstelle (MCP)
+
+ElageR spricht das Model Context Protocol – 29 Werkzeuge zum Suchen, Prüfen und (wenn erlaubt) Buchen und Bestellen. Änderungen der KI werden unter eigenem Benutzernamen protokolliert.
+
+**Netzwerk (Streamable HTTP):** `http://<host>:8484/mcp`
+
+```sh
+claude mcp add --transport http elager http://127.0.0.1:8484/mcp
 ```
 
----
+**Lokal (stdio)**, z. B. Claude Desktop:
 
-## Datenbank-Konfiguration
+```json
+{ "mcpServers": { "elager": { "command": "elager", "args": ["--ini", "/pfad/EleLa.ini", "mcp"] } } }
+```
 
-Beim ersten Start legt ElageR automatisch eine lokale `ElageR.db` (SQLite) an. Alternativ kann über die Einstellungen oder die Umgebungsvariable `ElageR_DB_URL` ein Server angebunden werden:
+## Datenbank-Erweiterung (optional)
 
-* **SQLite (Standard):** `sqlite://ElageR.db?mode=rwc`
-* **PostgreSQL:** `postgres://user:passwort@192.168.1.10:5432/ElageR`
-* **MariaDB / MySQL:** `mysql://user:passwort@192.168.1.10:3306/ElageR`
+```sh
+elager db info        # Verbindung, EleLa-Version, Erweiterung
+elager db ddl         # DDL anzeigen
+elager db install     # Trigger für Zeitstempel/Benutzer + Audit-Tabelle elager_audit
+elager db uninstall [--purge]
+```
 
----
+Die Trigger stempeln `AendDatum`/`IDGUID`/`IDGUIDT` auch bei Änderungen durch EleLa oder andere Programme und schreiben ein Änderungsprotokoll mit Benutzer. Die EleLa-Tabellen selbst werden nicht verändert.
 
-## Lizenz
+## Entwicklung
 
-Dieses Projekt steht unter der **MIT-Lizenz** (oder AGPLv3 – je nach gewünschter Lizenzwahl anpassen).
+```sh
+cd frontend && npm install && npm run build   # GUI nach frontend/dist
+cargo build --release                          # bettet frontend/dist ein
+cd frontend && npm run dev                     # GUI-Entwicklung, Proxy auf :8484
+```
+
+Datenmodell: [docs/DATENMODELL.md](docs/DATENMODELL.md) · Offene Punkte: [BACKLOG.md](BACKLOG.md) · Änderungen: [Changelog.md](Changelog.md)
+
+**Nie gegen die Produktivdatenbank entwickeln** – immer auf einer Kopie testen.

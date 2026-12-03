@@ -1,0 +1,72 @@
+<script>
+  import { t } from '../lib/i18n.svelte.js';
+  import { session } from '../lib/session.svelte.js';
+  import { app } from '../lib/app.svelte.js';
+  import { toast } from '../lib/toast.svelte.js';
+
+  let tools = $state([]);
+  const url = `${location.origin}/mcp`;
+
+  // tools/list straight from the MCP endpoint – shows exactly what an AI sees.
+  $effect(() => {
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+    if (session.token) headers.Authorization = `Bearer ${session.token}`;
+    fetch('/mcp', { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })
+      .then((r) => r.json())
+      .then((r) => (tools = r.result?.tools ?? []))
+      .catch(() => (tools = []));
+  });
+
+  const claudeCode = $derived(`claude mcp add --transport http elager ${url}${session.token ? ` --header "Authorization: Bearer ${session.token}"` : ''}`);
+  const desktop = $derived(JSON.stringify({ mcpServers: { elager: { command: 'elager', args: ['--ini', '/path/to/EleLa.ini', 'mcp'] } } }, null, 2));
+
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); toast(t('ai.copied')); } catch { /* clipboard blocked */ }
+  }
+  const readonly = $derived(app.info?.ai_readonly || app.info?.readonly);
+</script>
+
+<div class="page">
+  <h1>{t('ai.title')}</h1>
+  <p class="intro">{t('ai.intro')}</p>
+  <p class="state" class:ro={readonly}>{readonly ? t('ai.readonly_on') : t('ai.readonly_off')}</p>
+
+  <section class="panel">
+    <h2>{t('ai.http')}</h2>
+    <div class="code"><code>{url}</code><button class="btn small" onclick={() => copy(url)}>{t('ai.copy')}</button></div>
+    <p class="muted small">Claude Code</p>
+    <div class="code"><code>{claudeCode}</code><button class="btn small" onclick={() => copy(claudeCode)}>{t('ai.copy')}</button></div>
+  </section>
+
+  <section class="panel">
+    <h2>{t('ai.stdio')}</h2>
+    <div class="code"><pre>{desktop}</pre><button class="btn small" onclick={() => copy(desktop)}>{t('ai.copy')}</button></div>
+  </section>
+
+  <section class="panel">
+    <h2>{t('ai.tools')} <span class="muted small">{tools.length}</span></h2>
+    <table class="data">
+      <tbody>
+        {#each tools as tl (tl.name)}
+          <tr>
+            <td class="mono name">{tl.name}</td>
+            <td>{#if tl.annotations?.readOnlyHint}<span class="chip ok">{t('ai.reads')}</span>{:else}<span class="chip copper">{t('ai.writes')}</span>{/if}</td>
+            <td class="muted">{tl.description}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </section>
+</div>
+
+<style>
+  .page { padding: var(--s5); display: grid; gap: var(--s4); max-width: 1100px; align-content: start; }
+  .intro { max-width: 75ch; color: var(--ink-2); }
+  .state { padding: var(--s2) var(--s3); border-left: 4px solid var(--green); background: var(--green-tint); border-radius: var(--r-s); }
+  .state.ro { border-color: var(--amber); background: var(--amber-tint); }
+  section { padding: var(--s4); display: grid; gap: var(--s3); overflow: auto; }
+  .code { display: flex; gap: var(--s3); align-items: flex-start; background: var(--ink); color: #e9efec; border-radius: var(--r-s); padding: var(--s3); }
+  .code code, .code pre { flex: 1; margin: 0; font-family: var(--mono); font-size: 0.85rem; white-space: pre-wrap; word-break: break-all; }
+  .code .btn { color: var(--ink); flex: none; }
+  .name { white-space: nowrap; font-weight: 700; }
+</style>
