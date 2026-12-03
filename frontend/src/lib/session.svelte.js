@@ -14,6 +14,8 @@ export const session = $state({
   token: stored.token || '',
   ini: stored.ini || '',
   exe: stored.exe || '',
+  // Claude Code scope for `claude mcp add`: local (this folder), user (all), project (.mcp.json)
+  scope: ['local', 'user', 'project'].includes(stored.scope) ? stored.scope : 'local',
 });
 
 export function saveSession() {

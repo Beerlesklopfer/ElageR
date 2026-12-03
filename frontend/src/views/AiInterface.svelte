@@ -1,6 +1,6 @@
 <script>
   import { t } from '../lib/i18n.svelte.js';
-  import { session } from '../lib/session.svelte.js';
+  import { session, saveSession } from '../lib/session.svelte.js';
   import { app } from '../lib/app.svelte.js';
   import { toast, fail } from '../lib/toast.svelte.js';
   import { copyText } from '../lib/clipboard.js';
@@ -24,9 +24,16 @@
   // Program path: local setting first (the browser may run on another machine), then the server's.
   const exe = $derived(session.exe.trim() || app.info?.exe_path || 'elager');
   const iniKnown = $derived(Boolean(session.ini.trim() || app.info?.ini_path));
-  const claudeCode = $derived(`claude mcp add --transport http elager ${url}${session.token ? ` --header "Authorization: Bearer ${session.token}"` : ''}`);
+  // Project scope goes into .mcp.json in the repository: never put the token there,
+  // Claude Code expands ${ELAGER_TOKEN} from the environment instead.
+  const scopes = ['local', 'user', 'project'];
+  const authHeader = $derived(!session.token ? ''
+    : session.scope === 'project' ? ` --header 'Authorization: Bearer \${ELAGER_TOKEN}'`
+    : ` --header ${shellQuote(`Authorization: Bearer ${session.token}`)}`);
+  const claudeCode = $derived(`claude mcp add --transport http --scope ${session.scope} elager ${url}${authHeader}`);
   const desktop = $derived(JSON.stringify({ mcpServers: { elager: { command: exe, args: ['--ini', ini, 'mcp'] } } }, null, 2));
-  const claudeStdio = $derived(`claude mcp add elager -- ${shellQuote(exe)} --ini ${shellQuote(ini)} mcp`);
+  const claudeStdio = $derived(`claude mcp add --scope ${session.scope} elager -- ${shellQuote(exe)} --ini ${shellQuote(ini)} mcp`);
+  function setScope(s) { session.scope = s; saveSession(); }
 
   async function copy(text) {
     try { await copyText(text); toast(t('ai.copied')); } catch { fail(new Error(t('common.copy_failed'))); }
@@ -38,6 +45,17 @@
   <h1>{t('ai.title')}</h1>
   <p class="intro">{t('ai.intro')}</p>
   <p class="state" class:ro={readonly}>{readonly ? t('ai.readonly_on') : t('ai.readonly_off')}</p>
+
+  <section class="panel">
+    <h2>{t('ai.scope')}</h2>
+    <div class="seg" role="radiogroup" aria-label={t('ai.scope')}>
+      {#each scopes as s}
+        <button role="radio" aria-checked={session.scope === s} class:on={session.scope === s} onclick={() => setScope(s)}>{t(`ai.scope.${s}`)}</button>
+      {/each}
+    </div>
+    <p class="muted small">{t(`ai.scope.${session.scope}_hint`)}</p>
+    {#if session.scope === 'project' && session.token}<p class="small warnline">{t('ai.scope.project_token')}</p>{/if}
+  </section>
 
   <section class="panel">
     <h2>{t('ai.http')}</h2>
@@ -82,4 +100,8 @@
   .code .btn { color: var(--ink); flex: none; }
   .warnline { padding: var(--s2) var(--s3); background: var(--amber-tint); border-left: 4px solid var(--amber); border-radius: var(--r-s); }
   .name { white-space: nowrap; font-weight: 700; }
+  .seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: var(--r-s); overflow: hidden; justify-self: start; flex-wrap: wrap; }
+  .seg button { border: 0; background: var(--silk); padding: 6px 12px; cursor: pointer; color: var(--ink-2); }
+  .seg button + button { border-left: 1px solid var(--line-2); }
+  .seg button.on { background: var(--mask); color: #fff; }
 </style>

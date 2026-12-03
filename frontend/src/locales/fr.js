@@ -331,4 +331,12 @@ export default {
   'files.gerber_zip': "Gerber « {name} » en ZIP",
   'files.no_folder': "Aucun dossier de projet. Saisissez-le sous Modifier.",
   'files.disabled': "Le serveur ne fournit pas encore de fichiers. Démarrez-le avec --doc-root (et --path-map pour les chemins Windows) pour ouvrir ici PDF, fichiers KiCad et Gerber.",
+  'ai.scope': "Où Claude Code enregistre le serveur",
+  'ai.scope.local': "Ce dossier uniquement",
+  'ai.scope.user': "Pour l’utilisateur",
+  'ai.scope.project': "Pour le projet (.mcp.json)",
+  'ai.scope.local_hint': "Disponible uniquement quand Claude Code tourne dans le dossier actuel. Enregistré pour vous seul.",
+  'ai.scope.user_hint': "Disponible dans tous vos dossiers et projets.",
+  'ai.scope.project_hint': "Écrit dans .mcp.json du dossier projet : tous ceux qui travaillent sur le dépôt l’obtiennent. Les chemins du programme et d’EleLa.ini doivent alors être valables pour tous.",
+  'ai.scope.project_token': "Le jeton n’est pas écrit dans .mcp.json : définissez la variable d’environnement ELAGER_TOKEN avant de lancer Claude Code.",
 };
