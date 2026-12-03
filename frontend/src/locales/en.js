@@ -565,4 +565,6 @@ export default {
   'gerber.type.drill': "drill",
   'gerber.type.outline': "outline",
   'gerber.type.drawing': "drawing",
+  'supplier.note_url': "Note / URL",
+  'supplier.note_url_hint': "The first URL links the order number (product page at the supplier).",
 };

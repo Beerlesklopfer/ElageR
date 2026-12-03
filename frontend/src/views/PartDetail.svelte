@@ -43,7 +43,13 @@
   const statusOpts = Array.from({ length: 8 }, (_, i) => ({ value: i, label: codeText('variante_status', i) }));
   const manufacturers = $derived(opts(lookups.addresses.filter((a) => a.hersteller)));
   const suppliers = $derived(opts(lookups.addresses.filter((a) => a.lieferant)));
-  const variantOpts = $derived((d?.varianten ?? []).map((v) => ({ value: v.id, label: [v.bezeichnung, v.gehause].filter(Boolean).join(' · ') || `#${v.id}` })));
+  // a variant without a name is known by its package or article number
+  const vlabel = (v) => [v.bezeichnung, v.gehause, v.artikelnr].filter(Boolean).join(' · ') || v.info || `#${v.id}`;
+  const variantOpts = $derived((d?.varianten ?? []).map((v) => ({ value: v.id, label: vlabel(v) })));
+  const variantName = (id) => { const v = d?.varianten.find((x) => x.id === id); return v ? vlabel(v) : ''; };
+  // EleLa has no URL column for a supplier entry: the first URL in its note is the product page
+  const productUrl = (s) => (s.bemerkung ?? '').match(/https?:\/\/[^\s<>"]+/)?.[0];
+  const noteText = (s) => (s.bemerkung ?? '').replace(/https?:\/\/[^\s<>"]+/, '').trim();
 
   const partFields = $derived([
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
@@ -83,6 +89,7 @@
     { key: 'vpemenge', label: t('supplier.pack'), type: 'number' },
     { key: 'divmenge', label: t('supplier.lot'), type: 'number' },
     { key: 'rabatt', label: t('supplier.discount'), type: 'number' },
+    { key: 'bemerkung', label: t('supplier.note_url'), type: 'textarea', hint: t('supplier.note_url_hint') },
   ]);
   const entryFields = $derived([
     { key: 'lagernr', label: t('storage.compartment') },
@@ -250,8 +257,11 @@
               {#each d.lieferanten as s (s.id)}
                 <tr>
                   <td><strong>{s.lieferant ?? '—'}</strong></td>
-                  <td class="mono">{#if s.lieferant_internet && s.bestellnr}<a href={s.lieferant_internet} target="_blank" rel="noopener">{s.bestellnr}</a>{:else}{s.bestellnr ?? ''}{/if}</td>
-                  <td class="muted">{s.variante ?? ''}</td>
+                  <td>
+                    {#if (productUrl(s) || s.lieferant_internet) && s.bestellnr}<a class="mono" href={productUrl(s) ?? s.lieferant_internet} target="_blank" rel="noopener noreferrer">{s.bestellnr}</a>{:else}<span class="mono">{s.bestellnr ?? ''}</span>{/if}
+                    {#if noteText(s)}<div class="muted small note">{noteText(s)}</div>{/if}
+                  </td>
+                  <td class="muted">{s.variante || variantName(s.bauteilvariante_id)}</td>
                   <td class="num mono">{money(s.epreis)}</td>
                   <td class="num mono">{qty(s.vpemenge)}</td>
                   <td class="num mono">{qty(s.epmenge)}</td>
@@ -331,6 +341,7 @@
 {/if}
 
 <style>
+  .note { white-space: pre-line; max-width: 28rem; }
   .part { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }
   .head { display: flex; gap: var(--s4); align-items: flex-start; }
   .gallery { display: flex; gap: var(--s2); flex-wrap: wrap; }

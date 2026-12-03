@@ -519,4 +519,6 @@ export default {
   'gerber.type.drill': "furos",
   'gerber.type.outline': "contorno",
   'gerber.type.drawing': "desenho",
+  'supplier.note_url': "Nota / URL",
+  'supplier.note_url_hint': "O primeiro URL liga o número de encomenda (página do produto no fornecedor).",
 };

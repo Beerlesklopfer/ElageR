@@ -519,4 +519,6 @@ export default {
   'gerber.type.drill': "taladros",
   'gerber.type.outline': "contorno",
   'gerber.type.drawing': "dibujo",
+  'supplier.note_url': "Nota / URL",
+  'supplier.note_url_hint': "La primera URL enlaza el número de pedido (página del producto en el proveedor).",
 };
