@@ -1,0 +1,237 @@
+//! ElageR – platform-independent electronics inventory, drop-in compatible
+//! with EleLa (MMVisual), with an AI interface (MCP).
+
+mod api;
+mod config;
+mod db;
+mod domain;
+mod mcp;
+mod web;
+
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Parser)]
+#[command(name = "elager", version, about = "ElageR – Elektronik-Lagerverwaltung, drop-in kompatibel zu EleLa, mit KI-Schnittstelle (MCP)")]
+struct Cli {
+    /// Path to EleLa.ini (default: next to the program, then working directory).
+    #[arg(long, global = true, env = "ELAGER_INI")]
+    ini: Option<PathBuf>,
+    /// Database URL, overrides EleLa.ini (sqlite://…, postgres://…, mysql://…).
+    #[arg(long, global = true, env = "ELAGER_DB_URL")]
+    db: Option<String>,
+    /// Open the database read-only.
+    #[arg(long, global = true)]
+    readonly: bool,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Start GUI server, REST API and MCP endpoint (default).
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8484", env = "ELAGER_BIND")]
+        bind: SocketAddr,
+        /// Do not open the browser.
+        #[arg(long)]
+        no_browser: bool,
+        /// Default user name for GUI requests (default: OS user).
+        #[arg(long, env = "ELAGER_USER")]
+        user: Option<String>,
+        /// User name for changes made through the AI interface.
+        #[arg(long, default_value = "KI-Agent", env = "ELAGER_AI_USER")]
+        ai_user: String,
+        /// AI interface may only read.
+        #[arg(long)]
+        ai_readonly: bool,
+        /// Bearer token required for /api and /mcp (recommended when binding to the network).
+        #[arg(long, env = "ELAGER_TOKEN")]
+        token: Option<String>,
+    },
+    /// MCP server on stdin/stdout (for Claude Desktop, Claude Code, …).
+    Mcp {
+        #[arg(long, default_value = "KI-Agent", env = "ELAGER_AI_USER")]
+        ai_user: String,
+        #[arg(long)]
+        ai_readonly: bool,
+    },
+    /// Database administration.
+    Db {
+        #[command(subcommand)]
+        cmd: DbCmd,
+    },
+    /// Create a new, empty EleLa-compatible SQLite database.
+    NewDb { path: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum DbCmd {
+    /// Show connection, EleLa version and installed extension.
+    Info,
+    /// Print the DDL of the ElageR extension (triggers + audit).
+    Ddl,
+    /// Install the ElageR extension (timestamp/user triggers, audit table).
+    Install,
+    /// Remove the ElageR extension.
+    Uninstall {
+        /// Also drop the audit table.
+        #[arg(long)]
+        purge: bool,
+    },
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run().await {
+        eprintln!("Fehler: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn db_url(cli: &Cli) -> Result<String> {
+    if let Some(u) = &cli.db {
+        return Ok(u.clone());
+    }
+    match config::find_ini(cli.ini.as_deref()) {
+        Some(p) => config::EleLaIni::load(&p)?.db_url(),
+        None => bail!(
+            "Keine Datenbank angegeben: EleLa.ini nicht gefunden. Mit --ini <Pfad> oder --db <URL> starten \
+             (oder 'elager new-db EleLa.sq3' für eine neue Datenbank)."
+        ),
+    }
+}
+
+async fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let stdio_mcp = matches!(cli.cmd, Some(Cmd::Mcp { .. }));
+    // Logs go to stderr so the stdio MCP transport stays clean.
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into()))
+        .with_writer(std::io::stderr)
+        .with_ansi(!stdio_mcp)
+        .init();
+
+    if let Some(Cmd::NewDb { path }) = &cli.cmd {
+        return new_db(path).await;
+    }
+
+    let url = db_url(&cli)?;
+    let db = db::Db::connect(db::ConnectOptions {
+        url,
+        readonly: cli.readonly,
+        create: false,
+    })
+    .await?;
+    {
+        let s = db.schema().await;
+        if !s.is_elela() {
+            bail!("{} ist keine EleLa-Datenbank (Tabellen bauteil/bauteilvariante/kiste fehlen)", db.display_url);
+        }
+        tracing::info!(
+            "Datenbank {} ({}) · EleLa {} · ElageR-Erweiterung {}",
+            db.display_url,
+            db.backend.name(),
+            s.elela_version.as_deref().unwrap_or("?"),
+            s.elager_ddl_version.map(|v| format!("v{v}")).unwrap_or_else(|| "nicht installiert".into())
+        );
+    }
+
+    match cli.cmd.unwrap_or(Cmd::Serve {
+        bind: "127.0.0.1:8484".parse().unwrap(),
+        no_browser: false,
+        user: None,
+        ai_user: "KI-Agent".into(),
+        ai_readonly: false,
+        token: None,
+    }) {
+        Cmd::Serve { bind, no_browser, user, ai_user, ai_readonly, token } => {
+            if !bind.ip().is_loopback() && token.is_none() {
+                tracing::warn!("Server lauscht im Netzwerk ({bind}) ohne --token – jeder im Netz kann lesen und buchen");
+            }
+            let state = Arc::new(api::AppState {
+                db,
+                default_user: user.unwrap_or_else(domain::os_user),
+                ai_user,
+                ai_readonly,
+                token,
+            });
+            let app = api::router(state).layer(tower_http::cors::CorsLayer::permissive());
+            let listener = tokio::net::TcpListener::bind(bind)
+                .await
+                .with_context(|| format!("Port {bind} belegt?"))?;
+            let url = format!("http://{}", if bind.ip().is_unspecified() { format!("localhost:{}", bind.port()) } else { bind.to_string() });
+            tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
+            if !no_browser {
+                let _ = open::that_detached(&url);
+            }
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = tokio::signal::ctrl_c().await;
+                })
+                .await?;
+        }
+        Cmd::Mcp { ai_user, ai_readonly } => {
+            let state = Arc::new(api::AppState {
+                db,
+                default_user: ai_user.clone(),
+                ai_user,
+                ai_readonly,
+                token: None,
+            });
+            mcp::run_stdio(state).await?;
+        }
+        Cmd::Db { cmd } => match cmd {
+            DbCmd::Info => {
+                let s = db.schema().await;
+                println!("Datenbank:          {} ({})", db.display_url, db.backend.name());
+                println!("EleLa-DB-Version:   {}", s.elela_version.as_deref().unwrap_or("?"));
+                println!("Tabellen:           {}", s.tables.len());
+                println!(
+                    "ElageR-Erweiterung: {}",
+                    s.elager_ddl_version.map(|v| format!("v{v} installiert")).unwrap_or_else(|| "nicht installiert".into())
+                );
+            }
+            DbCmd::Ddl => {
+                let s = db.schema().await;
+                print!("{}", db::ddl::script(db.backend, &db::ddl::stamped_tables(&s)));
+            }
+            DbCmd::Install => {
+                let n = db::ddl::install(&db).await?;
+                println!("ElageR-Erweiterung v{} installiert: Trigger auf {n} Tabellen, Audit in elager_audit.", db::ddl::DDL_VERSION);
+            }
+            DbCmd::Uninstall { purge } => {
+                db::ddl::uninstall(&db, purge).await?;
+                println!("ElageR-Erweiterung entfernt{}.", if purge { " (inkl. Audit-Tabelle)" } else { "" });
+            }
+        },
+        Cmd::NewDb { .. } => unreachable!(),
+    }
+    Ok(())
+}
+
+/// Reference schema of EleLa V4.2 (dumped from the EleLa demo database).
+const ELELA_SCHEMA: &str = include_str!("../reference/elela_v4_schema_sqlite.sql");
+
+async fn new_db(path: &std::path::Path) -> Result<()> {
+    if path.exists() {
+        bail!("{} existiert bereits", path.display());
+    }
+    let url = format!("sqlite://{}", path.display());
+    let db = db::Db::connect(db::ConnectOptions { url, readonly: false, create: true }).await?;
+    db.execute_raw(ELELA_SCHEMA).await?;
+    // Parameters EleLa expects in a fresh database (values as in EleLa's demo DB).
+    db.execute_raw(
+        "INSERT INTO param (ParNr, ParName, ValText, ValInt) VALUES \
+         (1, 'DB-Version', 'V4.2.23A04', NULL), (10, 'BarcodeFormat', '######', NULL), \
+         (11, 'BestellAuftragFormat', 'EK######', 0), (12, 'ISO9001Konform', NULL, 0), \
+         (13, 'RMANrFormat', 'RMA######', 0), (15, 'KVNrFormat', 'KV######', 0), \
+         (16, 'ProjektAuftragFormat', 'P######', NULL), (14, 'DateFormat', NULL, NULL)",
+    )
+    .await?;
+    println!("Neue EleLa-kompatible Datenbank angelegt: {}", path.display());
+    Ok(())
+}

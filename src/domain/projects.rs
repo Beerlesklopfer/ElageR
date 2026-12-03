@@ -1,0 +1,558 @@
+//! Projects and bills of material (`projekt`, `projektpos`): availability
+//! check, production booking, ordering missing parts, KiCad BOM import.
+
+use super::codes;
+use super::parts::avail_sql;
+use super::stock::{book_in_tx, Booking};
+use super::{conflict, invalid, not_found, Actor};
+use crate::db::crud::{self, Data};
+use crate::db::{Db, Row, RowExt, Value};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub async fn list(db: &Db, query: Option<&str>) -> Result<Vec<Row>> {
+    let mut sql = "SELECT p.ID, p.ID_ID, p.Bezeichnung, p.Beschreibung, p.Termin, p.MengeFertig, p.MengeOffen, \
+                   p.Status, p.Auftrag, p.Foto_ID, p.AendDatum, a.Bezeichnung AS kunde, \
+                   (SELECT COUNT(*) FROM projektpos pp WHERE pp.Projekt_ID = p.ID) AS positionen \
+                   FROM projekt p LEFT JOIN adr a ON a.ID = p.Adr_ID"
+        .to_string();
+    let mut params = Vec::new();
+    if let Some(q) = query.filter(|q| !q.trim().is_empty()) {
+        sql.push_str(" WHERE LOWER(p.Bezeichnung) LIKE ? OR LOWER(p.Beschreibung) LIKE ? OR LOWER(p.Auftrag) LIKE ?");
+        for _ in 0..3 {
+            params.push(super::like(q));
+        }
+    }
+    sql.push_str(" ORDER BY p.Bezeichnung");
+    db.query(&sql, &params).await
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectDetail {
+    pub projekt: Row,
+    pub positionen: Vec<Row>,
+}
+
+pub async fn detail(db: &Db, id: i64) -> Result<ProjectDetail> {
+    let projekt = db
+        .query_one(
+            "SELECT p.*, a.Bezeichnung AS kunde, k.Bezeichnung AS kiste FROM projekt p \
+             LEFT JOIN adr a ON a.ID = p.Adr_ID LEFT JOIN kiste k ON k.ID = p.Kiste_ID WHERE p.ID = ?",
+            &[Value::Int(id)],
+        )
+        .await?
+        .ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
+    let positionen = db
+        .query(
+            &format!(
+                "SELECT pp.*, b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, v.ArtikelNr AS v_artikelnr, \
+                 g.Bezeichnung AS v_gehause, {} AS verfuegbar \
+                 FROM projektpos pp \
+                 LEFT JOIN bauteil b ON b.ID = pp.Bauteil_ID \
+                 LEFT JOIN bauteilvariante v ON v.ID = pp.BauteilVariante_ID \
+                 LEFT JOIN gehause g ON g.ID = v.Gehause_ID \
+                 WHERE pp.Projekt_ID = ? ORDER BY pp.Kennz, pp.Symbol, pp.ID",
+                avail_sql("pp.BauteilVariante_ID")
+            ),
+            &[Value::Int(id)],
+        )
+        .await?;
+    Ok(ProjectDetail { projekt, positionen })
+}
+
+/// One line of the availability check, aggregated per variant.
+#[derive(Debug, Serialize, Clone)]
+pub struct NeedLine {
+    pub variante_id: Option<i64>,
+    pub bauteil_id: Option<i64>,
+    pub bezeichnung: String,
+    pub designators: Vec<String>,
+    pub position_ids: Vec<i64>,
+    pub need: f64,
+    pub available: f64,
+    /// Stock of related variants (same BauteilVerwandt_ID), usable when allowed.
+    pub related_available: f64,
+    pub related_allowed: bool,
+    pub missing: f64,
+    pub art: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Availability {
+    pub projekt_id: i64,
+    pub quantity: f64,
+    pub lines: Vec<NeedLine>,
+    pub complete: bool,
+    /// Positions without a linked variant (cannot be checked).
+    pub unlinked: Vec<Row>,
+}
+
+/// EleLa "Prüfe Menge für Produktion": need = Σ Menge × quantity per variant,
+/// ignoring positions with status 3/5/6, against available stock.
+pub async fn availability(db: &Db, id: i64, quantity: f64) -> Result<Availability> {
+    if quantity <= 0.0 {
+        return Err(invalid("Anzahl muss größer 0 sein"));
+    }
+    let positions = db
+        .query(
+            &format!(
+                "SELECT pp.ID, pp.Bauteil_ID, pp.BauteilVariante_ID, pp.Symbol, pp.Menge, pp.Verwandt, pp.Art, \
+                 pp.Bezeichnung, pp.Wert, pp.Gehause, b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, \
+                 v.BauteilVerwandt_ID AS verwandt_id \
+                 FROM projektpos pp \
+                 LEFT JOIN bauteil b ON b.ID = pp.Bauteil_ID \
+                 LEFT JOIN bauteilvariante v ON v.ID = pp.BauteilVariante_ID \
+                 WHERE pp.Projekt_ID = ? AND (pp.Status IS NULL OR pp.Status NOT IN {})",
+                codes::PPOS_OHNE_BEDARF
+            ),
+            &[Value::Int(id)],
+        )
+        .await?;
+    if positions.is_empty() && crud::get(db, "projekt", id).await?.is_none() {
+        return Err(not_found(format!("Projekt #{id} nicht gefunden")));
+    }
+    let mut lines: BTreeMap<i64, NeedLine> = BTreeMap::new();
+    let mut unlinked = Vec::new();
+    for p in positions {
+        // Work time and test points do not consume stock.
+        if matches!(p.int("art"), Some(1) | Some(3)) {
+            continue;
+        }
+        let Some(vid) = p.int("bauteilvariante_id") else {
+            unlinked.push(p);
+            continue;
+        };
+        let line = lines.entry(vid).or_insert_with(|| NeedLine {
+            variante_id: Some(vid),
+            bauteil_id: p.int("bauteil_id"),
+            bezeichnung: format!(
+                "{}{}",
+                p.text("bauteil").unwrap_or_default(),
+                p.text("variante").map(|v| format!(" / {v}")).unwrap_or_default()
+            ),
+            designators: vec![],
+            position_ids: vec![],
+            need: 0.0,
+            available: 0.0,
+            related_available: 0.0,
+            related_allowed: true,
+            missing: 0.0,
+            art: p.int("art"),
+        });
+        line.need += p.float("menge").unwrap_or(1.0) * quantity;
+        if let Some(s) = p.text("symbol") {
+            line.designators.push(s);
+        }
+        if let Some(pid) = p.int("id") {
+            line.position_ids.push(pid);
+        }
+        // Verwandt defaults to 1 in EleLa; one position forbidding it forbids it for the line.
+        if p.int("verwandt") == Some(0) {
+            line.related_allowed = false;
+        }
+    }
+    for (vid, line) in lines.iter_mut() {
+        line.available = db
+            .scalar(&format!("SELECT {} AS n", avail_sql("?")), &[Value::Int(*vid)])
+            .await?
+            .as_f64()
+            .unwrap_or(0.0);
+        line.related_available = db
+            .scalar(
+                &format!(
+                    "SELECT COALESCE(SUM({}), 0) AS n FROM bauteilvariante r \
+                     WHERE r.ID <> ? AND r.BauteilVerwandt_ID IS NOT NULL \
+                     AND r.BauteilVerwandt_ID = (SELECT BauteilVerwandt_ID FROM bauteilvariante WHERE ID = ?)",
+                    avail_sql("r.ID")
+                ),
+                &[Value::Int(*vid), Value::Int(*vid)],
+            )
+            .await?
+            .as_f64()
+            .unwrap_or(0.0);
+        let usable = line.available + if line.related_allowed { line.related_available } else { 0.0 };
+        line.missing = (line.need - usable).max(0.0);
+    }
+    let lines: Vec<NeedLine> = lines.into_values().collect();
+    let complete = lines.iter().all(|l| l.missing <= 0.0) && unlinked.is_empty();
+    Ok(Availability {
+        projekt_id: id,
+        quantity,
+        lines,
+        complete,
+        unlinked,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProductionResult {
+    pub bookings: Vec<super::stock::BookingResult>,
+    pub quantity: f64,
+}
+
+/// Books all parts for `quantity` boards out of stock (one transaction).
+/// Takes from the variant's own available stock first, largest entry first;
+/// related variants are only used when `use_related` is set and allowed.
+pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related: bool) -> Result<ProductionResult> {
+    let avail = availability(db, id, quantity).await?;
+    let blocking: Vec<&NeedLine> = avail
+        .lines
+        .iter()
+        .filter(|l| {
+            let usable = l.available + if use_related && l.related_allowed { l.related_available } else { 0.0 };
+            usable + 1e-9 < l.need
+        })
+        .collect();
+    if !blocking.is_empty() {
+        let list: Vec<String> = blocking
+            .iter()
+            .map(|l| format!("{} (Bedarf {}, verfügbar {})", l.bezeichnung, l.need, l.available))
+            .collect();
+        return Err(conflict(format!(
+            "Bestand reicht nicht für {quantity} Stück: {}",
+            list.join("; ")
+        )));
+    }
+    let mut tx = db.begin(&actor.user).await?;
+    let mut bookings = Vec::new();
+    for line in &avail.lines {
+        let Some(vid) = line.variante_id else { continue };
+        let mut remaining = line.need;
+        let mut variants = vec![vid];
+        if use_related && line.related_allowed {
+            let rel = tx
+                .query(
+                    "SELECT r.ID FROM bauteilvariante r WHERE r.ID <> ? AND r.BauteilVerwandt_ID IS NOT NULL \
+                     AND r.BauteilVerwandt_ID = (SELECT BauteilVerwandt_ID FROM bauteilvariante WHERE ID = ?) \
+                     ORDER BY r.VerwandtPrio",
+                    &[Value::Int(vid), Value::Int(vid)],
+                )
+                .await?;
+            variants.extend(rel.iter().filter_map(|r| r.int("id")));
+        }
+        for v in variants {
+            if remaining <= 1e-9 {
+                break;
+            }
+            let entries = tx
+                .query(
+                    &format!(
+                        "SELECT k.ID, k.Menge FROM bauteilkiste k LEFT JOIN kiste o ON o.ID = k.Kiste_ID \
+                         WHERE k.BauteilVariante_ID = ? AND k.Menge > 0 \
+                         AND (k.Status IS NULL OR k.Status NOT IN {}) AND (o.Status IS NULL OR o.Status NOT IN {}) \
+                         ORDER BY k.Menge DESC",
+                        codes::KISTE_EINTRAG_NICHT_VERFUEGBAR,
+                        codes::KISTE_NICHT_VERFUEGBAR
+                    ),
+                    &[Value::Int(v)],
+                )
+                .await?;
+            for e in entries {
+                if remaining <= 1e-9 {
+                    break;
+                }
+                let take = remaining.min(e.float("menge").unwrap_or(0.0));
+                if take <= 0.0 {
+                    continue;
+                }
+                bookings.push(
+                    book_in_tx(
+                        &mut tx,
+                        actor,
+                        &Booking {
+                            bauteilkiste_id: e.int("id"),
+                            delta: -take,
+                            reason: Some(format!("Produktion {quantity} Stück")),
+                            projekt_id: Some(id),
+                            projektpos_id: line.position_ids.first().copied(),
+                            ..Default::default()
+                        },
+                    )
+                    .await?,
+                );
+                remaining -= take;
+            }
+        }
+        if remaining > 1e-9 {
+            return Err(conflict(format!("Bestand für {} reicht nicht (Rest {remaining})", line.bezeichnung)));
+        }
+    }
+    tx.commit().await?;
+    Ok(ProductionResult { bookings, quantity })
+}
+
+/// Creates order lines for all missing parts (packs rounded up to the VPE).
+pub async fn order_missing(db: &Db, actor: &Actor, id: i64, quantity: f64) -> Result<Vec<super::orders::OrderCreated>> {
+    let avail = availability(db, id, quantity).await?;
+    let mut created = Vec::new();
+    for l in avail.lines.iter().filter(|l| l.missing > 0.0) {
+        let Some(vid) = l.variante_id else { continue };
+        let offer = super::parts::best_offer(db, vid, l.missing).await?;
+        let pack = offer.as_ref().and_then(|o| o.float("vpemenge")).filter(|v| *v > 0.0).unwrap_or(1.0);
+        let packs = (l.missing / pack).ceil();
+        let r = super::orders::create(
+            db,
+            actor,
+            &super::orders::NewOrder {
+                variante_id: vid,
+                quantity: Some(packs),
+                projekt_id: Some(id),
+                allow_duplicate: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        created.push(r);
+    }
+    Ok(created)
+}
+
+pub async fn create(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
+    if data.get("bezeichnung").and_then(Value::to_text).map(|s| s.trim().is_empty()).unwrap_or(true) {
+        return Err(invalid("Bezeichnung fehlt"));
+    }
+    let mut tx = db.begin(&actor.user).await?;
+    let id = crud::insert(&mut tx, "projekt", &data).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+pub async fn update(db: &Db, actor: &Actor, id: i64, data: Data) -> Result<()> {
+    let mut tx = db.begin(&actor.user).await?;
+    crud::update(&mut tx, "projekt", id, &data).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: Data) -> Result<i64> {
+    let mut tx = db.begin(&actor.user).await?;
+    // Fill Bauteil_ID from the variant so EleLa's joins work.
+    if let Some(vid) = data.get("bauteilvariante_id").and_then(Value::as_i64) {
+        if !data.contains_key("bauteil_id") {
+            if let Some(v) = crud::get_tx(&mut tx, "bauteilvariante", vid).await? {
+                data.insert("bauteil_id".into(), Value::from(v.int("bauteil_id")));
+            }
+        }
+    }
+    let id = match id {
+        Some(id) => {
+            crud::update(&mut tx, "projektpos", id, &data).await?;
+            id
+        }
+        None => {
+            if data.get("projekt_id").and_then(Value::as_i64).is_none() {
+                return Err(invalid("projekt_id fehlt"));
+            }
+            data.entry("verwandt".into()).or_insert(Value::Int(1));
+            data.entry("menge".into()).or_insert(Value::Float(1.0));
+            crud::insert(&mut tx, "projektpos", &data).await?
+        }
+    };
+    tx.commit().await?;
+    Ok(id)
+}
+
+pub async fn delete_position(db: &Db, actor: &Actor, id: i64) -> Result<()> {
+    let mut tx = db.begin(&actor.user).await?;
+    crud::delete(&mut tx, "projektpos", id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// KiCad BOM import
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Deserialize)]
+pub struct BomImport {
+    /// CSV/TSV text as exported by KiCad (BOM or position file).
+    pub csv: String,
+    /// Remove existing positions of the project first.
+    #[serde(default)]
+    pub replace: bool,
+    /// Column mapping overrides (header names, case-insensitive).
+    pub col_reference: Option<String>,
+    pub col_value: Option<String>,
+    pub col_footprint: Option<String>,
+    pub col_quantity: Option<String>,
+    pub col_mpn: Option<String>,
+    /// Only report what would be imported.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BomLine {
+    pub symbol: String,
+    pub wert: String,
+    pub gehause: String,
+    pub mpn: String,
+    pub variante_id: Option<i64>,
+    pub bauteil_id: Option<i64>,
+    pub match_by: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BomResult {
+    pub lines: Vec<BomLine>,
+    pub imported: usize,
+    pub matched: usize,
+}
+
+fn find_col(headers: &[String], wanted: Option<&str>, candidates: &[&str]) -> Option<usize> {
+    let norm = |s: &str| s.trim().trim_matches('"').to_lowercase();
+    if let Some(w) = wanted {
+        return headers.iter().position(|h| norm(h) == norm(w));
+    }
+    candidates
+        .iter()
+        .find_map(|c| headers.iter().position(|h| norm(h) == *c))
+}
+
+/// Splits "C1,C2, C5-C7" style reference lists into single designators.
+fn split_refs(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in s.split([',', ' ', ';']).map(str::trim).filter(|p| !p.is_empty()) {
+        if let Some((a, b)) = part.split_once('-') {
+            let prefix: String = a.chars().take_while(|c| c.is_alphabetic()).collect();
+            let na: Option<u32> = a[prefix.len()..].parse().ok();
+            let nb: Option<u32> = b.trim_start_matches(prefix.as_str()).parse().ok();
+            if let (Some(na), Some(nb)) = (na, nb) {
+                if nb >= na && nb - na < 1000 {
+                    for n in na..=nb {
+                        out.push(format!("{prefix}{n}"));
+                    }
+                    continue;
+                }
+            }
+        }
+        out.push(part.to_string());
+    }
+    out
+}
+
+pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Result<BomResult> {
+    if crud::get(db, "projekt", id).await?.is_none() {
+        return Err(not_found(format!("Projekt #{id} nicht gefunden")));
+    }
+    let delim = if imp.csv.lines().next().map(|l| l.contains('\t')).unwrap_or(false) {
+        b'\t'
+    } else if imp.csv.lines().next().map(|l| l.matches(';').count() > l.matches(',').count()).unwrap_or(false) {
+        b';'
+    } else {
+        b','
+    };
+    let mut rdr = csv::ReaderBuilder::new()
+        .delimiter(delim)
+        .flexible(true)
+        .from_reader(imp.csv.as_bytes());
+    let headers: Vec<String> = rdr.headers()?.iter().map(|s| s.to_string()).collect();
+    let c_ref = find_col(&headers, imp.col_reference.as_deref(), &["reference", "references", "ref", "designator", "refs"])
+        .ok_or_else(|| invalid(format!("Spalte für Referenzen nicht gefunden (Spalten: {})", headers.join(", "))))?;
+    let c_val = find_col(&headers, imp.col_value.as_deref(), &["value", "val", "wert"]);
+    let c_fp = find_col(&headers, imp.col_footprint.as_deref(), &["footprint", "package", "gehäuse", "gehause"]);
+    let c_qty = find_col(&headers, imp.col_quantity.as_deref(), &["qty", "quantity", "menge", "anzahl"]);
+    let c_mpn = find_col(&headers, imp.col_mpn.as_deref(), &["mpn", "manufacturer_part_number", "artikelnr", "part number", "mfr part"]);
+
+    let mut lines = Vec::new();
+    for rec in rdr.records() {
+        let rec = rec?;
+        let get = |c: Option<usize>| c.and_then(|c| rec.get(c)).unwrap_or("").trim().to_string();
+        let refs = split_refs(&get(Some(c_ref)));
+        let _ = get(c_qty); // quantity is implied by the number of designators
+        let value = get(c_val);
+        let footprint = get(c_fp)
+            .rsplit(':')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let mpn = get(c_mpn);
+        // Match: MPN against ArtikelNr/ArtikelNr2, else value+footprint against variant/part names.
+        let mut variant: Option<Row> = None;
+        let mut match_by = None;
+        if !mpn.is_empty() {
+            variant = db
+                .query_one(
+                    "SELECT ID, Bauteil_ID FROM bauteilvariante WHERE LOWER(ArtikelNr) = LOWER(?) OR LOWER(ArtikelNr2) = LOWER(?)",
+                    &[Value::Text(mpn.clone()), Value::Text(mpn.clone())],
+                )
+                .await?;
+            if variant.is_some() {
+                match_by = Some("mpn".to_string());
+            }
+        }
+        if variant.is_none() && !value.is_empty() && !footprint.is_empty() {
+            variant = db
+                .query_one(
+                    "SELECT v.ID, v.Bauteil_ID FROM bauteilvariante v LEFT JOIN gehause g ON g.ID = v.Gehause_ID \
+                     LEFT JOIN bauteil b ON b.ID = v.Bauteil_ID \
+                     WHERE (LOWER(v.Bezeichnung) LIKE ? OR LOWER(b.Bezeichnung) LIKE ?) \
+                     AND (LOWER(g.Bezeichnung) = LOWER(?) OR LOWER(?) LIKE '%' || LOWER(g.Bezeichnung) || '%')",
+                    &[super::like(&value), super::like(&value), Value::Text(footprint.clone()), Value::Text(footprint.clone())],
+                )
+                .await
+                .unwrap_or(None);
+            if variant.is_some() {
+                match_by = Some("wert+gehäuse".to_string());
+            }
+        }
+        for r in refs {
+            lines.push(BomLine {
+                symbol: r,
+                wert: value.clone(),
+                gehause: footprint.clone(),
+                mpn: mpn.clone(),
+                variante_id: variant.as_ref().and_then(|v| v.int("id")),
+                bauteil_id: variant.as_ref().and_then(|v| v.int("bauteil_id")),
+                match_by: match_by.clone(),
+            });
+        }
+    }
+    let matched = lines.iter().filter(|l| l.variante_id.is_some()).count();
+    if imp.dry_run {
+        return Ok(BomResult { lines, imported: 0, matched });
+    }
+    let mut tx = db.begin(&actor.user).await?;
+    if imp.replace {
+        tx.execute("DELETE FROM projektpos WHERE Projekt_ID = ?", &[Value::Int(id)]).await?;
+    }
+    for (i, l) in lines.iter().enumerate() {
+        let mut d = crate::data! {
+            "projekt_id" => id,
+            "symbol" => l.symbol.clone(),
+            "wert" => l.wert.clone(),
+            "gehause" => l.gehause.chars().take(50).collect::<String>(),
+            "bezeichnung" => if l.wert.is_empty() { l.symbol.clone() } else { l.wert.clone() },
+            "artikelnr" => if l.mpn.is_empty() { None } else { Some(l.mpn.clone()) },
+            "menge" => 1.0,
+            "kennz" => (i + 1) as i64,
+            "verwandt" => 1,
+            "art" => 0,
+        };
+        if let Some(v) = l.variante_id {
+            d.insert("bauteilvariante_id".into(), Value::Int(v));
+        }
+        if let Some(b) = l.bauteil_id {
+            d.insert("bauteil_id".into(), Value::Int(b));
+        }
+        crud::insert(&mut tx, "projektpos", &d).await?;
+    }
+    tx.commit().await?;
+    Ok(BomResult {
+        imported: lines.len(),
+        matched,
+        lines,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_refs;
+
+    #[test]
+    fn refs() {
+        assert_eq!(split_refs("C1, C2,C5-C7"), vec!["C1", "C2", "C5", "C6", "C7"]);
+        assert_eq!(split_refs("R1 R2"), vec!["R1", "R2"]);
+    }
+}

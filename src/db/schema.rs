@@ -1,0 +1,264 @@
+//! Schema-Erkennung der angebundenen EleLa-Datenbank.
+//!
+//! ElageR verändert das EleLa-Schema nicht. Stattdessen wird beim Start gelesen,
+//! welche Tabellen und Spalten tatsächlich vorhanden sind (je nach EleLa-Version
+//! unterschiedlich), und alle Schreibzugriffe werden auf diese Spalten begrenzt
+//! und in den passenden Datentyp umgewandelt.
+
+use super::{Backend, Db, Value};
+use anyhow::Result;
+use indexmap::IndexMap;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColKind {
+    Int,
+    Float,
+    Text,
+    Date,
+    DateTime,
+    Json,
+    Blob,
+    Bool,
+}
+
+impl ColKind {
+    pub fn from_sql_type(t: &str) -> ColKind {
+        let t = t.to_lowercase();
+        if t.contains("timestamp") || t.contains("datetime") {
+            ColKind::DateTime
+        } else if t.contains("date") {
+            ColKind::Date
+        } else if t.contains("bool") || t == "bit" {
+            ColKind::Bool
+        } else if t.contains("int") {
+            ColKind::Int
+        } else if t.contains("double")
+            || t.contains("real")
+            || t.contains("float")
+            || t.contains("numeric")
+            || t.contains("decimal")
+        {
+            ColKind::Float
+        } else if t.contains("json") {
+            ColKind::Json
+        } else if t.contains("blob") || t.contains("bytea") || t.contains("binary") {
+            ColKind::Blob
+        } else {
+            ColKind::Text
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ColumnInfo {
+    /// Spaltenname wie in der Datenbank.
+    pub name: String,
+    pub sql_type: String,
+    pub kind: ColKind,
+    /// ID wird von der Datenbank vergeben (AutoInc/Serial/Identity).
+    pub auto: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TableInfo {
+    pub name: String,
+    /// Schlüssel: Spaltenname in Kleinbuchstaben.
+    pub columns: IndexMap<String, ColumnInfo>,
+}
+
+impl TableInfo {
+    pub fn col(&self, name: &str) -> Option<&ColumnInfo> {
+        self.columns.get(&name.to_lowercase())
+    }
+    pub fn has(&self, name: &str) -> bool {
+        self.columns.contains_key(&name.to_lowercase())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Schema {
+    pub backend: Option<Backend>,
+    /// Schlüssel: Tabellenname in Kleinbuchstaben.
+    pub tables: IndexMap<String, TableInfo>,
+    /// EleLa-Datenbankversion aus `param` (ParNr 1).
+    pub elela_version: Option<String>,
+    /// Version der ElageR-Erweiterung (Trigger/Audit), falls installiert.
+    pub elager_ddl_version: Option<i64>,
+}
+
+impl Schema {
+    pub fn table(&self, name: &str) -> Option<&TableInfo> {
+        self.tables.get(&name.to_lowercase())
+    }
+    pub fn has_table(&self, name: &str) -> bool {
+        self.tables.contains_key(&name.to_lowercase())
+    }
+    pub fn has_col(&self, table: &str, col: &str) -> bool {
+        self.table(table).map(|t| t.has(col)).unwrap_or(false)
+    }
+
+    /// Ist das eine EleLa-Datenbank? (Kerntabellen vorhanden)
+    pub fn is_elela(&self) -> bool {
+        ["param", "bauteil", "bauteilvariante", "tree_typ", "kiste"]
+            .iter()
+            .all(|t| self.has_table(t))
+    }
+
+    /// Wandelt einen Wert in den Spaltentyp um (z. B. Text → Datum für PostgreSQL).
+    pub fn coerce(&self, table: &str, col: &str, v: Value) -> Value {
+        let Some(c) = self.table(table).and_then(|t| t.col(col)) else {
+            return v;
+        };
+        coerce(c.kind, v)
+    }
+}
+
+pub fn coerce(kind: ColKind, v: Value) -> Value {
+    use super::value::{parse_date, parse_datetime};
+    match (kind, v) {
+        (_, Value::Null) => Value::Null,
+        (ColKind::Int | ColKind::Bool, Value::Text(s)) if s.trim().is_empty() => Value::Null,
+        (ColKind::Int | ColKind::Bool, v) => v.as_i64().map(Value::Int).unwrap_or(Value::Null),
+        (ColKind::Float, Value::Text(s)) if s.trim().is_empty() => Value::Null,
+        (ColKind::Float, v) => v.as_f64().map(Value::Float).unwrap_or(Value::Null),
+        (ColKind::Date, Value::Text(s)) => {
+            if s.trim().is_empty() {
+                Value::Null
+            } else {
+                parse_date(&s).map(Value::Date).unwrap_or(Value::Null)
+            }
+        }
+        (ColKind::Date, Value::DateTime(d)) => Value::Date(d.date()),
+        (ColKind::DateTime, Value::Text(s)) => {
+            if s.trim().is_empty() {
+                Value::Null
+            } else {
+                parse_datetime(&s).map(Value::DateTime).unwrap_or(Value::Null)
+            }
+        }
+        (ColKind::DateTime, Value::Date(d)) => Value::DateTime(d.and_hms_opt(0, 0, 0).unwrap()),
+        (ColKind::Json, Value::Text(s)) => {
+            if s.trim().is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_str(&s).map(Value::Json).unwrap_or(Value::Text(s))
+            }
+        }
+        (ColKind::Text, Value::Int(i)) => Value::Text(i.to_string()),
+        (ColKind::Text, Value::Float(f)) => Value::Text(f.to_string()),
+        (ColKind::Text, Value::Json(j)) => Value::Text(j.to_string()),
+        (_, v) => v,
+    }
+}
+
+pub async fn load(db: &Db) -> Result<Schema> {
+    let mut s = Schema {
+        backend: Some(db.backend),
+        ..Default::default()
+    };
+    match db.backend {
+        Backend::Sqlite => {
+            let tables = db
+                .query(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+                    &[],
+                )
+                .await?;
+            for t in tables {
+                let Some(tname) = t.get("name").and_then(Value::to_text) else { continue };
+                let cols = db
+                    .query(&format!("PRAGMA table_info(\"{}\")", tname.replace('"', "")), &[])
+                    .await?;
+                let mut ti = TableInfo {
+                    name: tname.clone(),
+                    columns: IndexMap::new(),
+                };
+                for c in cols {
+                    let name = c.get("name").and_then(Value::to_text).unwrap_or_default();
+                    let ty = c.get("type").and_then(Value::to_text).unwrap_or_default();
+                    let pk = c.get("pk").and_then(Value::as_i64).unwrap_or(0) > 0;
+                    ti.columns.insert(
+                        name.to_lowercase(),
+                        ColumnInfo {
+                            kind: ColKind::from_sql_type(&ty),
+                            auto: pk && ty.eq_ignore_ascii_case("integer"),
+                            name,
+                            sql_type: ty,
+                        },
+                    );
+                }
+                s.tables.insert(tname.to_lowercase(), ti);
+            }
+        }
+        Backend::Postgres | Backend::MySql => {
+            let sql = if db.backend == Backend::Postgres {
+                "SELECT table_name, column_name, data_type, column_default, is_identity AS extra \
+                 FROM information_schema.columns WHERE table_schema = current_schema() \
+                 ORDER BY table_name, ordinal_position"
+            } else {
+                "SELECT table_name, column_name, data_type, column_default, extra \
+                 FROM information_schema.columns WHERE table_schema = database() \
+                 ORDER BY table_name, ordinal_position"
+            };
+            for c in db.query(sql, &[]).await? {
+                let tname = c.get("table_name").and_then(Value::to_text).unwrap_or_default();
+                let name = c.get("column_name").and_then(Value::to_text).unwrap_or_default();
+                let ty = c.get("data_type").and_then(Value::to_text).unwrap_or_default();
+                let def = c.get("column_default").and_then(Value::to_text).unwrap_or_default();
+                let extra = c.get("extra").and_then(Value::to_text).unwrap_or_default();
+                let auto = def.contains("nextval")
+                    || extra.eq_ignore_ascii_case("yes")
+                    || extra.to_lowercase().contains("auto_increment");
+                let ti = s.tables.entry(tname.to_lowercase()).or_insert_with(|| TableInfo {
+                    name: tname.clone(),
+                    columns: IndexMap::new(),
+                });
+                ti.columns.insert(
+                    name.to_lowercase(),
+                    ColumnInfo {
+                        kind: ColKind::from_sql_type(&ty),
+                        auto,
+                        name,
+                        sql_type: ty,
+                    },
+                );
+            }
+        }
+    }
+    if s.has_table("param") {
+        if let Ok(Some(r)) = db
+            .query_one("SELECT ValText FROM param WHERE ParNr = 1", &[])
+            .await
+        {
+            s.elela_version = r.get("valtext").and_then(Value::to_text);
+        }
+    }
+    if s.has_table("elager_meta") {
+        if let Ok(v) = db
+            .scalar("SELECT val FROM elager_meta WHERE name = 'ddl_version'", &[])
+            .await
+        {
+            s.elager_ddl_version = v.as_i64();
+        }
+    }
+    Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds() {
+        assert_eq!(ColKind::from_sql_type("DATETIME"), ColKind::DateTime);
+        assert_eq!(ColKind::from_sql_type("timestamp without time zone"), ColKind::DateTime);
+        assert_eq!(ColKind::from_sql_type("DATE"), ColKind::Date);
+        assert_eq!(ColKind::from_sql_type("INTEGER"), ColKind::Int);
+        assert_eq!(ColKind::from_sql_type("double precision"), ColKind::Float);
+        assert_eq!(ColKind::from_sql_type("VARCHAR(100)"), ColKind::Text);
+        assert_eq!(ColKind::from_sql_type("JSON"), ColKind::Json);
+        assert_eq!(ColKind::from_sql_type("bytea"), ColKind::Blob);
+    }
+}

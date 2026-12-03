@@ -1,0 +1,121 @@
+//! Global search across all EleLa areas (parts, variants, order numbers,
+//! boxes, projects, addresses, packages, knowledge base).
+
+use super::like;
+use crate::db::{Db, Row, RowExt, Value};
+use anyhow::Result;
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+pub struct Hit {
+    /// Area: bauteil, variante, bestellnr, kiste, projekt, adresse, gehaeuse, wissen
+    pub kind: &'static str,
+    pub id: i64,
+    /// Part to navigate to (for variant/order-number hits).
+    pub bauteil_id: Option<i64>,
+    pub title: String,
+    pub subtitle: String,
+}
+
+pub async fn search(db: &Db, q: &str, limit: i64) -> Result<Vec<Hit>> {
+    let q = q.trim();
+    if q.is_empty() {
+        return Ok(vec![]);
+    }
+    let lim = limit.clamp(1, 200);
+    let p1 = [like(q)];
+    let mut hits = Vec::new();
+
+    // Exact barcode/EAN first – a scanner delivers the whole code.
+    let exact = db
+        .query(
+            "SELECT v.ID, v.Bauteil_ID, v.Bezeichnung, b.Bezeichnung AS bauteil FROM bauteilvariante v \
+             LEFT JOIN bauteil b ON b.ID = v.Bauteil_ID WHERE v.Barcode = ? OR v.EAN = ?",
+            &[Value::Text(q.into()), Value::Text(q.into())],
+        )
+        .await?;
+    for r in exact {
+        hits.push(Hit {
+            kind: "variante",
+            id: r.int("id").unwrap_or(0),
+            bauteil_id: r.int("bauteil_id"),
+            title: r.text("bauteil").unwrap_or_default(),
+            subtitle: format!("Barcode · {}", r.text("bezeichnung").unwrap_or_default()),
+        });
+    }
+
+    let add = |hits: &mut Vec<Hit>, rows: Vec<Row>, kind: &'static str, sub: &dyn Fn(&Row) -> String| {
+        for r in rows {
+            let id = r.int("id").unwrap_or(0);
+            if hits.iter().any(|h| h.kind == kind && h.id == id) {
+                continue;
+            }
+            hits.push(Hit {
+                kind,
+                id,
+                bauteil_id: r.int("bauteil_id"),
+                title: r.text("bezeichnung").unwrap_or_default(),
+                subtitle: sub(&r),
+            });
+        }
+    };
+
+    let rows = db
+        .query(
+            &format!(
+                "SELECT b.ID, b.ID AS bauteil_id, b.Bezeichnung, t.Bezeichnung AS typ FROM bauteil b \
+                 LEFT JOIN tree_typ t ON t.ID = b.tree_typ_ID \
+                 WHERE LOWER(b.Bezeichnung) LIKE ? ORDER BY b.Bezeichnung LIMIT {lim}"
+            ),
+            &p1,
+        )
+        .await?;
+    add(&mut hits, rows, "bauteil", &|r| r.text("typ").unwrap_or_default());
+
+    let rows = db
+        .query(
+            &format!(
+                "SELECT v.ID, v.Bauteil_ID, b.Bezeichnung AS bezeichnung, v.Bezeichnung AS variante, v.ArtikelNr, v.SMD_Text \
+                 FROM bauteilvariante v LEFT JOIN bauteil b ON b.ID = v.Bauteil_ID \
+                 WHERE LOWER(v.Bezeichnung) LIKE ? OR LOWER(v.ArtikelNr) LIKE ? OR LOWER(v.ArtikelNr2) LIKE ? \
+                 OR LOWER(v.SMD_Text) LIKE ? OR LOWER(v.BezKurz) LIKE ? ORDER BY b.Bezeichnung LIMIT {lim}"
+            ),
+            &[like(q), like(q), like(q), like(q), like(q)],
+        )
+        .await?;
+    add(&mut hits, rows, "variante", &|r| {
+        [r.text("variante"), r.text("artikelnr"), r.text("smd_text").map(|s| format!("SMD {s}"))]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    });
+
+    let rows = db
+        .query(
+            &format!(
+                "SELECT a.ID, a.Bauteil_ID, b.Bezeichnung AS bezeichnung, a.BestellNr, l.Bezeichnung AS lieferant \
+                 FROM bauteiladr a LEFT JOIN bauteil b ON b.ID = a.Bauteil_ID LEFT JOIN adr l ON l.ID = a.Adr_ID \
+                 WHERE LOWER(a.BestellNr) LIKE ? LIMIT {lim}"
+            ),
+            &p1,
+        )
+        .await?;
+    add(&mut hits, rows, "bestellnr", &|r| {
+        format!("{} · {}", r.text("lieferant").unwrap_or_default(), r.text("bestellnr").unwrap_or_default())
+    });
+
+    for (kind, sql, subcol) in [
+        ("kiste", "SELECT ID, Bezeichnung, Lagerort AS sub FROM kiste WHERE LOWER(Bezeichnung) LIKE ? OR LOWER(Lagerort) LIKE ? OR LOWER(Barcode) LIKE ?", 3),
+        ("projekt", "SELECT ID, Bezeichnung, Auftrag AS sub FROM projekt WHERE LOWER(Bezeichnung) LIKE ? OR LOWER(Auftrag) LIKE ? OR LOWER(SNr) LIKE ?", 3),
+        ("adresse", "SELECT ID, Bezeichnung, Firma AS sub FROM adr WHERE LOWER(Bezeichnung) LIKE ? OR LOWER(Firma) LIKE ? OR LOWER(Name) LIKE ?", 3),
+        ("gehaeuse", "SELECT ID, Bezeichnung, Typ AS sub FROM gehause WHERE LOWER(Bezeichnung) LIKE ? OR LOWER(Normbez) LIKE ? OR LOWER(Herstellerbez) LIKE ?", 3),
+        ("wissen", "SELECT ID, Bezeichnung, Thema AS sub FROM wissen WHERE LOWER(Bezeichnung) LIKE ? OR LOWER(Thema) LIKE ? OR LOWER(Beschreibung) LIKE ?", 3),
+    ] {
+        let params: Vec<Value> = (0..subcol).map(|_| like(q)).collect();
+        let rows = db.query(&format!("{sql} ORDER BY Bezeichnung LIMIT {lim}"), &params).await?;
+        add(&mut hits, rows, kind, &|r| r.text("sub").unwrap_or_default());
+    }
+    hits.truncate((lim * 4) as usize);
+    Ok(hits)
+}

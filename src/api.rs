@@ -1,0 +1,499 @@
+//! REST API for the GUI. Thin layer over `domain`.
+
+use crate::db::crud::data_from_json;
+use crate::db::Db;
+use crate::domain::{self, codes, misc, orders, parts, projects, search, stock, Actor, DomainError};
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value as J};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Db,
+    /// Fallback user for requests without `X-ElageR-User`.
+    pub default_user: String,
+    /// User name the AI interface books under (shows up in movements and audit).
+    pub ai_user: String,
+    /// AI interface may only read.
+    pub ai_readonly: bool,
+    /// Optional bearer token protecting /api and /mcp.
+    pub token: Option<String>,
+}
+
+pub type Shared = Arc<AppState>;
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+pub struct ApiError(anyhow::Error);
+
+impl<E: Into<anyhow::Error>> From<E> for ApiError {
+    fn from(e: E) -> Self {
+        ApiError(e.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = match self.0.downcast_ref::<DomainError>() {
+            Some(DomainError::NotFound(_)) => StatusCode::NOT_FOUND,
+            Some(DomainError::Invalid(_)) => StatusCode::BAD_REQUEST,
+            Some(DomainError::Conflict(_)) => StatusCode::CONFLICT,
+            None => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        if status == StatusCode::INTERNAL_SERVER_ERROR {
+            tracing::error!("{:#}", self.0);
+        }
+        (status, Json(json!({ "error": format!("{:#}", self.0) }))).into_response()
+    }
+}
+
+type R<T> = Result<Json<T>, ApiError>;
+
+fn ok() -> Json<J> {
+    Json(json!({"ok": true}))
+}
+
+// ---------------------------------------------------------------------------
+// Acting user and auth
+// ---------------------------------------------------------------------------
+
+/// The user on whose behalf a request acts (header `X-ElageR-User`).
+pub struct User(pub Actor);
+
+impl FromRequestParts<Shared> for User {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut Parts, state: &Shared) -> Result<Self, Self::Rejection> {
+        let name = parts
+            .headers
+            .get("x-elager-user")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| {
+                percent_encoding::percent_decode_str(s)
+                    .decode_utf8_lossy()
+                    .trim()
+                    .chars()
+                    .take(50)
+                    .collect::<String>()
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| state.default_user.clone());
+        Ok(User(Actor::new(name)))
+    }
+}
+
+pub fn check_token(state: &AppState, headers: &HeaderMap) -> bool {
+    match &state.token {
+        None => true,
+        Some(t) => headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(|v| constant_eq(v.as_bytes(), t.as_bytes()))
+            .unwrap_or(false),
+    }
+}
+
+fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+async fn auth(
+    State(st): State<Shared>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !check_token(&st, req.headers()) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Anmeldung erforderlich (Bearer-Token)"}))).into_response();
+    }
+    next.run(req).await
+}
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+
+pub fn router(state: Shared) -> Router {
+    let api = Router::new()
+        .route("/info", get(info))
+        .route("/codes", get(|| async { Json(codes::all()) }))
+        .route("/overview", get(overview))
+        .route("/types", get(types))
+        .route("/parts", get(list_parts).post(create_part))
+        .route("/parts/{id}", get(get_part).put(update_part).delete(delete_part))
+        .route("/variants", post(create_variant))
+        .route("/variants/{id}", put(update_variant).delete(delete_variant))
+        .route("/suppliers", post(create_supplier))
+        .route("/suppliers/{id}", put(update_supplier).delete(delete_supplier))
+        .route("/stock/book", post(book))
+        .route("/stock/count", post(count))
+        .route("/stock/transfer", post(transfer))
+        .route("/stock/movements", get(movements))
+        .route("/stock/below-min", get(below_min))
+        .route("/stock/{id}", put(update_stock_entry))
+        .route("/orders", get(list_orders).post(create_order))
+        .route("/orders/{id}", put(update_order).delete(delete_order))
+        .route("/orders/{id}/status", post(order_status))
+        .route("/orders/{id}/receive", post(order_receive))
+        .route("/orders/{id}/archive", post(order_archive))
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{id}", get(get_project).put(update_project))
+        .route("/projects/{id}/availability", get(project_availability))
+        .route("/projects/{id}/produce", post(project_produce))
+        .route("/projects/{id}/order-missing", post(project_order_missing))
+        .route("/projects/{id}/bom", post(project_bom))
+        .route("/positions", post(create_position))
+        .route("/positions/{id}", put(update_position).delete(delete_position))
+        .route("/search", get(do_search))
+        .route("/boxes", get(boxes))
+        .route("/boxes/{id}/contents", get(box_contents))
+        .route("/packages", get(packages))
+        .route("/addresses", get(addresses))
+        .route("/knowledge", get(knowledge))
+        .route("/t/{table}", post(generic_create))
+        .route("/t/{table}/{id}", get(generic_get).put(generic_update).delete(generic_delete))
+        .route("/photos/{id}", get(photo))
+        .route("/audit", get(audit))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), auth));
+    Router::new()
+        .nest("/api", api)
+        .route("/mcp", post(crate::mcp::http_handler).get(crate::mcp::http_get))
+        .fallback(crate::web::static_handler)
+        .with_state(state)
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+async fn info(State(st): State<Shared>) -> R<J> {
+    let s = st.db.schema().await;
+    Ok(Json(json!({
+        "app": "ElageR",
+        "version": env!("CARGO_PKG_VERSION"),
+        "backend": st.db.backend,
+        "backend_name": st.db.backend.name(),
+        "db": st.db.display_url,
+        "readonly": st.db.readonly,
+        "elela_db_version": s.elela_version,
+        "is_elela": s.is_elela(),
+        "elager_ddl_version": s.elager_ddl_version,
+        "tables": s.tables.len(),
+        "default_user": st.default_user,
+        "ai_readonly": st.ai_readonly,
+    })))
+}
+
+async fn overview(State(st): State<Shared>) -> R<misc::Overview> {
+    Ok(Json(misc::overview(&st.db).await?))
+}
+
+async fn types(State(st): State<Shared>) -> R<Vec<parts::TypeNode>> {
+    Ok(Json(parts::type_tree(&st.db).await?))
+}
+
+async fn list_parts(State(st): State<Shared>, Query(f): Query<parts::PartFilter>) -> R<domain::Page> {
+    Ok(Json(parts::list_parts(&st.db, &f).await?))
+}
+
+async fn get_part(State(st): State<Shared>, Path(id): Path<i64>) -> R<parts::PartDetail> {
+    Ok(Json(parts::part_detail(&st.db, id).await?))
+}
+
+async fn create_part(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {
+    let id = parts::create_part(&st.db, &a, data_from_json(&b)?).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn update_part(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    parts::update_part(&st.db, &a, id, data_from_json(&b)?).await?;
+    Ok(ok())
+}
+
+async fn delete_part(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    parts::delete_part(&st.db, &a, id).await?;
+    Ok(ok())
+}
+
+async fn create_variant(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {
+    let id = parts::create_variant(&st.db, &a, data_from_json(&b)?).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn update_variant(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    parts::update_variant(&st.db, &a, id, data_from_json(&b)?).await?;
+    Ok(ok())
+}
+
+async fn delete_variant(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    parts::delete_variant(&st.db, &a, id).await?;
+    Ok(ok())
+}
+
+async fn create_supplier(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {
+    let id = parts::upsert_supplier(&st.db, &a, None, data_from_json(&b)?).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn update_supplier(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    parts::upsert_supplier(&st.db, &a, Some(id), data_from_json(&b)?).await?;
+    Ok(ok())
+}
+
+async fn delete_supplier(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    let mut tx = st.db.begin(&a.user).await?;
+    crate::db::crud::delete(&mut tx, "bauteiladr", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+
+async fn book(State(st): State<Shared>, User(a): User, Json(b): Json<stock::Booking>) -> R<stock::BookingResult> {
+    Ok(Json(stock::book(&st.db, &a, &b).await?))
+}
+
+#[derive(Deserialize)]
+struct CountReq {
+    bauteilkiste_id: i64,
+    quantity: f64,
+    reason: Option<String>,
+}
+
+async fn count(State(st): State<Shared>, User(a): User, Json(b): Json<CountReq>) -> R<J> {
+    let r = stock::set_count(&st.db, &a, b.bauteilkiste_id, b.quantity, b.reason).await?;
+    Ok(Json(json!({"booking": r})))
+}
+
+#[derive(Deserialize)]
+struct TransferReq {
+    from_bauteilkiste_id: i64,
+    to_kiste_id: i64,
+    quantity: f64,
+    to_lagernr: Option<String>,
+}
+
+async fn transfer(State(st): State<Shared>, User(a): User, Json(b): Json<TransferReq>) -> R<J> {
+    let (x, y) = stock::transfer(&st.db, &a, b.from_bauteilkiste_id, b.to_kiste_id, b.quantity, b.to_lagernr).await?;
+    Ok(Json(json!({"from": x, "to": y})))
+}
+
+#[derive(Deserialize)]
+struct LimitQ {
+    limit: Option<i64>,
+}
+
+async fn movements(State(st): State<Shared>, Query(q): Query<LimitQ>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(stock::recent_movements(&st.db, q.limit.unwrap_or(200)).await?))
+}
+
+async fn below_min(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(stock::below_minimum(&st.db).await?))
+}
+
+async fn update_stock_entry(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    stock::update_entry(&st.db, &a, id, data_from_json(&b)?).await?;
+    Ok(ok())
+}
+
+async fn list_orders(State(st): State<Shared>, Query(q): Query<OrderQ>) -> R<Vec<crate::db::Row>> {
+    let f = orders::OrderFilter {
+        archiv: q.archiv,
+        status: q.status.map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
+        lieferant_id: q.lieferant_id,
+        projekt_id: q.projekt_id,
+        q: q.q,
+        limit: q.limit,
+    };
+    Ok(Json(orders::list(&st.db, &f).await?))
+}
+
+#[derive(Deserialize)]
+struct OrderQ {
+    archiv: Option<bool>,
+    /// Comma separated status codes.
+    status: Option<String>,
+    lieferant_id: Option<i64>,
+    projekt_id: Option<i64>,
+    q: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn create_order(State(st): State<Shared>, User(a): User, Json(b): Json<orders::NewOrder>) -> R<orders::OrderCreated> {
+    Ok(Json(orders::create(&st.db, &a, &b).await?))
+}
+
+async fn update_order(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    orders::update(&st.db, &a, id, data_from_json(&b)?).await?;
+    Ok(ok())
+}
+
+async fn delete_order(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    orders::delete(&st.db, &a, id).await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct StatusReq {
+    status: i64,
+}
+
+async fn order_status(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<StatusReq>) -> R<J> {
+    orders::set_status(&st.db, &a, id, b.status).await?;
+    Ok(ok())
+}
+
+async fn order_receive(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<orders::Receive>) -> R<orders::Received> {
+    Ok(Json(orders::receive(&st.db, &a, id, &b).await?))
+}
+
+#[derive(Deserialize)]
+struct ArchiveReq {
+    archiv: Option<bool>,
+}
+
+async fn order_archive(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<ArchiveReq>) -> R<J> {
+    orders::archive(&st.db, &a, id, b.archiv.unwrap_or(true)).await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct SearchQ {
+    q: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn list_projects(State(st): State<Shared>, Query(q): Query<SearchQ>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(projects::list(&st.db, q.q.as_deref()).await?))
+}
+
+async fn get_project(State(st): State<Shared>, Path(id): Path<i64>) -> R<projects::ProjectDetail> {
+    Ok(Json(projects::detail(&st.db, id).await?))
+}
+
+async fn create_project(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {
+    let id = projects::create(&st.db, &a, data_from_json(&b)?).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn update_project(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    projects::update(&st.db, &a, id, data_from_json(&b)?).await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct QtyQ {
+    quantity: Option<f64>,
+    use_related: Option<bool>,
+}
+
+async fn project_availability(State(st): State<Shared>, Path(id): Path<i64>, Query(q): Query<QtyQ>) -> R<projects::Availability> {
+    Ok(Json(projects::availability(&st.db, id, q.quantity.unwrap_or(1.0)).await?))
+}
+
+async fn project_produce(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(q): Json<QtyQ>) -> R<projects::ProductionResult> {
+    Ok(Json(
+        projects::produce(&st.db, &a, id, q.quantity.unwrap_or(1.0), q.use_related.unwrap_or(false)).await?,
+    ))
+}
+
+async fn project_order_missing(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(q): Json<QtyQ>) -> R<J> {
+    let r = projects::order_missing(&st.db, &a, id, q.quantity.unwrap_or(1.0)).await?;
+    Ok(Json(json!({"created": r})))
+}
+
+async fn project_bom(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<projects::BomImport>) -> R<projects::BomResult> {
+    Ok(Json(projects::import_bom(&st.db, &a, id, &b).await?))
+}
+
+async fn create_position(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {
+    let id = projects::upsert_position(&st.db, &a, None, data_from_json(&b)?).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn update_position(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    projects::upsert_position(&st.db, &a, Some(id), data_from_json(&b)?).await?;
+    Ok(ok())
+}
+
+async fn delete_position(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    projects::delete_position(&st.db, &a, id).await?;
+    Ok(ok())
+}
+
+async fn do_search(State(st): State<Shared>, Query(q): Query<SearchQ>) -> R<Vec<search::Hit>> {
+    Ok(Json(search::search(&st.db, q.q.as_deref().unwrap_or(""), q.limit.unwrap_or(30)).await?))
+}
+
+async fn boxes(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(misc::boxes(&st.db).await?))
+}
+
+async fn box_contents(State(st): State<Shared>, Path(id): Path<i64>) -> R<Vec<crate::db::Row>> {
+    // id 0 = entries without a box
+    Ok(Json(misc::box_contents(&st.db, if id == 0 { None } else { Some(id) }).await?))
+}
+
+async fn packages(State(st): State<Shared>, Query(q): Query<SearchQ>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(misc::packages(&st.db, q.q.as_deref()).await?))
+}
+
+#[derive(Deserialize)]
+struct AdrQ {
+    q: Option<String>,
+    role: Option<String>,
+}
+
+async fn addresses(State(st): State<Shared>, Query(q): Query<AdrQ>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(misc::addresses(&st.db, q.q.as_deref(), q.role.as_deref()).await?))
+}
+
+async fn knowledge(State(st): State<Shared>, Query(q): Query<SearchQ>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(misc::knowledge(&st.db, q.q.as_deref()).await?))
+}
+
+async fn generic_get(State(st): State<Shared>, Path((t, id)): Path<(String, i64)>) -> R<crate::db::Row> {
+    Ok(Json(misc::generic_get(&st.db, &t, id).await?))
+}
+
+async fn generic_create(State(st): State<Shared>, User(a): User, Path(t): Path<String>, Json(b): Json<J>) -> R<J> {
+    let id = misc::generic_save(&st.db, &a, &t, None, data_from_json(&b)?).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn generic_update(State(st): State<Shared>, User(a): User, Path((t, id)): Path<(String, i64)>, Json(b): Json<J>) -> R<J> {
+    misc::generic_save(&st.db, &a, &t, Some(id), data_from_json(&b)?).await?;
+    Ok(ok())
+}
+
+async fn generic_delete(State(st): State<Shared>, User(a): User, Path((t, id)): Path<(String, i64)>) -> R<J> {
+    misc::generic_delete(&st.db, &a, &t, id).await?;
+    Ok(ok())
+}
+
+async fn photo(State(st): State<Shared>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    match misc::photo(&st.db, id).await? {
+        Some((bytes, mime)) => Ok((
+            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=300".to_string())],
+            bytes,
+        )
+            .into_response()),
+        None => Ok(StatusCode::NOT_FOUND.into_response()),
+    }
+}
+
+#[derive(Deserialize)]
+struct AuditQ {
+    table: Option<String>,
+    row_id: Option<i64>,
+    limit: Option<i64>,
+}
+
+async fn audit(State(st): State<Shared>, Query(q): Query<AuditQ>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(misc::audit(&st.db, q.table.as_deref(), q.row_id, q.limit.unwrap_or(200)).await?))
+}

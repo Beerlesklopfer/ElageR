@@ -1,0 +1,236 @@
+# ElageR – Datenmodell (EleLa-kompatibel)
+
+Stand: 2026-12-03
+
+ElageR arbeitet direkt auf dem **unveränderten** Datenbankschema von EleLa V4.2 (Datenbankversion V4.2.23xxx, 27 Tabellen). EleLa und ElageR können dieselbe Datenbank gleichzeitig nutzen. ElageR ergänzt nur eigene Objekte mit dem Präfix `elager_` (Audit-Tabelle, Trigger), siehe [ElageR-Erweiterung](#elager-erweiterung-ddl).
+
+Quellen: Schema der EleLa-Demodatenbank (`reference/elela_v4_schema_sqlite.sql`), die EleLa-Hilfe (`EleLa.chm`), die Sprachdateien (`Lang_DE_Waren.txt`) und die SQL-Anweisungen im EleLa-Programm selbst.
+
+---
+
+## Überblick
+
+### Unterstützte Datenbanken
+
+| Datenbank | EleLa (Zeos) | ElageR | ID-Vergabe |
+| --- | --- | --- | --- |
+| SQLite 3 | ja | ja | `INTEGER PRIMARY KEY` (rowid) |
+| PostgreSQL | ja | ja | `SERIAL` |
+| MySQL / MariaDB | ja | ja | `AUTO_INCREMENT` |
+| MS SQL Server | ja | nein | `IDENTITY` |
+| Firebird | ja | nein | Generator |
+
+ElageR liest die Verbindung direkt aus der `EleLa.ini` (`[DB] Protocol/HostName/Port/Database/User/Password`) oder aus einer URL (`sqlite://…`, `postgres://…`, `mysql://…`).
+
+### Konventionen, die für jede Tabelle gelten
+
+| Spalte | Typ | Bedeutung |
+| --- | --- | --- |
+| `ID` | Integer | Primärschlüssel, von der Datenbank vergeben |
+| `<Tabelle>_ID` | Integer | Fremdschlüssel, z. B. `Bauteil_ID` → `bauteil.ID`; Ausnahme: `tree_typ_ID` |
+| `ID_ID` | Integer | Elternverweis in Baumstrukturen (Typ, Projekt, Adresse, Kiste) bzw. Datensatzbezug bei `foto` |
+| `Foto_ID` | Integer | Hauptbild in `foto` |
+| `IDGUID` | CHAR(38) | Delphi-GUID `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`, Großbuchstaben, global eindeutig |
+| `IDGUIDT` | Double | Zeitpunkt der letzten Änderung als Delphi-`TDateTime`: Tage seit 30.12.1899, Bruchteil = Uhrzeit (44228,75885 = 01.02.2021 18:12:44) |
+| `AendDatum` | DATETIME | Zeitpunkt der letzten Änderung, Lokalzeit, `YYYY-MM-DD HH:MM:SS.zzz` |
+| `Geloescht` | Integer | Löschkennzeichen für Abgleich; meist NULL, EleLa löscht physisch |
+| `Handbuch` | VARCHAR(250) | Pfad oder URL zu Datenblatt/Dokument; `($P)` = Projektverzeichnis |
+| `Info`, `Bemerkung`, `Kennz`, `OptA/B/C` | – | Freitext, frei nutzbare Zahl, frei nutzbare Optionen |
+| `TecData` | JSON | Technische Daten (Felddefinition in `param`, ParNr 23) |
+
+Bezeichner werden unquotiert angelegt: PostgreSQL faltet sie auf Kleinbuchstaben (`bauteil_id`), SQLite und MySQL unterscheiden Groß-/Kleinschreibung nicht. ElageR liefert in REST-API und MCP alle Spaltennamen klein geschrieben.
+
+Fremdschlüssel-Constraints legt EleLa V4 nur auf Wunsch an (Konfiguration → „Erzeuge Foreign Keys“). Die Konsistenz sichert die Anwendung. EleLa aktiviert in SQLite keine FK-Prüfung und nutzt das klassische Rollback-Journal; ElageR übernimmt beides, damit beide Programme parallel auf derselben Datei arbeiten.
+
+---
+
+## ER-Diagramm (Kern)
+
+```mermaid
+erDiagram
+    tree_typ ||--o{ tree_typ : "ID_ID (Untertyp)"
+    tree_typ ||--o{ bauteil : tree_typ_ID
+    bauteil ||--o{ bauteilvariante : Bauteil_ID
+    gehause ||--o{ bauteilvariante : Gehause_ID
+    adr ||--o{ bauteilvariante : "Adr_ID (Hersteller)"
+    bauteilverwandt ||--o{ bauteilvariante : BauteilVerwandt_ID
+    bauteilvariante ||--o{ bauteiladr : BauteilVariante_ID
+    adr ||--o{ bauteiladr : "Adr_ID (Lieferant)"
+    bauteilvariante ||--o{ bauteilkiste : BauteilVariante_ID
+    kiste ||--o{ bauteilkiste : Kiste_ID
+    bauteilkiste ||--o{ bauteilbewegung : BauteilKiste_ID
+    bauteilvariante ||--o{ bauteilbewegung : BauteilVariante_ID
+    bauteilvariante ||--o{ bestellen : BauteilVariante_ID
+    adr ||--o{ bestellen : "Lief1_Adr_ID / Lief2_Adr_ID"
+    bauteiladr ||--o{ bestellen : "Lief1_BauteilAdr_ID / Lief2_BauteilAdr_ID"
+    bestellen ||--o{ bauteilbewegung : Bestellen_ID
+    projekt ||--o{ projekt : "ID_ID (Unterprojekt)"
+    projekt ||--o{ projektpos : Projekt_ID
+    bauteilvariante ||--o{ projektpos : BauteilVariante_ID
+    projektpos ||--o{ bauteilbewegung : ProjektPos_ID
+    projekt ||--o{ projektversion : Projekt_ID
+    projekt ||--o{ projekteinzel : Projekt_ID
+    projekt ||--o{ kosten : Projekt_ID
+    kosten ||--o{ kostenpos : Kosten_ID
+    projekt ||--o{ historie : Projekt_ID
+    projekt ||--o{ projektdoku : Projekt_ID
+    doku ||--o{ projektdoku : Doku_ID
+    adr ||--o{ adr : "ID_ID (Ansprechpartner)"
+```
+
+`bauteilkiste`, `bauteilbewegung`, `bauteiladr`, `bestellen` und `projektpos` tragen zusätzlich `Bauteil_ID` (redundant zur Variante, für schnelle Abfragen). Bilder hängen polymorph über `foto.Tabelle` + `foto.ID_ID` an fast jeder Tabelle.
+
+---
+
+## Stammdaten
+
+Ein **Bauteil** ist der Oberbegriff („R 10 Ohm“). Erst die **Variante** beschreibt das konkrete Teil mit Gehäuse, Hersteller und Artikelnummer. Bestand, Lieferanten und Bestellungen hängen immer an der Variante.
+
+| Tabelle | Zweck | Wichtige Spalten | Eindeutig |
+| --- | --- | --- | --- |
+| `tree_typ` | Kategoriebaum (Typ-F8), z. B. Transistor > N-Mosfet | `ID_ID` (Elternteil), `Bezeichnung`, `BarFormat`, `VLibrary`, `VInfo`, `VBezKurz` (Vorgaben für Varianten) | `(ID_ID, Bezeichnung)` |
+| `bauteil` | Bauteil, Oberbegriff | `tree_typ_ID` (Pflicht), `Bezeichnung`, `Beschreibung`, `Library`, `LibraryRef` (CAD-Symbol) | `Bezeichnung` |
+| `bauteilvariante` | Konkrete Ausführung (Gehäuse/Variante) | `Bauteil_ID`, `Gehause_ID`, `Adr_ID` (Hersteller), `ArtikelNr`, `ArtikelNr2`, `EAN`, `Barcode`, `SMD`, `SMD_Text` (Marking-Code, `;`-getrennt), `EPreis` (Einkauf je Stück), `VPreis`, `BWare`, `RoHS`, `Art`, `Status`, `Einheit`, `MengeBestellen` (Vorgabe Bestellmenge), `BauteilVerwandt_ID`, `VerwandtPrio`, `BezKurz`, `Library`, `LibraryRef`, `Pinout`, Zolldaten `ZNummer`/`ZHersteller`/`ZULand`/`ZURegion`, `TecData` | – |
+| `bauteilverwandt` | Gruppe austauschbarer Varianten (pin-/funktionskompatibel) | `Bezeichnung` | `Bezeichnung` |
+| `gehause` | Gehäuse/Footprint | `Typ`, `Normbez`, `Herstellerbez`, `Pins`, `Raster`, `SMD`, `Gewicht`, `Library`, `LibraryRef` (JSON, mehrere Footprints), Bestückungsversatz `VersatzX/Y/Z/RZ`, `Status` | `Bezeichnung` |
+| `adr` | Adressen: Lieferanten, Hersteller, Kunden, Kontakte | `ID_ID` (Firma → Ansprechpartner), `Firma`, Anschrift, Kontaktdaten, `KundNr`, `Login`/`Passwort` (Lieferantenportal), `Lieferant`, `Hersteller`, `Kunde`, `Privat`, `Gesperrt`, `Rabatt` (%), `Internet` (Platzhalter `<BESTELLNR>`), `Bewertung` | `(ID_ID, Bezeichnung)` |
+| `bauteiladr` | Lieferantenangebot je Variante inkl. Preisstaffel | `Bauteil_ID`, `BauteilVariante_ID`, `Adr_ID`, `BestellNr`, `EPreis` (Preis je VPE-Einheit), `EPreisM` + `EPMenge` (Preis für n Stück), `MengeEP` („ab Menge“), `VPEMenge` (Packungsgröße), `DivMenge` (Stückelung), `Rabatt` (%), `WDatum` (letzte Webabfrage) | – |
+
+**Regeln aus EleLa**
+
+- Eine Preisstaffel ist je „ab Menge“ eine eigene Zeile in `bauteiladr` (gleiche Adresse, Variante, Bestellnummer).
+- `EPreis = EPreisM / EPMenge`, wenn beide gesetzt sind. `VPEMenge`, `MengeEP`, `DivMenge` ≤ 0 werden auf 1 korrigiert.
+- Rabatt der Zeile hat Vorrang vor dem Rabatt der Adresse. Eingetragen wird der Listenpreis.
+- Varianten mit `Status` = 7 (gesperrt) erscheinen nicht in der Bauteilauswahl und werden nicht bestellt.
+- Wird `Library` geändert, wird `LibraryRef` geleert (KiCad-Symbolbibliothek).
+- Hinweis: `adr.Passwort` und `adr.WLanPasswort` enthalten Klartext. ElageR gibt sie über die KI-Schnittstelle (MCP) nicht heraus.
+
+---
+
+## Lager
+
+Bestand wird **pro Variante und Lagerplatz** in `bauteilkiste` geführt. Jede Mengenänderung erzeugt eine Zeile in `bauteilbewegung`.
+
+| Tabelle | Zweck | Wichtige Spalten |
+| --- | --- | --- |
+| `kiste` | Lagerort: Sortimentskasten, Schrank, Magazin, Projekt- oder Bestückerkiste | `Bezeichnung` (eindeutig), `ID_ID`, `Nummer`, `Lagerort`, `Groesse`, `PosX`/`PosY` (Raster), `Barcode`, `ParEtikett`, `Status` |
+| `bauteilkiste` | Bestand einer Variante an einem Platz | `Bauteil_ID`, `BauteilVariante_ID`, `Kiste_ID`, `Lagernr` (Fach), `LagerPosX/Y/Z` (Schublade im Magazin), `Menge`, `MengeMin`, `MengeRes`, `MengeV`, `Status`, `BWare`, `Haltbar`, `ReserviertD`, `Projekt_ID`, `Barcode`, `Einzel` |
+| `bauteilbewegung` | Buchungsjournal | `Bauteil_ID`, `BauteilVariante_ID`, `BauteilKiste_ID`, `Bestellen_ID`, `Projekt_ID`, `ProjektPos_ID`, `UserName`, `ComputerName`, `Grund`, `PMMenge`, `Menge`, `EPreis`, `Fracht`, `Datum` |
+
+**Buchungsregeln**
+
+1. `bauteilkiste.Menge` wird um die Buchungsmenge geändert. Entnahmen sind auf 0 begrenzt (ElageR verweigert Unterdeckung mit einer Fehlermeldung).
+2. Danach wird eine Zeile `bauteilbewegung` geschrieben: `PMMenge` = Buchungsmenge (Spaltentitel in EleLa „P/M Menge“, ± Vorzeichen), `Menge` = Bestand nach der Buchung, `Datum` = jetzt, `UserName`/`ComputerName` = wer gebucht hat. Die Spaltenreihenfolge entspricht EleLas eigenem `INSERT INTO bauteilbewegung (Bauteil_ID, BauteilVariante_ID, BauteilKiste_ID, Bestellen_ID, Projekt_ID, ProjektPos_ID, UserName, ComputerName, PMMenge, Menge, EPreis, Datum, AendDatum, IDGUID, IDGUIDT, Fracht, Grund)`.
+3. Gibt es für die Variante noch keinen Lagereintrag, wird einer angelegt. Bei mehreren Lagereinträgen muss der Platz gewählt werden.
+4. Neue Variante mit Menge > 0 erzeugt sofort Lagereintrag und Bewegung.
+5. Bewegungen werden nur mitgelöscht, wenn Bauteil oder Variante gelöscht werden.
+
+**Verfügbarer Bestand** (wie EleLa ihn für Projekte rechnet): Summe `bauteilkiste.Menge` ohne Einträge mit `bauteilkiste.Status IN (1,4)` und ohne Kisten mit `kiste.Status IN (5,6,7,8)` (Projekt- und Bestückerkisten).
+
+**Mindestmenge unterschritten**: je Lagereintrag `MengeMin > 0 AND MengeMin >= Menge`.
+
+---
+
+## Bestellwesen
+
+`bestellen` ist zugleich Bestellvorschlagsliste, offene Bestellung und Archiv.
+
+| Spaltengruppe | Spalten |
+| --- | --- |
+| Artikel | `Bauteil_ID`, `BauteilVariante_ID`, `BauteilKiste_ID` (Zielplatz), `Projekt_ID`, `Bezeichnung`, `Info` (aus Variante übernommen) |
+| Status | `Status`, `SDatum` (Datum der letzten Statusänderung), `Termin1` (Wunsch), `Termin2` (bestätigt), `Archiv`, `Prio`, `Kennz`, `Auftrag` (Auftragsnummer, Format in `param` ParNr 11) |
+| Mengen | `Menge` (bestellt, in VPE), `Lief_MengeVPE`, `Lief_MengeVPESum`, `Lager_MengeVPESum` (bereits eingelagert, VPE) |
+| Lieferant 1 / 2 | `LiefN_Adr_ID`, `LiefN_BauteilAdr_ID`, `LiefN_BestellNr`, `LiefN_MengeVPE`, `LiefN_EPreis`, `LiefN_GPreis`, `LiefN_Rabatt`; `UseLief12` wählt den Lieferanten |
+| Sonstiges | `Fracht`, `Bemerkung`, `Handbuch`, `OptA/B/C` |
+
+**Einlagern („In Lager buchen“)**
+
+1. Gebuchte Stückzahl = gelieferte Menge × VPE-Menge des Lieferanten.
+2. Der Zielplatz kommt aus `BauteilKiste_ID`; fehlt er und gibt es genau einen Platz, wird dieser genommen; gibt es keinen, wird einer angelegt.
+3. `Lager_MengeVPESum` wird erhöht. Ist sie ≥ `Menge`, wird `Status` = 3 (eingelagert), sonst 5 (Teillieferung).
+4. Einkaufspreis der Variante als gewichteter Mittelwert:
+   `EPreis = (Menge_Lager × EPreis_alt + Menge_geliefert × EPreis_Bestellung) / (Menge_Lager + Menge_geliefert)`; war `EPreis` leer, wird der Bestellpreis übernommen.
+5. Jede Statusänderung setzt `SDatum` auf heute.
+
+**Offene Bestellungen** (EleLa-SQL): `Status IN (0,1,2,5) AND (Archiv = 0 OR Archiv IS NULL)`.
+
+---
+
+## Projekte
+
+| Tabelle | Zweck | Wichtige Spalten |
+| --- | --- | --- |
+| `projekt` | Projekt oder Gerät, als Baum | `ID_ID`, `Bezeichnung`, `Beschreibung`, `Bauteil_ID`/`BauteilVariante_ID` (das gefertigte Gerät als Bauteil), `Adr_ID` (Kunde), `MengeFertig`, `MengeOffen` (noch zu fertigen), `VPreis`, `Termin`, `Typ`, `Kiste_ID` (Projektkiste), `BKiste_ID` + `BKisteStatus` (Bestückerkiste), `ProjektVersion_ID`, `ID_ID_Version`, `Status` |
+| `projektpos` | Stückliste (BOM), eine Zeile je Bestückungsposition | `Projekt_ID`, `Bauteil_ID`, `BauteilVariante_ID`, `Symbol` (Referenz, z. B. C1), `Wert`, `Gehause`, `Menge`, `EPreis`, `GPreis`, `Rabatt`, `Art`, `Status`, `Verwandt` (verwandtes Teil erlaubt, Vorgabe 1), Bestückungsdaten `PosX/PosY/PosZ/PosR`, `Top`, `SMD`, `Variante`, `ProjektVersion_ID`, `Projekt_Pos_ID` |
+| `projektversion` | Versionen/Revisionen eines Projekts mit Prüfung und Freigabe | `Version`, `Revision`, `Bearbeiter`, `Pruefer`(`D`), `Freigeber`(`D`), `Status` |
+| `projekteinzel` | Einzelgeräte mit Seriennummer | `SNr`, `GNr`, `FDatum`, `FVersion`, `Service`, `ServiceD`, `Adr_ID`, `Kosten_ID`, `Kiste_ID` |
+| `kosten`, `kostenpos` | Kostenvoranschläge und ihre Positionen | `Status`, `Auftrag`, `DAngebot`, `DGueltig`, `DLief`, `GPreis`, `Rabatt`; Pos.: `Menge`, `VPreis`, `VPSum`, `Art` |
+| `historie` | Projekt-/Reparaturhistorie | `Datum`, `Kennz`, `Aufwand`, `Status`, `RepNr`, `RepFehler`, `KundeBes`, `RepBes`, `Abrechnung` |
+| `projektdoku`, `doku` | Dokumente zum Projekt bzw. allgemeine Dokumente | `Thema`, `Version`, `Revision`, `Handbuch`, `HandbuchPDF`, `Status` |
+| `opl` | Offene-Punkte-Liste | `Nummer`, `Termin`, `BStatus`, `BFortschritt`, `Bearbeiter` |
+
+**Bedarfsrechnung** (EleLa „Prüfe Menge für Produktion“)
+
+- Bedarf je Variante = Σ `projektpos.Menge` × Anzahl Geräte, ohne Positionen mit `Status IN (3,5,6)`.
+- Offener Gesamtbedarf aller Projekte = Σ `projektpos.Menge × projekt.MengeOffen`.
+- Verfügbar = verfügbarer Bestand (siehe Lager). Bei `Verwandt = 1` zählt der Bestand verwandter Varianten (`BauteilVerwandt_ID` gleich) als Alternative.
+- Fehlmengen können in `bestellen` übernommen werden (mit `Projekt_ID`), dabei wird auf ganze VPE aufgerundet.
+
+---
+
+## Sonstige Tabellen
+
+| Tabelle | Zweck |
+| --- | --- |
+| `foto` | Bilder (BLOB `Bild`, `BildTyp` JPG/PNG) oder Verweis `BildDatei`. Polymorph: `Tabelle` ∈ {`bauteil`, `bvari` (= Variante), `gehause`, `kiste`, `adr`, `projekt`, `projektpos`, `tree_Typ`, …}, `ID_ID` = Datensatz. `PosX0/Y0/X1/Y1`, `PosXFak/YFak` = Fachraster für Magazinbilder |
+| `wissen` | Wissensdatenbank (`Thema`, `Beschreibung`, `TecData`) |
+| `param` | Globale Parameter. `ParNr` 1 = DB-Version, 5 = Fenstertitel, 10 = Barcodeformat, 11/13/15/16 = Nummernformate (Bestellung, RMA, KV, Projekt), 20 = Statistik-SQL, 23 = TecData-Definition, 40 = Webshop-Lieferanten |
+| `translate` | Übersetzungen (DE/EN/ES/FR/IT/NL/PL/RU) |
+| `storeuser`, `storeteile` | EleLa-Tauschbörse (Online-Store) |
+
+---
+
+## Kodierungen
+
+EleLa speichert Auswahllisten als Position (0, 1, 2 …). Quelle: Sprachdatei und SQL im EleLa-Programm.
+
+| Feld | Codes |
+| --- | --- |
+| `bauteilvariante.Status` | 0 Lager · 1 Freigabe · 2 Leerlauf · 3 Ende · 4 teuer · 5 Wunsch · 6 verschrottet · 7 gesperrt |
+| `bestellen.Status` | 0 offen · 1 bestellt · 2 geliefert · 3 eingelagert · 4 später · 5 Teillieferung · 6 storniert (*) |
+| `BWare` | 0 Neu · 1 2. Wahl · 2 gebraucht · 3 unbrauchbar · 4 defekt · 5 nicht lieferbar · 6 abgekündigt |
+| `RoHS` | 0 ja · 1 ja-x · 2 nein · 3 nicht relevant |
+| `Art` (Variante, Projektposition) | 0 Artikel · 1 Arbeitszeit · 2 Kleinmaterial · 3 Messpunkt |
+| Boolesche Felder (`SMD`, `Lieferant`, `Archiv` …) | 0/NULL = nein, 1 (teils −1) = ja |
+
+(*) aus Kontext erschlossen, gegen eine produktive Datenbank zu bestätigen.
+
+---
+
+## ElageR-Erweiterung (DDL)
+
+Die Erweiterung wird nur auf ausdrücklichen Befehl installiert (`elager db install`) und ist vollständig entfernbar (`elager db uninstall [--purge]`). Sie verändert keine EleLa-Spalten. Das DDL-Skript zeigt `elager db ddl`.
+
+| Objekt | Zweck |
+| --- | --- |
+| `elager_meta (name, val, txt)` | Version der Erweiterung (`ddl_version`) |
+| `elager_audit (ID, ts, username, tabelle, row_id, op, idguid)` | Änderungsprotokoll: wer hat wann welchen Datensatz angelegt (I), geändert (U), gelöscht (D) |
+| `elager_session (username)` | nur SQLite: Benutzer der laufenden ElageR-Transaktion |
+| Trigger je EleLa-Tabelle mit `ID`, `IDGUID`, `IDGUIDT`, `AendDatum` | Zeitstempel und Benutzer |
+
+**Trigger-Verhalten**
+
+- INSERT: fehlende `IDGUID`, `IDGUIDT`, `AendDatum` werden ergänzt; Audit-Eintrag `I`.
+- UPDATE: hat der Schreiber `AendDatum` nicht geändert, setzt der Trigger `AendDatum` und `IDGUIDT` auf jetzt; Audit-Eintrag `U`.
+- DELETE: Audit-Eintrag `D` mit der `IDGUID` des gelöschten Satzes.
+- Benutzer: von ElageR pro Transaktion gesetzt (PostgreSQL `set_config('elager.user', …, true)`, MySQL `@elager_user`, SQLite `elager_session`). Schreibt ein anderes Programm (z. B. EleLa), steht dort der Datenbankbenutzer bzw. `extern`.
+- Umsetzung: PostgreSQL mit einer gemeinsamen Funktion `elager_stamp()` (BEFORE) und `elager_audit_fn()` (AFTER); MySQL/MariaDB mit BEFORE- und AFTER-Triggern; SQLite mit AFTER-Triggern (SQLite kann `NEW` nicht ändern).
+
+---
+
+## Offene Punkte
+
+- `bestellen.Status` = 6 (storniert) gegen eine echte Datenbank bestätigen.
+- Bedeutung von `bauteilkiste.Status` 1 und 4 sowie `kiste.Status` 5–8 im Detail (EleLa schließt sie vom verfügbaren Bestand aus).
+- Bedeutung von `MengeRes` (reserviert) und `MengeV` in `bauteilkiste`.
+- MS SQL Server und Firebird sind in ElageR noch nicht angebunden.

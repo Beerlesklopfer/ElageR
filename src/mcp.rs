@@ -1,0 +1,410 @@
+//! AI interface: Model Context Protocol (MCP) server.
+//!
+//! Transports: Streamable HTTP (`POST /mcp`, JSON responses) and stdio
+//! (`elager mcp`). Every tool calls the same `domain` functions as the GUI,
+//! so an AI agent sees and changes exactly what a user would – with its own
+//! user name in movements and audit trail.
+
+use crate::api::{check_token, Shared};
+use crate::db::crud::data_from_json;
+use crate::db::{Row, Value};
+use crate::domain::{self, codes, misc, orders, parts, projects, search, stock, Actor};
+use anyhow::{anyhow, Result};
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde_json::{json, Value as J};
+
+const SERVER_INSTRUCTIONS: &str = "ElageR manages an electronics parts inventory stored in an EleLa-compatible database. \
+Model: a part (bauteil) has variants (bauteilvariante: package, manufacturer, article number). Stock is kept per variant \
+and storage place (bauteilkiste = entry in a box/kiste, with compartment Lagernr). Every stock change is journaled \
+(bauteilbewegung). Typical flow: search → get_part → book_stock / create_order. Quantities in book_stock are pieces; \
+negative = withdrawal. Order quantities are packs (VPE). Messages from the server are German. \
+Always confirm with the user before changing stock or orders unless they asked for it explicitly.";
+
+struct Tool {
+    name: &'static str,
+    description: &'static str,
+    schema: fn() -> J,
+    read_only: bool,
+    destructive: bool,
+}
+
+fn obj(props: J, required: &[&str]) -> J {
+    json!({"type": "object", "properties": props, "required": required})
+}
+
+fn tools() -> Vec<Tool> {
+    vec![
+        Tool { name: "overview", description: "Inventory overview: counts, stock value, items below minimum, open orders, latest movements.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "search", description: "Global search over parts, variants (article no., SMD marking, barcode/EAN), supplier order numbers, boxes, projects, addresses, packages and knowledge base.", schema: || obj(json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 30}}), &["query"]), read_only: true, destructive: false },
+        Tool { name: "list_types", description: "Category tree of parts (tree_typ) with part counts.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "list_parts", description: "List parts with total stock. Filters: type (incl. subtypes), free text, only in stock, only below minimum.", schema: || obj(json!({"type_id": {"type": "integer"}, "query": {"type": "string"}, "in_stock_only": {"type": "boolean"}, "below_minimum": {"type": "boolean"}, "limit": {"type": "integer", "default": 50}, "offset": {"type": "integer"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "get_part", description: "Full detail of a part: variants with stock, storage places (bauteilkiste entries), supplier offers and prices, recent movements, projects using it, open orders.", schema: || obj(json!({"part_id": {"type": "integer"}}), &["part_id"]), read_only: true, destructive: false },
+        Tool { name: "list_boxes", description: "Storage boxes/places (kiste) with number of entries and pieces.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "box_contents", description: "What lies in a box (0 = entries without box).", schema: || obj(json!({"box_id": {"type": "integer"}}), &["box_id"]), read_only: true, destructive: false },
+        Tool { name: "below_minimum", description: "Storage entries whose quantity is at or below their minimum quantity, with quantity already on order.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "recent_movements", description: "Latest stock movements of all parts.", schema: || obj(json!({"limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
+        Tool { name: "list_packages", description: "Packages/footprints (gehause).", schema: || obj(json!({"query": {"type": "string"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "list_addresses", description: "Suppliers, manufacturers, customers (without stored passwords).", schema: || obj(json!({"query": {"type": "string"}, "role": {"type": "string", "enum": ["lieferant", "hersteller", "kunde"]}}), &[]), read_only: true, destructive: false },
+        Tool { name: "codes", description: "Meaning of numeric status codes (variant status, order status, condition, RoHS, kind).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "book_stock", description: "Book stock in (+) or out (-) in pieces. Identify the place by bauteilkiste_id, or by variant_id (+ optional box_id). Writes a movement journal entry.", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "variant_id": {"type": "integer"}, "box_id": {"type": "integer"}, "quantity": {"type": "number", "description": "pieces, negative = withdrawal"}, "reason": {"type": "string"}, "project_id": {"type": "integer"}}), &["quantity"]), read_only: false, destructive: false },
+        Tool { name: "set_stock_count", description: "Stocktaking: set the counted quantity of a storage entry (books the difference).", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "quantity": {"type": "number"}, "reason": {"type": "string"}}), &["bauteilkiste_id", "quantity"]), read_only: false, destructive: false },
+        Tool { name: "transfer_stock", description: "Move pieces from one storage entry into another box (optional compartment).", schema: || obj(json!({"from_bauteilkiste_id": {"type": "integer"}, "to_box_id": {"type": "integer"}, "quantity": {"type": "number"}, "to_compartment": {"type": "string"}}), &["from_bauteilkiste_id", "to_box_id", "quantity"]), read_only: false, destructive: false },
+        Tool { name: "create_part", description: "Create a part (name must be unique) in a category.", schema: || obj(json!({"name": {"type": "string"}, "type_id": {"type": "integer"}, "description": {"type": "string"}, "datasheet": {"type": "string", "description": "path or URL"}}), &["name", "type_id"]), read_only: false, destructive: false },
+        Tool { name: "create_variant", description: "Create a variant of a part; optional initial stock in a box.", schema: || obj(json!({"part_id": {"type": "integer"}, "name": {"type": "string"}, "package_id": {"type": "integer"}, "manufacturer_id": {"type": "integer"}, "article_no": {"type": "string"}, "smd": {"type": "boolean"}, "unit_price": {"type": "number"}, "quantity": {"type": "number"}, "box_id": {"type": "integer"}, "min_quantity": {"type": "number"}}), &["part_id"]), read_only: false, destructive: false },
+        Tool { name: "add_supplier_offer", description: "Add a supplier offer (order number, unit price per pack, pack size, price break quantity) to a variant.", schema: || obj(json!({"variant_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "order_no": {"type": "string"}, "unit_price": {"type": "number"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number"}}), &["variant_id", "supplier_id"]), read_only: false, destructive: false },
+        Tool { name: "list_orders", description: "Order list (suggestions and open orders) or archive. Status codes: 0 open, 1 ordered, 2 delivered, 3 stored, 4 later, 5 partial delivery, 6 cancelled.", schema: || obj(json!({"archive": {"type": "boolean"}, "status": {"type": "array", "items": {"type": "integer"}}, "supplier_id": {"type": "integer"}, "project_id": {"type": "integer"}, "query": {"type": "string"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "create_order", description: "Put a variant on the order list (status open). Picks the cheapest supplier offer for the quantity (packs).", schema: || obj(json!({"variant_id": {"type": "integer"}, "quantity": {"type": "number", "description": "packs (VPE)"}, "project_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "note": {"type": "string"}, "allow_duplicate": {"type": "boolean"}}), &["variant_id"]), read_only: false, destructive: false },
+        Tool { name: "set_order_status", description: "Change the status of an order line.", schema: || obj(json!({"order_id": {"type": "integer"}, "status": {"type": "integer"}}), &["order_id", "status"]), read_only: false, destructive: false },
+        Tool { name: "receive_order", description: "Book a delivered order line into stock (pieces = packs × pack size); updates the weighted purchase price.", schema: || obj(json!({"order_id": {"type": "integer"}, "quantity": {"type": "number", "description": "packs received; default = rest"}, "bauteilkiste_id": {"type": "integer"}, "box_id": {"type": "integer"}}), &["order_id"]), read_only: false, destructive: false },
+        Tool { name: "list_projects", description: "Projects/devices with number of BOM positions.", schema: || obj(json!({"query": {"type": "string"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "get_project", description: "Project with its BOM positions and available stock per position.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "project_availability", description: "Can we build N boards? Need vs. available stock per variant, incl. related (interchangeable) variants.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number", "default": 1}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "produce_project", description: "Book all parts for N boards out of stock (fails without change if anything is missing).", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number"}, "use_related": {"type": "boolean"}}), &["project_id", "quantity"]), read_only: false, destructive: true },
+        Tool { name: "order_missing", description: "Create order lines for all parts missing to build N boards.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number"}}), &["project_id", "quantity"]), read_only: false, destructive: false },
+        Tool { name: "import_bom", description: "Import a KiCad BOM (CSV/TSV) into a project; matches parts by MPN or value+footprint. Use dry_run first.", schema: || obj(json!({"project_id": {"type": "integer"}, "csv": {"type": "string"}, "replace": {"type": "boolean"}, "dry_run": {"type": "boolean", "default": true}}), &["project_id", "csv"]), read_only: false, destructive: true },
+        Tool { name: "audit_trail", description: "Who changed what and when (requires the ElageR DDL extension).", schema: || obj(json!({"table": {"type": "string"}, "row_id": {"type": "integer"}, "limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
+    ]
+}
+
+fn arg_i(a: &J, k: &str) -> Option<i64> {
+    a.get(k).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str()?.parse().ok()))
+}
+fn arg_f(a: &J, k: &str) -> Option<f64> {
+    a.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str()?.replace(',', ".").parse().ok()))
+}
+fn arg_s(a: &J, k: &str) -> Option<String> {
+    a.get(k).and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty())
+}
+fn arg_b(a: &J, k: &str) -> Option<bool> {
+    a.get(k).and_then(|v| v.as_bool())
+}
+fn need_i(a: &J, k: &str) -> Result<i64> {
+    arg_i(a, k).ok_or_else(|| domain::invalid(format!("Parameter {k} fehlt")))
+}
+fn need_f(a: &J, k: &str) -> Result<f64> {
+    arg_f(a, k).ok_or_else(|| domain::invalid(format!("Parameter {k} fehlt")))
+}
+
+fn rows(r: Vec<Row>) -> J {
+    J::Array(r.into_iter().map(|r| serde_json::to_value(misc::strip_secrets(r)).unwrap_or(J::Null)).collect())
+}
+
+async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
+    let tool = tools().into_iter().find(|t| t.name == name).ok_or_else(|| anyhow!("Unbekanntes Werkzeug: {name}"))?;
+    if !tool.read_only && (st.ai_readonly || st.db.readonly) {
+        return Err(domain::conflict("Die KI-Schnittstelle ist schreibgeschützt (--ai-readonly)"));
+    }
+    let db = &st.db;
+    let actor = Actor::new(st.ai_user.clone());
+    let v = match name {
+        "overview" => serde_json::to_value(misc::overview(db).await?)?,
+        "search" => serde_json::to_value(search::search(db, &arg_s(a, "query").unwrap_or_default(), arg_i(a, "limit").unwrap_or(30)).await?)?,
+        "list_types" => serde_json::to_value(parts::type_tree(db).await?)?,
+        "list_parts" => serde_json::to_value(
+            parts::list_parts(
+                db,
+                &parts::PartFilter {
+                    typ: arg_i(a, "type_id"),
+                    q: arg_s(a, "query"),
+                    nur_bestand: arg_b(a, "in_stock_only"),
+                    unter_min: arg_b(a, "below_minimum"),
+                    limit: Some(arg_i(a, "limit").unwrap_or(50)),
+                    offset: arg_i(a, "offset"),
+                },
+            )
+            .await?,
+        )?,
+        "get_part" => {
+            let mut d = serde_json::to_value(parts::part_detail(db, need_i(a, "part_id")?).await?)?;
+            if let Some(l) = d.get_mut("lieferanten").and_then(|l| l.as_array_mut()) {
+                for x in l.iter_mut() {
+                    if let Some(o) = x.as_object_mut() {
+                        for c in misc::SECRET_COLUMNS {
+                            o.remove(*c);
+                        }
+                    }
+                }
+            }
+            d
+        }
+        "list_boxes" => rows(misc::boxes(db).await?),
+        "box_contents" => {
+            let id = need_i(a, "box_id")?;
+            rows(misc::box_contents(db, if id == 0 { None } else { Some(id) }).await?)
+        }
+        "below_minimum" => rows(stock::below_minimum(db).await?),
+        "recent_movements" => rows(stock::recent_movements(db, arg_i(a, "limit").unwrap_or(50)).await?),
+        "list_packages" => rows(misc::packages(db, arg_s(a, "query").as_deref()).await?),
+        "list_addresses" => rows(misc::addresses(db, arg_s(a, "query").as_deref(), arg_s(a, "role").as_deref()).await?),
+        "codes" => codes::all(),
+        "book_stock" => serde_json::to_value(
+            stock::book(
+                db,
+                &actor,
+                &stock::Booking {
+                    bauteilkiste_id: arg_i(a, "bauteilkiste_id"),
+                    variante_id: arg_i(a, "variant_id"),
+                    kiste_id: arg_i(a, "box_id"),
+                    delta: need_f(a, "quantity")?,
+                    reason: Some(arg_s(a, "reason").unwrap_or_else(|| "KI-Buchung".into())),
+                    projekt_id: arg_i(a, "project_id"),
+                    anlegen: true,
+                    ..Default::default()
+                },
+            )
+            .await?,
+        )?,
+        "set_stock_count" => serde_json::to_value(
+            stock::set_count(db, &actor, need_i(a, "bauteilkiste_id")?, need_f(a, "quantity")?, arg_s(a, "reason")).await?,
+        )?,
+        "transfer_stock" => {
+            let (x, y) = stock::transfer(
+                db,
+                &actor,
+                need_i(a, "from_bauteilkiste_id")?,
+                need_i(a, "to_box_id")?,
+                need_f(a, "quantity")?,
+                arg_s(a, "to_compartment"),
+            )
+            .await?;
+            json!({"from": x, "to": y})
+        }
+        "create_part" => {
+            let mut d = crate::data! {
+                "bezeichnung" => arg_s(a, "name").unwrap_or_default(),
+                "tree_typ_id" => need_i(a, "type_id")?,
+            };
+            if let Some(s) = arg_s(a, "description") {
+                d.insert("beschreibung".into(), Value::Text(s));
+            }
+            if let Some(s) = arg_s(a, "datasheet") {
+                d.insert("handbuch".into(), Value::Text(s));
+            }
+            json!({"id": parts::create_part(db, &actor, d).await?})
+        }
+        "create_variant" => {
+            let mut d = crate::data! {"bauteil_id" => need_i(a, "part_id")?};
+            for (k, col) in [("name", "bezeichnung"), ("article_no", "artikelnr")] {
+                if let Some(s) = arg_s(a, k) {
+                    d.insert(col.into(), Value::Text(s));
+                }
+            }
+            for (k, col) in [("package_id", "gehause_id"), ("manufacturer_id", "adr_id"), ("box_id", "kiste_id")] {
+                if let Some(i) = arg_i(a, k) {
+                    d.insert(col.into(), Value::Int(i));
+                }
+            }
+            for (k, col) in [("unit_price", "epreis"), ("quantity", "menge"), ("min_quantity", "menge_min")] {
+                if let Some(f) = arg_f(a, k) {
+                    d.insert(col.into(), Value::Float(f));
+                }
+            }
+            if let Some(b) = arg_b(a, "smd") {
+                d.insert("smd".into(), Value::Int(b as i64));
+            }
+            json!({"id": parts::create_variant(db, &actor, d).await?})
+        }
+        "add_supplier_offer" => {
+            let vid = need_i(a, "variant_id")?;
+            let v = crate::db::crud::get(db, "bauteilvariante", vid)
+                .await?
+                .ok_or_else(|| domain::not_found(format!("Variante #{vid} nicht gefunden")))?;
+            let mut d = crate::data! {
+                "bauteil_id" => crate::db::RowExt::int(&v, "bauteil_id"),
+                "bauteilvariante_id" => vid,
+                "adr_id" => need_i(a, "supplier_id")?,
+            };
+            if let Some(s) = arg_s(a, "order_no") {
+                d.insert("bestellnr".into(), Value::Text(s));
+            }
+            for (k, col) in [("unit_price", "epreis"), ("pack_size", "vpemenge"), ("from_quantity", "mengeep")] {
+                if let Some(f) = arg_f(a, k) {
+                    d.insert(col.into(), Value::Float(f));
+                }
+            }
+            json!({"id": parts::upsert_supplier(db, &actor, None, d).await?})
+        }
+        "list_orders" => rows(
+            orders::list(
+                db,
+                &orders::OrderFilter {
+                    archiv: arg_b(a, "archive"),
+                    status: a.get("status").and_then(|s| s.as_array()).map(|s| s.iter().filter_map(|x| x.as_i64()).collect()),
+                    lieferant_id: arg_i(a, "supplier_id"),
+                    projekt_id: arg_i(a, "project_id"),
+                    q: arg_s(a, "query"),
+                    limit: Some(500),
+                },
+            )
+            .await?,
+        ),
+        "create_order" => serde_json::to_value(
+            orders::create(
+                db,
+                &actor,
+                &orders::NewOrder {
+                    variante_id: need_i(a, "variant_id")?,
+                    quantity: arg_f(a, "quantity"),
+                    projekt_id: arg_i(a, "project_id"),
+                    lieferant_id: arg_i(a, "supplier_id"),
+                    bemerkung: arg_s(a, "note"),
+                    allow_duplicate: arg_b(a, "allow_duplicate").unwrap_or(false),
+                    ..Default::default()
+                },
+            )
+            .await?,
+        )?,
+        "set_order_status" => {
+            orders::set_status(db, &actor, need_i(a, "order_id")?, need_i(a, "status")?).await?;
+            json!({"ok": true})
+        }
+        "receive_order" => serde_json::to_value(
+            orders::receive(
+                db,
+                &actor,
+                need_i(a, "order_id")?,
+                &orders::Receive {
+                    menge: arg_f(a, "quantity"),
+                    bauteilkiste_id: arg_i(a, "bauteilkiste_id"),
+                    kiste_id: arg_i(a, "box_id"),
+                },
+            )
+            .await?,
+        )?,
+        "list_projects" => rows(projects::list(db, arg_s(a, "query").as_deref()).await?),
+        "get_project" => serde_json::to_value(projects::detail(db, need_i(a, "project_id")?).await?)?,
+        "project_availability" => serde_json::to_value(
+            projects::availability(db, need_i(a, "project_id")?, arg_f(a, "quantity").unwrap_or(1.0)).await?,
+        )?,
+        "produce_project" => serde_json::to_value(
+            projects::produce(db, &actor, need_i(a, "project_id")?, need_f(a, "quantity")?, arg_b(a, "use_related").unwrap_or(false)).await?,
+        )?,
+        "order_missing" => json!({"created": projects::order_missing(db, &actor, need_i(a, "project_id")?, need_f(a, "quantity")?).await?}),
+        "import_bom" => serde_json::to_value(
+            projects::import_bom(
+                db,
+                &actor,
+                need_i(a, "project_id")?,
+                &projects::BomImport {
+                    csv: arg_s(a, "csv").unwrap_or_default(),
+                    replace: arg_b(a, "replace").unwrap_or(false),
+                    dry_run: arg_b(a, "dry_run").unwrap_or(true),
+                    ..Default::default()
+                },
+            )
+            .await?,
+        )?,
+        "audit_trail" => rows(misc::audit(db, arg_s(a, "table").as_deref(), arg_i(a, "row_id"), arg_i(a, "limit").unwrap_or(50)).await?),
+        _ => return Err(anyhow!("Unbekanntes Werkzeug: {name}")),
+    };
+    Ok(v)
+}
+
+/// Handles one JSON-RPC message. Returns None for notifications.
+pub async fn handle(st: &Shared, msg: &J) -> Option<J> {
+    let id = msg.get("id").cloned();
+    let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let params = msg.get("params").cloned().unwrap_or(json!({}));
+    if id.is_none() {
+        return None; // notification (e.g. notifications/initialized)
+    }
+    let result: Result<J, (i64, String)> = match method {
+        "initialize" => {
+            let pv = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("2025-06-18")
+                .to_string();
+            Ok(json!({
+                "protocolVersion": pv,
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "elager", "title": "ElageR Lagerverwaltung", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": SERVER_INSTRUCTIONS,
+            }))
+        }
+        "ping" => Ok(json!({})),
+        "tools/list" => {
+            let ro = st.ai_readonly || st.db.readonly;
+            Ok(json!({"tools": tools().into_iter().filter(|t| !ro || t.read_only).map(|t| json!({
+                "name": t.name,
+                "description": t.description,
+                "inputSchema": (t.schema)(),
+                "annotations": {"readOnlyHint": t.read_only, "destructiveHint": t.destructive, "openWorldHint": false},
+            })).collect::<Vec<_>>()}))
+        }
+        "tools/call" => {
+            let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            match call_tool(st, name, &args).await {
+                Ok(v) => Ok(json!({
+                    "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
+                    "isError": false,
+                })),
+                // Tool errors are results, so the model can read and react to them.
+                Err(e) => Ok(json!({"content": [{"type": "text", "text": format!("Fehler: {e:#}")}], "isError": true})),
+            }
+        }
+        "resources/list" => Ok(json!({"resources": []})),
+        "prompts/list" => Ok(json!({"prompts": []})),
+        _ => Err((-32601, format!("Method not found: {method}"))),
+    };
+    Some(match result {
+        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+        Err((code, m)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": m}}),
+    })
+}
+
+pub async fn http_handler(State(st): State<Shared>, headers: HeaderMap, Json(body): Json<J>) -> Response {
+    if !check_token(&st, &headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Anmeldung erforderlich (Bearer-Token)"}))).into_response();
+    }
+    match &body {
+        J::Array(batch) => {
+            let mut out = Vec::new();
+            for m in batch {
+                if let Some(r) = handle(&st, m).await {
+                    out.push(r);
+                }
+            }
+            if out.is_empty() {
+                StatusCode::ACCEPTED.into_response()
+            } else {
+                Json(J::Array(out)).into_response()
+            }
+        }
+        m => match handle(&st, m).await {
+            Some(r) => Json(r).into_response(),
+            None => StatusCode::ACCEPTED.into_response(),
+        },
+    }
+}
+
+/// No server-initiated stream is offered.
+pub async fn http_get() -> Response {
+    StatusCode::METHOD_NOT_ALLOWED.into_response()
+}
+
+/// stdio transport: one JSON-RPC message per line.
+pub async fn run_stdio(st: Shared) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut out = tokio::io::stdout();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let resp = match serde_json::from_str::<J>(&line) {
+            Ok(m) => handle(&st, &m).await,
+            Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("Parse error: {e}")}})),
+        };
+        if let Some(r) = resp {
+            out.write_all(r.to_string().as_bytes()).await?;
+            out.write_all(b"\n").await?;
+            out.flush().await?;
+        }
+    }
+    Ok(())
+}

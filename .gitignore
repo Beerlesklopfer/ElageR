@@ -1,0 +1,7 @@
+/target
+/frontend/node_modules
+/frontend/dist
+*.sq3
+*.db
+EleLa.ini
+.env

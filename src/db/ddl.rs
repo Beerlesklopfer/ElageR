@@ -1,0 +1,301 @@
+//! DDL der ElageR-Erweiterung: Zeitstempel- und Benutzer-Trigger plus Audit.
+//!
+//! Die Erweiterung ist rein additiv. Neue Objekte tragen das Präfix
+//! `elager_`; an den EleLa-Tabellen werden ausschließlich Trigger angelegt,
+//! keine Spalten verändert. EleLa arbeitet danach unverändert weiter – seine
+//! Schreibzugriffe werden ebenfalls gestempelt und protokolliert.
+//!
+//! * `elager_meta`    – Version der installierten Erweiterung
+//! * `elager_audit`   – Änderungsprotokoll (Zeit, Benutzer, Tabelle, ID, I/U/D)
+//! * `elager_session` – nur SQLite: Benutzer der laufenden Transaktion
+//!
+//! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
+//! `set_config('elager.user', …, true)`, MySQL: `@elager_user`, SQLite:
+//! `elager_session`). Schreibt ein anderes Programm (z. B. EleLa), wird der
+//! Datenbankbenutzer (PostgreSQL/MySQL) bzw. `extern` (SQLite) eingetragen.
+
+use super::{Backend, Db, Schema};
+use anyhow::{bail, Result};
+
+pub const DDL_VERSION: i64 = 1;
+
+/// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
+/// IDGUIDT und AendDatum.
+pub fn stamped_tables(schema: &Schema) -> Vec<String> {
+    schema
+        .tables
+        .values()
+        .filter(|t| !t.name.to_lowercase().starts_with("elager_"))
+        .filter(|t| ["id", "idguid", "idguidt", "aenddatum"].iter().all(|c| t.has(c)))
+        .map(|t| t.name.clone())
+        .collect()
+}
+
+/// Erzeugt die DDL-Anweisungen (einzeln ausführbar) für die Installation.
+pub fn install_statements(backend: Backend, tables: &[String]) -> Vec<String> {
+    match backend {
+        Backend::Sqlite => sqlite_install(tables),
+        Backend::Postgres => pg_install(tables),
+        Backend::MySql => mysql_install(tables),
+    }
+}
+
+pub fn uninstall_statements(backend: Backend, tables: &[String], purge: bool) -> Vec<String> {
+    let mut v = Vec::new();
+    match backend {
+        Backend::Sqlite => {
+            for t in tables {
+                let l = t.to_lowercase();
+                for s in ["ai", "au", "ad"] {
+                    v.push(format!("DROP TRIGGER IF EXISTS elager_{l}_{s}"));
+                }
+            }
+        }
+        Backend::Postgres => {
+            for t in tables {
+                let l = t.to_lowercase();
+                v.push(format!("DROP TRIGGER IF EXISTS elager_stamp_{l} ON {t}"));
+                v.push(format!("DROP TRIGGER IF EXISTS elager_audit_{l} ON {t}"));
+            }
+            v.push("DROP FUNCTION IF EXISTS elager_stamp()".into());
+            v.push("DROP FUNCTION IF EXISTS elager_audit_fn()".into());
+        }
+        Backend::MySql => {
+            for t in tables {
+                let l = t.to_lowercase();
+                for s in ["bi", "bu", "ai", "au", "ad"] {
+                    v.push(format!("DROP TRIGGER IF EXISTS elager_{l}_{s}"));
+                }
+            }
+        }
+    }
+    if purge {
+        v.push("DROP TABLE IF EXISTS elager_audit".into());
+        v.push("DROP TABLE IF EXISTS elager_session".into());
+        v.push("DROP TABLE IF EXISTS elager_meta".into());
+    } else {
+        v.push("DELETE FROM elager_meta WHERE name = 'ddl_version'".into());
+    }
+    v
+}
+
+pub async fn install(db: &Db) -> Result<usize> {
+    let schema = db.schema().await.clone();
+    if !schema.is_elela() {
+        bail!("Die Datenbank ist keine EleLa-Datenbank – Installation abgebrochen");
+    }
+    let tables = stamped_tables(&schema);
+    // Vorher entfernen, damit eine Neuinstallation (z. B. nach EleLa-Update mit
+    // neuen Tabellen) sauber alle Trigger erzeugt.
+    if schema.has_table("elager_meta") {
+        for s in uninstall_statements(db.backend, &tables, false) {
+            db.execute_raw(&s).await?;
+        }
+    }
+    for s in install_statements(db.backend, &tables) {
+        db.execute_raw(&s).await?;
+    }
+    db.reload_schema().await?;
+    Ok(tables.len())
+}
+
+pub async fn uninstall(db: &Db, purge: bool) -> Result<()> {
+    let schema = db.schema().await.clone();
+    if !schema.has_table("elager_meta") {
+        bail!("ElageR-Erweiterung ist nicht installiert");
+    }
+    for s in uninstall_statements(db.backend, &stamped_tables(&schema), purge) {
+        db.execute_raw(&s).await?;
+    }
+    db.reload_schema().await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// SQLite
+// ---------------------------------------------------------------------------
+
+const SQ_NOW: &str = "strftime('%Y-%m-%d %H:%M:%f','now','localtime')";
+const SQ_DELPHI: &str = "(julianday('now','localtime') - 2415018.5)";
+const SQ_USER: &str = "COALESCE((SELECT username FROM elager_session LIMIT 1), 'extern')";
+const SQ_GUID: &str = "'{' || upper(hex(randomblob(4))) || '-' || upper(hex(randomblob(2))) || '-4' || \
+    substr(upper(hex(randomblob(2))), 2) || '-' || substr('89AB', 1 + (abs(random()) % 4), 1) || \
+    substr(upper(hex(randomblob(2))), 2) || '-' || upper(hex(randomblob(6))) || '}'";
+
+fn sqlite_install(tables: &[String]) -> Vec<String> {
+    let mut v = vec![
+        "CREATE TABLE IF NOT EXISTS elager_meta (name VARCHAR(50) NOT NULL PRIMARY KEY, val INTEGER, txt VARCHAR(250))".to_string(),
+        "CREATE TABLE IF NOT EXISTS elager_session (username VARCHAR(100))".to_string(),
+        "INSERT INTO elager_session (username) SELECT NULL WHERE NOT EXISTS (SELECT 1 FROM elager_session)".to_string(),
+        "CREATE TABLE IF NOT EXISTS elager_audit (ID INTEGER NOT NULL PRIMARY KEY, ts DATETIME NOT NULL, \
+         username VARCHAR(100), tabelle VARCHAR(50) NOT NULL, row_id INTEGER, op CHAR(1) NOT NULL, idguid VARCHAR(38))".to_string(),
+        "CREATE INDEX IF NOT EXISTS elager_audit_tab_IX ON elager_audit(tabelle, row_id)".to_string(),
+        "CREATE INDEX IF NOT EXISTS elager_audit_ts_IX ON elager_audit(ts)".to_string(),
+    ];
+    for t in tables {
+        let l = t.to_lowercase();
+        // Nach INSERT fehlende Pflegefelder ergänzen und protokollieren.
+        v.push(format!(
+            "CREATE TRIGGER elager_{l}_ai AFTER INSERT ON {t} BEGIN \
+             UPDATE {t} SET AendDatum = COALESCE(NEW.AendDatum, {SQ_NOW}), \
+               IDGUID = COALESCE(NEW.IDGUID, {SQ_GUID}), \
+               IDGUIDT = COALESCE(NEW.IDGUIDT, {SQ_DELPHI}) \
+             WHERE ID = NEW.ID AND (NEW.AendDatum IS NULL OR NEW.IDGUID IS NULL OR NEW.IDGUIDT IS NULL); \
+             INSERT INTO elager_audit (ts, username, tabelle, row_id, op, idguid) \
+               VALUES ({SQ_NOW}, {SQ_USER}, '{l}', NEW.ID, 'I', (SELECT IDGUID FROM {t} WHERE ID = NEW.ID)); \
+             END"
+        ));
+        // Nach UPDATE: AendDatum/IDGUIDT nachführen, falls der Schreiber es nicht tat.
+        // Die Ergänzung aus dem INSERT-Trigger (IDGUID war NULL) wird nicht doppelt protokolliert.
+        v.push(format!(
+            "CREATE TRIGGER elager_{l}_au AFTER UPDATE ON {t} \
+             WHEN NOT (OLD.IDGUID IS NULL AND NEW.IDGUID IS NOT NULL) BEGIN \
+             UPDATE {t} SET AendDatum = {SQ_NOW}, IDGUIDT = {SQ_DELPHI} \
+               WHERE ID = NEW.ID AND NEW.AendDatum IS OLD.AendDatum; \
+             INSERT INTO elager_audit (ts, username, tabelle, row_id, op, idguid) \
+               VALUES ({SQ_NOW}, {SQ_USER}, '{l}', NEW.ID, 'U', NEW.IDGUID); \
+             END"
+        ));
+        v.push(format!(
+            "CREATE TRIGGER elager_{l}_ad AFTER DELETE ON {t} BEGIN \
+             INSERT INTO elager_audit (ts, username, tabelle, row_id, op, idguid) \
+               VALUES ({SQ_NOW}, {SQ_USER}, '{l}', OLD.ID, 'D', OLD.IDGUID); \
+             END"
+        ));
+    }
+    v.push(meta_upsert_sqlite());
+    v
+}
+
+fn meta_upsert_sqlite() -> String {
+    format!(
+        "INSERT INTO elager_meta (name, val, txt) VALUES ('ddl_version', {DDL_VERSION}, 'ElageR Trigger/Audit') \
+         ON CONFLICT(name) DO UPDATE SET val = excluded.val"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// PostgreSQL
+// ---------------------------------------------------------------------------
+
+fn pg_install(tables: &[String]) -> Vec<String> {
+    let mut v = vec![
+        "CREATE TABLE IF NOT EXISTS elager_meta (name VARCHAR(50) NOT NULL PRIMARY KEY, val INTEGER, txt VARCHAR(250))".to_string(),
+        "CREATE TABLE IF NOT EXISTS elager_audit (id BIGSERIAL PRIMARY KEY, ts TIMESTAMP(3) NOT NULL DEFAULT localtimestamp(3), \
+         username VARCHAR(100), tabelle VARCHAR(50) NOT NULL, row_id INTEGER, op CHAR(1) NOT NULL, idguid VARCHAR(38))".to_string(),
+        "CREATE INDEX IF NOT EXISTS elager_audit_tab_ix ON elager_audit(tabelle, row_id)".to_string(),
+        "CREATE INDEX IF NOT EXISTS elager_audit_ts_ix ON elager_audit(ts)".to_string(),
+        // Generische Stempel-Funktion für alle EleLa-Tabellen (Spalten sind
+        // unquotiert angelegt, daher klein geschrieben).
+        r#"CREATE OR REPLACE FUNCTION elager_stamp() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.idguid IS NULL THEN
+      NEW.idguid := '{' || upper(md5(random()::text || clock_timestamp()::text)::uuid::text) || '}';
+    END IF;
+    IF NEW.aenddatum IS NULL THEN NEW.aenddatum := localtimestamp(3); END IF;
+    IF NEW.idguidt IS NULL THEN
+      NEW.idguidt := extract(epoch FROM (NEW.aenddatum::timestamp - timestamp '1899-12-30')) / 86400.0;
+    END IF;
+  ELSIF NEW.aenddatum IS NOT DISTINCT FROM OLD.aenddatum THEN
+    NEW.aenddatum := localtimestamp(3);
+    NEW.idguidt := extract(epoch FROM (localtimestamp(3) - timestamp '1899-12-30')) / 86400.0;
+  END IF;
+  RETURN NEW;
+END
+$f$"#
+        .to_string(),
+        r#"CREATE OR REPLACE FUNCTION elager_audit_fn() RETURNS trigger LANGUAGE plpgsql AS $f$
+DECLARE
+  rid integer;
+  gid varchar;
+BEGIN
+  IF TG_OP = 'DELETE' THEN rid := OLD.id; gid := OLD.idguid; ELSE rid := NEW.id; gid := NEW.idguid; END IF;
+  INSERT INTO elager_audit (ts, username, tabelle, row_id, op, idguid)
+    VALUES (localtimestamp(3), COALESCE(NULLIF(current_setting('elager.user', true), ''), current_user),
+            TG_TABLE_NAME, rid, left(TG_OP, 1), gid);
+  RETURN NULL;
+END
+$f$"#
+        .to_string(),
+    ];
+    for t in tables {
+        let l = t.to_lowercase();
+        v.push(format!("DROP TRIGGER IF EXISTS elager_stamp_{l} ON {t}"));
+        v.push(format!(
+            "CREATE TRIGGER elager_stamp_{l} BEFORE INSERT OR UPDATE ON {t} FOR EACH ROW EXECUTE FUNCTION elager_stamp()"
+        ));
+        v.push(format!("DROP TRIGGER IF EXISTS elager_audit_{l} ON {t}"));
+        v.push(format!(
+            "CREATE TRIGGER elager_audit_{l} AFTER INSERT OR UPDATE OR DELETE ON {t} FOR EACH ROW EXECUTE FUNCTION elager_audit_fn()"
+        ));
+    }
+    v.push(format!(
+        "INSERT INTO elager_meta (name, val, txt) VALUES ('ddl_version', {DDL_VERSION}, 'ElageR Trigger/Audit') \
+         ON CONFLICT (name) DO UPDATE SET val = EXCLUDED.val"
+    ));
+    v
+}
+
+// ---------------------------------------------------------------------------
+// MySQL / MariaDB
+// ---------------------------------------------------------------------------
+
+fn mysql_install(tables: &[String]) -> Vec<String> {
+    let user = "COALESCE(@elager_user, CURRENT_USER())";
+    let delphi = |e: &str| format!("(TIMESTAMPDIFF(MICROSECOND, '1899-12-30 00:00:00', {e}) / 86400000000.0)");
+    let mut v = vec![
+        "CREATE TABLE IF NOT EXISTS elager_meta (name VARCHAR(50) NOT NULL PRIMARY KEY, val INTEGER, txt VARCHAR(250))".to_string(),
+        "CREATE TABLE IF NOT EXISTS elager_audit (ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, ts DATETIME(3) NOT NULL, \
+         username VARCHAR(100), tabelle VARCHAR(50) NOT NULL, row_id INTEGER, op CHAR(1) NOT NULL, idguid VARCHAR(38), \
+         INDEX elager_audit_tab_IX (tabelle, row_id), INDEX elager_audit_ts_IX (ts))".to_string(),
+    ];
+    for t in tables {
+        let l = t.to_lowercase();
+        v.push(format!(
+            "CREATE TRIGGER elager_{l}_bi BEFORE INSERT ON {t} FOR EACH ROW BEGIN \
+             IF NEW.AendDatum IS NULL THEN SET NEW.AendDatum = NOW(3); END IF; \
+             IF NEW.IDGUID IS NULL THEN SET NEW.IDGUID = CONCAT('{{', UPPER(UUID()), '}}'); END IF; \
+             IF NEW.IDGUIDT IS NULL THEN SET NEW.IDGUIDT = {}; END IF; \
+             END",
+            delphi("NEW.AendDatum")
+        ));
+        v.push(format!(
+            "CREATE TRIGGER elager_{l}_bu BEFORE UPDATE ON {t} FOR EACH ROW BEGIN \
+             IF NEW.AendDatum <=> OLD.AendDatum THEN SET NEW.AendDatum = NOW(3); SET NEW.IDGUIDT = {}; END IF; \
+             END",
+            delphi("NOW(3)")
+        ));
+        for (s, op, rec) in [("ai", "I", "NEW"), ("au", "U", "NEW"), ("ad", "D", "OLD")] {
+            let ev = match op {
+                "I" => "INSERT",
+                "U" => "UPDATE",
+                _ => "DELETE",
+            };
+            v.push(format!(
+                "CREATE TRIGGER elager_{l}_{s} AFTER {ev} ON {t} FOR EACH ROW \
+                 INSERT INTO elager_audit (ts, username, tabelle, row_id, op, idguid) \
+                 VALUES (NOW(3), {user}, '{l}', {rec}.ID, '{op}', {rec}.IDGUID)"
+            ));
+        }
+    }
+    v.push(format!(
+        "INSERT INTO elager_meta (name, val, txt) VALUES ('ddl_version', {DDL_VERSION}, 'ElageR Trigger/Audit') \
+         ON DUPLICATE KEY UPDATE val = VALUES(val)"
+    ));
+    v
+}
+
+/// Vollständiges Skript als Text (für `elager db ddl` und Dokumentation).
+pub fn script(backend: Backend, tables: &[String]) -> String {
+    let mut s = format!(
+        "-- ElageR DDL v{DDL_VERSION} für {} – Trigger für Zeitstempel/Benutzer und Audit\n\
+         -- Additiv: verändert keine EleLa-Spalten. Jede Anweisung einzeln ausführen.\n\n",
+        backend.name()
+    );
+    for st in install_statements(backend, tables) {
+        s.push_str(&st);
+        s.push_str(";\n\n");
+    }
+    s
+}

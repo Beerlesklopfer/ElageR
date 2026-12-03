@@ -1,0 +1,566 @@
+//! Datenbankschicht: ein Pool für SQLite, PostgreSQL oder MySQL/MariaDB mit
+//! einheitlicher Abfrage-Schnittstelle auf Basis von [`Value`]/[`Row`].
+//!
+//! SQL wird mit `?`-Platzhaltern geschrieben; für PostgreSQL werden diese
+//! automatisch in `$1, $2, …` übersetzt. Bezeichner bleiben unquotiert, so wie
+//! EleLa (Zeos) sie anlegt.
+
+pub mod crud;
+pub mod ddl;
+pub mod schema;
+pub mod value;
+
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::{NaiveDate, NaiveDateTime};
+use sqlx::mysql::{MySql, MySqlArguments, MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlRow};
+use sqlx::postgres::{PgArguments, PgConnectOptions, PgPool, PgPoolOptions, PgRow, Postgres};
+use sqlx::query::Query;
+use sqlx::sqlite::{
+    Sqlite, SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
+    SqliteRow,
+};
+use sqlx::{Column, Row as _, Transaction, TypeInfo, ValueRef};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::RwLock;
+
+pub use schema::{ColKind, Schema};
+pub use value::{Row, RowExt, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    Sqlite,
+    Postgres,
+    MySql,
+}
+
+impl Backend {
+    pub fn name(self) -> &'static str {
+        match self {
+            Backend::Sqlite => "SQLite",
+            Backend::Postgres => "PostgreSQL",
+            Backend::MySql => "MySQL/MariaDB",
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Pool {
+    Sqlite(SqlitePool),
+    Pg(PgPool),
+    My(MySqlPool),
+}
+
+/// Geteilter Datenbankzugang inkl. Schema-Cache.
+#[derive(Clone)]
+pub struct Db {
+    pool: Pool,
+    pub backend: Backend,
+    pub readonly: bool,
+    /// Verbindungs-URL ohne Passwort, für Anzeige.
+    pub display_url: String,
+    schema: Arc<RwLock<Schema>>,
+}
+
+pub struct ConnectOptions {
+    pub url: String,
+    pub readonly: bool,
+    pub create: bool,
+}
+
+/// Entfernt das Passwort aus einer URL für Log/Anzeige.
+pub fn redact_url(url: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        if let Some((cred, host)) = rest.rsplit_once('@') {
+            let user = cred.split(':').next().unwrap_or("");
+            return format!("{scheme}://{user}:***@{host}");
+        }
+    }
+    url.to_string()
+}
+
+impl Db {
+    pub async fn connect(opts: ConnectOptions) -> Result<Db> {
+        let url = opts.url.trim();
+        let display_url = redact_url(url);
+        let (pool, backend) = if url.starts_with("sqlite:") {
+            let o = SqliteConnectOptions::from_str(url)?
+                .create_if_missing(opts.create)
+                // EleLa/Zeos aktiviert keine Fremdschlüssel-Prüfung und nutzt das
+                // klassische Journal; beides bleibt unverändert, damit EleLa und
+                // ElageR parallel auf derselben Datei arbeiten können.
+                .foreign_keys(false)
+                .journal_mode(SqliteJournalMode::Delete)
+                .busy_timeout(Duration::from_secs(15))
+                .read_only(opts.readonly);
+            let p = SqlitePoolOptions::new()
+                .max_connections(4)
+                .connect_with(o)
+                .await
+                .with_context(|| format!("SQLite-Datenbank {display_url} lässt sich nicht öffnen"))?;
+            (Pool::Sqlite(p), Backend::Sqlite)
+        } else if url.starts_with("postgres:") || url.starts_with("postgresql:") {
+            let o = PgConnectOptions::from_str(url)?.application_name("ElageR");
+            let p = PgPoolOptions::new()
+                .max_connections(8)
+                .acquire_timeout(Duration::from_secs(10))
+                .connect_with(o)
+                .await
+                .with_context(|| format!("PostgreSQL {display_url} nicht erreichbar"))?;
+            (Pool::Pg(p), Backend::Postgres)
+        } else if url.starts_with("mysql:") || url.starts_with("mariadb:") {
+            let url = url.replacen("mariadb:", "mysql:", 1);
+            let o = MySqlConnectOptions::from_str(&url)?.charset("utf8mb4");
+            let p = MySqlPoolOptions::new()
+                .max_connections(8)
+                .acquire_timeout(Duration::from_secs(10))
+                .connect_with(o)
+                .await
+                .with_context(|| format!("MySQL/MariaDB {display_url} nicht erreichbar"))?;
+            (Pool::My(p), Backend::MySql)
+        } else {
+            bail!("Unbekannter Datenbanktyp in URL '{display_url}' (erwartet sqlite:, postgres:, mysql:)");
+        };
+        let db = Db {
+            pool,
+            backend,
+            readonly: opts.readonly,
+            display_url,
+            schema: Arc::new(RwLock::new(Schema::default())),
+        };
+        db.reload_schema().await?;
+        Ok(db)
+    }
+
+    pub async fn reload_schema(&self) -> Result<()> {
+        let s = schema::load(self).await?;
+        *self.schema.write().await = s;
+        Ok(())
+    }
+
+    pub async fn schema(&self) -> tokio::sync::RwLockReadGuard<'_, Schema> {
+        self.schema.read().await
+    }
+
+    pub async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
+        let sql = self.prepare_sql(sql);
+        let r = match &self.pool {
+            Pool::Sqlite(p) => {
+                let q = bind_all_sqlite(sqlx::query(&sql), params);
+                q.fetch_all(p).await.map(|rs| rs.iter().map(decode_sqlite).collect())
+            }
+            Pool::Pg(p) => {
+                let q = bind_all_pg(sqlx::query(&sql), params);
+                q.fetch_all(p).await.map(|rs| rs.iter().map(decode_pg).collect())
+            }
+            Pool::My(p) => {
+                let q = bind_all_my(sqlx::query(&sql), params);
+                q.fetch_all(p).await.map(|rs| rs.iter().map(decode_my).collect())
+            }
+        };
+        r.with_context(|| format!("SQL-Fehler: {sql}"))
+    }
+
+    pub async fn query_one(&self, sql: &str, params: &[Value]) -> Result<Option<Row>> {
+        Ok(self.query(sql, params).await?.into_iter().next())
+    }
+
+    pub async fn scalar(&self, sql: &str, params: &[Value]) -> Result<Value> {
+        Ok(self
+            .query_one(sql, params)
+            .await?
+            .and_then(|r| r.into_iter().next().map(|(_, v)| v))
+            .unwrap_or(Value::Null))
+    }
+
+    /// Ausführung außerhalb einer Transaktion (nur für Verwaltungsbefehle wie DDL).
+    pub async fn execute_raw(&self, sql: &str) -> Result<()> {
+        if self.readonly {
+            bail!("Datenbank ist schreibgeschützt geöffnet");
+        }
+        match &self.pool {
+            Pool::Sqlite(p) => {
+                sqlx::raw_sql(sql).execute(p).await?;
+            }
+            Pool::Pg(p) => {
+                sqlx::raw_sql(sql).execute(p).await?;
+            }
+            Pool::My(p) => {
+                sqlx::raw_sql(sql).execute(p).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Startet eine Schreib-Transaktion. Der Benutzername wird für die
+    /// Audit-Trigger (siehe `ddl`) an die Sitzung übergeben.
+    pub async fn begin(&self, user: &str) -> Result<Tx> {
+        if self.readonly {
+            bail!("Datenbank ist schreibgeschützt geöffnet (--readonly)");
+        }
+        let has_session = self.schema().await.has_table("elager_session");
+        let inner = match &self.pool {
+            Pool::Sqlite(p) => {
+                // BEGIN IMMEDIATE verhindert Deadlocks bei parallelem Schreiben.
+                let mut c = p.begin_with("BEGIN IMMEDIATE").await?;
+                if has_session {
+                    sqlx::query("UPDATE elager_session SET username = ?")
+                        .bind(user.to_string())
+                        .execute(&mut *c)
+                        .await?;
+                }
+                TxInner::Sqlite(c)
+            }
+            Pool::Pg(p) => {
+                let mut c = p.begin().await?;
+                sqlx::query("SELECT set_config('elager.user', $1, true)")
+                    .bind(user.to_string())
+                    .execute(&mut *c)
+                    .await?;
+                TxInner::Pg(c)
+            }
+            Pool::My(p) => {
+                let mut c = p.begin().await?;
+                sqlx::query("SET @elager_user = ?")
+                    .bind(user.to_string())
+                    .execute(&mut *c)
+                    .await?;
+                TxInner::My(c)
+            }
+        };
+        Ok(Tx {
+            inner: Some(inner),
+            backend: self.backend,
+            schema: self.schema.read().await.clone(),
+            has_session,
+            user: user.to_string(),
+        })
+    }
+
+    fn prepare_sql(&self, sql: &str) -> String {
+        prepare_sql(self.backend, sql)
+    }
+}
+
+fn prepare_sql(backend: Backend, sql: &str) -> String {
+    if backend != Backend::Postgres {
+        return sql.to_string();
+    }
+    // `?` außerhalb von String-Literalen in `$n` übersetzen.
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut n = 0;
+    let mut in_str = false;
+    for c in sql.chars() {
+        match c {
+            '\'' => {
+                in_str = !in_str;
+                out.push(c);
+            }
+            '?' if !in_str => {
+                n += 1;
+                out.push('$');
+                out.push_str(&n.to_string());
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+enum TxInner {
+    Sqlite(Transaction<'static, Sqlite>),
+    Pg(Transaction<'static, Postgres>),
+    My(Transaction<'static, MySql>),
+}
+
+/// Schreib-Transaktion. Ohne `commit()` wird beim Verwerfen zurückgerollt.
+pub struct Tx {
+    inner: Option<TxInner>,
+    pub backend: Backend,
+    pub schema: Schema,
+    has_session: bool,
+    pub user: String,
+}
+
+pub struct ExecResult {
+    pub rows_affected: u64,
+    pub last_insert_id: Option<i64>,
+}
+
+impl Tx {
+    fn inner(&mut self) -> Result<&mut TxInner> {
+        self.inner.as_mut().ok_or_else(|| anyhow!("Transaktion bereits beendet"))
+    }
+
+    pub async fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
+        let sql = prepare_sql(self.backend, sql);
+        let r = match self.inner()? {
+            TxInner::Sqlite(c) => bind_all_sqlite(sqlx::query(&sql), params)
+                .fetch_all(&mut **c)
+                .await
+                .map(|rs| rs.iter().map(decode_sqlite).collect()),
+            TxInner::Pg(c) => bind_all_pg(sqlx::query(&sql), params)
+                .fetch_all(&mut **c)
+                .await
+                .map(|rs| rs.iter().map(decode_pg).collect()),
+            TxInner::My(c) => bind_all_my(sqlx::query(&sql), params)
+                .fetch_all(&mut **c)
+                .await
+                .map(|rs| rs.iter().map(decode_my).collect()),
+        };
+        r.with_context(|| format!("SQL-Fehler: {sql}"))
+    }
+
+    pub async fn query_one(&mut self, sql: &str, params: &[Value]) -> Result<Option<Row>> {
+        Ok(self.query(sql, params).await?.into_iter().next())
+    }
+
+    pub async fn scalar(&mut self, sql: &str, params: &[Value]) -> Result<Value> {
+        Ok(self
+            .query_one(sql, params)
+            .await?
+            .and_then(|r| r.into_iter().next().map(|(_, v)| v))
+            .unwrap_or(Value::Null))
+    }
+
+    pub async fn execute(&mut self, sql: &str, params: &[Value]) -> Result<ExecResult> {
+        let sql = prepare_sql(self.backend, sql);
+        let r = match self.inner()? {
+            TxInner::Sqlite(c) => bind_all_sqlite(sqlx::query(&sql), params)
+                .execute(&mut **c)
+                .await
+                .map(|r| ExecResult {
+                    rows_affected: r.rows_affected(),
+                    last_insert_id: Some(r.last_insert_rowid()),
+                }),
+            TxInner::Pg(c) => bind_all_pg(sqlx::query(&sql), params)
+                .execute(&mut **c)
+                .await
+                .map(|r| ExecResult {
+                    rows_affected: r.rows_affected(),
+                    last_insert_id: None,
+                }),
+            TxInner::My(c) => bind_all_my(sqlx::query(&sql), params)
+                .execute(&mut **c)
+                .await
+                .map(|r| ExecResult {
+                    rows_affected: r.rows_affected(),
+                    last_insert_id: Some(r.last_insert_id() as i64),
+                }),
+        };
+        r.with_context(|| format!("SQL-Fehler: {sql}"))
+    }
+
+    pub async fn commit(mut self) -> Result<()> {
+        // Sitzungsbenutzer zurücksetzen, damit spätere Schreibzugriffe anderer
+        // Programme (z. B. EleLa) nicht unter diesem Namen protokolliert werden.
+        if self.has_session && self.backend == Backend::Sqlite {
+            self.execute("UPDATE elager_session SET username = NULL", &[]).await?;
+        }
+        if self.backend == Backend::MySql {
+            self.execute("SET @elager_user = NULL", &[]).await?;
+        }
+        match self.inner.take() {
+            Some(TxInner::Sqlite(c)) => c.commit().await?,
+            Some(TxInner::Pg(c)) => c.commit().await?,
+            Some(TxInner::My(c)) => c.commit().await?,
+            None => {}
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Binden von Parametern
+// ---------------------------------------------------------------------------
+
+fn bind_all_sqlite<'q>(
+    mut q: Query<'q, Sqlite, SqliteArguments<'q>>,
+    params: &[Value],
+) -> Query<'q, Sqlite, SqliteArguments<'q>> {
+    for p in params {
+        q = match p.clone() {
+            Value::Null => q.bind(None::<String>),
+            Value::Bool(b) => q.bind(b as i64),
+            Value::Int(i) => q.bind(i),
+            Value::Float(f) => q.bind(f),
+            Value::Text(s) => q.bind(s),
+            Value::Blob(b) => q.bind(b),
+            // In SQLite exakt im EleLa-Textformat ablegen.
+            Value::Date(d) => q.bind(d.format(value::ELELA_DATE_FMT).to_string()),
+            Value::DateTime(d) => q.bind(d.format(value::ELELA_DATETIME_FMT).to_string()),
+            Value::Json(j) => q.bind(j.to_string()),
+        };
+    }
+    q
+}
+
+fn bind_all_pg<'q>(mut q: Query<'q, Postgres, PgArguments>, params: &[Value]) -> Query<'q, Postgres, PgArguments> {
+    for p in params {
+        q = match p.clone() {
+            Value::Null => q.bind(None::<String>),
+            Value::Bool(b) => q.bind(b),
+            Value::Int(i) => q.bind(i),
+            Value::Float(f) => q.bind(f),
+            Value::Text(s) => q.bind(s),
+            Value::Blob(b) => q.bind(b),
+            Value::Date(d) => q.bind(d),
+            Value::DateTime(d) => q.bind(d),
+            Value::Json(j) => q.bind(sqlx::types::Json(j)),
+        };
+    }
+    q
+}
+
+fn bind_all_my<'q>(mut q: Query<'q, MySql, MySqlArguments>, params: &[Value]) -> Query<'q, MySql, MySqlArguments> {
+    for p in params {
+        q = match p.clone() {
+            Value::Null => q.bind(None::<String>),
+            Value::Bool(b) => q.bind(b as i64),
+            Value::Int(i) => q.bind(i),
+            Value::Float(f) => q.bind(f),
+            Value::Text(s) => q.bind(s),
+            Value::Blob(b) => q.bind(b),
+            Value::Date(d) => q.bind(d),
+            Value::DateTime(d) => q.bind(d),
+            Value::Json(j) => q.bind(j.to_string()),
+        };
+    }
+    q
+}
+
+// ---------------------------------------------------------------------------
+// Dekodieren von Zeilen
+// ---------------------------------------------------------------------------
+
+fn decode_sqlite(row: &SqliteRow) -> Row {
+    let mut out = Row::with_capacity(row.columns().len());
+    for (i, col) in row.columns().iter().enumerate() {
+        let name = col.name().to_lowercase();
+        let v = match row.try_get_raw(i) {
+            Ok(raw) if raw.is_null() => Value::Null,
+            Ok(raw) => {
+                let t = raw.type_info().name().to_uppercase();
+                match t.as_str() {
+                    "INTEGER" | "INT" | "BOOLEAN" => row.try_get::<i64, _>(i).map(Value::Int).unwrap_or(Value::Null),
+                    "REAL" | "DOUBLE" | "FLOAT" | "NUMERIC" => {
+                        row.try_get::<f64, _>(i).map(Value::Float).unwrap_or(Value::Null)
+                    }
+                    "BLOB" => row.try_get::<Vec<u8>, _>(i).map(Value::Blob).unwrap_or(Value::Null),
+                    _ => row
+                        .try_get::<String, _>(i)
+                        .map(Value::Text)
+                        .or_else(|_| row.try_get::<i64, _>(i).map(Value::Int))
+                        .or_else(|_| row.try_get::<f64, _>(i).map(Value::Float))
+                        .or_else(|_| row.try_get::<Vec<u8>, _>(i).map(Value::Blob))
+                        .unwrap_or(Value::Null),
+                }
+            }
+            Err(_) => Value::Null,
+        };
+        out.insert(name, v);
+    }
+    out
+}
+
+fn decode_pg(row: &PgRow) -> Row {
+    let mut out = Row::with_capacity(row.columns().len());
+    for (i, col) in row.columns().iter().enumerate() {
+        let name = col.name().to_lowercase();
+        let t = col.type_info().name().to_uppercase();
+        let v = match t.as_str() {
+            "INT2" => row.try_get::<Option<i16>, _>(i).ok().flatten().map(|v| Value::Int(v as i64)),
+            "INT4" => row.try_get::<Option<i32>, _>(i).ok().flatten().map(|v| Value::Int(v as i64)),
+            "INT8" | "OID" => row.try_get::<Option<i64>, _>(i).ok().flatten().map(Value::Int),
+            "FLOAT4" => row.try_get::<Option<f32>, _>(i).ok().flatten().map(|v| Value::Float(v as f64)),
+            "FLOAT8" => row.try_get::<Option<f64>, _>(i).ok().flatten().map(Value::Float),
+            "NUMERIC" => row
+                .try_get::<Option<rust_decimal::Decimal>, _>(i)
+                .ok()
+                .flatten()
+                .map(|d| Value::Float(d.to_string().parse().unwrap_or(0.0))),
+            "BOOL" => row.try_get::<Option<bool>, _>(i).ok().flatten().map(|b| Value::Int(b as i64)),
+            "DATE" => row.try_get::<Option<NaiveDate>, _>(i).ok().flatten().map(Value::Date),
+            "TIMESTAMP" => row.try_get::<Option<NaiveDateTime>, _>(i).ok().flatten().map(Value::DateTime),
+            "TIMESTAMPTZ" => row
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(i)
+                .ok()
+                .flatten()
+                .map(|d| Value::DateTime(d.with_timezone(&chrono::Local).naive_local())),
+            "JSON" | "JSONB" => row
+                .try_get::<Option<serde_json::Value>, _>(i)
+                .ok()
+                .flatten()
+                .map(Value::Json),
+            "BYTEA" => row.try_get::<Option<Vec<u8>>, _>(i).ok().flatten().map(Value::Blob),
+            _ => row.try_get::<Option<String>, _>(i).ok().flatten().map(Value::Text),
+        };
+        out.insert(name, v.unwrap_or(Value::Null));
+    }
+    out
+}
+
+fn decode_my(row: &MySqlRow) -> Row {
+    let mut out = Row::with_capacity(row.columns().len());
+    for (i, col) in row.columns().iter().enumerate() {
+        let name = col.name().to_lowercase();
+        let t = col.type_info().name().to_uppercase();
+        let v = if t.contains("INT") || t == "BOOLEAN" || t == "YEAR" {
+            row.try_get::<Option<i64>, _>(i)
+                .ok()
+                .flatten()
+                .map(Value::Int)
+                .or_else(|| row.try_get::<Option<u64>, _>(i).ok().flatten().map(|v| Value::Int(v as i64)))
+                .or_else(|| row.try_get::<Option<i32>, _>(i).ok().flatten().map(|v| Value::Int(v as i64)))
+                .or_else(|| row.try_get::<Option<i8>, _>(i).ok().flatten().map(|v| Value::Int(v as i64)))
+                .or_else(|| row.try_get::<Option<bool>, _>(i).ok().flatten().map(|v| Value::Int(v as i64)))
+        } else if t == "FLOAT" {
+            row.try_get::<Option<f32>, _>(i).ok().flatten().map(|v| Value::Float(v as f64))
+        } else if t == "DOUBLE" {
+            row.try_get::<Option<f64>, _>(i).ok().flatten().map(Value::Float)
+        } else if t == "DECIMAL" {
+            row.try_get::<Option<rust_decimal::Decimal>, _>(i)
+                .ok()
+                .flatten()
+                .map(|d| Value::Float(d.to_string().parse().unwrap_or(0.0)))
+        } else if t == "DATE" {
+            row.try_get::<Option<NaiveDate>, _>(i).ok().flatten().map(Value::Date)
+        } else if t == "DATETIME" || t == "TIMESTAMP" {
+            row.try_get::<Option<NaiveDateTime>, _>(i).ok().flatten().map(Value::DateTime)
+        } else if t.contains("BLOB") || t.contains("BINARY") {
+            row.try_get::<Option<Vec<u8>>, _>(i).ok().flatten().map(Value::Blob)
+        } else if t == "JSON" {
+            row.try_get::<Option<serde_json::Value>, _>(i).ok().flatten().map(Value::Json)
+        } else {
+            row.try_get::<Option<String>, _>(i).ok().flatten().map(Value::Text).or_else(|| {
+                row.try_get::<Option<Vec<u8>>, _>(i)
+                    .ok()
+                    .flatten()
+                    .map(|b| Value::Text(String::from_utf8_lossy(&b).into_owned()))
+            })
+        };
+        out.insert(name, v.unwrap_or(Value::Null));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pg_placeholders() {
+        assert_eq!(
+            prepare_sql(Backend::Postgres, "SELECT ? , '?' FROM t WHERE a=? AND b=?"),
+            "SELECT $1 , '?' FROM t WHERE a=$2 AND b=$3"
+        );
+        assert_eq!(prepare_sql(Backend::Sqlite, "a=?"), "a=?");
+    }
+
+    #[test]
+    fn redacts() {
+        assert_eq!(redact_url("postgres://u:geheim@h:5432/db"), "postgres://u:***@h:5432/db");
+    }
+}

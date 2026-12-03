@@ -1,0 +1,78 @@
+//! Fachlogik von ElageR. GUI (REST) und KI-Schnittstelle (MCP) rufen
+//! ausschließlich diese Funktionen auf – es gibt nur eine Wahrheit.
+
+pub mod codes;
+pub mod misc;
+pub mod orders;
+pub mod parts;
+pub mod projects;
+pub mod search;
+pub mod stock;
+
+use crate::db::{Row, Value};
+use serde::Serialize;
+
+/// Wer eine Änderung auslöst – landet in `bauteilbewegung.UserName` und im Audit.
+#[derive(Debug, Clone)]
+pub struct Actor {
+    pub user: String,
+    pub computer: String,
+}
+
+impl Actor {
+    pub fn new(user: impl Into<String>) -> Actor {
+        Actor {
+            user: user.into(),
+            computer: hostname(),
+        }
+    }
+}
+
+pub fn hostname() -> String {
+    // EleLa stores the short computer name, not the FQDN.
+    whoami::fallible::hostname()
+        .map(|h| h.split('.').next().unwrap_or(&h).to_string())
+        .unwrap_or_else(|_| "ElageR".into())
+}
+
+pub fn os_user() -> String {
+    whoami::username()
+}
+
+/// Fachlicher Fehler mit verständlicher Meldung (wird an GUI/KI durchgereicht).
+#[derive(Debug, thiserror::Error)]
+pub enum DomainError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    Conflict(String),
+}
+
+pub fn not_found(msg: impl Into<String>) -> anyhow::Error {
+    DomainError::NotFound(msg.into()).into()
+}
+pub fn invalid(msg: impl Into<String>) -> anyhow::Error {
+    DomainError::Invalid(msg.into()).into()
+}
+pub fn conflict(msg: impl Into<String>) -> anyhow::Error {
+    DomainError::Conflict(msg.into()).into()
+}
+
+/// Suchbegriff in LIKE-Muster für case-insensitive Suche (alle Datenbanken).
+pub fn like(term: &str) -> Value {
+    let t = term.trim().to_lowercase().replace('*', "%");
+    Value::Text(format!("%{t}%"))
+}
+
+/// Liste mit Gesamtanzahl für Paginierung.
+#[derive(Debug, Serialize)]
+pub struct Page {
+    pub total: i64,
+    pub rows: Vec<Row>,
+}
+
+pub fn today() -> chrono::NaiveDate {
+    chrono::Local::now().date_naive()
+}

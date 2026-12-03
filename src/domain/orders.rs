@@ -1,0 +1,380 @@
+//! Bestellwesen (`bestellen`): Vorschlag → bestellt → geliefert → eingelagert.
+
+use super::codes::{self, BEST_EINGELAGERT, BEST_OFFEN, BEST_TEILLIEFERUNG, VARIANTE_GESPERRT};
+use super::stock::{book_in_tx, Booking};
+use super::{conflict, invalid, not_found, today, Actor};
+use crate::db::crud::{self, Data};
+use crate::db::{Db, Row, RowExt, Value};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Default, Deserialize)]
+pub struct OrderFilter {
+    /// true = Archiv anzeigen, false/None = aktuelle Liste.
+    pub archiv: Option<bool>,
+    /// Statuscodes, z. B. [0,1].
+    pub status: Option<Vec<i64>>,
+    pub lieferant_id: Option<i64>,
+    pub projekt_id: Option<i64>,
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+}
+
+pub async fn list(db: &Db, f: &OrderFilter) -> Result<Vec<Row>> {
+    let mut wh = vec![if f.archiv.unwrap_or(false) {
+        "o.Archiv <> 0".to_string()
+    } else {
+        "(o.Archiv = 0 OR o.Archiv IS NULL)".to_string()
+    }];
+    let mut p: Vec<Value> = Vec::new();
+    if let Some(st) = &f.status {
+        if !st.is_empty() {
+            wh.push(format!(
+                "o.Status IN ({})",
+                st.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",")
+            ));
+        }
+    }
+    if let Some(l) = f.lieferant_id {
+        wh.push("(o.Lief1_Adr_ID = ? OR o.Lief2_Adr_ID = ?)".into());
+        p.push(Value::Int(l));
+        p.push(Value::Int(l));
+    }
+    if let Some(pr) = f.projekt_id {
+        wh.push("o.Projekt_ID = ?".into());
+        p.push(Value::Int(pr));
+    }
+    if let Some(q) = f.q.as_deref().filter(|q| !q.trim().is_empty()) {
+        wh.push("(LOWER(o.Bezeichnung) LIKE ? OR LOWER(o.Auftrag) LIKE ? OR LOWER(o.Lief1_BestellNr) LIKE ? OR LOWER(o.Lief2_BestellNr) LIKE ?)".into());
+        for _ in 0..4 {
+            p.push(super::like(q));
+        }
+    }
+    db.query(
+        &format!(
+            "SELECT o.*, b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, g.Bezeichnung AS gehause, \
+             l1.Bezeichnung AS lieferant1, l2.Bezeichnung AS lieferant2, pr.Bezeichnung AS projekt, \
+             x.Bezeichnung AS kiste, v.ArtikelNr AS artikelnr \
+             FROM bestellen o \
+             LEFT JOIN bauteil b ON b.ID = o.Bauteil_ID \
+             LEFT JOIN bauteilvariante v ON v.ID = o.BauteilVariante_ID \
+             LEFT JOIN gehause g ON g.ID = v.Gehause_ID \
+             LEFT JOIN adr l1 ON l1.ID = o.Lief1_Adr_ID \
+             LEFT JOIN adr l2 ON l2.ID = o.Lief2_Adr_ID \
+             LEFT JOIN projekt pr ON pr.ID = o.Projekt_ID \
+             LEFT JOIN bauteilkiste k ON k.ID = o.BauteilKiste_ID \
+             LEFT JOIN kiste x ON x.ID = k.Kiste_ID \
+             WHERE {} ORDER BY o.Status, l1.Bezeichnung, o.Bezeichnung LIMIT {}",
+            wh.join(" AND "),
+            f.limit.unwrap_or(1000).clamp(1, 10000)
+        ),
+        &p,
+    )
+    .await
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct NewOrder {
+    pub variante_id: i64,
+    /// Menge in VPE (Packungen). Ohne Angabe: MengeBestellen der Variante bzw. 1.
+    pub quantity: Option<f64>,
+    pub projekt_id: Option<i64>,
+    pub bauteilkiste_id: Option<i64>,
+    /// Lieferant erzwingen (adr.ID); sonst günstigstes Angebot.
+    pub lieferant_id: Option<i64>,
+    pub bemerkung: Option<String>,
+    /// Auch anlegen, wenn die Variante schon offen bestellt ist.
+    #[serde(default)]
+    pub allow_duplicate: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OrderCreated {
+    pub id: i64,
+    pub lieferant: Option<String>,
+    pub epreis: Option<f64>,
+    pub menge: f64,
+}
+
+/// Legt eine Position in der Bestell-Vorschlagliste an (Status „offen“), mit
+/// Lieferant 1 = günstigstes Angebot, Lieferant 2 = zweitgünstigstes.
+pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated> {
+    let v = crud::get(db, "bauteilvariante", n.variante_id)
+        .await?
+        .ok_or_else(|| not_found(format!("Variante #{} nicht gefunden", n.variante_id)))?;
+    if v.int("status") == Some(VARIANTE_GESPERRT) {
+        return Err(conflict("Variante ist gesperrt (Status X) und darf nicht bestellt werden"));
+    }
+    let bauteil = crud::get(db, "bauteil", v.int("bauteil_id").unwrap_or(0)).await?;
+    let menge = n
+        .quantity
+        .or_else(|| v.float("mengebestellen").filter(|m| *m > 0.0))
+        .unwrap_or(1.0);
+    if menge <= 0.0 {
+        return Err(invalid("Menge muss größer 0 sein"));
+    }
+    if !n.allow_duplicate {
+        let open = db
+            .scalar(
+                &format!(
+                    "SELECT COUNT(*) AS n FROM bestellen WHERE BauteilVariante_ID = ? AND Status IN {} AND (Archiv = 0 OR Archiv IS NULL)",
+                    codes::BEST_OFFEN_SET
+                ),
+                &[Value::Int(n.variante_id)],
+            )
+            .await?
+            .as_i64()
+            .unwrap_or(0);
+        if open > 0 {
+            return Err(conflict(format!(
+                "Variante #{} ist bereits {open}x offen bestellt; mit allow_duplicate=true trotzdem anlegen",
+                n.variante_id
+            )));
+        }
+    }
+    let mut offers = db
+        .query(
+            "SELECT a.*, l.Bezeichnung AS lieferant, l.Rabatt AS adr_rabatt FROM bauteiladr a \
+             LEFT JOIN adr l ON l.ID = a.Adr_ID WHERE a.BauteilVariante_ID = ? AND (l.Gesperrt = 0 OR l.Gesperrt IS NULL)",
+            &[Value::Int(n.variante_id)],
+        )
+        .await?;
+    if let Some(l) = n.lieferant_id {
+        offers.retain(|o| o.int("adr_id") == Some(l));
+        if offers.is_empty() {
+            return Err(not_found(format!("Lieferant #{l} hat kein Angebot für Variante #{}", n.variante_id)));
+        }
+    }
+    // Staffel: nur Angebote, deren "ab Menge" erreicht ist; je Lieferant das günstigste.
+    let eff = |o: &Row| {
+        let r = o.float("rabatt").or(o.float("adr_rabatt")).unwrap_or(0.0);
+        o.float("epreis").unwrap_or(f64::MAX) * (1.0 - r / 100.0)
+    };
+    offers.retain(|o| o.float("mengeep").unwrap_or(1.0) <= menge.max(1.0));
+    offers.sort_by(|a, b| eff(a).partial_cmp(&eff(b)).unwrap_or(std::cmp::Ordering::Equal));
+    let mut best: Vec<Row> = Vec::new();
+    for o in offers {
+        if !best.iter().any(|b| b.int("adr_id") == o.int("adr_id")) {
+            best.push(o);
+        }
+        if best.len() == 2 {
+            break;
+        }
+    }
+    let bez = format!(
+        "{}{}",
+        bauteil.as_ref().and_then(|b| b.text("bezeichnung")).unwrap_or_default(),
+        v.text("bezeichnung").map(|s| format!(" / {s}")).unwrap_or_default()
+    );
+    let mut d: Data = crate::data! {
+        "bauteil_id" => v.int("bauteil_id"),
+        "bauteilvariante_id" => n.variante_id,
+        "bezeichnung" => bez.chars().take(100).collect::<String>(),
+        "menge" => menge,
+        "status" => BEST_OFFEN,
+        "sdatum" => today().format("%Y-%m-%d").to_string(),
+        "archiv" => 0,
+        "uselief12" => 1,
+        "lager_mengevpesum" => 0.0,
+        "info" => v.text("info"),
+    };
+    if let Some(p) = n.projekt_id {
+        d.insert("projekt_id".into(), Value::Int(p));
+    }
+    if let Some(k) = n.bauteilkiste_id {
+        d.insert("bauteilkiste_id".into(), Value::Int(k));
+    }
+    if let Some(b) = &n.bemerkung {
+        d.insert("bemerkung".into(), Value::Text(b.clone()));
+    }
+    for (i, o) in best.iter().enumerate() {
+        let p = format!("lief{}_", i + 1);
+        let vpe = o.float("vpemenge").filter(|v| *v > 0.0).unwrap_or(1.0);
+        let ep = o.float("epreis");
+        let rab = o.float("rabatt").or(o.float("adr_rabatt"));
+        d.insert(format!("{p}adr_id"), Value::from(o.int("adr_id")));
+        d.insert(format!("{p}bauteiladr_id"), Value::from(o.int("id")));
+        d.insert(format!("{p}bestellnr"), Value::from(o.text("bestellnr")));
+        d.insert(format!("{p}mengevpe"), Value::Float(vpe));
+        d.insert(format!("{p}epreis"), Value::from(ep));
+        d.insert(format!("{p}rabatt"), Value::from(rab));
+        if let Some(ep) = ep {
+            d.insert(
+                format!("{p}gpreis"),
+                Value::Float(ep * menge * (1.0 - rab.unwrap_or(0.0) / 100.0)),
+            );
+        }
+        if i == 0 {
+            d.insert("lief_mengevpe".into(), Value::Float(vpe));
+        }
+    }
+    let mut tx = db.begin(&actor.user).await?;
+    let id = crud::insert(&mut tx, "bestellen", &d).await?;
+    tx.commit().await?;
+    Ok(OrderCreated {
+        id,
+        lieferant: best.first().and_then(|b| b.text("lieferant")),
+        epreis: best.first().and_then(|b| b.float("epreis")),
+        menge,
+    })
+}
+
+/// Status ändern; setzt SDatum = heute (wie EleLa).
+pub async fn set_status(db: &Db, actor: &Actor, id: i64, status: i64) -> Result<()> {
+    if !codes::BESTELL_STATUS.iter().any(|c| c.code == status) {
+        return Err(invalid(format!("Unbekannter Bestellstatus {status}")));
+    }
+    let mut tx = db.begin(&actor.user).await?;
+    crud::update(
+        &mut tx,
+        "bestellen",
+        id,
+        &crate::data! {"status" => status, "sdatum" => today().format("%Y-%m-%d").to_string()},
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn update(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Result<()> {
+    if data.contains_key("status") {
+        data.insert("sdatum".into(), Value::Text(today().format("%Y-%m-%d").to_string()));
+    }
+    let mut tx = db.begin(&actor.user).await?;
+    crud::update(&mut tx, "bestellen", id, &data).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn archive(db: &Db, actor: &Actor, id: i64, archiv: bool) -> Result<()> {
+    let mut tx = db.begin(&actor.user).await?;
+    crud::update(&mut tx, "bestellen", id, &crate::data! {"archiv" => archiv as i64}).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn delete(db: &Db, actor: &Actor, id: i64) -> Result<()> {
+    let mut tx = db.begin(&actor.user).await?;
+    let o = crud::get_tx(&mut tx, "bestellen", id)
+        .await?
+        .ok_or_else(|| not_found(format!("Bestellposition #{id} nicht gefunden")))?;
+    if o.float("lager_mengevpesum").unwrap_or(0.0) > 0.0 {
+        return Err(conflict("Bestellposition wurde bereits eingelagert – bitte archivieren statt löschen"));
+    }
+    crud::delete(&mut tx, "bestellen", id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Receive {
+    /// Gelieferte Menge in VPE; ohne Angabe: offene Restmenge.
+    pub menge: Option<f64>,
+    /// Ziel-Lagereintrag; sonst BauteilKiste_ID der Bestellung bzw. einziger Platz.
+    pub bauteilkiste_id: Option<i64>,
+    pub kiste_id: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Received {
+    pub stueck: f64,
+    pub status: i64,
+    pub booking: super::stock::BookingResult,
+    pub epreis_neu: Option<f64>,
+}
+
+/// „In Lager buchen“: Stück = Menge × VPE, Status eingelagert/Teillieferung,
+/// Einkaufspreis der Variante als gewichteter Mittelwert.
+pub async fn receive(db: &Db, actor: &Actor, id: i64, r: &Receive) -> Result<Received> {
+    let mut tx = db.begin(&actor.user).await?;
+    let o = crud::get_tx(&mut tx, "bestellen", id)
+        .await?
+        .ok_or_else(|| not_found(format!("Bestellposition #{id} nicht gefunden")))?;
+    let vid = o
+        .int("bauteilvariante_id")
+        .ok_or_else(|| invalid("Bestellposition hat keine Variante – Einlagern nicht möglich"))?;
+    let bestellt = o.float("menge").unwrap_or(0.0);
+    let schon = o.float("lager_mengevpesum").unwrap_or(0.0);
+    let menge = r.menge.unwrap_or((bestellt - schon).max(0.0));
+    if menge <= 0.0 {
+        return Err(conflict("Für diese Bestellposition ist nichts mehr offen"));
+    }
+    let lief2 = o.int("uselief12") == Some(2);
+    let pre = if lief2 { "lief2_" } else { "lief1_" };
+    let vpe = o
+        .float(&format!("{pre}mengevpe"))
+        .or(o.float("lief_mengevpe"))
+        .filter(|v| *v > 0.0)
+        .unwrap_or(1.0);
+    let stueck = menge * vpe;
+    // Stückpreis: E-Preis je VPE / VPE, abzüglich Rabatt.
+    let ep_vpe = o.float(&format!("{pre}epreis"));
+    let rab = o.float(&format!("{pre}rabatt")).unwrap_or(0.0);
+    let ep_stueck = ep_vpe.map(|p| p * (1.0 - rab / 100.0) / vpe);
+
+    let v = crud::get_tx(&mut tx, "bauteilvariante", vid)
+        .await?
+        .ok_or_else(|| not_found(format!("Variante #{vid} nicht gefunden")))?;
+    let lager_vorher = tx
+        .scalar(
+            "SELECT COALESCE(SUM(Menge), 0) AS n FROM bauteilkiste WHERE BauteilVariante_ID = ?",
+            &[Value::Int(vid)],
+        )
+        .await?
+        .as_f64()
+        .unwrap_or(0.0);
+
+    let booking = book_in_tx(
+        &mut tx,
+        actor,
+        &Booking {
+            bauteilkiste_id: r.bauteilkiste_id.or(o.int("bauteilkiste_id")),
+            variante_id: Some(vid),
+            kiste_id: r.kiste_id,
+            delta: stueck,
+            reason: Some(format!(
+                "Bestellung{}",
+                o.text("auftrag").map(|a| format!(" {a}")).unwrap_or_default()
+            )),
+            bestellen_id: Some(id),
+            projekt_id: o.int("projekt_id"),
+            epreis: ep_stueck,
+            fracht: o.text("fracht"),
+            anlegen: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    let mut epreis_neu = None;
+    if let Some(p) = ep_stueck {
+        let alt = v.float("epreis");
+        let neu = match alt {
+            Some(a) if lager_vorher > 0.0 => (lager_vorher * a + stueck * p) / (lager_vorher + stueck),
+            _ => p,
+        };
+        crud::update(&mut tx, "bauteilvariante", vid, &crate::data! {"epreis" => neu}).await?;
+        epreis_neu = Some(neu);
+    }
+    let summe = schon + menge;
+    let status = if summe + 1e-9 >= bestellt { BEST_EINGELAGERT } else { BEST_TEILLIEFERUNG };
+    crud::update(
+        &mut tx,
+        "bestellen",
+        id,
+        &crate::data! {
+            "lager_mengevpesum" => summe,
+            "status" => status,
+            "sdatum" => today().format("%Y-%m-%d").to_string(),
+            "bauteilkiste_id" => booking.bauteilkiste_id,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Received {
+        stueck,
+        status,
+        booking,
+        epreis_neu,
+    })
+}
