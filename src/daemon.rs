@@ -92,7 +92,7 @@ pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
     let pid_file = log.with_file_name("elager.pid");
     let _ = std::fs::write(&pid_file, format!("{pid}\n"));
     let url = format!("http://{probe}");
-    let stop = if cfg!(windows) { format!("taskkill /PID {pid}") } else { format!("kill {pid}") };
+    let stop = if cfg!(windows) { format!("taskkill /F /PID {pid}") } else { format!("kill {pid}") };
     println!("ElageR läuft im Hintergrund (PID {pid}): {url}");
     println!("Log: {}  ·  Beenden: {stop}  ·  Im Vordergrund starten: -f/--foreground", log.display());
     Ok(())
