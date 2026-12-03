@@ -9,6 +9,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Alle Quelldateien (Rust, Svelte, JavaScript, CSS, HTML, `Cargo.toml`) tragen einen SPDX-Kopf: `SPDX-FileCopyrightText: 2026 ElageR contributors` und `SPDX-License-Identifier: AGPL-3.0-only`.
 - `REUSE.toml` versieht Dateien ohne Kommentarmöglichkeit (JSON, Lock-Dateien, Markdown, `.gitignore`, Bilder/Schriften) mit denselben Angaben.
 - Lizenztext zusätzlich unter `LICENSES/AGPL-3.0-only.txt` (REUSE-Konvention); `LICENSE` bleibt unverändert.
+- EleLa-Schema (`reference/elela_v4_schema_sqlite.sql`) als Fremdwerk von EleLa (MMVisual) unter AGPL-3.0-or-later ausgewiesen (`REUSE.toml`, `LICENSES/AGPL-3.0-or-later.txt`).
 
 ### 2026-12-03 – Stückliste direkt aus dem KiCad-Schaltplan (PR `feat/kicad-schaltplan-stueckliste`)
 

@@ -20,3 +20,11 @@ path = [
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 ElageR contributors"
 SPDX-License-Identifier = "AGPL-3.0-only"
+
+# Schema of the EleLa demo database (third party: EleLa by MMVisual), kept
+# unchanged as reference and for `elager new-db`.
+[[annotations]]
+path = "reference/elela_v4_schema_sqlite.sql"
+precedence = "override"
+SPDX-FileCopyrightText = "EleLa (MMVisual)"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
