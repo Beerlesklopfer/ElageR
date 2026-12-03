@@ -295,7 +295,7 @@
 <FormDialog bind:open={projOpen} title={projId ? t('common.edit') : t('projects.new')} fields={projFields} values={projValues} onsave={saveProject} />
 <FormDialog bind:open={posOpen} title={posId ? t('common.edit') : t('projects.new_position')} fields={posFields} values={posValues} onsave={savePos} />
 <FormDialog bind:open={docOpen} title={docId ? t('common.edit') : t('docs.new')} fields={docFields} values={docValues} onsave={saveDoc} ondelete={docId ? deleteDoc : null} />
-<BomImport bind:open={importOpen} projectId={sel} ondone={loadDetail} />
+<BomImport bind:open={importOpen} projectId={sel} folder={d?.projekt.handbuch} ondone={loadDetail} />
 
 <style>
   .layout { display: grid; grid-template-columns: 300px 1fr; height: 100%; min-height: 0; }

@@ -37,7 +37,7 @@ Fremde Webseiten haben keinen Zugriff: `/api` und `/mcp` lehnen Anfragen mit fre
 
 ## Oberfläche
 
-Übersicht, Bauteile (Typbaum, Varianten, Lagerplätze, Lieferanten, Bewegungen, Verwendung, Änderungsprotokoll), Lager (Kisten mit Fächer-Raster), Bestellungen (nach Lieferant gruppiert, Einlagern mit VPE und gewichtetem Einkaufspreis), Projekte (Stückliste, Verfügbarkeitsprüfung, Produktion buchen, Fehlteile bestellen, KiCad-BOM-Import, Dokumente, Bilder, Projektordner mit PDF-/KiCad-/Gerber-Filter und ZIP-Download), Adressen, Gehäuse, Wissen.
+Übersicht, Bauteile (Typbaum, Varianten, Lagerplätze, Lieferanten, Bewegungen, Verwendung, Änderungsprotokoll), Lager (Kisten mit Fächer-Raster), Bestellungen (nach Lieferant gruppiert, Einlagern mit VPE und gewichtetem Einkaufspreis), Projekte (Stückliste, Verfügbarkeitsprüfung, Produktion buchen, Fehlteile bestellen, Stückliste direkt aus dem KiCad-Schaltplan oder per BOM-Export, Dokumente, Bilder, Projektordner mit PDF-/KiCad-/Gerber-Filter und ZIP-Download), Adressen, Gehäuse, Wissen.
 
 Sprachen: Englisch (Standard), Deutsch, Französisch, Spanisch, Portugiesisch.
 
@@ -79,3 +79,7 @@ cd frontend && npm run dev                     # GUI-Entwicklung, Proxy auf :848
 Datenmodell: [docs/DATENMODELL.md](docs/DATENMODELL.md) · Offene Punkte: [BACKLOG.md](BACKLOG.md) · Änderungen: [Changelog.md](Changelog.md)
 
 **Nie gegen die Produktivdatenbank entwickeln** – immer auf einer Kopie testen.
+
+## Lizenz
+
+ElageR steht unter der [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only). KiCad-Dateien werden mit `konnect-sexp` aus [Konnect](https://github.com/mixelpixx/Konnect) gelesen (ebenfalls AGPL-3.0). Wer ElageR verändert und Anderen über ein Netzwerk zur Verfügung stellt, muss ihnen den Quelltext anbieten.

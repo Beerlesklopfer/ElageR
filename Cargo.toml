@@ -3,7 +3,7 @@ name = "elager"
 version = "0.1.0"
 edition = "2021"
 description = "ElageR – moderne, plattformunabhängige Elektronik-Lagerverwaltung, drop-in kompatibel zu EleLa, mit KI-Schnittstelle (MCP)"
-license = "MIT"
+license = "AGPL-3.0-only"
 
 [dependencies]
 anyhow = "1"
@@ -31,6 +31,9 @@ csv = "1"
 percent-encoding = "2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
+
+# KiCad file parsing (schematics), from Konnect – AGPL-3.0, pinned
+konnect-sexp = { git = "https://github.com/mixelpixx/Konnect", rev = "9488e5f09717cb508cb25779dc16586d1f06f758" }
 
 [dev-dependencies]
 tempfile = "3"

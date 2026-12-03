@@ -413,7 +413,12 @@ pub async fn delete_position(db: &Db, actor: &Actor, id: i64) -> Result<()> {
 #[derive(Debug, Default, Deserialize)]
 pub struct BomImport {
     /// CSV/TSV text as exported by KiCad (BOM or position file).
+    #[serde(default)]
     pub csv: String,
+    /// KiCad schematic by path (project folder, needs --doc-root); sub-sheets are read too.
+    pub schematic: Option<String>,
+    /// KiCad schematic content (uploaded file); only this sheet.
+    pub schematic_text: Option<String>,
     /// Remove existing positions of the project first.
     #[serde(default)]
     pub replace: bool,
@@ -441,6 +446,9 @@ pub struct BomLine {
 
 #[derive(Debug, Serialize)]
 pub struct BomResult {
+    /// Hints from reading a schematic (DNP parts, missing sub-sheets …).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub lines: Vec<BomLine>,
     pub imported: usize,
     pub matched: usize,
@@ -555,9 +563,10 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
             });
         }
     }
+    lines.sort_by_cached_key(|l| super::kicad::natural(&l.symbol));
     let matched = lines.iter().filter(|l| l.variante_id.is_some()).count();
     if imp.dry_run {
-        return Ok(BomResult { lines, imported: 0, matched });
+        return Ok(BomResult { warnings: vec![], lines, imported: 0, matched });
     }
     let mut tx = db.begin(&actor.user).await?;
     if imp.replace {
@@ -586,6 +595,7 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
     }
     tx.commit().await?;
     Ok(BomResult {
+        warnings: vec![],
         imported: lines.len(),
         matched,
         lines,

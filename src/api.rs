@@ -487,8 +487,36 @@ async fn project_order_missing(State(st): State<Shared>, User(a): User, Path(id)
     Ok(Json(json!({"created": r})))
 }
 
-async fn project_bom(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<projects::BomImport>) -> R<projects::BomResult> {
-    Ok(Json(projects::import_bom(&st.db, &a, id, &b).await?))
+async fn project_bom(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(mut b): Json<projects::BomImport>) -> R<projects::BomResult> {
+    let warnings = schematic_to_csv(&st, &mut b).await?;
+    let mut r = projects::import_bom(&st.db, &a, id, &b).await?;
+    r.warnings = warnings;
+    Ok(Json(r))
+}
+
+/// Turns `schematic` (path) or `schematic_text` into the CSV the BOM import reads.
+pub async fn schematic_to_csv(st: &AppState, b: &mut projects::BomImport) -> anyhow::Result<Vec<String>> {
+    use crate::domain::kicad;
+    let sch = if let Some(path) = b.schematic.clone().filter(|p| !p.trim().is_empty()) {
+        if !st.files.enabled() {
+            return Err(domain::conflict("Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten) – Schaltplan stattdessen hochladen"));
+        }
+        let file = resolve_blocking(st, &path)
+            .await?
+            .filter(|p| p.is_file())
+            .ok_or_else(|| domain::not_found("Schaltplan nicht gefunden oder nicht freigegeben"))?;
+        let fa = st.files.clone();
+        tokio::task::spawn_blocking(move || kicad::schematic_parts(&file, &|p| fa.allowed(p))).await??
+    } else if let Some(text) = b.schematic_text.take().filter(|t| !t.trim().is_empty()) {
+        kicad::schematic_text(&text, "")?
+    } else {
+        return Ok(vec![]);
+    };
+    if sch.parts.is_empty() {
+        return Err(domain::invalid("Im Schaltplan sind keine Bauteile für die Stückliste"));
+    }
+    b.csv = kicad::to_csv(&sch.parts)?;
+    Ok(sch.warnings)
 }
 
 async fn create_position(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {

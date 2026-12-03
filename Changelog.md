@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Stückliste direkt aus dem KiCad-Schaltplan (PR `feat/kicad-schaltplan-stueckliste`)
+
+- Stücklisten-Import liest `.kicad_sch` (KiCad 6–10) direkt – kein CSV-Export aus KiCad mehr nötig. Quellen: Schaltplan im Projektordner (mit allen Unterplänen), hochgeladene Datei (nur Hauptplan) oder wie bisher CSV/TSV.
+- Mehrteilige Bauteile (U1A/U1B) zählen einmal, mehrfach verwendete Unterpläne liefern je Instanz eine Position (R10, R20 …); Versorgungssymbole fallen weg; „nicht bestücken“ (DNP) und nicht annotierte Bauteile werden als Hinweis gemeldet, fehlende Unterpläne ebenso.
+- Gleiche Bauteile werden zusammengefasst und einmal mit dem Lager abgeglichen; Positionen werden natürlich sortiert (C2 vor C10) – gilt auch für den CSV-Import.
+- KI-Schnittstelle: `import_bom` nimmt alternativ `schematic` (Pfad, z. B. aus `project_files`).
+- Lizenz: ElageR steht jetzt unter **AGPL-3.0-only** (vorher MIT), weil KiCad-Dateien mit `konnect-sexp` aus Konnect gelesen werden.
+
 ### 2026-12-03 – Projektunterlagen: Dokumente, Bilder, Projektordner mit KiCad und Gerber (PR `feat/projektunterlagen`)
 
 - Projektseite mit Reitern **Stückliste | Dokumente | Bilder | Projektordner**.

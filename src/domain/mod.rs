@@ -2,6 +2,7 @@
 //! ausschließlich diese Funktionen auf – es gibt nur eine Wahrheit.
 
 pub mod codes;
+pub mod kicad;
 pub mod misc;
 pub mod orders;
 pub mod parts;
