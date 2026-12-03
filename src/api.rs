@@ -30,6 +30,9 @@ pub struct AppState {
     pub ai_readonly: bool,
     /// Optional bearer token protecting /api and /mcp.
     pub token: Option<String>,
+    /// Read-only key for picture and file links (`?token=`), new on every start.
+    /// Links end up in browser history; this key cannot write anything.
+    pub read_token: String,
 }
 
 pub type Shared = Arc<AppState>;
@@ -107,10 +110,13 @@ pub fn check_token(state: &AppState, headers: &HeaderMap) -> bool {
     }
 }
 
-/// `<img>` cannot send an Authorization header: pictures (GET /photos/{id}) may carry
-/// the token as `?token=` instead. Only for this read-only path.
+/// `<img>` and links cannot send an Authorization header: pictures and files may carry
+/// the read-only key as `?token=` instead (never the API token).
 fn photo_token_ok(state: &AppState, req: &axum::extract::Request) -> bool {
-    let Some(t) = &state.token else { return true };
+    if state.token.is_none() {
+        return true;
+    }
+    let t = &state.read_token;
     let path = req.uri().path();
     if req.method() != axum::http::Method::GET || !(path.starts_with("/photos/") || path.starts_with("/api/photos/") || path == "/files" || path == "/api/files" || path == "/files/zip" || path == "/api/files/zip") {
         return false;
@@ -260,6 +266,7 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "ai_readonly": st.ai_readonly,
         "ini_path": st.ini_path,
         "files_enabled": st.files.enabled(),
+        "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
         "exe_path": std::env::current_exe().ok().map(|p| p.display().to_string()),
     })))
 }
@@ -568,6 +575,14 @@ struct FilesQ {
     find: bool,
 }
 
+/// Resolves an EleLa path off the async workers (slow network shares).
+pub async fn resolve_blocking(st: &AppState, raw: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
+    let ph = projects::placeholders(&st.db).await?;
+    let fa = st.files.clone();
+    let raw = raw.to_string();
+    Ok(tokio::task::spawn_blocking(move || fa.resolve(&raw, &ph)).await?)
+}
+
 /// Largest file delivered in one piece.
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 
@@ -583,8 +598,7 @@ async fn files(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Resp
     if !st.files.enabled() {
         return Ok(not_found("Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten)"));
     }
-    let ph = projects::placeholders(&st.db).await?;
-    let Some(p) = st.files.resolve(&q.path, &ph) else {
+    let Some(p) = resolve_blocking(&st, &q.path).await? else {
         return Ok(not_found("Datei nicht gefunden oder nicht freigegeben"));
     };
     let meta = tokio::fs::metadata(&p).await.map_err(anyhow::Error::from)?;
@@ -621,11 +635,11 @@ async fn files(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Resp
             if name.starts_with('.') {
                 continue;
             }
-            match tokio::fs::canonicalize(e.path()).await {
-                Ok(c) if st.files.allowed(&c) => {}
+            let c = match tokio::fs::canonicalize(e.path()).await {
+                Ok(c) if st.files.allowed(&c) => c,
                 _ => continue, // symlink leading outside the document roots
-            }
-            let Ok(m) = tokio::fs::metadata(e.path()).await else { continue };
+            };
+            let Ok(m) = tokio::fs::metadata(&c).await else { continue };
             let modified = m.modified().ok().map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string());
             entries.push(json!({
                 "kind": if m.is_dir() { "dir" } else { crate::files::classify(&name) },
@@ -646,7 +660,9 @@ async fn files(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Resp
     if meta.len() > MAX_FILE {
         return Ok((StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error": "Datei ist zu groß"}))).into_response());
     }
-    let bytes = tokio::fs::read(&p).await.map_err(anyhow::Error::from)?;
+    let file = tokio::fs::File::open(&p).await.map_err(anyhow::Error::from)?;
+    let len = meta.len();
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(tokio::io::AsyncReadExt::take(file, len)));
     let mime = mime_guess::from_path(&p).first_or_octet_stream().essence_str().to_string();
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let enc = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC).to_string();
@@ -661,18 +677,22 @@ async fn files(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Resp
             (header::CONTENT_DISPOSITION, format!("{disp}; filename*=UTF-8''{enc}")),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (header::CACHE_CONTROL, "private, max-age=60".to_string()),
+            (header::REFERRER_POLICY, "no-referrer".to_string()),
+            (header::CONTENT_LENGTH, len.to_string()),
         ],
-        bytes,
+        body,
     )
         .into_response())
 }
 
 /// Directory as ZIP download (e.g. the Gerber folder for the board house).
 async fn files_zip(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
-    let ph = projects::placeholders(&st.db).await?;
-    let Some(p) = st.files.resolve(&q.path, &ph).filter(|p| p.is_dir()) else {
+    let Some(p) = resolve_blocking(&st, &q.path).await?.filter(|p| p.is_dir()) else {
         return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "Ordner nicht gefunden oder nicht freigegeben"}))).into_response());
     };
+    // at most two archives in memory at a time
+    static ZIPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = ZIPS.acquire().await.map_err(anyhow::Error::from)?;
     let fa = st.files.clone();
     let dir = p.clone();
     let bytes = match tokio::task::spawn_blocking(move || crate::files::zip_dir(&fa, &dir, MAX_FILE)).await.map_err(anyhow::Error::from)? {
@@ -686,6 +706,7 @@ async fn files_zip(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<
             (header::CONTENT_TYPE, "application/zip".to_string()),
             (header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{enc}")),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::REFERRER_POLICY, "no-referrer".to_string()),
         ],
         bytes,
     )

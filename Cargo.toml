@@ -30,6 +30,7 @@ open = "5"
 csv = "1"
 percent-encoding = "2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
 
 [dev-dependencies]
 tempfile = "3"

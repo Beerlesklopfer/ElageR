@@ -12,6 +12,9 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Projektordner (`projekt.Handbuch`, `($P)` aus Parameter „VerzProjekt“): Ordner durchblättern, Filter **PDF / KiCad / Gerber / Bilder / 3D-CAD / Dokumente** (rekursiv), Ordner als ZIP herunterladen – Gerber-Ordner mit einem Klick für den Leiterplattenfertiger.
 - Dateizugriff nur, wenn der Server mit `--doc-root DIR` gestartet wird; Windows-Pfade aus EleLa werden mit `--path-map VON=NACH` übersetzt (z. B. `\\PDC\Users=/mnt/pdc`). Pfade außerhalb der Freigaben – auch über `..` oder Symlinks – werden abgewiesen; HTML/SVG u. ä. nur als Download, damit keine Skripte im Ursprung der GUI laufen.
 - Datenblatt- und Dokumentpfade (`DocLink`) öffnen sich direkt, sobald der Dateizugriff eingerichtet ist (BACKLOG #10).
+- Bild- und Dateilinks tragen einen eigenen Nur-Lese-Schlüssel (bei jedem Start neu) statt des API-Tokens – Links im Browserverlauf erlauben keine Änderungen. Dateien werden gestreamt, höchstens zwei ZIPs gleichzeitig; versteckte Dateien (`.git`, `.ssh`, `.env` …) werden nie ausgeliefert; Symlink-Schleifen werden erkannt.
+- Pfadzuordnung: Umlaute an der Präfixgrenze (z. B. `H:\Ändern`) führten zum Absturz – behoben; Präfixe gelten nur bis zur Ordnergrenze; ist `($P)` in EleLa leer, greift `--path-map "($P)=/srv/projekte"`.
+- Gelöschte Projektdokumente werden wie in EleLa nur als `Geloescht` markiert.
 - KI-Schnittstelle: `get_project` liefert Dokumente und Bilder mit; neue Werkzeuge `project_files` (Dateien im Projektordner nach Art) und `read_file` (Textinhalt, z. B. KiCad-Schaltplan oder Gerber, max. 512 KiB).
 
 ### 2026-12-03 – Schutz vor Zugriffen fremder Webseiten (PR `fix/cors`)

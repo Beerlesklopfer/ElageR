@@ -20,14 +20,19 @@
   const cwd = $derived(stack.length ? stack[stack.length - 1] : root);
 
   $effect(() => { root; stack = []; kind = 'all'; });
+  let req = 0; // answers to older requests are dropped
+  let foundFor = null; // the recursive list is fetched once per root; kinds filter locally
+  $effect(() => { root; found = null; foundFor = null; });
   $effect(() => {
     if (!root || !app.info?.files_enabled) return;
     const k = kind, path = k === 'all' ? cwd : root;
+    if (k !== 'all' && foundFor === root && found) return;
+    const n = ++req;
     loading = true; error = '';
     api.get(`/files${qs({ path, find: k !== 'all' })}`)
-      .then((r) => { if (k === 'all') listing = r; else found = r; })
-      .catch((e) => { error = e.message; listing = null; found = null; })
-      .finally(() => (loading = false));
+      .then((r) => { if (n !== req) return; if (k === 'all') listing = r; else { found = r; foundFor = root; } })
+      .catch((e) => { if (n !== req) return; error = e.message; listing = null; found = null; })
+      .finally(() => { if (n === req) loading = false; });
   });
 
   const shown = $derived(found ? found.entries.filter((e) => kind === 'all' || e.kind === kind) : []);

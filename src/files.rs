@@ -29,6 +29,17 @@ fn norm(s: &str) -> String {
     s.replace('\\', "/")
 }
 
+/// Case-insensitive prefix test that never cuts inside a UTF-8 character.
+fn starts_with_ci(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+}
+
+/// Prefix match that ends at a folder boundary (`\\PDC\Users` ≠ `\\PDC\UsersOld`).
+fn starts_with_dir_ci(s: &str, prefix: &str) -> bool {
+    starts_with_ci(s, prefix)
+        && (prefix.ends_with('/') || s.len() == prefix.len() || s[prefix.len()..].starts_with('/'))
+}
+
 impl FileAccess {
     pub fn new(roots: &[PathBuf], maps: &[String]) -> anyhow::Result<FileAccess> {
         let mut out = FileAccess::default();
@@ -61,21 +72,23 @@ impl FileAccess {
             s = rest.to_string();
         }
         for (token, val) in [("($P)", &ph.projekt), ("($B)", &ph.bauteil)] {
-            if s.len() >= token.len() && s[..token.len()].eq_ignore_ascii_case(token) {
-                let base = val.as_deref().filter(|v| !v.trim().is_empty())?;
-                let rest = s[token.len()..].trim_start_matches(['\\', '/']);
-                s = format!("{}/{}", base.trim_end_matches(['\\', '/']), rest);
+            if starts_with_ci(&s, token) {
+                // Without a value in EleLa's settings a --path-map for "($P)" may still apply.
+                if let Some(base) = val.as_deref().filter(|v| !v.trim().is_empty()) {
+                    let rest = s[token.len()..].trim_start_matches(['\\', '/']);
+                    s = format!("{}/{}", base.trim_end_matches(['\\', '/']), rest);
+                }
             }
-        }
-        if s.starts_with("($") {
-            return None; // unknown placeholder
         }
         let mut s = norm(&s);
         for (from, to) in &self.maps {
-            if s.len() >= from.len() && s[..from.len()].eq_ignore_ascii_case(from) {
+            if starts_with_dir_ci(&s, from) {
                 s = format!("{}{}", to, &s[from.len()..]);
                 break;
             }
+        }
+        if s.starts_with("($") {
+            return None; // placeholder without value or mapping
         }
         let p = PathBuf::from(s.trim_end_matches('/').to_string() + if s == "/" { "/" } else { "" });
         p.is_absolute().then_some(p)
@@ -88,8 +101,13 @@ impl FileAccess {
         self.allowed(&c).then_some(c)
     }
 
+    /// Inside a root, and no hidden component (`.git`, `.ssh`, `.env` …) below it.
     pub fn allowed(&self, canonical: &Path) -> bool {
-        self.roots.iter().any(|r| canonical.starts_with(r))
+        self.roots.iter().any(|r| {
+            canonical.strip_prefix(r).is_ok_and(|rest| {
+                !rest.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+            })
+        })
     }
 }
 
@@ -114,25 +132,31 @@ pub fn classify(name: &str) -> &'static str {
 /// Recursively collects files below `dir` (depth-limited, hidden entries skipped).
 pub fn find_files(fa: &FileAccess, dir: &Path, max_depth: usize, limit: usize) -> Vec<(PathBuf, std::fs::Metadata)> {
     let mut out = Vec::new();
+    let mut visited = std::collections::HashSet::new();
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
     while let Some((d, depth)) = stack.pop() {
+        // each directory once (symlink loops), and not unbounded many
+        if !visited.insert(d.clone()) || visited.len() > 20_000 {
+            continue;
+        }
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             if e.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
-            // follow symlinks only when they stay inside a document root
+            let Ok(ft) = e.file_type() else { continue };
             let Ok(c) = std::fs::canonicalize(e.path()) else { continue };
             if !fa.allowed(&c) {
                 continue;
             }
             let Ok(m) = std::fs::metadata(&c) else { continue };
             if m.is_dir() {
-                if depth + 1 < max_depth {
-                    stack.push((e.path(), depth + 1));
+                // symlinked folders are not descended into
+                if !ft.is_symlink() && depth + 1 < max_depth {
+                    stack.push((c, depth + 1));
                 }
             } else if out.len() < limit {
-                out.push((e.path(), m));
+                out.push((c, m));
             } else {
                 return out;
             }
@@ -151,10 +175,12 @@ pub fn zip_dir(fa: &FileAccess, dir: &Path, max_bytes: u64) -> anyhow::Result<Ve
     }
     let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for (p, _) in files {
+    for (p, m) in files {
         let rel = p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().replace('\\', "/");
         zw.start_file(rel, opts)?;
-        zw.write_all(&std::fs::read(&p)?)?;
+        // read no more than the size that was checked
+        let mut f = std::io::Read::take(std::fs::File::open(&p)?, m.len());
+        std::io::copy(&mut f, &mut zw)?;
     }
     Ok(zw.finish()?.into_inner())
 }
@@ -180,6 +206,14 @@ mod tests {
         assert_eq!(fa.translate(r"($B)\a.pdf", &ph), None);
         assert_eq!(fa.translate(r"($X)\a.pdf", &ph), None);
         assert_eq!(fa.translate("relativ/a.pdf", &ph), None);
+        // umlaut right at the prefix boundary must not panic
+        assert_eq!(fa.translate(r"H:\Ändern\u.txt", &ph), Some(PathBuf::from("/mnt/h/Ändern/u.txt")));
+        assert_eq!(fa.translate("Ä", &ph), None);
+        // folder boundary
+        assert_eq!(fa.translate(r"\\PDC\UsersOld\a.pdf", &ph), Some(PathBuf::from("//PDC/UsersOld/a.pdf")));
+        // ($P) without value, but mapped
+        let fb = FileAccess { roots: vec![], maps: vec![("($P)".into(), "/srv/proj".into())] };
+        assert_eq!(fb.translate(r"($P)\X\a.pdf", &Placeholders::default()), Some(PathBuf::from("/srv/proj/X/a.pdf")));
     }
 
     #[test]
@@ -209,6 +243,17 @@ mod tests {
             assert!(fa.resolve(root.join("link.txt").to_str().unwrap(), &ph).is_none());
         }
         assert!(fa.resolve("/etc/passwd", &ph).is_none());
+        // hidden files are not served even with a direct path
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/config"), b"x").unwrap();
+        assert!(fa.resolve(root.join(".git/config").to_str().unwrap(), &ph).is_none());
+        // symlink loop: listing terminates, each file once
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, root.join("sub/loop")).unwrap();
+            let files = find_files(&fa, &std::fs::canonicalize(&root).unwrap(), 8, 1000);
+            assert_eq!(files.len(), 1, "{files:?}");
+        }
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

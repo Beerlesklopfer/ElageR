@@ -285,8 +285,7 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
             let d = projects::detail(db, need_i(a, "project_id")?).await?;
             let folder = d.projekt.text("handbuch").filter(|h| !h.trim().is_empty())
                 .ok_or_else(|| domain::invalid("Für dieses Projekt ist kein Projektordner eingetragen"))?;
-            let ph = projects::placeholders(db).await?;
-            let dir = st.files.resolve(&folder, &ph).filter(|p| p.is_dir())
+            let dir = crate::api::resolve_blocking(st, &folder).await?.filter(|p| p.is_dir())
                 .ok_or_else(|| domain::not_found(format!("Projektordner {folder} nicht gefunden oder nicht freigegeben")))?;
             let kind = arg_s(a, "kind");
             let fa = st.files.clone();
@@ -307,10 +306,9 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
         }
         "read_file" => {
             let path = arg_s(a, "path").ok_or_else(|| domain::invalid("path fehlt"))?;
-            let ph = projects::placeholders(db).await?;
-            let p = st.files.resolve(&path, &ph).filter(|p| p.is_file())
+            let p = crate::api::resolve_blocking(st, &path).await?.filter(|p| p.is_file())
                 .ok_or_else(|| domain::not_found("Datei nicht gefunden oder nicht freigegeben"))?;
-            let len = std::fs::metadata(&p)?.len();
+            let len = tokio::fs::metadata(&p).await?.len();
             if len > 512 * 1024 {
                 return Err(domain::invalid(format!("Datei ist zu groß ({} KiB, max. 512 KiB)", len / 1024)));
             }

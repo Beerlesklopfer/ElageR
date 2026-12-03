@@ -176,6 +176,7 @@ async fn run() -> Result<()> {
                 ai_user,
                 ai_readonly,
                 token,
+                read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
             let app = api::router(state);
@@ -203,6 +204,7 @@ async fn run() -> Result<()> {
                 ai_user,
                 ai_readonly,
                 token: None,
+                read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             mcp::run_stdio(state).await?;
         }
