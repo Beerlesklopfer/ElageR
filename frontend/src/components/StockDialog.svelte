@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Book in / take out / stocktaking / move for one storage place or variant.
   import Modal from './Modal.svelte';

@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – SPDX-Kennungen (PR `chore/spdx-header`)
+
+- Alle Quelldateien (Rust, Svelte, JavaScript, CSS, HTML, `Cargo.toml`) tragen einen SPDX-Kopf: `SPDX-FileCopyrightText: 2026 ElageR contributors` und `SPDX-License-Identifier: AGPL-3.0-only`.
+- `REUSE.toml` versieht Dateien ohne Kommentarmöglichkeit (JSON, Lock-Dateien, Markdown, `.gitignore`, Bilder/Schriften) mit denselben Angaben.
+- Lizenztext zusätzlich unter `LICENSES/AGPL-3.0-only.txt` (REUSE-Konvention); `LICENSE` bleibt unverändert.
+
 ### 2026-12-03 – Stückliste direkt aus dem KiCad-Schaltplan (PR `feat/kicad-schaltplan-stueckliste`)
 
 - Stücklisten-Import liest `.kicad_sch` (KiCad 6–10) direkt – kein CSV-Export aus KiCad mehr nötig. Quellen: Schaltplan im Projektordner (mit allen Unterplänen), hochgeladene Datei (nur Hauptplan) oder wie bisher CSV/TSV.

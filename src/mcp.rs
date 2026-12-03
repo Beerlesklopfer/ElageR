@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! AI interface: Model Context Protocol (MCP) server.
 //!
 //! Transports: Streamable HTTP (`POST /mcp`, JSON responses) and stdio

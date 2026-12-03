@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Bill of materials import: straight from the KiCad schematic (project folder or
   // uploaded .kicad_sch) or from a KiCad BOM export (CSV/TSV). Preview, then import.

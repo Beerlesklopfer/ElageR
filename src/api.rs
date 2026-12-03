@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! REST API for the GUI. Thin layer over `domain`.
 
 use crate::db::crud::data_from_json;

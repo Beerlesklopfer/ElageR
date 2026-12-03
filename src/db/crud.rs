@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Generische, EleLa-konforme Schreiboperationen.
 //!
 //! Jeder Datensatz, den EleLa schreibt, trägt `IDGUID` (Delphi-GUID),

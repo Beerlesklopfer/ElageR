@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // EleLa stores datasheets and documents ("Handbuch") mostly as file paths (UNC,
   // drive letters, ($P)\…). With file access set up on the server (--doc-root) they

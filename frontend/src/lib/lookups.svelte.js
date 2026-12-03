@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 // Cached selection lists for forms (boxes, packages, addresses, categories).
 import { api } from './api.js';
 

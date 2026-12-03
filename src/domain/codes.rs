@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Kodierungen, die EleLa als Zahl in der Datenbank ablegt.
 //!
 //! Quelle: Sprachdateien von EleLa V4.2 (`Lang_DE_Waren.txt`) und die Hilfe.

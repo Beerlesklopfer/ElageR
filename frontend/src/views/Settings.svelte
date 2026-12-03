@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   import { t, languages } from '../lib/i18n.svelte.js';
   import { session, saveSession } from '../lib/session.svelte.js';

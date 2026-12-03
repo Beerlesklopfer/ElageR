@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 // Quote a path for a command line the user pastes into a shell.
 // Plain paths stay bare. Windows paths (drive letter or backslash) get double quotes,
 // which cmd, PowerShell and bash all accept. Everything else gets POSIX single quotes,

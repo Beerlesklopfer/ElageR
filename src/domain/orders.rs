@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Bestellwesen (`bestellen`): Vorschlag → bestellt → geliefert → eingelagert.
 
 use super::codes::{self, BEST_EINGELAGERT, BEST_OFFEN, BEST_TEILLIEFERUNG, VARIANTE_GESPERRT};

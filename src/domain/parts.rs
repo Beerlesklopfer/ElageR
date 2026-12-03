@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Bauteile, Varianten (Gehäuse/Verpackung), Typ-Baum, Lieferanten-Zuordnung.
 
 use super::{codes, invalid, like, not_found, Actor, Page};

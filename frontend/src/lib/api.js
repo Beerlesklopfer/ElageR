@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 // Thin client for the ElageR REST API. Errors carry the server's (German) message.
 import { session } from './session.svelte.js';
 import { app } from './app.svelte.js';

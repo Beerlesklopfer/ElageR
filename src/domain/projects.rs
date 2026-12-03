@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Projects and bills of material (`projekt`, `projektpos`): availability
 //! check, production booking, ordering missing parts, KiCad BOM import.
 

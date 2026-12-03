@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Reads the bill of materials straight from a KiCad schematic (`.kicad_sch`,
 //! KiCad 6–10, parsed with konnect-sexp), including hierarchical sub-sheets. The result is CSV in the shape
 //! of a KiCad BOM export, so it goes through the regular BOM import and matching.

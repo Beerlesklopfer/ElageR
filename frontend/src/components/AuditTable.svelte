@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Change log from the ElageR extension (elager_audit), if installed.
   import { api, qs } from '../lib/api.js';

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 export default {
   'app.tagline': 'Inventario de electrónica',
   'nav.overview': 'Resumen',

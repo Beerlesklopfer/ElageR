@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Verbindungskonfiguration – direkt aus der `EleLa.ini` (Drop-in-Betrieb)
 //! oder über eine Datenbank-URL.
 

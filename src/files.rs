@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Access to documents EleLa references by path (project folders, PDFs, datasheets).
 //!
 //! EleLa stores paths as the Windows client saw them (`\\PDC\Users\…`, `H:\…`,

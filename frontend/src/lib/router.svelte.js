@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 // Minimal hash router: #/parts/195 → { view: 'parts', id: '195', query }.
 function parse() {
   const raw = location.hash.replace(/^#\/?/, '');
