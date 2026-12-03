@@ -47,7 +47,8 @@ pub async fn detail(db: &Db, id: i64) -> Result<ProjectDetail> {
         .query(
             &format!(
                 "SELECT pp.*, b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, v.ArtikelNr AS v_artikelnr, \
-                 g.Bezeichnung AS v_gehause, {} AS verfuegbar \
+                 g.Bezeichnung AS v_gehause, {} AS verfuegbar, \
+                 b.Foto_ID AS bauteil_foto_id, v.Foto_ID AS variante_foto_id, g.Foto_ID AS gehause_foto_id \
                  FROM projektpos pp \
                  LEFT JOIN bauteil b ON b.ID = pp.Bauteil_ID \
                  LEFT JOIN bauteilvariante v ON v.ID = pp.BauteilVariante_ID \

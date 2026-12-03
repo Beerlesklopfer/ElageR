@@ -228,7 +228,7 @@ pub struct PartDetail {
 pub async fn variant_rows(db: &Db, where_sql: &str, params: &[Value]) -> Result<Vec<Row>> {
     db.query(
         &format!(
-            "SELECT v.*, g.Bezeichnung AS gehause, h.Bezeichnung AS hersteller, b.Bezeichnung AS bauteil, \
+            "SELECT v.*, g.Bezeichnung AS gehause, g.Foto_ID AS gehause_foto_id, h.Bezeichnung AS hersteller, b.Bezeichnung AS bauteil, \
              (SELECT COALESCE(SUM(k.Menge), 0) FROM bauteilkiste k WHERE k.BauteilVariante_ID = v.ID) AS menge, \
              {} AS menge_verfuegbar, \
              (SELECT COALESCE(SUM(k.MengeMin), 0) FROM bauteilkiste k WHERE k.BauteilVariante_ID = v.ID) AS menge_min \
@@ -260,7 +260,8 @@ pub async fn part_detail(db: &Db, id: i64) -> Result<PartDetail> {
     let varianten = variant_rows(db, "v.Bauteil_ID = ?", &p).await?;
     let lager = db
         .query(
-            "SELECT k.*, x.Bezeichnung AS kiste, x.Lagerort AS lagerort, v.Bezeichnung AS variante, g.Bezeichnung AS gehause \
+            "SELECT k.*, x.Bezeichnung AS kiste, x.Lagerort AS lagerort, v.Bezeichnung AS variante, g.Bezeichnung AS gehause, \
+             v.Foto_ID AS variante_foto_id, g.Foto_ID AS gehause_foto_id \
              FROM bauteilkiste k \
              LEFT JOIN kiste x ON x.ID = k.Kiste_ID \
              LEFT JOIN bauteilvariante v ON v.ID = k.BauteilVariante_ID \
@@ -306,7 +307,7 @@ pub async fn part_detail(db: &Db, id: i64) -> Result<PartDetail> {
         extra.push(f);
     }
     for v in &varianten {
-        for k in ["foto_id"] {
+        for k in ["foto_id", "gehause_foto_id"] {
             if let Some(f) = v.int(k) {
                 extra.push(f);
             }

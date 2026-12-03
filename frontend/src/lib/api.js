@@ -37,4 +37,6 @@ export const api = {
   del: (p) => request('DELETE', p),
 };
 
-export const photoUrl = (id) => (id ? `/api/photos/${id}` : null);
+// <img> cannot send headers: the token goes into the query (accepted only for photos).
+export const photoUrl = (id) =>
+  id ? `/api/photos/${id}${session.token ? `?token=${encodeURIComponent(session.token)}` : ''}` : null;

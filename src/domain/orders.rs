@@ -54,7 +54,8 @@ pub async fn list(db: &Db, f: &OrderFilter) -> Result<Vec<Row>> {
         &format!(
             "SELECT o.*, b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, g.Bezeichnung AS gehause, \
              l1.Bezeichnung AS lieferant1, l2.Bezeichnung AS lieferant2, pr.Bezeichnung AS projekt, \
-             x.Bezeichnung AS kiste, v.ArtikelNr AS artikelnr \
+             x.Bezeichnung AS kiste, v.ArtikelNr AS artikelnr, \
+             b.Foto_ID AS bauteil_foto_id, v.Foto_ID AS variante_foto_id, g.Foto_ID AS gehause_foto_id \
              FROM bestellen o \
              LEFT JOIN bauteil b ON b.ID = o.Bauteil_ID \
              LEFT JOIN bauteilvariante v ON v.ID = o.BauteilVariante_ID \

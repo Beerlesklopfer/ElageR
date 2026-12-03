@@ -1,10 +1,11 @@
 <script>
   import { api, qs } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
-  import { qty, money, date } from '../lib/format.js';
+  import { qty, money, date, pic } from '../lib/format.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
+  import Photo from '../components/Photo.svelte';
   import Modal from '../components/Modal.svelte';
 
   let archive = $state(false);
@@ -117,12 +118,12 @@
             {#each g.list as o (o.id)}
               {@const s = sup(o)}
               <tr>
-                <td>
+                <td class="withpic"><Photo id={pic(o)} alt={o.bauteil ?? o.bezeichnung} /><div>
                   {#if o.bauteil_id}<a href={`#/parts/${o.bauteil_id}`}><strong>{o.bauteil ?? o.bezeichnung}</strong></a>{:else}<strong>{o.bezeichnung}</strong>{/if}
                   <span class="muted">{o.variante ?? ''} {o.gehause ?? ''}</span>
                   {#if o.projekt}<div class="small muted">{t('projects.title')}: {o.projekt}</div>{/if}
                   {#if o.auftrag}<div class="small mono muted">{o.auftrag}</div>{/if}
-                </td>
+                </div></td>
                 <td class="mono">{s.nr ?? ''}</td>
                 <td class="num mono">{qty(o.menge)}{#if o.lager_mengevpesum > 0}<div class="small muted">{t('orders.received')}: {qty(o.lager_mengevpesum)}</div>{/if}</td>
                 <td class="num mono">{qty(s.vpe)}</td>
@@ -185,6 +186,7 @@
   .panel { padding: var(--s3) var(--s4) var(--s4); overflow: auto; }
   .ghead { display: flex; gap: var(--s3); align-items: baseline; padding-bottom: var(--s2); }
   .rowbtns { white-space: nowrap; }
+  .withpic { display: flex; gap: var(--s2); align-items: flex-start; }
   select.status { height: 28px; font-size: 0.88rem; }
   select.status.copper { border-color: var(--copper); }
   select.status.ok { border-color: var(--green); }

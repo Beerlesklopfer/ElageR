@@ -1,11 +1,12 @@
 <script>
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
-  import { qty, date } from '../lib/format.js';
+  import { qty, date, pic } from '../lib/format.js';
   import { route, go } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups, opts } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
+  import Photo from '../components/Photo.svelte';
   import Modal from '../components/Modal.svelte';
   import BomImport from '../components/BomImport.svelte';
 
@@ -185,7 +186,7 @@
                 <td class="mono">{p.symbol ?? ''}</td>
                 <td>{p.wert ?? p.bezeichnung ?? ''}</td>
                 <td class="muted">{p.gehause ?? ''}</td>
-                <td>{#if p.bauteil_id}<a href={`#/parts/${p.bauteil_id}`}>{p.bauteil}</a> <span class="muted">{p.variante ?? ''} {p.v_gehause ?? ''}</span>{:else}<span class="muted">—</span>{/if}</td>
+                <td class="withpic"><Photo id={pic(p)} alt={p.bauteil ?? p.wert} />{#if p.bauteil_id}<a href={`#/parts/${p.bauteil_id}`}>{p.bauteil}</a> <span class="muted">{p.variante ?? ''} {p.v_gehause ?? ''}</span>{:else}<span class="muted">—</span>{/if}</td>
                 <td class="num mono">{qty(p.menge)}</td>
                 <td class="num mono" class:miss={p.bauteilvariante_id && (p.verfuegbar ?? 0) < (p.menge ?? 0) * boards}>{p.bauteilvariante_id ? qty(p.verfuegbar) : ''}</td>
                 <td class="num rowbtns">
@@ -225,6 +226,7 @@
   .miss { color: var(--red); font-weight: 700; }
   tr.unlinked td { color: var(--ink-3); }
   .rowbtns { white-space: nowrap; }
+  .withpic { display: flex; gap: var(--s2); align-items: center; }
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }
     .layout.has-detail .list { display: none; }
