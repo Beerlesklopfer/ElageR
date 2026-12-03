@@ -81,7 +81,7 @@ cargo build --release                          # bettet frontend/dist ein
 cd frontend && npm run dev                     # GUI-Entwicklung, Proxy auf :8484
 ```
 
-Datenmodell: [docs/DATENMODELL.md](docs/DATENMODELL.md) · Offene Punkte: [BACKLOG.md](BACKLOG.md) · Änderungen: [Changelog.md](Changelog.md)
+Datenmodell: [docs/DATENMODELL.md](docs/DATENMODELL.md) · Distributor-APIs: [docs/LIEFERANTEN-APIS.md](docs/LIEFERANTEN-APIS.md) · Offene Punkte: [BACKLOG.md](BACKLOG.md) · Änderungen: [Changelog.md](Changelog.md)
 
 **Nie gegen die Produktivdatenbank entwickeln** – immer auf einer Kopie testen.
 
