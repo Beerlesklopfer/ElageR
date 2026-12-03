@@ -4,6 +4,20 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Hintergrundbetrieb, `-f/--foreground` (PR `feat/bom-abgleich-werte`)
+
+- `elager serve` (auch der Start ohne Unterbefehl) läuft auf allen Plattformen im Hintergrund: startet sich losgelöst neu, wartet bis der Server antwortet und meldet PID, Adresse und Logdatei. Schlägt der Start fehl, erscheint das Ende des Logs im Terminal; ist der Port belegt, wird gar nicht erst gestartet.
+- `-f`/`--foreground` bleibt im Vordergrund (systemd, Fehlersuche); `--log DATEI` wählt die Logdatei, daneben liegt `elager.pid`.
+- Linux/macOS: sauberes Beenden auch per `SIGTERM` (`kill <PID>`); `elager.pid` wird beim Beenden entfernt. Antwortet der Server nicht, wird der Hintergrundprozess wieder beendet.
+
+### 2026-12-03 – Stückliste: Abgleich nach Wert und Gehäuse (PR `feat/bom-abgleich-werte`)
+
+- Werte werden als elektrische Größen verglichen: KiCad `33k`, `4k7`, `3p3`, `10 uF / 50V` finden EleLa-Bauteile wie `R 33 KOhm`, `R 4,7 KOhm`, `100nF`. Die Art (Ω/F/H) kommt aus Einheit, Bezeichner (R/C/L) oder Kategorie; ein 33-pF-Kondensator trifft also nie den 33-kΩ-Widerstand, Potis (RV) keine Widerstände.
+- Gehäuse werden wortweise verglichen: `R_Axial_DIN0207_…` ↔ `0207`, `DIP-8_W7.62mm` ↔ `DIP 8`, `SOIC-8` ↔ `SO 08`, `TO-92_Wide` ↔ `TO-92`.
+- Gibt es das Bauteil, aber nicht im passenden Gehäuse, wird das Bauteil zugeordnet und als „Wert (Gehäuse fehlt)“ markiert (in der Vorschau gelb). Bei mehreren Treffern gewinnt die Variante im passenden Gehäuse mit dem meisten Bestand; ohne passendes Gehäuse bleibt die Zeile bei mehreren Kandidaten lieber leer als falsch.
+- Nie als Widerstand/Kondensator verwendet: Potis, Trimmer, NTC/PTC, Fotowiderstände, Shunts, Arrays (`RN`, `R_Array_…`). `M` ist Mega, `m` Milli (`4M7`, `10mH`), `MHz` ist kein Wert. Werte mit Zusatz (`100n 50V`, `4k7 5%`, `0R`) werden erkannt.
+- Teilenummern werden auch gegen Variantennamen verglichen (`BC547B`).
+
 ## [0.1.0] – 2026-12-03
 
 Erste Veröffentlichung. Programmdateien für Linux (x86_64) und Windows (x86_64); macOS folgt.

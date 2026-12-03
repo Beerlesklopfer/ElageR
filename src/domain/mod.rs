@@ -4,6 +4,7 @@
 //! Fachlogik von ElageR. GUI (REST) und KI-Schnittstelle (MCP) rufen
 //! ausschließlich diese Funktionen auf – es gibt nur eine Wahrheit.
 
+pub mod bommatch;
 pub mod codes;
 pub mod kicad;
 pub mod misc;

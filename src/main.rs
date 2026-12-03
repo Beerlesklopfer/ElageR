@@ -6,6 +6,7 @@
 
 mod api;
 mod config;
+mod daemon;
 mod db;
 mod domain;
 mod files;
@@ -37,6 +38,13 @@ struct Cli {
     /// Translate EleLa paths, e.g. `\\PDC\Users=/mnt/pdc`; repeatable.
     #[arg(long = "path-map", global = true, value_name = "FROM=TO")]
     path_map: Vec<String>,
+    /// Stay in the foreground (default for `serve`: run in the background, output to the log file).
+    #[arg(short = 'f', long, global = true)]
+    foreground: bool,
+    /// Log file of the background server (default: ~/.local/state/elager/elager.log,
+    /// macOS ~/Library/Logs/ElageR, Windows %LOCALAPPDATA%\ElageR).
+    #[arg(long, global = true, value_name = "FILE", env = "ELAGER_LOG")]
+    log: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -95,6 +103,24 @@ enum DbCmd {
     },
 }
 
+const DEFAULT_BIND: &str = "127.0.0.1:8484";
+
+/// Ctrl-C, and on Unix also SIGTERM (`kill <pid>`, systemd stop).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 #[tokio::main]
 async fn main() {
     if let Err(e) = run().await {
@@ -124,12 +150,25 @@ fn db_url(cli: &Cli) -> Result<(String, Option<String>)> {
 
 async fn run() -> Result<()> {
     let cli = Cli::parse();
+    // `serve` runs in the background unless -f/--foreground: start a detached copy and return.
+    let serve_bind = match &cli.cmd {
+        None => Some(DEFAULT_BIND.parse::<SocketAddr>()?),
+        Some(Cmd::Serve { bind, .. }) => Some(*bind),
+        _ => None,
+    };
+    if let Some(bind) = serve_bind {
+        if !cli.foreground && !daemon::is_child() {
+            return daemon::detach(bind, &cli.log.clone().unwrap_or_else(daemon::default_log));
+        }
+    }
+    let log_file = cli.log.clone().unwrap_or_else(daemon::default_log);
     let stdio_mcp = matches!(cli.cmd, Some(Cmd::Mcp { .. }));
-    // Logs go to stderr so the stdio MCP transport stays clean.
+    // Logs go to stderr so the stdio MCP transport stays clean (and into the log file in the background).
+    use std::io::IsTerminal;
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into()))
         .with_writer(std::io::stderr)
-        .with_ansi(!stdio_mcp)
+        .with_ansi(!stdio_mcp && std::io::stderr().is_terminal())
         .init();
 
     if let Some(Cmd::NewDb { path }) = &cli.cmd {
@@ -159,7 +198,7 @@ async fn run() -> Result<()> {
     }
 
     match cli.cmd.unwrap_or(Cmd::Serve {
-        bind: "127.0.0.1:8484".parse().unwrap(),
+        bind: DEFAULT_BIND.parse().unwrap(),
         no_browser: false,
         user: None,
         ai_user: "KI-Agent".into(),
@@ -191,11 +230,11 @@ async fn run() -> Result<()> {
             if !no_browser {
                 let _ = open::that_detached(&url);
             }
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = tokio::signal::ctrl_c().await;
-                })
-                .await?;
+            axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+            if daemon::is_child() {
+                daemon::remove_pid_file(&log_file);
+            }
+            tracing::info!("ElageR beendet");
         }
         Cmd::Mcp { ai_user, ai_readonly } => {
             let state = Arc::new(api::AppState {

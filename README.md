@@ -10,7 +10,8 @@ Ein einzelnes Programm (`elager`) enthält Datenbank-Kern, REST-API, Web-GUI und
 
 ```sh
 # neben der EleLa.ini starten – Verbindung wird aus der INI übernommen
-elager                      # GUI auf http://127.0.0.1:8484, öffnet den Browser
+elager                      # läuft im Hintergrund, GUI auf http://127.0.0.1:8484, öffnet den Browser
+elager -f                   # im Vordergrund (Strg+C beendet)
 
 # oder mit expliziter Datenbank
 elager --db sqlite:///pfad/EleLa.sq3
@@ -24,6 +25,8 @@ Wichtige Optionen von `elager serve`:
 
 | Option | Bedeutung |
 |---|---|
+| `-f`, `--foreground` | im Vordergrund bleiben; ohne diese Option startet `serve` im Hintergrund, meldet PID und Logdatei und kehrt zurück |
+| `--log DATEI` | Logdatei des Hintergrundbetriebs (Standard: Linux `~/.local/state/elager/elager.log`, macOS `~/Library/Logs/ElageR/elager.log`, Windows `%LOCALAPPDATA%\ElageR\elager.log`; daneben `elager.pid`) |
 | `--bind 0.0.0.0:8484` | im Netz erreichbar machen (dann unbedingt `--token` setzen) |
 | `--token GEHEIM` | Bearer-Token für `/api` und `/mcp` |
 | `--user NAME` | Standard-Benutzername für Buchungen (sonst OS-Benutzer) |
@@ -32,6 +35,8 @@ Wichtige Optionen von `elager serve`:
 | `--ai-user NAME` | Benutzername für KI-Änderungen (Standard `KI-Agent`) |
 | `--doc-root DIR` | Verzeichnis, aus dem Projektunterlagen, PDFs, KiCad-/Gerber-Dateien und Datenblätter ausgeliefert werden dürfen (mehrfach möglich; ohne Angabe kein Dateizugriff) |
 | `--path-map VON=NACH` | EleLa-Pfade übersetzen, z. B. `'\\PDC\Users=/mnt/pdc'` oder `H:=/mnt/h` (mehrfach möglich; ist das Projektverzeichnis in EleLa leer: `'($P)=/srv/projekte'`) |
+
+**Hintergrundbetrieb:** `elager serve` startet sich selbst losgelöst vom Terminal neu (Linux/macOS: eigene Sitzung, Windows: ohne Konsole) und wartet, bis der Server antwortet. Schlägt der Start fehl, zeigt es das Ende der Logdatei. Beenden mit `kill <PID>` bzw. `taskkill /F /PID <PID>`. Für systemd (`Type=simple`) oder zur Fehlersuche `-f` verwenden. `elager mcp`, `db` und `new-db` laufen immer im Vordergrund.
 
 Fremde Webseiten haben keinen Zugriff: `/api` und `/mcp` lehnen Anfragen mit fremdem `Origin` ab; bei Bindung an `127.0.0.1` werden nur Loopback-Hostnamen (`localhost`, `127.x.x.x`, `[::1]`) akzeptiert. Ein Reverse-Proxy vor einem Loopback-gebundenen ElageR muss daher den Host nicht durchreichen (bei nginx kein `proxy_set_header Host $host`).
 
