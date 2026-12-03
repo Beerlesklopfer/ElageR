@@ -15,7 +15,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Schreiben mit `fsync`, ohne kurz lesbare Temp-Datei, mit Eigentümer/Gruppe des Originals und Sperre gegen gleichzeitiges Speichern. Ist nur die Datei, nicht ihr Ordner beschreibbar (z. B. `/opt/EleLa`), wird an Ort und Stelle geschrieben; die Sicherung liegt dann im ElageR-Statusordner.
 - Dokumentordner liefern nie `*.ini`, `*.bak`, Datenbankdateien (`*.sq3` …) oder Schlüsseldateien aus. Ordnerauswahl und Verbindungstest sind im Netzwerk ohne Token gesperrt.
 - Pfadauswahl übersetzt für die EleLa.ini zurück in EleLa-Pfade (`/mnt/pdc/…` → `\\PDC\…`) und startet bei relativen Pfaden im EleLa-Verzeichnis. Relative Pfade in der ElageR.ini gelten ab deren Ordner.
-- Reiterwechsel und Schließen der Seite fragen bei ungespeicherten Änderungen nach. `Readonly=1` in der ElageR.ini sperrt die Einstellungsseite nicht mehr (nur `--readonly`).
+- Reiterwechsel, Wechsel auf eine andere Seite (Menü, Links, Suche, Zurück) und Schließen der Seite fragen bei ungespeicherten Änderungen nach. `Readonly=1` in der ElageR.ini sperrt die Einstellungsseite nicht mehr (nur `--readonly`).
 - Neuer Schalter `-m`/`--mcp`: nur MCP über stdin/stdout, nie HTTP-Server oder Hintergrundbetrieb. Die KI-Einrichtung schlägt `… elager --mcp --ini …` vor und als Programm `/usr/local/bin/elager` statt eines Build-Verzeichnisses.
 
 ### 2026-12-03 – Hintergrundbetrieb, `-f/--foreground` (PR `feat/bom-abgleich-werte`)

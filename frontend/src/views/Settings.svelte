@@ -7,6 +7,7 @@
   import AuditTable from '../components/AuditTable.svelte';
   import IniEditor from '../components/IniEditor.svelte';
   import { api } from '../lib/api.js';
+  import { setLeaveGuard } from '../lib/router.svelte.js';
   $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; saveSession(); });
 
   const tabs = ['general', 'elager', 'elela'];
@@ -18,12 +19,14 @@
     dirty = 0;
     tab = k;
   }
-  // closing or reloading the page with unsaved settings asks first
+  // closing or reloading the page, or going to another page of ElageR, with
+  // unsaved settings asks first
   $effect(() => {
     if (!dirty) return;
     const h = (e) => { e.preventDefault(); e.returnValue = ''; };
     window.addEventListener('beforeunload', h);
-    return () => window.removeEventListener('beforeunload', h);
+    const unguard = setLeaveGuard(() => confirm(t('ini.leave')));
+    return () => { window.removeEventListener('beforeunload', h); unguard(); };
   });
   let files = $state(null);
   let error = $state('');
