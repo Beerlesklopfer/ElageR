@@ -10,7 +10,7 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Aufruf: ./deploy.sh [OPTION]
+Aufruf: ./deploy.sh [OPTION] [-- ELAGER-ARGUMENTE]
 
 Baut die Oberfläche (frontend/dist) und das Programm (cargo build --release),
 legt Pakete in dist/ ab und installiert nach /usr/bin/elager (fragt nach dem
@@ -21,6 +21,13 @@ sudo-Passwort).
                   (mit --deb: vorhandenes Paket aus dist/)
   --deb           über das Debian-Paket installieren (sudo dpkg -i) statt
                   sudo install
+  --run           danach /usr/bin/elager im Hintergrund starten, mit den
+                  Argumenten nach -- (z. B. -- --ini /opt/EleLa/EleLa.ini)
+  --rerun         laufende ElageR-Server aus /usr/bin/elager beenden und mit
+                  denselben Argumenten, demselben Arbeitsordner und denselben
+                  ELAGER_*-Variablen neu starten (MCP-Instanzen bleiben
+                  unberührt); läuft keiner, wie --run. Argumente nach --
+                  ersetzen die bisherigen (nur bei höchstens einem Server)
   -h, --help      diese Hilfe
 
 Pakete:
@@ -36,15 +43,32 @@ step() { printf '\n==> %s\n' "$*"; }
 build=1
 install=1
 use_deb=0
-for arg in "$@"; do
-    case "$arg" in
+run=0
+rerun=0
+run_args=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --no-install) install=0 ;;
         --install-only) build=0 ;;
         --deb) use_deb=1 ;;
+        --run) run=1 ;;
+        --rerun) rerun=1 ;;
+        --) shift; run_args=("$@"); break ;;
         -h|--help) usage; exit 0 ;;
-        *) usage >&2; die "unbekannte Option: $arg" ;;
+        *) usage >&2; die "unbekannte Option: $1" ;;
     esac
+    shift
 done
+if [[ ${#run_args[@]} -gt 0 && $run -eq 0 && $rerun -eq 0 ]]; then
+    die "Argumente nach -- gibt es nur mit --run oder --rerun"
+fi
+if [[ $run -eq 1 && $rerun -eq 1 ]]; then
+    die "--run und --rerun schließen sich aus"
+fi
+if [[ ($run -eq 1 || $rerun -eq 1) && $EUID -eq 0 ]]; then
+    die "--run/--rerun nicht als root: ElageR soll als normaler Benutzer laufen"
+fi
+start_dir=$PWD
 if [[ $build -eq 0 && $install -eq 0 ]]; then
     die "--no-install und --install-only schließen sich aus"
 fi
@@ -212,13 +236,89 @@ if [[ $install -eq 1 ]]; then
     step "Installiert"
     /usr/bin/elager --version
     pidfile="${XDG_STATE_HOME:-$HOME/.local/state}/elager/elager.pid"
-    cat <<EOF
+    [[ $run -eq 1 || $rerun -eq 1 ]] || cat <<EOF
 
 Hinweis: Eine bereits laufende ElageR-Instanz im Hintergrund arbeitet noch mit
 dem alten Programm und muss neu gestartet werden. Finden:
   ss -ltnp | grep elager
   cat $pidfile
 Neu starten: kill <PID>, danach elager (bzw. elager --ini … serve) erneut aufrufen.
+
+Der in Claude Code eingetragene MCP-Server verwendet /usr/bin/elager; er nutzt
+die neue Fassung ab der nächsten Claude-Code-Sitzung (bzw. nach /mcp → reconnect).
+EOF
+fi
+
+# --- start / restart the installed server -----------------------------------
+
+# Arguments for display: the value after --token is never shown.
+shown() {
+    local out=() hide=0 a
+    for a in "$@"; do
+        if [[ $hide -eq 1 ]]; then out+=("***"); hide=0; continue; fi
+        case "$a" in
+            --token) out+=("$a"); hide=1 ;;
+            --token=*) out+=("--token=***") ;;
+            *) out+=("$a") ;;
+        esac
+    done
+    printf '%q ' "${out[@]}"
+}
+
+# PIDs of this user's ElageR servers running /usr/bin/elager (also an
+# overwritten, "deleted" one) that listen on a port; MCP-over-stdio instances
+# of Claude Code never listen and are left alone.
+servers() {
+    local pid exe listening
+    listening=$(ss -Hltnp 2>/dev/null || true)
+    for pid in $(pgrep -u "$(id -u)" -x elager || true); do
+        exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+        [[ $exe == /usr/bin/elager || $exe == "/usr/bin/elager (deleted)" ]] || continue
+        grep -q "pid=$pid," <<<"$listening" || continue
+        echo "$pid"
+    done
+}
+
+start_server() { # dir, env assignments (array name), args...
+    local dir=$1 envname=$2
+    shift 2
+    local -n _envs=$envname
+    step "Starten: elager $(shown "$@")"
+    (cd "$dir" && env "${_envs[@]}" /usr/bin/elager "$@")
+}
+
+if [[ $run -eq 1 || $rerun -eq 1 ]]; then
+    [[ -x /usr/bin/elager ]] || die "/usr/bin/elager ist nicht installiert"
+    mapfile -t pids < <(if [[ $rerun -eq 1 ]]; then servers; fi)
+    if [[ ${#run_args[@]} -gt 0 && ${#pids[@]} -gt 1 ]]; then
+        die "${#pids[@]} ElageR-Server laufen (PID ${pids[*]}) – Argumente nach -- sind nur bei einem eindeutig"
+    fi
+    if [[ ${#pids[@]} -eq 0 ]]; then
+        [[ $rerun -eq 1 ]] && echo "Kein laufender ElageR-Server aus /usr/bin/elager gefunden – starte neu."
+        no_env=()
+        start_server "$start_dir" no_env "${run_args[@]}"
+    fi
+    for pid in "${pids[@]}"; do
+        mapfile -d '' -t cmd <"/proc/$pid/cmdline"
+        dir=$(readlink "/proc/$pid/cwd")
+        mapfile -d '' -t envs < <(grep -z '^ELAGER_' "/proc/$pid/environ" | grep -zv '^ELAGER_DAEMON_CHILD=' || true)
+        args=()
+        if [[ ${#run_args[@]} -gt 0 ]]; then
+            args=("${run_args[@]}")
+        else
+            # the background child got --foreground appended; a server started
+            # with -f in a terminal now continues in the background
+            for a in "${cmd[@]:1}"; do
+                [[ $a == --foreground || $a == -f ]] || args+=("$a")
+            done
+        fi
+        step "Beenden: PID $pid (elager $(shown "${cmd[@]:1}"))"
+        kill "$pid"
+        for _ in $(seq 1 50); do [[ -e /proc/$pid ]] || break; sleep 0.2; done
+        [[ -e /proc/$pid ]] && die "PID $pid hat sich nach 10 s nicht beendet – bitte selbst prüfen"
+        start_server "$dir" envs "${args[@]}"
+    done
+    cat <<EOF
 
 Der in Claude Code eingetragene MCP-Server verwendet /usr/bin/elager; er nutzt
 die neue Fassung ab der nächsten Claude-Code-Sitzung (bzw. nach /mcp → reconnect).
