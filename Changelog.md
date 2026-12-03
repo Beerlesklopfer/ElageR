@@ -17,6 +17,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Mehrteilige Bauteile (U1A/U1B) zählen einmal, mehrfach verwendete Unterpläne liefern je Instanz eine Position (R10, R20 …); Versorgungssymbole fallen weg; „nicht bestücken“ (DNP) und nicht annotierte Bauteile werden als Hinweis gemeldet, fehlende Unterpläne ebenso.
 - Gleiche Bauteile werden zusammengefasst und einmal mit dem Lager abgeglichen; Positionen werden natürlich sortiert (C2 vor C10) – gilt auch für den CSV-Import.
 - KI-Schnittstelle: `import_bom` nimmt alternativ `schematic` (Pfad, z. B. aus `project_files`).
+- Referenzen werden wie in KiCad über den Blattpfad aufgelöst (KiCad 7+: `instances`, KiCad 6: `symbol_instances`) – unabhängig vom gespeicherten Projektnamen, auch bei umbenannten Dateien. Abgeglichen mit `kicad-cli` an acht echten Projekten: identische Bauteillisten.
+- „Nicht bestücken“ / „nicht in Stückliste“ an einem Unterplan-Blatt gilt für alles darunter. Unterpläne werden neben dem verweisenden Blatt und im Projektordner gesucht, nur innerhalb der freigegebenen Ordner.
+- Schutz gegen fehlerhafte Dateien: Größe max. 32 MB, Verschachtelungstiefe begrenzt, zyklische Unterpläne werden erkannt; Uploads bis 16 MB.
+- Gleiche Referenz mit unterschiedlichen Werten wird gemeldet. Bezeichner wie `SW1-4` bleiben beim Schaltplan-Import unverändert. Wird mehr als eine Quelle geschickt, lehnt der Server ab.
+- Import-Dialog beginnt bei jedem Öffnen leer; eine hochgeladene Datei überschreibt nicht mehr den eingefügten CSV-Text.
 - Lizenz: ElageR steht jetzt unter **AGPL-3.0-only** (vorher MIT), weil KiCad-Dateien mit `konnect-sexp` aus Konnect gelesen werden.
 
 ### 2026-12-03 – PostgreSQL: leere Felder; Bereich für `claude mcp add` (PR `feat/mcp-scope`)

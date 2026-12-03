@@ -2,17 +2,67 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Reads the bill of materials straight from a KiCad schematic (`.kicad_sch`,
-//! KiCad 6–10, parsed with konnect-sexp), including hierarchical sub-sheets. The result is CSV in the shape
-//! of a KiCad BOM export, so it goes through the regular BOM import and matching.
+//! KiCad 6–10, parsed with konnect-sexp), including hierarchical sub-sheets.
+//!
+//! Designators are resolved like KiCad does: by walking the sheet hierarchy and
+//! taking, for every symbol, the instance entry whose sheet path matches
+//! (`/<root uuid>/<sheet uuid>/…`, KiCad 7+), or the root's `symbol_instances`
+//! (KiCad 6). The project name stored in the file is not relied upon. Sheet-level
+//! "do not populate" / "exclude from BOM" apply to everything below the sheet.
 
+use super::projects::BomRow;
 use anyhow::{bail, Result};
 use konnect_sexp::{parse_sexp, SexpNode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-/// Parses a KiCad S-expression document (konnect-sexp, KiCad 6–10).
+/// Real KiCad files nest less than 15 levels; deep input would overflow the
+/// recursive parser's stack.
+const MAX_NESTING: usize = 200;
+/// Largest schematic file accepted (disk or upload).
+pub const MAX_FILE: u64 = 32 * 1024 * 1024;
+/// Sheet hierarchy depth and total sheet instances (guards against cycles).
+const MAX_SHEET_DEPTH: usize = 32;
+const MAX_SHEET_INSTANCES: usize = 5000;
+
+/// Parses a KiCad S-expression document after checking size and nesting depth.
 pub fn parse(src: &str) -> Result<SexpNode> {
-    parse_sexp(src).map_err(|e| anyhow::anyhow!("Schaltplan nicht lesbar: {e}"))
+    if src.len() as u64 > MAX_FILE {
+        bail!("Schaltplan ist zu groß ({} MB)", src.len() / 1_048_576);
+    }
+    check_nesting(src)?;
+    parse_sexp(src).map_err(|e| {
+        let msg: String = e.to_string().chars().take(200).collect();
+        anyhow::anyhow!("Schaltplan nicht lesbar: {msg}")
+    })
+}
+
+fn check_nesting(src: &str) -> Result<()> {
+    let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+    for c in src.chars() {
+        if in_str {
+            match (esc, c) {
+                (true, _) => esc = false,
+                (false, '\\') => esc = true,
+                (false, '"') => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '(' => {
+                depth += 1;
+                if depth > MAX_NESTING {
+                    bail!("Schaltplan ist zu tief verschachtelt – keine gültige KiCad-Datei");
+                }
+            }
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn atom(n: &SexpNode, i: usize) -> Option<&str> {
@@ -37,9 +87,20 @@ fn prop(sym: &SexpNode, names: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn yes(sym: &SexpNode, name: &str) -> Option<bool> {
-    sym.find_str(name).map(|v| v == "yes")
+fn yes(n: &SexpNode, name: &str) -> Option<bool> {
+    n.find_str(name).map(|v| v == "yes")
 }
+
+const MPN_FIELDS: &[&str] = &[
+    "MPN",
+    "Manufacturer Part Number",
+    "Manufacturer_Part_Number",
+    "Manufacturer_PN",
+    "MFR_PN",
+    "Mfr. Part #",
+    "ArtikelNr",
+    "Part Number",
+];
 
 /// What was read, plus hints for the user (German, shown in the GUI).
 #[derive(Debug, Default)]
@@ -48,128 +109,136 @@ pub struct Schematic {
     pub warnings: Vec<String>,
 }
 
-/// Parts placed on one sheet (not recursing). `project` filters instance paths of
-/// sheets shared between projects. Returns the number of DNP parts skipped.
-pub fn sheet_parts(root: &SexpNode, project: &str) -> (Vec<Part>, usize, usize) {
-    let mut out = Vec::new();
-    let (mut dnp, mut unannotated) = (0, 0);
-    // direct children only: the placed symbols, not the lib_symbols definitions
-    for sym in root.find_all("symbol").into_iter().filter(|s| s.find("lib_id").is_some()) {
-        if yes(sym, "in_bom") == Some(false) {
-            continue;
-        }
-        if yes(sym, "dnp") == Some(true) {
-            dnp += 1;
-            continue;
-        }
-        let value = prop(sym, &["Value"]);
-        let footprint = prop(sym, &["Footprint"]);
-        let footprint = footprint.split_once(':').map(|(_, f)| f.to_string()).unwrap_or(footprint);
-        let mpn = prop(sym, &["MPN", "Manufacturer Part Number", "Manufacturer_Part_Number", "ArtikelNr", "Part Number"]);
-        // Designators per instance (hierarchical sheets used several times), else the property.
-        let mut refs: Vec<String> = sym
-            .find("instances")
-            .map(|inst| {
-                inst.find_all("project")
-                    .into_iter()
-                    .filter(|p| project.is_empty() || atom(p, 1).is_none_or(|n| n == project))
-                    .flat_map(|p| p.find_all("path"))
-                    .filter_map(|path| path.find_str("reference").map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if refs.is_empty() {
-            refs.push(prop(sym, &["Reference"]));
-        }
-        for r in refs {
-            // power symbols and flags are no BOM positions
-            if r.is_empty() || r.starts_with('#') {
-                continue;
-            }
-            if r.ends_with('?') {
-                unannotated += 1;
-                continue;
-            }
-            out.push(Part { reference: r, value: value.clone(), footprint: footprint.clone(), mpn: mpn.clone() });
-        }
-    }
-    (out, dnp, unannotated)
+/// Loads a sub-sheet named `sheetfile`, referenced from the sheet file `from`:
+/// returns the file it was found at and its text; `None` = not found / not allowed.
+type Loader<'a> = dyn Fn(&Path, &str) -> Option<(PathBuf, String)> + 'a;
+
+#[derive(Clone, Copy, Default)]
+struct Flags {
+    dnp: bool,
+    exclude: bool,
 }
 
-/// Parts of a schematic and all its sub-sheets. `allowed` decides whether a
-/// sub-sheet file may be read (document roots).
-pub fn schematic_parts(file: &Path, allowed: &dyn Fn(&Path) -> bool) -> Result<Schematic> {
-    let project = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut seen: Vec<PathBuf> = vec![];
-    let mut todo = vec![file.to_path_buf()];
-    let mut acc = Acc::default();
-    while let Some(f) = todo.pop() {
-        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let c = match std::fs::canonicalize(&f) {
-            Ok(c) if allowed(&c) => c,
-            _ => {
-                acc.warnings.push(format!("Unterplan „{name}“ nicht gefunden oder nicht freigegeben"));
-                continue;
-            }
-        };
-        if seen.contains(&c) || seen.len() > 200 {
-            continue;
-        }
-        seen.push(c.clone());
-        let root = parse(&std::fs::read_to_string(&c)?)?;
-        if root.head() != Some("kicad_sch") {
-            bail!("{name} ist kein KiCad-Schaltplan (KiCad 6 oder neuer)");
-        }
-        acc.add(&root, &project);
-        for sf in sub_sheets(&root) {
-            todo.push(c.parent().unwrap_or(Path::new(".")).join(sf));
-        }
-    }
-    Ok(acc.finish())
-}
-
-/// Parts from schematic text (uploaded file): only this sheet, sub-sheets are reported.
-pub fn schematic_text(text: &str, project: &str) -> Result<Schematic> {
-    let root = parse(text)?;
-    if root.head() != Some("kicad_sch") {
-        bail!("Die Datei ist kein KiCad-Schaltplan (KiCad 6 oder neuer)");
-    }
-    let mut acc = Acc::default();
-    acc.add(&root, project);
-    for sf in sub_sheets(&root) {
-        acc.warnings.push(format!(
-            "Unterplan „{sf}“ nicht enthalten – beim Hochladen wird nur der Hauptplan gelesen; über den Projektordner werden Unterpläne mitgelesen"
-        ));
-    }
-    Ok(acc.finish())
-}
-
-fn sub_sheets(root: &SexpNode) -> Vec<String> {
-    root.find_all("sheet")
-        .into_iter()
-        .map(|sh| prop(sh, &["Sheetfile", "Sheet file"]).replace('\\', "/"))
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
-#[derive(Default)]
-struct Acc {
+struct Walk<'a> {
+    loader: Option<&'a Loader<'a>>,
+    /// KiCad 6: `symbol_instances` of the root, "/sheet…/symbol" → reference.
+    k6: HashMap<String, String>,
+    cache: HashMap<PathBuf, Rc<SexpNode>>,
     by_ref: BTreeMap<String, Part>,
+    instances: usize,
     dnp: usize,
     unannotated: usize,
     warnings: Vec<String>,
 }
 
-impl Acc {
-    fn add(&mut self, root: &SexpNode, project: &str) {
-        let (parts, dnp, un) = sheet_parts(root, project);
-        self.dnp += dnp;
-        self.unannotated += un;
-        for p in parts {
-            // multi-unit parts (U1A, U1B …) appear once per unit: keep one
-            self.by_ref.entry(p.reference.clone()).or_insert(p);
+impl Walk<'_> {
+    fn warn(&mut self, w: String) {
+        if !self.warnings.contains(&w) {
+            self.warnings.push(w);
         }
     }
+
+    /// One sheet instance. `path` = KiCad 7+ sheet path (with root uuid),
+    /// `k6` = KiCad 6 sheet path (without root).
+    fn sheet(&mut self, node: &SexpNode, file: Option<&Path>, path: &str, k6: &str, flags: Flags, depth: usize) -> Result<()> {
+        self.instances += 1;
+        if self.instances > MAX_SHEET_INSTANCES || depth > MAX_SHEET_DEPTH {
+            bail!("Schaltplan-Hierarchie zu groß oder zyklisch");
+        }
+        for sym in node.find_all("symbol").into_iter().filter(|s| s.find("lib_id").is_some()) {
+            if flags.exclude || yes(sym, "in_bom") == Some(false) {
+                continue;
+            }
+            let uuid = sym.find_str("uuid").unwrap_or("");
+            let by_path = sym.find("instances").and_then(|inst| {
+                inst.find_all("project")
+                    .into_iter()
+                    .flat_map(|p| p.find_all("path"))
+                    .find(|p| atom(p, 1) == Some(path))
+                    .and_then(|p| p.find_str("reference"))
+                    .map(str::to_string)
+            });
+            let reference = by_path
+                .or_else(|| self.k6.get(&format!("{k6}/{uuid}")).cloned())
+                .unwrap_or_else(|| prop(sym, &["Reference"]));
+            if reference.is_empty() || reference.starts_with('#') {
+                continue; // power symbols, flags
+            }
+            if reference.ends_with('?') {
+                self.unannotated += 1;
+                continue;
+            }
+            if flags.dnp || yes(sym, "dnp") == Some(true) {
+                self.dnp += 1;
+                continue;
+            }
+            let footprint = prop(sym, &["Footprint"]);
+            self.add(Part {
+                value: prop(sym, &["Value"]),
+                footprint: footprint.split_once(':').map(|(_, f)| f.to_string()).unwrap_or(footprint),
+                mpn: prop(sym, MPN_FIELDS),
+                reference,
+            });
+        }
+        for sh in node.find_all("sheet") {
+            let sf = prop(sh, &["Sheetfile", "Sheet file"]).replace('\\', "/");
+            if sf.is_empty() {
+                continue;
+            }
+            let child_flags = Flags {
+                dnp: flags.dnp || yes(sh, "dnp") == Some(true),
+                exclude: flags.exclude || yes(sh, "in_bom") == Some(false),
+            };
+            let Some(loader) = self.loader else {
+                self.warn(format!(
+                    "Unterplan „{sf}“ nicht enthalten – beim Hochladen wird nur der Hauptplan gelesen; über den Projektordner werden Unterpläne mitgelesen"
+                ));
+                continue;
+            };
+            let Some((child_file, text)) = loader(file.unwrap_or(Path::new("")), &sf) else {
+                self.warn(format!("Unterplan „{sf}“ nicht gefunden oder nicht freigegeben"));
+                continue;
+            };
+            let child = match self.cache.get(&child_file) {
+                Some(n) => n.clone(),
+                None => {
+                    let n = parse(&text)?;
+                    if n.head() != Some("kicad_sch") {
+                        bail!("{sf} ist kein KiCad-Schaltplan");
+                    }
+                    let n = Rc::new(n);
+                    self.cache.insert(child_file.clone(), n.clone());
+                    n
+                }
+            };
+            let su = sh.find_str("uuid").unwrap_or("");
+            self.sheet(&child, Some(&child_file), &format!("{path}/{su}"), &format!("{k6}/{su}"), child_flags, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    /// Multi-unit parts (U1A, U1B …) appear once per unit: one position, fields merged.
+    fn add(&mut self, p: Part) {
+        let Some(e) = self.by_ref.get_mut(&p.reference) else {
+            self.by_ref.insert(p.reference.clone(), p);
+            return;
+        };
+        let mut clash = false;
+        for (old, new) in [(&mut e.value, p.value), (&mut e.footprint, p.footprint), (&mut e.mpn, p.mpn)] {
+            if old.is_empty() {
+                *old = new;
+            } else if !new.is_empty() && *old != new {
+                clash = true;
+            }
+        }
+        if clash {
+            self.warn(format!(
+                "Referenz {} kommt mehrfach mit unterschiedlichen Werten vor – nur einmal übernommen",
+                p.reference
+            ));
+        }
+    }
+
     fn finish(mut self) -> Schematic {
         if self.dnp > 0 {
             self.warnings.push(format!("{} Bauteil(e) als „nicht bestücken“ (DNP) markiert – nicht übernommen", self.dnp));
@@ -178,9 +247,73 @@ impl Acc {
             self.warnings.push(format!("{} Bauteil(e) ohne Referenz (z. B. „R?“) – erst in KiCad annotieren", self.unannotated));
         }
         let mut parts: Vec<Part> = self.by_ref.into_values().collect();
-        parts.sort_by(|a, b| natural(&a.reference).cmp(&natural(&b.reference)));
+        parts.sort_by_cached_key(|p| natural(&p.reference));
         Schematic { parts, warnings: self.warnings }
     }
+}
+
+fn walk(root: &SexpNode, file: Option<&Path>, loader: Option<&Loader>) -> Result<Schematic> {
+    if root.head() != Some("kicad_sch") {
+        bail!("Die Datei ist kein KiCad-Schaltplan (KiCad 6 oder neuer)");
+    }
+    let k6 = root
+        .find("symbol_instances")
+        .map(|si| {
+            si.find_all("path")
+                .into_iter()
+                .filter_map(|p| Some((atom(p, 1)?.to_string(), p.find_str("reference")?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut w = Walk {
+        loader,
+        k6,
+        cache: HashMap::new(),
+        by_ref: BTreeMap::new(),
+        instances: 0,
+        dnp: 0,
+        unannotated: 0,
+        warnings: vec![],
+    };
+    let root_path = format!("/{}", root.find_str("uuid").unwrap_or(""));
+    w.sheet(root, file, &root_path, "", Flags::default(), 0)?;
+    Ok(w.finish())
+}
+
+fn read_capped(p: &Path) -> Option<String> {
+    if std::fs::metadata(p).ok()?.len() > MAX_FILE {
+        return None;
+    }
+    std::fs::read_to_string(p).ok()
+}
+
+/// Parts of a schematic and all its sub-sheets. `allowed` decides whether a file
+/// may be read (document roots, checked on the canonical path). Sub-sheets are
+/// looked up next to the referring sheet, then in the project (root) folder.
+pub fn schematic_parts(file: &Path, allowed: &dyn Fn(&Path) -> bool) -> Result<Schematic> {
+    let root_file = std::fs::canonicalize(file)?;
+    let len = std::fs::metadata(&root_file)?.len();
+    if len > MAX_FILE {
+        bail!("Schaltplan ist zu groß ({} MB)", len / 1_048_576);
+    }
+    let root = parse(&std::fs::read_to_string(&root_file)?)?;
+    let root_dir = root_file.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let loader = move |from: &Path, sf: &str| -> Option<(PathBuf, String)> {
+        let near = from.parent().map(|d| d.join(sf));
+        [near, Some(root_dir.join(sf))].into_iter().flatten().find_map(|cand| {
+            let c = std::fs::canonicalize(&cand).ok()?;
+            if !c.is_file() || !allowed(&c) {
+                return None;
+            }
+            Some((c.clone(), read_capped(&c)?))
+        })
+    };
+    walk(&root, Some(&root_file), Some(&loader))
+}
+
+/// Parts from schematic text (uploaded file): only this sheet, sub-sheets are reported.
+pub fn schematic_text(text: &str) -> Result<Schematic> {
+    walk(&parse(text)?, None, None)
 }
 
 /// Sort key for designators: C2 before C10.
@@ -191,84 +324,166 @@ pub fn natural(r: &str) -> (String, u64, String) {
     (prefix, digits.parse().unwrap_or(0), rest[digits.len()..].to_string())
 }
 
-/// Parts as CSV for `projects::import_bom`, grouped like a KiCad BOM export
-/// (one line per value/footprint/MPN with all designators), so each part type is
-/// matched against stock once.
-pub fn to_csv(parts: &[Part]) -> Result<String> {
-    let mut groups: Vec<((String, String, String), Vec<String>)> = vec![];
+/// BOM lines grouped like a KiCad BOM export (one line per value/footprint/MPN
+/// with all its designators), so each part type is matched against stock once.
+/// Designators stay as they are – no CSV round trip that would split "SW1-4".
+pub fn to_rows(parts: &[Part]) -> Vec<BomRow> {
+    let mut rows: Vec<BomRow> = vec![];
     for p in parts {
-        let key = (p.value.clone(), p.footprint.clone(), p.mpn.clone());
-        match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, refs)) => refs.push(p.reference.clone()),
-            None => groups.push((key, vec![p.reference.clone()])),
+        match rows.iter_mut().find(|r| r.value == p.value && r.footprint == p.footprint && r.mpn == p.mpn) {
+            Some(r) => r.refs.push(p.reference.clone()),
+            None => rows.push(BomRow {
+                refs: vec![p.reference.clone()],
+                value: p.value.clone(),
+                footprint: p.footprint.clone(),
+                mpn: p.mpn.clone(),
+            }),
         }
     }
-    let mut w = csv::Writer::from_writer(vec![]);
-    w.write_record(["Reference", "Value", "Footprint", "Qty", "MPN"])?;
-    for ((value, footprint, mpn), refs) in groups {
-        w.write_record([refs.join(","), value, footprint, refs.len().to_string(), mpn])?;
-    }
-    Ok(String::from_utf8(w.into_inner()?)?)
+    rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SCH: &str = r##"(kicad_sch (version 20250114) (generator "eeschema")
+    fn refs(s: &Schematic) -> Vec<&str> {
+        s.parts.iter().map(|p| p.reference.as_str()).collect()
+    }
+
+    const FLAT: &str = r##"(kicad_sch (version 20250114) (generator "eeschema") (uuid "root")
       (lib_symbols (symbol "Device:R" (property "Reference" "R" (at 0 0 0)) (property "Value" "R" (at 0 0 0))))
-      (symbol (lib_id "Device:R") (unit 1) (in_bom yes) (on_board yes) (dnp no)
+      (symbol (lib_id "Device:R") (unit 1) (in_bom yes) (on_board yes) (dnp no) (uuid "s1")
         (property "Reference" "R1" (at 0 0 0)) (property "Value" "10k" (at 0 0 0))
         (property "Footprint" "Resistor_SMD:R_0805_2012Metric" (at 0 0 0)) (property "MPN" "RC0805FR-0710KL" (at 0 0 0))
-        (instances (project "demo" (path "/abc" (reference "R1") (unit 1)))))
-      (symbol (lib_id "Amp:AD823") (unit 1) (in_bom yes) (property "Reference" "U1" (at 0 0 0)) (property "Value" "AD823" (at 0 0 0)) (property "Footprint" "Package_DIP:DIP-8_W7.62mm" (at 0 0 0)))
-      (symbol (lib_id "Amp:AD823") (unit 2) (in_bom yes) (property "Reference" "U1" (at 0 0 0)) (property "Value" "AD823" (at 0 0 0)))
+        (instances (project "demo" (path "/root" (reference "R1") (unit 1)))))
+      (symbol (lib_id "Amp:AD823") (unit 1) (in_bom yes) (uuid "s2") (property "Reference" "U1" (at 0 0 0)) (property "Value" "AD823" (at 0 0 0)) (property "Footprint" "" (at 0 0 0)))
+      (symbol (lib_id "Amp:AD823") (unit 2) (in_bom yes) (uuid "s3") (property "Reference" "U1" (at 0 0 0)) (property "Value" "AD823" (at 0 0 0)) (property "Footprint" "Package_DIP:DIP-8_W7.62mm" (at 0 0 0)))
       (symbol (lib_id "power:GND") (unit 1) (in_bom yes) (property "Reference" "#PWR01" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
       (symbol (lib_id "Device:C") (unit 1) (in_bom no) (property "Reference" "C9" (at 0 0 0)))
       (symbol (lib_id "Device:C") (unit 1) (dnp yes) (property "Reference" "C8" (at 0 0 0)))
-      (symbol (lib_id "Device:R") (unit 1) (in_bom yes) (property "Reference" "R?" (at 0 0 0)) (property "Value" "x \"q\"" (at 0 0 0))))"##;
+      (symbol (lib_id "Switch:SW") (unit 1) (in_bom yes) (property "Reference" "SW1-4" (at 0 0 0)) (property "Value" "DIP" (at 0 0 0)))
+      (symbol (lib_id "Device:R") (unit 1) (in_bom yes) (property "Reference" "R?" (at 0 0 0)) (property "Value" "x \"q\" (" (at 0 0 0))))"##;
 
     #[test]
-    fn parts_from_schematic() {
-        let base = std::env::temp_dir().join(format!("elager-kicad-{}", std::process::id()));
-        std::fs::create_dir_all(&base).unwrap();
-        let f = base.join("demo.kicad_sch");
-        std::fs::write(&f, SCH).unwrap();
-        let sch = schematic_parts(&f, &|_| true).unwrap();
-        std::fs::remove_dir_all(&base).unwrap();
-        let parts = sch.parts;
-        assert_eq!(sch.warnings.len(), 2, "{:?}", sch.warnings); // DNP + unannotated
-        let refs: Vec<_> = parts.iter().map(|p| p.reference.as_str()).collect();
-        assert_eq!(refs, ["R1", "U1"]);
-        assert_eq!(parts[0].footprint, "R_0805_2012Metric");
-        assert_eq!(parts[0].mpn, "RC0805FR-0710KL");
-        assert_eq!(parts[1].footprint, "DIP-8_W7.62mm");
+    fn flat_sheet() {
+        let s = schematic_text(FLAT).unwrap();
+        assert_eq!(refs(&s), ["R1", "SW1-4", "U1"]);
+        assert_eq!(s.warnings.len(), 2, "{:?}", s.warnings); // DNP + unannotated
+        assert_eq!(s.parts[0].footprint, "R_0805_2012Metric");
+        assert_eq!(s.parts[0].mpn, "RC0805FR-0710KL");
+        // unit A had no footprint, unit B has one: merged
+        assert_eq!(s.parts[2].footprint, "DIP-8_W7.62mm");
+        // designators are not split
+        let rows = to_rows(&s.parts);
+        assert_eq!(rows.iter().map(|r| r.refs.len()).sum::<usize>(), 3);
+        assert!(rows.iter().any(|r| r.refs == ["SW1-4"]));
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("elager-kicad-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        d
+    }
+
+    // Sheet "kanal" placed three times (C excluded from BOM). The second instance
+    // is stored under project "" (KiCad does that); there is also a stale path of
+    // a deleted sheet and an entry of a foreign project.
+    const TOP: &str = r##"(kicad_sch (version 1) (uuid "root")
+      (symbol (lib_id "Device:R") (in_bom yes) (uuid "r1") (property "Reference" "R1" (at 0 0 0)) (property "Value" "10k" (at 0 0 0)) (property "Footprint" "R:R_0805" (at 0 0 0)))
+      (sheet (uuid "shA") (property "Sheetname" "A" (at 0 0 0)) (property "Sheetfile" "sub/kanal.kicad_sch" (at 0 0 0)))
+      (sheet (uuid "shB") (dnp no) (property "Sheetname" "B" (at 0 0 0)) (property "Sheetfile" "sub/kanal.kicad_sch" (at 0 0 0)))
+      (sheet (uuid "shC") (in_bom no) (property "Sheetname" "C" (at 0 0 0)) (property "Sheetfile" "sub/kanal.kicad_sch" (at 0 0 0)))
+      (sheet (uuid "shD") (property "Sheetname" "Fehlt" (at 0 0 0)) (property "Sheetfile" "fehlt.kicad_sch" (at 0 0 0))))"##;
+    const KANAL: &str = r##"(kicad_sch (version 1) (uuid "kanal")
+      (symbol (lib_id "Device:R") (in_bom yes) (uuid "r10") (property "Reference" "R10" (at 0 0 0)) (property "Value" "10k" (at 0 0 0)) (property "Footprint" "R:R_0805" (at 0 0 0))
+        (instances
+          (project "top" (path "/root/shA" (reference "R10") (unit 1)) (path "/root/geloescht" (reference "R77") (unit 1)) (path "/root/shC" (reference "R30") (unit 1)))
+          (project "" (path "/root/shB" (reference "R20") (unit 1)))
+          (project "anderes" (path "/x/y" (reference "R99") (unit 1)))))
+      (sheet (uuid "leaf") (property "Sheetname" "L" (at 0 0 0)) (property "Sheetfile" "sub/leaf.kicad_sch" (at 0 0 0))))"##;
+    const LEAF: &str = r##"(kicad_sch (version 1) (uuid "leaf")
+      (symbol (lib_id "Device:C") (in_bom yes) (uuid "c1") (property "Reference" "C1" (at 0 0 0)) (property "Value" "100n" (at 0 0 0))
+        (instances (project "top" (path "/root/shA/leaf" (reference "C1") (unit 1)) (path "/root/shB/leaf" (reference "C2") (unit 1))))))"##;
+
+    #[test]
+    fn hierarchy_by_sheet_path() {
+        let d = tmp("h");
+        // file named differently from the project in the instances ("top")
+        std::fs::write(d.join("umbenannt.kicad_sch"), TOP).unwrap();
+        std::fs::write(d.join("sub/kanal.kicad_sch"), KANAL).unwrap();
+        // "sub/leaf.kicad_sch" is relative to the project folder, not to sub/ (KiCad style)
+        std::fs::write(d.join("sub/leaf.kicad_sch"), LEAF).unwrap();
+        let s = schematic_parts(&d.join("umbenannt.kicad_sch"), &|_| true).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+        // shA → R10/C1, shB (project "") → R20/C2, shC excluded from BOM, no R77/R99
+        assert_eq!(refs(&s), ["C1", "C2", "R1", "R10", "R20"]);
+        assert!(s.warnings.iter().any(|w| w.contains("fehlt.kicad_sch")), "{:?}", s.warnings);
+        let rows = to_rows(&s.parts);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].refs, ["R1", "R10", "R20"]);
     }
 
     #[test]
-    fn sub_sheets_and_grouping() {
-        let base = std::env::temp_dir().join(format!("elager-kicad-h-{}", std::process::id()));
-        std::fs::create_dir_all(base.join("sub")).unwrap();
-        let top = r##"(kicad_sch (version 1)
-          (symbol (lib_id "Device:R") (in_bom yes) (property "Reference" "R1" (at 0 0 0)) (property "Value" "10k" (at 0 0 0)) (property "Footprint" "R:R_0805" (at 0 0 0)))
-          (sheet (property "Sheetname" "Kanal" (at 0 0 0)) (property "Sheetfile" "sub/kanal.kicad_sch" (at 0 0 0)))
-          (sheet (property "Sheetname" "Fehlt" (at 0 0 0)) (property "Sheetfile" "fehlt.kicad_sch" (at 0 0 0))))"##;
-        // sheet used twice: designators come from the instance paths
-        let sub = r##"(kicad_sch (version 1)
-          (symbol (lib_id "Device:R") (in_bom yes) (property "Reference" "R10" (at 0 0 0)) (property "Value" "10k" (at 0 0 0)) (property "Footprint" "R:R_0805" (at 0 0 0))
-            (instances (project "top" (path "/a/b" (reference "R10") (unit 1)) (path "/a/c" (reference "R20") (unit 1))) (project "anderes" (path "/x" (reference "R99") (unit 1))))))"##;
-        std::fs::write(base.join("top.kicad_sch"), top).unwrap();
-        std::fs::write(base.join("sub/kanal.kicad_sch"), sub).unwrap();
-        let sch = schematic_parts(&base.join("top.kicad_sch"), &|_| true).unwrap();
-        let text = schematic_text(top, "top").unwrap();
-        std::fs::remove_dir_all(&base).unwrap();
-        let refs: Vec<_> = sch.parts.iter().map(|p| p.reference.as_str()).collect();
-        assert_eq!(refs, ["R1", "R10", "R20"]);
-        assert!(sch.warnings.iter().any(|w| w.contains("fehlt.kicad_sch")), "{:?}", sch.warnings);
-        let csv = to_csv(&sch.parts).unwrap();
-        assert_eq!(csv.lines().nth(1), Some("\"R1,R10,R20\",10k,R_0805,3,"));
-        assert_eq!(text.parts.len(), 1);
-        assert_eq!(text.warnings.len(), 2);
+    fn sheet_dnp_applies_below() {
+        let d = tmp("dnp");
+        std::fs::write(d.join("top.kicad_sch"), TOP.replace(r#"(uuid "shB") (dnp no)"#, r#"(uuid "shB") (dnp yes)"#)).unwrap();
+        std::fs::write(d.join("sub/kanal.kicad_sch"), KANAL).unwrap();
+        std::fs::write(d.join("sub/leaf.kicad_sch"), LEAF).unwrap();
+        let s = schematic_parts(&d.join("top.kicad_sch"), &|_| true).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(refs(&s), ["C1", "R1", "R10"]);
+        assert!(s.warnings.iter().any(|w| w.contains("DNP")));
+    }
+
+    #[test]
+    fn sub_sheet_outside_allowed_is_skipped() {
+        let d = tmp("deny");
+        std::fs::write(d.join("top.kicad_sch"), TOP).unwrap();
+        std::fs::write(d.join("sub/kanal.kicad_sch"), KANAL).unwrap();
+        let s = schematic_parts(&d.join("top.kicad_sch"), &|p| !p.ends_with("kanal.kicad_sch")).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(refs(&s), ["R1"]);
+    }
+
+    #[test]
+    fn kicad6_symbol_instances() {
+        let d = tmp("k6");
+        let top = r##"(kicad_sch (version 20211123) (uuid "root")
+          (sheet (uuid "shA") (property "Sheet file" "k.kicad_sch" (id 1) (at 0 0 0)))
+          (sheet (uuid "shB") (property "Sheet file" "k.kicad_sch" (id 1) (at 0 0 0)))
+          (symbol_instances (path "/shA/r" (reference "R1") (unit 1)) (path "/shB/r" (reference "R2") (unit 1))))"##;
+        let k = r##"(kicad_sch (version 20211123) (uuid "k")
+          (symbol (lib_id "Device:R") (in_bom yes) (uuid "r") (property "Reference" "R?" (id 0) (at 0 0 0)) (property "Value" "1k" (id 1) (at 0 0 0))))"##;
+        std::fs::write(d.join("top.kicad_sch"), top).unwrap();
+        std::fs::write(d.join("k.kicad_sch"), k).unwrap();
+        let s = schematic_parts(&d.join("top.kicad_sch"), &|_| true).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(refs(&s), ["R1", "R2"]);
+    }
+
+    #[test]
+    fn self_referencing_sheet_is_stopped() {
+        let d = tmp("cycle");
+        let top = r##"(kicad_sch (version 1) (uuid "root")
+          (sheet (uuid "s") (property "Sheetfile" "top.kicad_sch" (at 0 0 0))))"##;
+        std::fs::write(d.join("top.kicad_sch"), top).unwrap();
+        let e = schematic_parts(&d.join("top.kicad_sch"), &|_| true).unwrap_err();
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(e.to_string().contains("zyklisch"));
+    }
+
+    #[test]
+    fn upload_reports_sub_sheets_and_rejects_bombs() {
+        let s = schematic_text(TOP).unwrap();
+        assert_eq!(refs(&s), ["R1"]);
+        assert_eq!(s.warnings.len(), 2, "{:?}", s.warnings); // one per sub-sheet file
+        let bomb = format!("(kicad_sch {}", "(".repeat(30_000));
+        assert!(schematic_text(&bomb).unwrap_err().to_string().contains("verschachtelt"));
+        // parentheses inside strings do not count
+        assert!(check_nesting(&format!("(a \"{}\")", "(".repeat(1000))).is_ok());
+        assert!(schematic_text("(kicad_pcb (version 1))").is_err());
     }
 
     #[test]
@@ -277,4 +492,16 @@ mod tests {
         v.sort_by(|a, b| natural(a).cmp(&natural(b)));
         assert_eq!(v, ["C1", "R1", "R2", "R10"]);
     }
+}
+
+/// Manual check against real projects: `ELAGER_KICAD_SCH=/path/x.kicad_sch cargo test real_schematic -- --ignored --nocapture`
+#[cfg(test)]
+#[test]
+#[ignore]
+fn real_schematic() {
+    let f = std::env::var("ELAGER_KICAD_SCH").expect("ELAGER_KICAD_SCH");
+    let s = schematic_parts(Path::new(&f), &|_| true).unwrap();
+    let refs: Vec<&str> = s.parts.iter().map(|p| p.reference.as_str()).collect();
+    println!("REFS {}", refs.join(","));
+    println!("WARN {:?}", s.warnings);
 }

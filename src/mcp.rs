@@ -334,8 +334,8 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
                 schematic: arg_s(a, "schematic"),
                 ..Default::default()
             };
-            let warnings = crate::api::schematic_to_csv(st, &mut b).await?;
-            if b.csv.trim().is_empty() {
+            let warnings = crate::api::schematic_rows(st, &mut b).await?;
+            if b.rows.is_none() && b.csv.trim().is_empty() {
                 return Err(domain::invalid("csv oder schematic angeben"));
             }
             let mut r = projects::import_bom(db, &actor, need_i(a, "project_id")?, &b).await?;

@@ -3,6 +3,7 @@
 <script>
   // Bill of materials import: straight from the KiCad schematic (project folder or
   // uploaded .kicad_sch) or from a KiCad BOM export (CSV/TSV). Preview, then import.
+  import { untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
@@ -14,17 +15,24 @@
   let source = $state('folder'); // folder | file | csv
   let schematics = $state([]); // .kicad_sch in the project folder
   let schematic = $state('');
-  let csv = $state('');
+  let csv = $state(''); // pasted into the CSV tab
   let text = $state(''); // uploaded .kicad_sch content
+  let fileCsv = $state(''); // uploaded CSV/TSV content (kept apart from the pasted text)
   let fileName = $state('');
+  let fileInput = $state(null);
   let replace = $state(false);
   let preview = $state(null);
   let busy = $state(false);
 
+  // Every opening (or another project) starts clean: nothing left over from last time.
   $effect(() => {
     if (!open) return;
-    preview = null;
-    source = canFolder ? 'folder' : 'file';
+    void projectId;
+    untrack(() => {
+      preview = null; csv = ''; text = ''; fileCsv = ''; fileName = ''; replace = false;
+      if (fileInput) fileInput.value = '';
+      source = canFolder ? 'folder' : 'file';
+    });
   });
   // Offer the schematics found in the project folder; the one named like the project file first.
   $effect(() => {
@@ -45,15 +53,15 @@
     if (!f) return;
     const content = await f.text();
     fileName = f.name; preview = null;
-    if (f.name.toLowerCase().endsWith('.kicad_sch') || content.trimStart().startsWith('(kicad_sch')) { text = content; csv = ''; }
-    else { csv = content; text = ''; }
+    if (f.name.toLowerCase().endsWith('.kicad_sch') || content.trimStart().startsWith('(kicad_sch')) { text = content; fileCsv = ''; }
+    else { fileCsv = content; text = ''; }
   }
   const body = $derived(
     source === 'folder' ? { schematic } :
-    source === 'file' ? (text ? { schematic_text: text } : { csv }) :
+    source === 'file' ? (text ? { schematic_text: text } : { csv: fileCsv }) :
     { csv }
   );
-  const ready = $derived(source === 'folder' ? Boolean(schematic) : source === 'file' ? Boolean(text || csv.trim()) : Boolean(csv.trim()));
+  const ready = $derived(source === 'folder' ? Boolean(schematic) : source === 'file' ? Boolean(text || fileCsv.trim()) : Boolean(csv.trim()));
 
   async function run(dry) {
     if (!ready) return;
@@ -63,7 +71,7 @@
       if (dry) preview = r;
       else {
         toast(t('projects.import_result', { n: r.imported, m: r.matched }));
-        open = false; csv = ''; text = ''; preview = null;
+        open = false;
         ondone?.();
       }
     } catch (err) { fail(err); } finally { busy = false; }
@@ -91,7 +99,7 @@
     {/if}
   {:else if source === 'file'}
     <p class="muted small">{t('bom.file_hint')}</p>
-    <input type="file" accept=".kicad_sch,.csv,.tsv,.txt,text/csv" onchange={readFile} />
+    <input type="file" bind:this={fileInput} accept=".kicad_sch,.csv,.tsv,.txt,text/csv" onchange={readFile} />
     {#if fileName}<p class="small">{fileName} · {text ? t('bom.is_schematic') : t('bom.is_csv')}</p>{/if}
   {:else}
     <p class="muted small">{t('projects.import_hint')}</p>

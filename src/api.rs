@@ -220,7 +220,7 @@ pub fn router(state: Shared) -> Router {
         .route("/projects/{id}/availability", get(project_availability))
         .route("/projects/{id}/produce", post(project_produce))
         .route("/projects/{id}/order-missing", post(project_order_missing))
-        .route("/projects/{id}/bom", post(project_bom))
+        .route("/projects/{id}/bom", post(project_bom).layer(axum::extract::DefaultBodyLimit::max(kicad_body_limit())))
         .route("/positions", post(create_position))
         .route("/positions/{id}", put(update_position).delete(delete_position))
         .route("/search", get(do_search))
@@ -491,16 +491,27 @@ async fn project_order_missing(State(st): State<Shared>, User(a): User, Path(id)
 }
 
 async fn project_bom(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(mut b): Json<projects::BomImport>) -> R<projects::BomResult> {
-    let warnings = schematic_to_csv(&st, &mut b).await?;
+    let warnings = schematic_rows(&st, &mut b).await?;
     let mut r = projects::import_bom(&st.db, &a, id, &b).await?;
     r.warnings = warnings;
     Ok(Json(r))
 }
 
-/// Turns `schematic` (path) or `schematic_text` into the CSV the BOM import reads.
-pub async fn schematic_to_csv(st: &AppState, b: &mut projects::BomImport) -> anyhow::Result<Vec<String>> {
+/// Uploaded schematics can be several MB; the default JSON limit is 2 MB.
+fn kicad_body_limit() -> usize {
+    crate::domain::kicad::MAX_FILE as usize / 2
+}
+
+/// Reads `schematic` (path, with sub-sheets) or `schematic_text` (upload) into
+/// `b.rows` for the BOM import. Returns hints for the user; nothing to do for CSV.
+pub async fn schematic_rows(st: &AppState, b: &mut projects::BomImport) -> anyhow::Result<Vec<String>> {
     use crate::domain::kicad;
-    let sch = if let Some(path) = b.schematic.clone().filter(|p| !p.trim().is_empty()) {
+    let path = b.schematic.take().filter(|p| !p.trim().is_empty());
+    let text = b.schematic_text.take().filter(|t| !t.trim().is_empty());
+    if [path.is_some(), text.is_some(), !b.csv.trim().is_empty()].iter().filter(|x| **x).count() > 1 {
+        return Err(domain::invalid("Bitte nur eine Quelle angeben: Schaltplan-Pfad, hochgeladener Schaltplan oder CSV"));
+    }
+    let sch = if let Some(path) = path {
         if !st.files.enabled() {
             return Err(domain::conflict("Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten) – Schaltplan stattdessen hochladen"));
         }
@@ -510,15 +521,20 @@ pub async fn schematic_to_csv(st: &AppState, b: &mut projects::BomImport) -> any
             .ok_or_else(|| domain::not_found("Schaltplan nicht gefunden oder nicht freigegeben"))?;
         let fa = st.files.clone();
         tokio::task::spawn_blocking(move || kicad::schematic_parts(&file, &|p| fa.allowed(p))).await??
-    } else if let Some(text) = b.schematic_text.take().filter(|t| !t.trim().is_empty()) {
-        kicad::schematic_text(&text, "")?
+    } else if let Some(text) = text {
+        tokio::task::spawn_blocking(move || kicad::schematic_text(&text)).await??
     } else {
         return Ok(vec![]);
     };
     if sch.parts.is_empty() {
-        return Err(domain::invalid("Im Schaltplan sind keine Bauteile für die Stückliste"));
+        let mut msg = String::from("Im Schaltplan sind keine Bauteile für die Stückliste");
+        if !sch.warnings.is_empty() {
+            msg.push_str(": ");
+            msg.push_str(&sch.warnings.join("; "));
+        }
+        return Err(domain::invalid(msg));
     }
-    b.csv = kicad::to_csv(&sch.parts)?;
+    b.rows = Some(kicad::to_rows(&sch.parts));
     Ok(sch.warnings)
 }
 
