@@ -847,6 +847,70 @@ struct OpenKicad {
 /// Opens the KiCad project of a folder/file with the desktop's default program.
 /// Only when ElageR listens on loopback (a remote browser would start KiCad on the
 /// server, not on its own machine) and only inside the released document folders.
+/// Start KiCad itself with the project file. The desktop's default handler is no use here:
+/// `.kicad_pro` is JSON, so it usually opens in a text editor. Falls back to it only when
+/// no KiCad executable is found. Returns how KiCad was started, for the log.
+fn launch_kicad(file: &std::path::Path) -> std::io::Result<String> {
+    use std::process::{Command, Stdio};
+    let spawn = |prog: &std::path::Path, pre: &[&str]| -> std::io::Result<()> {
+        let mut child = Command::new(prog)
+            .args(pre)
+            .arg(file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        // reap the child when KiCad exits, so no zombie is left behind
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    };
+    let mut candidates: Vec<(std::path::PathBuf, Vec<&str>)> = Vec::new();
+    if let Some(k) = std::env::var_os("ELAGER_KICAD") {
+        candidates.push((k.into(), vec![]));
+    }
+    if cfg!(target_os = "macos") {
+        candidates.push(("/usr/bin/open".into(), vec!["-a", "KiCad"]));
+    } else if cfg!(windows) {
+        for base in ["ProgramFiles", "ProgramW6432"].iter().filter_map(std::env::var_os) {
+            let mut found: Vec<_> = std::fs::read_dir(std::path::Path::new(&base).join("KiCad"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path().join("bin").join("kicad.exe"))
+                .filter(|p| p.is_file())
+                .collect();
+            found.sort(); // newest version last
+            if let Some(p) = found.pop() {
+                candidates.push((p, vec![]));
+            }
+        }
+    } else {
+        let mut dirs: Vec<std::path::PathBuf> =
+            std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+        if let Some(h) = std::env::var_os("HOME") {
+            dirs.push(std::path::Path::new(&h).join(".local/bin"));
+        }
+        dirs.extend(["/usr/local/bin", "/usr/bin"].map(std::path::PathBuf::from));
+        if let Some(p) = dirs.iter().map(|d| d.join("kicad")).find(|p| p.is_file()) {
+            candidates.push((p, vec![]));
+        }
+        if let Some(p) = dirs.iter().map(|d| d.join("flatpak")).find(|p| p.is_file()) {
+            if Command::new(&p).args(["info", "org.kicad.KiCad"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
+                candidates.push((p, vec!["run", "org.kicad.KiCad"]));
+            }
+        }
+    }
+    for (prog, pre) in &candidates {
+        if spawn(prog, pre).is_ok() {
+            return Ok(prog.display().to_string());
+        }
+    }
+    open::that_detached(file)?;
+    Ok("Standardprogramm".into())
+}
+
 async fn open_kicad(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> {
     if !st.loopback_only {
         return Err(DomainError::Conflict("KiCad öffnen geht nur, wenn ElageR auf diesem Rechner läuft (--bind 127.0.0.1)".into()).into());
@@ -865,8 +929,14 @@ async fn open_kicad(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> 
         .await
         .map_err(anyhow::Error::from)?
         .ok_or_else(|| DomainError::NotFound("Kein KiCad-Projekt (.kicad_pro) im Projektordner".into()))?;
-    open::that_detached(&file).map_err(|e| anyhow::anyhow!("KiCad nicht startbar: {e}"))?;
-    tracing::info!("KiCad geöffnet: {}", file.display());
+    let how = tokio::task::spawn_blocking({
+        let file = file.clone();
+        move || launch_kicad(&file)
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(|e| anyhow::anyhow!("KiCad nicht startbar: {e}"))?;
+    tracing::info!("KiCad geöffnet ({how}): {}", file.display());
     Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()) })))
 }
 
