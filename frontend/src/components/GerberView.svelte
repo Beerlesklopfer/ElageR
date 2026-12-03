@@ -1,8 +1,10 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
-  // Gerber view of the project's fabrication files (the set the board house gets):
-  // pcb-stackup renders top, bottom and every single layer in the browser.
+  // Gerber view of the project's fabrication files (the set the board house gets).
+  // Default is a GerbView-like view: every layer in its own colour on black, stacked in
+  // board coordinates, with a layer list to switch them on and off. pcb-stackup also
+  // gives the realistic renders of top and bottom.
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { app } from '../lib/app.svelte.js';
@@ -13,13 +15,42 @@
   let status = $state('idle'); // idle | loading | ready | empty | error
   let error = $state('');
   let dir = $state('');
-  let layers = $state([]); // { name, side, type, url }
-  let sides = $state({}); // top/bottom → url
-  let shown = $state('top'); // 'top' | 'bottom' | layer index as string
-  let urls = [];
+  let layers = $state([]); // { key, name, side, type, on, color }
+  // the converters stay outside the reactive state (large, internal stream objects)
+  let convs = new Map(); // name → gerber-to-svg converter
+  let sides = $state({}); // realistic top/bottom → blob url
+  let mode = $state('layers'); // layers | top | bottom
+  let alpha = $state(0.75);
 
-  // single layers are drawn in the colour of their kind on the dark board background
-  const COLOR = { copper: '#d8a040', soldermask: '#3f8f5f', silkscreen: '#f4f4f0', solderpaste: '#a8b0b8', drill: '#f0f0f0', outline: '#e8e080', drawing: '#9ab' };
+  // colours in the manner of KiCad's layer colours, per side and kind; the user's choice is kept
+  const DEFAULT = {
+    'top/copper': '#c83434', 'bottom/copper': '#4d7fc4', 'inner/copper': '#7fc87f',
+    'top/silkscreen': '#f2eda1', 'bottom/silkscreen': '#e8b2a7',
+    'top/soldermask': '#d864ff', 'bottom/soldermask': '#02ffee',
+    'top/solderpaste': '#b4a0a0', 'bottom/solderpaste': '#00c2c2',
+    'all/outline': '#d0d2cd', 'all/drill': '#e3b72e',
+  };
+  const STORE = 'elager.gerber.colors';
+  const saved = (() => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } })();
+  const colorOf = (k) => saved[k] ?? DEFAULT[k] ?? '#c2c200';
+  function setColor(l, c) {
+    l.color = c;
+    saved[l.key] = c;
+    localStorage.setItem(STORE, JSON.stringify(saved));
+  }
+
+  // drawing order: bottom side first, the top side over it, outline and drills last
+  const SIDE = { bottom: 0, inner: 1, top: 2, all: 3 };
+  const TYPE = { copper: 0, solderpaste: 1, soldermask: 2, silkscreen: 3, outline: 4, drill: 5 };
+  const order = (l) => (SIDE[l.side] ?? 2.5) * 10 + (TYPE[l.type] ?? 6);
+
+  let urls = [];
+  function blobUrl(svg) {
+    const u = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    urls.push(u);
+    return u;
+  }
+  function clear() { urls.forEach((u) => URL.revokeObjectURL(u)); urls = []; }
 
   $effect(() => {
     const p = path;
@@ -30,25 +61,23 @@
       try {
         const set = await api.get(`/gerbers${qs({ path: p })}`);
         if (!set.files.length) { if (!cancelled) status = 'empty'; return; }
-        const [files, stackup, g2s] = await Promise.all([
+        const [files, stackup] = await Promise.all([
           Promise.all(set.files.map(async (f) => ({ filename: f.name, gerber: await (await api.raw(`/files${qs({ path: f.path })}`)).text() }))),
           import('../lib/node-shim.js').then(() => import('pcb-stackup')).then((m) => m.default ?? m),
-          import('../lib/node-shim.js').then(() => import('gerber-to-svg')).then((m) => m.default ?? m),
         ]);
         const s = await stackup(files, { outlineGapFill: 0.011 });
         if (cancelled) return;
         clear();
         sides = { top: blobUrl(s.top.svg), bottom: blobUrl(s.bottom.svg) };
-        layers = s.layers
-          .map((l, i) => ({
-            name: l.filename,
-            side: l.side,
-            type: l.type,
-            url: blobUrl(g2s.render(l.converter, { id: `${s.id}-l${i}`, color: COLOR[l.type] ?? '#ddd' })),
-          }))
+        const used = s.layers.filter((l) => l.converter?.layer?.length);
+        convs = new Map(used.map((l) => [l.filename, l.converter]));
+        layers = used
+          .map((l) => {
+            const key = `${l.side}/${l.type}`;
+            return { key, name: l.filename, side: l.side, type: l.type, on: l.type !== 'solderpaste', color: colorOf(key) };
+          })
           .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
         dir = set.dir;
-        shown = 'top';
         status = 'ready';
       } catch (e) {
         if (!cancelled) { status = 'error'; error = e.message; }
@@ -58,28 +87,51 @@
   });
   $effect(() => () => clear());
 
-  const SIDE = { top: 0, inner: 1, bottom: 2, all: 3 };
-  const order = (l) => (SIDE[l.side] ?? 4) * 10 + ['copper', 'soldermask', 'silkscreen', 'solderpaste', 'drill', 'outline'].indexOf(l.type);
+  // all layers in one SVG, in board coordinates (viewBox units are 1/1000 mm or inch)
+  const scaleOf = (c) => (c.units === 'in' ? 25.4 : 1);
+  const box = $derived.by(() => {
+    if (!layers.length) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const l of layers) {
+      const c = convs.get(l.name);
+      const [x, y, w, h] = c.viewBox, k = scaleOf(c);
+      x0 = Math.min(x0, x * k); y0 = Math.min(y0, y * k);
+      x1 = Math.max(x1, (x + w) * k); y1 = Math.max(y1, (y + h) * k);
+    }
+    return [x0, y0, x1 - x0, y1 - y0];
+  });
+  let stackUrl = null;
+  const stacked = $derived.by(() => {
+    if (!box) return null;
+    const [x, y, w, h] = box;
+    const groups = layers
+      .filter((l) => l.on)
+      .map((l) => {
+        const c = convs.get(l.name), k = scaleOf(c);
+        return `<g fill="${l.color}" stroke="${l.color}" opacity="${alpha}"${k !== 1 ? ` transform="scale(${k})"` : ''}>` +
+          (c.defs.length ? `<defs>${c.defs.join('')}</defs>` : '') + c.layer.join('') + '</g>';
+      })
+      .join('');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" ` +
+      `stroke-linecap="round" stroke-linejoin="round" stroke-width="0" fill-rule="evenodd" viewBox="${x} ${y} ${w} ${h}">` +
+      `<g transform="translate(0,${h + 2 * y}) scale(1,-1)">${groups}</g></svg>`;
+    if (stackUrl) { URL.revokeObjectURL(stackUrl); urls = urls.filter((u) => u !== stackUrl); }
+    stackUrl = blobUrl(svg);
+    return stackUrl;
+  });
 
-  function blobUrl(svg) {
-    const u = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-    urls.push(u);
-    return u;
-  }
-  function clear() { urls.forEach((u) => URL.revokeObjectURL(u)); urls = []; }
-
-  const current = $derived(shown === 'top' || shown === 'bottom' ? sides[shown] : layers[Number(shown)]?.url);
-  const single = $derived(!(shown === 'top' || shown === 'bottom'));
+  const current = $derived(mode === 'layers' ? stacked : sides[mode]);
+  const all = (on) => layers.forEach((l) => (l.on = on));
 
   // zoom and pan: wheel zooms around the pointer, dragging moves
   let z = $state(1), x = $state(0), y = $state(0);
   let drag = null;
-  $effect(() => { shown; z = 1; x = 0; y = 0; });
+  $effect(() => { mode; z = 1; x = 0; y = 0; });
   function wheel(e) {
     e.preventDefault();
     const r = e.currentTarget.getBoundingClientRect();
     const px = e.clientX - r.left - r.width / 2, py = e.clientY - r.top - r.height / 2;
-    const nz = Math.min(40, Math.max(0.5, z * Math.exp(-e.deltaY * 0.0015)));
+    const nz = Math.min(60, Math.max(0.5, z * Math.exp(-e.deltaY * 0.0015)));
     x = px - ((px - x) * nz) / z;
     y = py - ((py - y) * nz) / z;
     z = nz;
@@ -107,19 +159,41 @@
   <p class="empty">{error}</p>
 {:else if status === 'ready'}
   <div class="row bar wrap">
-    <button class="btn small" class:on={shown === 'top'} onclick={() => (shown = 'top')}>{t('gerber.top')}</button>
-    <button class="btn small" class:on={shown === 'bottom'} onclick={() => (shown = 'bottom')}>{t('gerber.bottom')}</button>
-    <select aria-label={t('gerber.layer')} value={single ? shown : ''} onchange={(e) => e.currentTarget.value && (shown = e.currentTarget.value)}>
-      <option value="">{t('gerber.layer')} …</option>
-      {#each layers as l, i}<option value={String(i)}>{l.name} ({l.side} {l.type})</option>{/each}
-    </select>
+    <button class="btn small" class:on={mode === 'layers'} onclick={() => (mode = 'layers')}>{t('gerber.layers')}</button>
+    <button class="btn small" class:on={mode === 'top'} onclick={() => (mode = 'top')}>{t('gerber.top')}</button>
+    <button class="btn small" class:on={mode === 'bottom'} onclick={() => (mode = 'bottom')}>{t('gerber.bottom')}</button>
     <span class="grow"></span>
     <button class="btn small quiet" onclick={() => { z = 1; x = 0; y = 0; }}>{t('gerber.fit')}</button>
   </div>
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="stage" class:single onwheel={wheel} onpointerdown={down} onpointermove={move} onpointerup={() => (drag = null)}>
-    {#if current}
-      <img src={current} alt={shown} draggable="false" style:transform={`translate(${x}px, ${y}px) scale(${z})`} />
+  <div class="view" class:withlist={mode === 'layers'}>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="stage" class:dark={mode === 'layers'} onwheel={wheel} onpointerdown={down} onpointermove={move} onpointerup={() => (drag = null)}>
+      {#if current}
+        <img src={current} alt={mode} draggable="false" style:transform={`translate(${x}px, ${y}px) scale(${z})`} />
+      {/if}
+    </div>
+    {#if mode === 'layers'}
+      <aside class="layers">
+        <div class="row">
+          <button class="btn small quiet" onclick={() => all(true)}>{t('gerber.all')}</button>
+          <button class="btn small quiet" onclick={() => all(false)}>{t('gerber.none_on')}</button>
+        </div>
+        <ul>
+          {#each layers as l (l.name)}
+            <li>
+              <input type="color" value={l.color} oninput={(e) => setColor(l, e.currentTarget.value)} aria-label={t('gerber.color')} />
+              <label title={l.name}>
+                <input type="checkbox" bind:checked={l.on} />
+                <span class="lname">{l.name.replace(/^.*?-(?=[^-]+$)/, '')}</span>
+                <span class="muted small">{t(`gerber.side.${l.side}`)} · {t(`gerber.type.${l.type}`)}</span>
+              </label>
+            </li>
+          {/each}
+        </ul>
+        <label class="alpha small">{t('gerber.opacity')}
+          <input type="range" min="0.2" max="1" step="0.05" bind:value={alpha} />
+        </label>
+      </aside>
     {/if}
   </div>
   <p class="muted small">{t('gerber.hint')}</p>
@@ -129,11 +203,22 @@
   .bar { margin-bottom: var(--s2); }
   .wrap { flex-wrap: wrap; }
   .btn.on { border-color: var(--copper); color: var(--copper); font-weight: 700; }
+  .view { display: grid; gap: var(--s3); }
+  .view.withlist { grid-template-columns: 1fr 260px; }
   .stage {
-    height: min(70vh, 640px); border: 1px solid var(--line-2); border-radius: var(--r-m); overflow: hidden;
-    position: relative; background: #e8ece9; cursor: grab; touch-action: none;
+    position: relative; height: min(70vh, 640px); border: 1px solid var(--line-2); border-radius: var(--r-m);
+    overflow: hidden; background: #e8ece9; cursor: grab; touch-action: none;
   }
-  .stage.single { background: #1d2422; }
+  .stage.dark { background: #000; }
   .stage:active { cursor: grabbing; }
   img { position: absolute; inset: 3%; width: 94%; height: 94%; object-fit: contain; transform-origin: center; user-select: none; }
+  .layers { display: grid; grid-template-rows: auto 1fr auto; gap: var(--s2); height: min(70vh, 640px); min-height: 0; }
+  ul { list-style: none; margin: 0; padding: 0; overflow: auto; border: 1px solid var(--line-2); border-radius: var(--r-m); }
+  li { display: flex; align-items: center; gap: var(--s2); padding: 4px var(--s2); border-bottom: 1px solid var(--line); }
+  li label { display: grid; grid-template-columns: auto 1fr; column-gap: var(--s2); align-items: center; cursor: pointer; min-width: 0; flex: 1; }
+  li label .muted { grid-column: 2; }
+  .lname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 0.85rem; }
+  input[type='color'] { width: 22px; height: 22px; padding: 0; border: 1px solid var(--line-2); border-radius: 3px; background: none; cursor: pointer; flex: none; }
+  .alpha { display: grid; gap: 2px; color: var(--ink-2); }
+  @media (max-width: 900px) { .view.withlist { grid-template-columns: 1fr; } .layers { height: auto; } }
 </style>
