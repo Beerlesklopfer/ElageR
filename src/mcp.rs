@@ -7,7 +7,7 @@
 
 use crate::api::{check_token, Shared};
 use crate::db::crud::data_from_json;
-use crate::db::{Row, Value};
+use crate::db::{Row, RowExt, Value};
 use crate::domain::{self, codes, misc, orders, parts, projects, search, stock, Actor};
 use anyhow::{anyhow, Result};
 use axum::extract::State;
@@ -60,6 +60,8 @@ fn tools() -> Vec<Tool> {
         Tool { name: "set_order_status", description: "Change the status of an order line.", schema: || obj(json!({"order_id": {"type": "integer"}, "status": {"type": "integer"}}), &["order_id", "status"]), read_only: false, destructive: false },
         Tool { name: "receive_order", description: "Book a delivered order line into stock (pieces = packs × pack size); updates the weighted purchase price.", schema: || obj(json!({"order_id": {"type": "integer"}, "quantity": {"type": "number", "description": "packs received; default = rest"}, "bauteilkiste_id": {"type": "integer"}, "box_id": {"type": "integer"}}), &["order_id"]), read_only: false, destructive: false },
         Tool { name: "list_projects", description: "Projects/devices with number of BOM positions.", schema: || obj(json!({"query": {"type": "string"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "project_files", description: "Files in the project folder (projekt.Handbuch), recursive, each with kind pdf|kicad|gerber|image|cad|doc|archive|other. Optional kind filter. Needs a server started with --doc-root.", schema: || obj(json!({"project_id": {"type": "integer"}, "kind": {"type": "string", "enum": ["pdf", "kicad", "gerber", "image", "cad", "doc", "archive", "other"]}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "read_file", description: "Text content of a document file (KiCad schematic/PCB, Gerber, CSV, TXT …) by path as returned by project_files or stored in EleLa. Max 512 KiB; binary files (PDF, images) are refused.", schema: || obj(json!({"path": {"type": "string"}}), &["path"]), read_only: true, destructive: false },
         Tool { name: "get_project", description: "Project with its BOM positions and available stock per position.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "project_availability", description: "Can we build N boards? Need vs. available stock per variant, incl. related (interchangeable) variants.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number", "default": 1}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "produce_project", description: "Book all parts for N boards out of stock (fails without change if anything is missing).", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number"}, "use_related": {"type": "boolean"}}), &["project_id", "quantity"]), read_only: false, destructive: true },
@@ -276,6 +278,46 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
         )?,
         "list_projects" => rows(projects::list(db, arg_s(a, "query").as_deref()).await?),
         "get_project" => serde_json::to_value(projects::detail(db, need_i(a, "project_id")?).await?)?,
+        "project_files" => {
+            if !st.files.enabled() {
+                return Err(domain::conflict("Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten)"));
+            }
+            let d = projects::detail(db, need_i(a, "project_id")?).await?;
+            let folder = d.projekt.text("handbuch").filter(|h| !h.trim().is_empty())
+                .ok_or_else(|| domain::invalid("Für dieses Projekt ist kein Projektordner eingetragen"))?;
+            let ph = projects::placeholders(db).await?;
+            let dir = st.files.resolve(&folder, &ph).filter(|p| p.is_dir())
+                .ok_or_else(|| domain::not_found(format!("Projektordner {folder} nicht gefunden oder nicht freigegeben")))?;
+            let kind = arg_s(a, "kind");
+            let fa = st.files.clone();
+            let d2 = dir.clone();
+            let found = tokio::task::spawn_blocking(move || crate::files::find_files(&fa, &d2, 6, 5000)).await?;
+            let files: Vec<J> = found
+                .into_iter()
+                .filter_map(|(f, m)| {
+                    let name = f.file_name()?.to_string_lossy().into_owned();
+                    let k = crate::files::classify(&name);
+                    if kind.as_deref().is_some_and(|w| w != k) {
+                        return None;
+                    }
+                    Some(json!({"path": f.display().to_string(), "rel": f.strip_prefix(&dir).unwrap_or(&f).display().to_string(), "kind": k, "size": m.len()}))
+                })
+                .collect();
+            json!({"folder": dir.display().to_string(), "files": files})
+        }
+        "read_file" => {
+            let path = arg_s(a, "path").ok_or_else(|| domain::invalid("path fehlt"))?;
+            let ph = projects::placeholders(db).await?;
+            let p = st.files.resolve(&path, &ph).filter(|p| p.is_file())
+                .ok_or_else(|| domain::not_found("Datei nicht gefunden oder nicht freigegeben"))?;
+            let len = std::fs::metadata(&p)?.len();
+            if len > 512 * 1024 {
+                return Err(domain::invalid(format!("Datei ist zu groß ({} KiB, max. 512 KiB)", len / 1024)));
+            }
+            let bytes = tokio::fs::read(&p).await?;
+            let text = String::from_utf8(bytes).map_err(|_| domain::invalid("Binärdatei – Inhalt nur über die GUI abrufbar"))?;
+            json!({"path": p.display().to_string(), "kind": crate::files::classify(&p.to_string_lossy()), "content": text})
+        }
         "project_availability" => serde_json::to_value(
             projects::availability(db, need_i(a, "project_id")?, arg_f(a, "quantity").unwrap_or(1.0)).await?,
         )?,

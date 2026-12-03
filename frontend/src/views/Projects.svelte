@@ -9,6 +9,8 @@
   import Photo from '../components/Photo.svelte';
   import Modal from '../components/Modal.svelte';
   import BomImport from '../components/BomImport.svelte';
+  import DocLink from '../components/DocLink.svelte';
+  import FileBrowser from '../components/FileBrowser.svelte';
 
   let list = $state([]);
   let q = $state('');
@@ -24,6 +26,10 @@
   let posValues = $state({});
   let posId = $state(null);
   let importOpen = $state(false);
+  let tab = $state('bom');
+  let docOpen = $state(false);
+  let docValues = $state({});
+  let docId = $state(null);
   let timer;
 
   const sel = $derived(route.id ? Number(route.id) : null);
@@ -37,7 +43,7 @@
     try { d = await api.get(`/projects/${sel}`); } catch (e) { fail(e); }
   }
   $effect(() => { loadList(); if (!lookups.addresses.length) loadLookups().catch(() => {}); });
-  $effect(() => { sel; loadDetail(); });
+  $effect(() => { sel; tab = 'bom'; loadDetail(); });
   function onQ() { clearTimeout(timer); timer = setTimeout(loadList, 200); }
   const refresh = () => { loadList(); loadDetail(); };
 
@@ -67,6 +73,7 @@
     { key: 'adr_id', label: t('projects.customer'), type: 'select', options: opts(lookups.addresses), numeric: true },
     { key: 'termin', label: t('projects.due') },
     { key: 'auftrag', label: t('orders.order_no') },
+    { key: 'handbuch', label: t('projects.folder'), wide: true, hint: t('projects.folder_hint') },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
   ]);
   function newProject() { projId = null; projValues = {}; projOpen = true; }
@@ -101,6 +108,33 @@
     if (!confirm(t('common.confirm_delete', { name: p.symbol || p.bezeichnung || `#${p.id}` }))) return;
     try { await api.del(`/positions/${p.id}`); toast(t('common.deleted')); loadDetail(); } catch (e) { fail(e); }
   }
+  const docFields = $derived([
+    { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+    { key: 'thema', label: t('docs.topic'), wide: true },
+    { key: 'version', label: t('docs.version') },
+    { key: 'revision', label: t('docs.revision') },
+    { key: 'bearbeiter', label: t('docs.editor') },
+    { key: 'datum', label: t('common.date') },
+    { key: 'handbuchpdf', label: t('docs.pdf'), wide: true },
+    { key: 'handbuch', label: t('docs.file'), wide: true },
+    { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
+  ]);
+  function newDoc() { docId = null; docValues = { datum: new Date().toISOString().slice(0, 10) }; docOpen = true; }
+  function editDoc(x) { docId = x.id; docValues = { ...x }; docOpen = true; }
+  async function saveDoc(v) {
+    try {
+      if (docId) await api.put(`/t/projektdoku/${docId}`, v);
+      else await api.post('/t/projektdoku', { ...v, projekt_id: sel });
+      toast(t('common.saved')); loadDetail();
+    } catch (e) { fail(e); throw e; }
+  }
+  async function deleteDoc() {
+    if (!confirm(t('common.confirm_delete', { name: docValues.bezeichnung || `#${docId}` }))) return;
+    try { await api.del(`/t/projektdoku/${docId}`); toast(t('common.deleted')); docOpen = false; loadDetail(); } catch (e) { fail(e); }
+  }
+  const fotos = $derived(d ? d.fotos.filter((f) => f.hat_bild) : []);
+  const tabs = ['bom', 'docs', 'pictures', 'folder'];
+  const count = (k) => (k === 'bom' ? d?.positionen.length : k === 'docs' ? d?.dokumente.length : k === 'pictures' ? fotos.length : 0);
   const short = $derived(avail ? avail.lines.filter((l) => l.missing > 0).length : 0);
 </script>
 
@@ -172,6 +206,15 @@
         {/if}
       </section>
 
+      <div class="tabs" role="tablist">
+        {#each tabs as k}
+          <button role="tab" aria-selected={tab === k} class:on={tab === k} onclick={() => (tab = k)}>
+            {t(`projects.tab.${k}`)}{#if count(k)}<span class="n">{count(k)}</span>{/if}
+          </button>
+        {/each}
+      </div>
+
+      {#if tab === 'bom'}
       <div class="row">
         <h2 class="grow">{t('projects.bom')} <span class="muted small">{d.positionen.length}</span></h2>
         <button class="btn" onclick={() => (importOpen = true)}>{t('projects.import_bom')}</button>
@@ -200,12 +243,58 @@
       {:else}
         <p class="empty">{t('projects.no_positions')}</p>
       {/if}
+
+      {:else if tab === 'docs'}
+        <div class="row">
+          <h2 class="grow">{t('projects.tab.docs')}</h2>
+          <button class="btn" onclick={newDoc}>{t('docs.new')}</button>
+        </div>
+        {#if d.dokumente.length}
+          <table class="data">
+            <thead><tr><th>{t('common.name')}</th><th>{t('docs.topic')}</th><th>{t('docs.version')}</th><th>{t('docs.editor')}</th><th>{t('common.date')}</th><th>{t('docs.files')}</th><th></th></tr></thead>
+            <tbody>
+              {#each d.dokumente as x (x.id)}
+                <tr>
+                  <td><strong>{x.bezeichnung}</strong>{#if x.bemerkung}<div class="muted small pre">{x.bemerkung}</div>{/if}</td>
+                  <td>{x.thema ?? ''}</td>
+                  <td class="mono">{[x.version, x.revision].filter(Boolean).join(' / ')}{#if x.version_bez}<div class="muted small">{x.version_bez}</div>{/if}</td>
+                  <td>{x.bearbeiter ?? ''}</td>
+                  <td class="mono small">{date(x.datum)}</td>
+                  <td class="files">
+                    <DocLink href={x.handbuchpdf} label="PDF" />
+                    <DocLink href={x.handbuch} label={t('docs.file')} />
+                  </td>
+                  <td class="num"><button class="btn small quiet" onclick={() => editDoc(x)}>{t('common.edit')}</button></td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {:else}
+          <p class="empty">{t('docs.empty')}</p>
+        {/if}
+
+      {:else if tab === 'pictures'}
+        {#if fotos.length}
+          <div class="gallery">
+            {#each fotos as f (f.id)}
+              <Photo id={f.id} size={160} alt={f.bezeichnung ?? d.projekt.bezeichnung} caption={f.bezeichnung} />
+            {/each}
+          </div>
+        {:else}
+          <p class="empty">{t('projects.no_pictures')}</p>
+        {/if}
+
+      {:else if tab === 'folder'}
+        <p class="muted small mono">{d.projekt.handbuch ?? ''}</p>
+        <FileBrowser root={d.projekt.handbuch} />
+      {/if}
     {/if}
   </section>
 </div>
 
 <FormDialog bind:open={projOpen} title={projId ? t('common.edit') : t('projects.new')} fields={projFields} values={projValues} onsave={saveProject} />
 <FormDialog bind:open={posOpen} title={posId ? t('common.edit') : t('projects.new_position')} fields={posFields} values={posValues} onsave={savePos} />
+<FormDialog bind:open={docOpen} title={docId ? t('common.edit') : t('docs.new')} fields={docFields} values={docValues} onsave={saveDoc} ondelete={docId ? deleteDoc : null} />
 <BomImport bind:open={importOpen} projectId={sel} ondone={loadDetail} />
 
 <style>
@@ -226,6 +315,13 @@
   .miss { color: var(--red); font-weight: 700; }
   tr.unlinked td { color: var(--ink-3); }
   .rowbtns { white-space: nowrap; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line-2); overflow-x: auto; }
+  .tabs button { border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+  .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--copper); }
+  .n { margin-left: 6px; font-size: 0.8rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .gallery { display: flex; flex-wrap: wrap; gap: var(--s4); }
+  .files { display: grid; gap: 2px; }
+  .pre { white-space: pre-line; }
   .withpic { display: flex; gap: var(--s2); align-items: center; }
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }

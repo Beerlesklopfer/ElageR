@@ -4,6 +4,16 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Projektunterlagen: Dokumente, Bilder, Projektordner mit KiCad und Gerber (PR `feat/projektunterlagen`)
+
+- Projektseite mit Reitern **Stückliste | Dokumente | Bilder | Projektordner**.
+- Dokumente (`projektdoku`): Bezeichnung, Thema, Version/Revision, Bearbeiter, Datum, PDF und Dokument; anlegen, bearbeiten, löschen (wie EleLa mit `IDGUID`/`AendDatum`).
+- Bilder: Projektbild und weitere Bilder des Projekts (`foto` mit `ID_ID` = Projektbild).
+- Projektordner (`projekt.Handbuch`, `($P)` aus Parameter „VerzProjekt“): Ordner durchblättern, Filter **PDF / KiCad / Gerber / Bilder / 3D-CAD / Dokumente** (rekursiv), Ordner als ZIP herunterladen – Gerber-Ordner mit einem Klick für den Leiterplattenfertiger.
+- Dateizugriff nur, wenn der Server mit `--doc-root DIR` gestartet wird; Windows-Pfade aus EleLa werden mit `--path-map VON=NACH` übersetzt (z. B. `\\PDC\Users=/mnt/pdc`). Pfade außerhalb der Freigaben – auch über `..` oder Symlinks – werden abgewiesen; HTML/SVG u. ä. nur als Download, damit keine Skripte im Ursprung der GUI laufen.
+- Datenblatt- und Dokumentpfade (`DocLink`) öffnen sich direkt, sobald der Dateizugriff eingerichtet ist (BACKLOG #10).
+- KI-Schnittstelle: `get_project` liefert Dokumente und Bilder mit; neue Werkzeuge `project_files` (Dateien im Projektordner nach Art) und `read_file` (Textinhalt, z. B. KiCad-Schaltplan oder Gerber, max. 512 KiB).
+
 ### 2026-12-03 – Schutz vor Zugriffen fremder Webseiten (PR `fix/cors`)
 
 - Permissive CORS entfernt: Bisher konnte jede im Browser geöffnete Webseite über `localhost:8484` Daten lesen und Lager buchen. Die GUI kommt vom selben Ursprung und braucht kein CORS.

@@ -37,6 +37,13 @@ export const api = {
   del: (p) => request('DELETE', p),
 };
 
-// <img> cannot send headers: the token goes into the query (accepted only for photos).
+// <img>/<a> cannot send headers: the token goes into the query (accepted only for photos and files).
 export const photoUrl = (id) =>
   id ? `/api/photos/${id}${session.token ? `?token=${encodeURIComponent(session.token)}` : ''}` : null;
+
+// Document file (PDF, KiCad, Gerber …) by the path EleLa stores; zip = folder as ZIP.
+export const fileUrl = (path, zip = false) => {
+  const p = new URLSearchParams({ path });
+  if (session.token) p.set('token', session.token);
+  return `/api/files${zip ? '/zip' : ''}?${p}`;
+};

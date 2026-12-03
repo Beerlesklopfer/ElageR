@@ -5,6 +5,7 @@ mod api;
 mod config;
 mod db;
 mod domain;
+mod files;
 mod mcp;
 mod web;
 
@@ -26,6 +27,13 @@ struct Cli {
     /// Open the database read-only.
     #[arg(long, global = true)]
     readonly: bool,
+    /// Directory whose files (project PDFs, datasheets) may be served; repeatable.
+    /// Without it no file is delivered.
+    #[arg(long = "doc-root", global = true, value_name = "DIR")]
+    doc_root: Vec<PathBuf>,
+    /// Translate EleLa paths, e.g. `\\PDC\Users=/mnt/pdc`; repeatable.
+    #[arg(long = "path-map", global = true, value_name = "FROM=TO")]
+    path_map: Vec<String>,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -126,6 +134,7 @@ async fn run() -> Result<()> {
     }
 
     let (url, ini_path) = db_url(&cli)?;
+    let files = files::FileAccess::new(&cli.doc_root, &cli.path_map)?;
     let db = db::Db::connect(db::ConnectOptions {
         url,
         readonly: cli.readonly,
@@ -162,6 +171,7 @@ async fn run() -> Result<()> {
                 db,
                 loopback_only: bind.ip().is_loopback(),
                 ini_path: ini_path.clone(),
+                files: files.clone(),
                 default_user: user.unwrap_or_else(domain::os_user),
                 ai_user,
                 ai_readonly,
@@ -188,6 +198,7 @@ async fn run() -> Result<()> {
                 db,
                 loopback_only: true,
                 ini_path: ini_path.clone(),
+                files: files.clone(),
                 default_user: ai_user.clone(),
                 ai_user,
                 ai_readonly,

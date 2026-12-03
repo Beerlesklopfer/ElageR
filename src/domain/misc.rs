@@ -16,6 +16,7 @@ pub const GENERIC_TABLES: &[(&str, &str)] = &[
     ("wissen", "bezeichnung"),
     ("tree_typ", "bezeichnung"),
     ("bauteilverwandt", "bezeichnung"),
+    ("projektdoku", "bezeichnung"),
 ];
 
 /// Columns never handed out to the AI interface (plain-text secrets in EleLa).

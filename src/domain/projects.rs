@@ -32,6 +32,27 @@ pub async fn list(db: &Db, query: Option<&str>) -> Result<Vec<Row>> {
 pub struct ProjectDetail {
     pub projekt: Row,
     pub positionen: Vec<Row>,
+    /// Documents (`projektdoku`), not deleted.
+    pub dokumente: Vec<Row>,
+    /// Photos of the project itself (metadata only, image via /api/photos/{id}).
+    pub fotos: Vec<Row>,
+}
+
+/// Directory placeholders `($P)`/`($B)` from `param` (VerzProjekt / VerzBauteil).
+pub async fn placeholders(db: &Db) -> Result<crate::files::Placeholders> {
+    let rows = db
+        .query("SELECT ParName, ValText, ValMemo FROM param WHERE ParName IN ('VerzProjekt', 'VerzBauteil')", &[])
+        .await?;
+    let mut ph = crate::files::Placeholders::default();
+    for r in rows {
+        let v = r.text("valtext").filter(|v| !v.trim().is_empty()).or_else(|| r.text("valmemo"));
+        match r.text("parname").as_deref() {
+            Some("VerzProjekt") => ph.projekt = v,
+            Some("VerzBauteil") => ph.bauteil = v,
+            _ => {}
+        }
+    }
+    Ok(ph)
 }
 
 pub async fn detail(db: &Db, id: i64) -> Result<ProjectDetail> {
@@ -59,7 +80,28 @@ pub async fn detail(db: &Db, id: i64) -> Result<ProjectDetail> {
             &[Value::Int(id)],
         )
         .await?;
-    Ok(ProjectDetail { projekt, positionen })
+    let dokumente = db
+        .query(
+            "SELECT d.*, v.Bezeichnung AS version_bez FROM projektdoku d \
+             LEFT JOIN projektversion v ON v.ID = d.ProjektVersion_ID \
+             WHERE d.Projekt_ID = ? AND COALESCE(d.Geloescht, 0) = 0 \
+             ORDER BY d.Nr, d.Datum DESC, d.Bezeichnung",
+            &[Value::Int(id)],
+        )
+        .await?;
+    // EleLa: the main picture is projekt.Foto_ID, further pictures point to it via ID_ID.
+    let fotos = match projekt.int("foto_id") {
+        Some(fid) => {
+            db.query(
+                "SELECT ID, Bezeichnung, BildTyp, CASE WHEN Bild IS NULL THEN 0 ELSE 1 END AS hat_bild \
+                 FROM foto WHERE ID = ? OR (ID_ID = ? AND Tabelle = 'projekt') ORDER BY ID",
+                &[Value::Int(fid), Value::Int(fid)],
+            )
+            .await?
+        }
+        None => vec![],
+    };
+    Ok(ProjectDetail { projekt, positionen, dokumente, fotos })
 }
 
 /// One line of the availability check, aggregated per variant.

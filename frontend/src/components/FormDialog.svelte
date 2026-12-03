@@ -49,6 +49,7 @@
           {:else}
             <input type="text" bind:value={v[f.key]} required={f.required} />
           {/if}
+          {#if f.hint}<small class="hint">{f.hint}</small>{/if}
         </label>
       {/if}
     {/each}
@@ -63,5 +64,6 @@
 <style>
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
   .wide { grid-column: 1 / -1; }
+  .hint { color: var(--ink-3); font-size: 0.8rem; }
   .check { display: flex; align-items: center; gap: var(--s2); align-self: end; height: 34px; }
 </style>
