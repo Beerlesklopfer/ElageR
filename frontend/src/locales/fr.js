@@ -288,4 +288,9 @@ export default {
   'common.copy_failed': "Copie impossible – sélectionnez le texte et copiez-le à la main.",
   'photo.open': "Afficher l’image de {name}",
   'photo.title': "Image",
+  'settings.ini': "Chemin vers EleLa.ini",
+  'settings.ini_hint': "Utilisé pour la configuration de l’IA sur cet ordinateur. Vide = le fichier utilisé par le serveur.",
+  'ai.ini_missing': "Le chemin vers EleLa.ini n’est pas encore connu – indiquez-le dans",
+  'settings.exe': "Chemin du programme elager",
+  'settings.exe_hint': "Pour la configuration de l’IA sur cet ordinateur. Vide = programme du serveur – correct seulement si navigateur et serveur tournent sur le même ordinateur.",
 };

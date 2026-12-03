@@ -3,7 +3,7 @@
   import { session, saveSession } from '../lib/session.svelte.js';
   import { app } from '../lib/app.svelte.js';
   import AuditTable from '../components/AuditTable.svelte';
-  $effect(() => { session.user; session.lang; session.token; saveSession(); });
+  $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; saveSession(); });
 </script>
 
 <div class="page">
@@ -21,6 +21,14 @@
     <label class="field">{t('settings.token')}
       <input type="text" bind:value={session.token} autocomplete="off" />
       <span class="hint">{t('settings.token_hint')}</span>
+    </label>
+    <label class="field">{t('settings.ini')}
+      <input type="text" class="mono" bind:value={session.ini} placeholder={app.info?.ini_path ?? '/path/to/EleLa.ini'} spellcheck="false" />
+      <span class="hint">{t('settings.ini_hint')}</span>
+    </label>
+    <label class="field">{t('settings.exe')}
+      <input type="text" class="mono" bind:value={session.exe} placeholder={app.info?.exe_path ?? 'elager'} spellcheck="false" />
+      <span class="hint">{t('settings.exe_hint')}</span>
     </label>
   </section>
 

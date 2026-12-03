@@ -2,7 +2,9 @@
   import { t } from '../lib/i18n.svelte.js';
   import { session } from '../lib/session.svelte.js';
   import { app } from '../lib/app.svelte.js';
-  import { toast } from '../lib/toast.svelte.js';
+  import { toast, fail } from '../lib/toast.svelte.js';
+  import { copyText } from '../lib/clipboard.js';
+  import { shellQuote } from '../lib/shell.js';
 
   let tools = $state([]);
   const url = `${location.origin}/mcp`;
@@ -17,11 +19,17 @@
       .catch(() => (tools = []));
   });
 
+  // Path to EleLa.ini: local setting first, then the file the server runs with.
+  const ini = $derived(session.ini.trim() || app.info?.ini_path || '/path/to/EleLa.ini');
+  // Program path: local setting first (the browser may run on another machine), then the server's.
+  const exe = $derived(session.exe.trim() || app.info?.exe_path || 'elager');
+  const iniKnown = $derived(Boolean(session.ini.trim() || app.info?.ini_path));
   const claudeCode = $derived(`claude mcp add --transport http elager ${url}${session.token ? ` --header "Authorization: Bearer ${session.token}"` : ''}`);
-  const desktop = $derived(JSON.stringify({ mcpServers: { elager: { command: 'elager', args: ['--ini', '/path/to/EleLa.ini', 'mcp'] } } }, null, 2));
+  const desktop = $derived(JSON.stringify({ mcpServers: { elager: { command: exe, args: ['--ini', ini, 'mcp'] } } }, null, 2));
+  const claudeStdio = $derived(`claude mcp add elager -- ${shellQuote(exe)} --ini ${shellQuote(ini)} mcp`);
 
   async function copy(text) {
-    try { await navigator.clipboard.writeText(text); toast(t('ai.copied')); } catch { /* clipboard blocked */ }
+    try { await copyText(text); toast(t('ai.copied')); } catch { fail(new Error(t('common.copy_failed'))); }
   }
   const readonly = $derived(app.info?.ai_readonly || app.info?.readonly);
 </script>
@@ -40,6 +48,10 @@
 
   <section class="panel">
     <h2>{t('ai.stdio')}</h2>
+    {#if !iniKnown}<p class="small warnline">{t('ai.ini_missing')} <a href="#/settings">{t('nav.settings')}</a></p>{/if}
+    <p class="muted small">Claude Code</p>
+    <div class="code"><code>{claudeStdio}</code><button class="btn small" onclick={() => copy(claudeStdio)}>{t('ai.copy')}</button></div>
+    <p class="muted small">Claude Desktop (claude_desktop_config.json)</p>
     <div class="code"><pre>{desktop}</pre><button class="btn small" onclick={() => copy(desktop)}>{t('ai.copy')}</button></div>
   </section>
 
@@ -68,5 +80,6 @@
   .code { display: flex; gap: var(--s3); align-items: flex-start; background: var(--ink); color: #e9efec; border-radius: var(--r-s); padding: var(--s3); }
   .code code, .code pre { flex: 1; margin: 0; font-family: var(--mono); font-size: 0.85rem; white-space: pre-wrap; word-break: break-all; }
   .code .btn { color: var(--ink); flex: none; }
+  .warnline { padding: var(--s2) var(--s3); background: var(--amber-tint); border-left: 4px solid var(--amber); border-radius: var(--r-s); }
   .name { white-space: nowrap; font-weight: 700; }
 </style>

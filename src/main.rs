@@ -92,12 +92,18 @@ async fn main() {
     }
 }
 
-fn db_url(cli: &Cli) -> Result<String> {
+/// Database URL plus the EleLa.ini it came from (None with --db).
+fn db_url(cli: &Cli) -> Result<(String, Option<String>)> {
     if let Some(u) = &cli.db {
-        return Ok(u.clone());
+        return Ok((u.clone(), None));
     }
     match config::find_ini(cli.ini.as_deref()) {
-        Some(p) => config::EleLaIni::load(&p)?.db_url(),
+        Some(p) => {
+            let url = config::EleLaIni::load(&p)?.db_url()?;
+            // absolute() keeps plain Windows paths (canonicalize would give \\?\C:\…).
+            let abs = std::path::absolute(&p).unwrap_or(p);
+            Ok((url, Some(abs.display().to_string())))
+        }
         None => bail!(
             "Keine Datenbank angegeben: EleLa.ini nicht gefunden. Mit --ini <Pfad> oder --db <URL> starten \
              (oder 'elager new-db EleLa.sq3' für eine neue Datenbank)."
@@ -119,7 +125,7 @@ async fn run() -> Result<()> {
         return new_db(path).await;
     }
 
-    let url = db_url(&cli)?;
+    let (url, ini_path) = db_url(&cli)?;
     let db = db::Db::connect(db::ConnectOptions {
         url,
         readonly: cli.readonly,
@@ -154,6 +160,7 @@ async fn run() -> Result<()> {
             }
             let state = Arc::new(api::AppState {
                 db,
+                ini_path: ini_path.clone(),
                 default_user: user.unwrap_or_else(domain::os_user),
                 ai_user,
                 ai_readonly,
@@ -177,6 +184,7 @@ async fn run() -> Result<()> {
         Cmd::Mcp { ai_user, ai_readonly } => {
             let state = Arc::new(api::AppState {
                 db,
+                ini_path: ini_path.clone(),
                 default_user: ai_user.clone(),
                 ai_user,
                 ai_readonly,
