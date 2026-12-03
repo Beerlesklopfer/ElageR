@@ -23,6 +23,16 @@
 
   const selected = $derived(route.id ? Number(route.id) : null);
 
+  // the part opens as a full-screen popup over the list (native <dialog>: Esc, focus trap);
+  // closing goes back to #/parts, so the browser's back button closes it as well
+  let dlg = $state();
+  $effect(() => {
+    if (!dlg) return;
+    if (selected && !dlg.open) dlg.showModal();
+    if (!selected && dlg.open) dlg.close();
+  });
+  function closePart() { if (selected) go('parts'); }
+
   $effect(() => {
     loadLookups().then((tr) => (tree = tr)).catch(fail);
   });
@@ -49,7 +59,7 @@
   }
 </script>
 
-<div class="layout" class:has-detail={selected}>
+<div class="layout">
   <aside class="types scroll">
     <button class="all" class:sel={typ === null} onclick={() => (typ = null)}>{t('parts.all_types')}</button>
     <TypeTree nodes={tree} selected={typ} onselect={(id) => (typ = id)} />
@@ -85,14 +95,18 @@
     <footer class="muted small">{t('parts.count', { n: qty(page.total) })}</footer>
   </section>
 
-  <section class="detail scroll">
+</div>
+
+<dialog class="partpop" bind:this={dlg} onclose={closePart} aria-label={t('parts.title')}>
+  <div class="pophead">
+    <button type="button" class="btn quiet" onclick={closePart} aria-label={t('common.close')} title={t('common.close')}>✕</button>
+  </div>
+  <div class="popbody scroll">
     {#if selected}
       {#key selected}<PartDetail id={selected} onchange={load} />{/key}
-    {:else}
-      <p class="empty">{t('parts.select')}</p>
     {/if}
-  </section>
-</div>
+  </div>
+</dialog>
 
 <FormDialog
   bind:open={newOpen}
@@ -108,22 +122,27 @@
 />
 
 <style>
-  .layout { display: grid; grid-template-columns: 240px minmax(360px, 1fr) minmax(420px, 1.25fr); height: 100%; min-height: 0; }
+  .layout { display: grid; grid-template-columns: 240px minmax(360px, 1fr); height: 100%; min-height: 0; }
   .types { padding: var(--s3) var(--s2); border-right: 1px solid var(--line); background: var(--silk); }
   .all { width: 100%; text-align: left; border: 0; background: none; padding: 4px var(--s2) 4px 22px; border-radius: var(--r-s); cursor: pointer; }
   .all.sel { background: var(--copper-tint); font-weight: 700; }
-  .list { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; border-right: 1px solid var(--line); background: var(--silk); }
+  .list { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; background: var(--silk); }
   .tools { display: flex; gap: var(--s3); align-items: center; padding: var(--s3); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .list footer { padding: var(--s2) var(--s3); border-top: 1px solid var(--line); }
   .zero { color: var(--ink-3); }
   .namecell { display: flex; gap: var(--s2); align-items: flex-start; min-height: 28px; }
-  .clip { max-width: 44ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .detail { min-height: 0; }
-  @media (max-width: 1200px) {
-    .layout { grid-template-columns: 200px 1fr; }
-    .detail { display: none; }
-    .layout.has-detail { grid-template-columns: 1fr; }
-    .layout.has-detail .types, .layout.has-detail .list { display: none; }
-    .layout.has-detail .detail { display: block; }
+  .clip { max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .partpop {
+    width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
+    background: var(--bench); color: var(--ink);
+  }
+  .partpop[open] { display: grid; grid-template-rows: auto 1fr; }
+  .partpop::backdrop { background: rgba(11, 61, 54, 0.35); }
+  .pophead { display: flex; justify-content: flex-end; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); background: var(--silk); }
+  .popbody { min-height: 0; overflow: auto; }
+  .popbody > :global(*) { max-width: 1400px; margin-inline: auto; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    .types { display: none; }
   }
 </style>
