@@ -288,4 +288,7 @@ export default {
   'common.copy_failed': "Kopieren nicht möglich – Text markieren und von Hand kopieren.",
   'photo.open': "Bild von {name} anzeigen",
   'photo.title': "Bild",
+  'settings.ini': "Pfad zur EleLa.ini",
+  'settings.ini_hint': "Wird für die KI-Einrichtung auf diesem Rechner verwendet. Leer = die Datei, mit der der Server läuft.",
+  'ai.ini_missing': "Der Pfad zur EleLa.ini ist noch nicht bekannt – bitte eintragen unter",
 };

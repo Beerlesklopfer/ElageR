@@ -16,6 +16,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct AppState {
     pub db: Db,
+    /// EleLa.ini the server was started with (absolute), for the AI setup snippet.
+    pub ini_path: Option<String>,
     /// Fallback user for requests without `X-ElageR-User`.
     pub default_user: String,
     /// User name the AI interface books under (shows up in movements and audit).
@@ -208,6 +210,8 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "tables": s.tables.len(),
         "default_user": st.default_user,
         "ai_readonly": st.ai_readonly,
+        "ini_path": st.ini_path,
+        "exe_path": std::env::current_exe().ok().map(|p| p.display().to_string()),
     })))
 }
 

@@ -1,4 +1,5 @@
-// Per-browser settings: acting user, language, API token.
+// Per-browser settings: acting user, language, API token, path to EleLa.ini
+// (used in the AI setup snippet; empty = the server's own EleLa.ini).
 const stored = JSON.parse(localStorage.getItem('elager.session') || '{}');
 
 function detectLang() {
@@ -11,6 +12,7 @@ export const session = $state({
   user: stored.user || '',
   lang: stored.lang || detectLang(),
   token: stored.token || '',
+  ini: stored.ini || '',
 });
 
 export function saveSession() {

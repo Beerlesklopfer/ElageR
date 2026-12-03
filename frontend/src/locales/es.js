@@ -288,4 +288,7 @@ export default {
   'common.copy_failed': "No se pudo copiar: selecciona el texto y cópialo a mano.",
   'photo.open': "Mostrar imagen de {name}",
   'photo.title': "Imagen",
+  'settings.ini': "Ruta a EleLa.ini",
+  'settings.ini_hint': "Se usa en la configuración de IA de este equipo. Vacío = el archivo con el que funciona el servidor.",
+  'ai.ini_missing': "Aún no se conoce la ruta a EleLa.ini: indícala en",
 };
