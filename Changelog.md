@@ -7,7 +7,8 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 ### 2026-12-03 – Pfad zur EleLa.ini als lokale Einstellung (PR `feat/ini-pfad-einstellung`)
 
 - Einstellungen: Feld „Pfad zur EleLa.ini“, im Browser gespeichert wie Name und Sprache; leer = die INI, mit der der Server läuft.
-- `/api/info` liefert `ini_path` (absolut) und `exe_path`; die KI-Seite setzt beide in die stdio-Konfiguration für Claude Desktop und in einen neuen `claude mcp add … -- elager --ini … mcp`-Befehl ein (Pfade mit Leerzeichen gequotet). Ist kein Pfad bekannt, weist die Seite auf die Einstellung hin.
+- `/api/info` liefert `ini_path` (absolut) und `exe_path`; die KI-Seite setzt beide in die stdio-Konfiguration für Claude Desktop und in einen neuen `claude mcp add … -- elager --ini … mcp`-Befehl ein (sicher gequotet: POSIX-Einfachanführung, Windows-Pfade in doppelten Anführungszeichen). Ist kein Pfad bekannt, weist die Seite auf die Einstellung hin.
+- Zusätzlich lokal einstellbar: „Pfad zum Programm elager“, falls Browser und Server auf verschiedenen Rechnern laufen. Windows-Pfade erscheinen ohne `\\?\`-Präfix.
 
 ### 2026-12-03 – Bilder mit Vorschau beim Überfahren (PR `feat/bilder-vorschau`)
 

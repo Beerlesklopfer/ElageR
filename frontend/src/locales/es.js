@@ -291,4 +291,6 @@ export default {
   'settings.ini': "Ruta a EleLa.ini",
   'settings.ini_hint': "Se usa en la configuración de IA de este equipo. Vacío = el archivo con el que funciona el servidor.",
   'ai.ini_missing': "Aún no se conoce la ruta a EleLa.ini: indícala en",
+  'settings.exe': "Ruta del programa elager",
+  'settings.exe_hint': "Para la configuración de IA en este equipo. Vacío = programa del servidor; solo es correcto si navegador y servidor están en el mismo equipo.",
 };

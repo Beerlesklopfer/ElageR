@@ -100,7 +100,8 @@ fn db_url(cli: &Cli) -> Result<(String, Option<String>)> {
     match config::find_ini(cli.ini.as_deref()) {
         Some(p) => {
             let url = config::EleLaIni::load(&p)?.db_url()?;
-            let abs = std::fs::canonicalize(&p).unwrap_or(p);
+            // absolute() keeps plain Windows paths (canonicalize would give \\?\C:\…).
+            let abs = std::path::absolute(&p).unwrap_or(p);
             Ok((url, Some(abs.display().to_string())))
         }
         None => bail!(

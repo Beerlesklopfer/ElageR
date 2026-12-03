@@ -291,4 +291,6 @@ export default {
   'settings.ini': "Caminho para EleLa.ini",
   'settings.ini_hint': "Usado na configuração de IA neste computador. Vazio = o ficheiro com que o servidor funciona.",
   'ai.ini_missing': "O caminho para EleLa.ini ainda não é conhecido – indique-o em",
+  'settings.exe': "Caminho do programa elager",
+  'settings.exe_hint': "Para a configuração de IA neste computador. Vazio = programa do servidor – só correto se navegador e servidor estiverem no mesmo computador.",
 };

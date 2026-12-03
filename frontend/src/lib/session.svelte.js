@@ -13,6 +13,7 @@ export const session = $state({
   lang: stored.lang || detectLang(),
   token: stored.token || '',
   ini: stored.ini || '',
+  exe: stored.exe || '',
 });
 
 export function saveSession() {

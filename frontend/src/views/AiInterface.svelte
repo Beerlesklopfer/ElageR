@@ -2,7 +2,9 @@
   import { t } from '../lib/i18n.svelte.js';
   import { session } from '../lib/session.svelte.js';
   import { app } from '../lib/app.svelte.js';
-  import { toast } from '../lib/toast.svelte.js';
+  import { toast, fail } from '../lib/toast.svelte.js';
+  import { copyText } from '../lib/clipboard.js';
+  import { shellQuote } from '../lib/shell.js';
 
   let tools = $state([]);
   const url = `${location.origin}/mcp`;
@@ -19,15 +21,15 @@
 
   // Path to EleLa.ini: local setting first, then the file the server runs with.
   const ini = $derived(session.ini.trim() || app.info?.ini_path || '/path/to/EleLa.ini');
-  const exe = $derived(app.info?.exe_path || 'elager');
+  // Program path: local setting first (the browser may run on another machine), then the server's.
+  const exe = $derived(session.exe.trim() || app.info?.exe_path || 'elager');
   const iniKnown = $derived(Boolean(session.ini.trim() || app.info?.ini_path));
   const claudeCode = $derived(`claude mcp add --transport http elager ${url}${session.token ? ` --header "Authorization: Bearer ${session.token}"` : ''}`);
   const desktop = $derived(JSON.stringify({ mcpServers: { elager: { command: exe, args: ['--ini', ini, 'mcp'] } } }, null, 2));
-  const quote = (p) => (/[\s"']/.test(p) ? `"${p.replace(/"/g, '\\"')}"` : p);
-  const claudeStdio = $derived(`claude mcp add elager -- ${quote(exe)} --ini ${quote(ini)} mcp`);
+  const claudeStdio = $derived(`claude mcp add elager -- ${shellQuote(exe)} --ini ${shellQuote(ini)} mcp`);
 
   async function copy(text) {
-    try { await navigator.clipboard.writeText(text); toast(t('ai.copied')); } catch { /* clipboard blocked */ }
+    try { await copyText(text); toast(t('ai.copied')); } catch { fail(new Error(t('common.copy_failed'))); }
   }
   const readonly = $derived(app.info?.ai_readonly || app.info?.readonly);
 </script>

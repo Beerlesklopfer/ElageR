@@ -291,4 +291,6 @@ export default {
   'settings.ini': "Pfad zur EleLa.ini",
   'settings.ini_hint': "Wird für die KI-Einrichtung auf diesem Rechner verwendet. Leer = die Datei, mit der der Server läuft.",
   'ai.ini_missing': "Der Pfad zur EleLa.ini ist noch nicht bekannt – bitte eintragen unter",
+  'settings.exe': "Pfad zum Programm elager",
+  'settings.exe_hint': "Für die KI-Einrichtung auf diesem Rechner. Leer = Programm des Servers – nur richtig, wenn Browser und Server auf demselben Rechner laufen.",
 };
