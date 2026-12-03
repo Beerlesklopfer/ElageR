@@ -1,0 +1,796 @@
+.\" -*- coding: UTF-8 -*-
+.\" SPDX-FileCopyrightText: 2026 ElageR contributors
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.\"
+.\" Handbuchseite für elager(1), Format man(7).
+.TH ELAGER 1 2026-12-03 "ElageR 0.1.0" "Benutzerbefehle"
+.nh
+.SH NAME
+elager \- EleLa-kompatibler Server für die Elektronik-Lagerverwaltung mit Web-Oberfläche, REST-API und MCP-Schnittstelle
+.SH ÜBERSICHT
+.SY elager
+.RI [ Optionen ]
+.RB [ serve ]
+.YS
+.SY elager
+.RI [ Optionen ]
+.BR \-m " | " \-\-mcp " | " mcp
+.YS
+.SY elager
+.RI [ Optionen ]
+.B db
+.BR info " | " ddl " | " install " | " uninstall
+.RB [ \-\-purge ]
+.YS
+.SY elager
+.RI [ Optionen ]
+.B new\-db
+.I Pfad
+.YS
+.SY elager
+.BR \-h " | " \-\-help " | " \-V " | " \-\-version
+.YS
+.SH BESCHREIBUNG
+.B elager
+ist eine plattformunabhängige Lagerverwaltung für Elektronik (Bauteile,
+Varianten, Lagerkisten, Lagerbewegungen, Bestellungen, Projekte mit
+Stücklisten, Adressen, Gehäuse, Wissensdatenbank).
+Es ergänzt EleLa (MMVisual) nahtlos: Es arbeitet direkt auf einer
+vorhandenen EleLa-Datenbank (Schema EleLa V4.2) unter SQLite, PostgreSQL oder
+MySQL/MariaDB und schreibt Tabellen, Spalten, IDs,
+.BR IDGUID / IDGUIDT / AendDatum
+sowie Lagerbuchungen genau so, wie EleLa sie erwartet.
+EleLa kann gleichzeitig auf derselben Datenbank weiterlaufen.
+.PP
+Ein einziges Programm enthält den Datenbankkern, eine REST-API
+.RB ( /api ),
+eine Web-Oberfläche
+.RB ( / )
+und einen Model-Context-Protocol-Server für KI-Assistenten
+.RB ( /mcp
+über HTTP oder über stdin/stdout).
+Die Oberfläche gibt es auf Englisch (Standard), Deutsch, Französisch, Spanisch
+und Portugiesisch; Programmmeldungen im Terminal und im Protokoll sind deutsch.
+.PP
+Die Datenbank wird so bestimmt:
+.IP 1. 4
+.B \-\-db
+.I URL
+(oder
+.BR ELAGER_DB_URL ),
+falls angegeben;
+.IP 2. 4
+sonst der Abschnitt
+.B [DB]
+einer
+.IR EleLa.ini :
+der mit
+.B \-\-ini
+(oder
+.BR ELAGER_INI )
+angegebenen Datei, sonst
+.B [EleLa] Ini
+in der
+.IR ElageR.ini ,
+sonst die
+.I EleLa.ini
+neben dem Programm
+.BR elager ,
+sonst die
+.I EleLa.ini
+im aktuellen Arbeitsverzeichnis.
+.PP
+Fehlt all das, bricht
+.B elager
+mit einem Fehler ab.
+Beim Start prüft es, ob die Datenbank wirklich eine EleLa-Datenbank ist
+(Tabellen
+.BR bauteil ,
+.B bauteilvariante
+und
+.BR kiste ).
+.PP
+ElageRs eigene Einstellungen stehen in der
+.IR ElageR.ini ,
+siehe
+.BR elager.ini (5).
+Kommandozeile und Umgebung haben Vorrang davor.
+.SH BEFEHLE
+Ohne Befehl verhält sich
+.B elager
+wie
+.BR "elager serve" .
+.TP
+.B serve
+Startet den Server für die Oberfläche mit REST-API und MCP-Endpunkt,
+standardmäßig auf
+.BR 127.0.0.1:8484 .
+Ohne
+.B \-f
+löst sich der Server vom Terminal und läuft im Hintergrund (siehe
+.BR HINTERGRUNDBETRIEB ).
+Der Browser wird mit der Oberfläche geöffnet, außer bei
+.BR \-\-no\-browser .
+.TP
+.B mcp
+MCP-Server auf stdin/stdout für lokale KI-Clients (Claude Code, Claude Desktop
+und andere).
+Es wird kein HTTP-Server gestartet; der Prozess bleibt immer im Vordergrund.
+Gleichbedeutend mit der globalen Option
+.BR \-m / \-\-mcp .
+.TP
+.B db info
+Zeigt die Datenbankverbindung (ohne Passwort), die Version der
+EleLa-Datenbank, die Anzahl der Tabellen und ob die ElageR-Erweiterung
+installiert ist.
+.TP
+.B db ddl
+Gibt die DDL der ElageR-Erweiterung für den Typ der verbundenen Datenbank aus
+(Trigger für Zeitstempel und Benutzer sowie Audit-Tabelle).
+Es wird nichts verändert.
+.TP
+.B db install
+Installiert die optionale ElageR-Erweiterung: Trigger, die
+.BR AendDatum ,
+.B IDGUID
+und
+.B IDGUIDT
+auch bei Änderungen durch EleLa oder andere Programme setzen, sowie eine
+Audit-Tabelle
+.BR elager_audit ,
+die jede Änderung mit ihrem Benutzer festhält.
+Es kommen nur Objekte mit dem Präfix
+.B elager_
+hinzu; die EleLa-Tabellen selbst bleiben unverändert.
+.TP
+.BR "db uninstall " [ \-\-purge ]
+Entfernt die ElageR-Erweiterung.
+Mit
+.B \-\-purge
+wird auch die Audit-Tabelle gelöscht.
+.TP
+.BI "new\-db " Pfad
+Legt unter
+.I Pfad
+eine neue, leere EleLa-kompatible SQLite-Datenbank an (Schema von EleLa V4.2
+plus die Parameter, die EleLa in einer frischen Datenbank erwartet).
+Schlägt fehl, wenn
+.I Pfad
+schon existiert.
+Eine
+.I EleLa.ini
+ist nicht nötig; um die neue Datenbank zu benutzen, startet man mit
+.BI "\-\-db sqlite://" Pfad
+oder lässt den Abschnitt
+.B [DB]
+einer
+.I EleLa.ini
+auf sie zeigen.
+.PP
+.BR mcp ,
+.B db
+und
+.B new\-db
+laufen immer im Vordergrund.
+.SH OPTIONEN
+.SS Allgemeine Optionen
+Alle Optionen von
+.B elager
+sind global: Sie dürfen vor oder nach dem Befehl stehen und auch ganz ohne
+Befehl.
+Optionen, die ein Befehl nicht braucht, ignoriert er.
+.TP
+.BI \-\-config " Datei"
+ElageRs eigene Einstellungsdatei.
+Standard:
+.I ElageR.ini
+neben dem Programm, falls sie dort existiert (portable Installation), sonst
+.I ~/.config/elager/ElageR.ini
+(Linux, beachtet
+.BR $XDG_CONFIG_HOME ),
+.I ~/Library/Application Support/ElageR/ElageR.ini
+(macOS) oder
+.I %APPDATA%\(rsElageR\(rsElageR.ini
+(Windows).
+Eine fehlende Datei ist kein Fehler.
+Umgebung:
+.BR ELAGER_CONFIG .
+.TP
+.BI \-\-ini " Datei"
+Pfad zur
+.IR EleLa.ini ,
+aus der die Datenbankverbindung gelesen wird.
+Standard: siehe
+.BR BESCHREIBUNG .
+Umgebung:
+.BR ELAGER_INI .
+.TP
+.BI \-\-db " URL"
+Datenbank-URL; hat Vorrang vor jeder
+.IR EleLa.ini .
+Formen:
+.BI sqlite:// Pfad\fR,\fP
+.BI postgres:// Benutzer : Passwort @ Host : Port / Datenbank
+und
+.BI mysql:// Benutzer : Passwort @ Host : Port / Datenbank\fR.\fP
+Sonderzeichen in Benutzername oder Passwort müssen prozentkodiert werden.
+Umgebung:
+.BR ELAGER_DB_URL .
+.TP
+.B \-\-readonly
+Öffnet die Datenbank nur lesend.
+Alle schreibenden Anfragen über Oberfläche, REST-API und MCP werden
+abgewiesen, und die Seite Einstellungen der Oberfläche kann nicht speichern
+(anders als
+.B Readonly=1
+in der
+.IR ElageR.ini ,
+bei dem die Einstellungen bearbeitbar bleiben).
+.TP
+.BI \-\-doc\-root " Verzeichnis"
+Verzeichnis, dessen Dateien (Projektordner, PDFs, KiCad- und Gerber-Dateien,
+Datenblätter) an Oberfläche und KI ausgeliefert werden dürfen.
+Mehrfach angebbar.
+Ohne diese Option wird überhaupt keine Datei ausgeliefert.
+Das Verzeichnis muss existieren.
+Siehe
+.BR Dokumentenzugriff .
+.TP
+.BI \-\-path\-map " von" = nach
+Übersetzt von EleLa gespeicherte Pfade in lokale Pfade, zum Beispiel
+.B \(aq\(rs\(rsPDC\(rsUsers=/mnt/pdc\(aq
+oder
+.BR H:=/mnt/h .
+Mehrfach angebbar.
+Ist das Projektverzeichnis in EleLa leer, lässt sich der Platzhalter selbst
+abbilden:
+.BR \(aq($P)=/srv/projects\(aq .
+.TP
+.BR \-m ", " \-\-mcp
+Nur MCP-Server auf stdin/stdout, wie der Befehl
+.BR mcp :
+startet nie den HTTP-Server und löst sich nie vom Terminal.
+Nicht mit einem anderen Befehl kombinierbar
+.RB ( serve ,
+.BR db ,
+.BR new\-db ).
+.TP
+.BR \-f ", " \-\-foreground
+Hält
+.B serve
+im Vordergrund (für systemd, Container oder zur Fehlersuche).
+Die Protokollausgabe geht auf die Standardfehlerausgabe.
+Beenden mit Strg+C oder SIGTERM.
+.TP
+.BI \-\-log " Datei"
+Protokolldatei des Hintergrundservers.
+Standard:
+.I ~/.local/state/elager/elager.log
+(Linux, beachtet
+.BR $XDG_STATE_HOME ),
+.I ~/Library/Logs/ElageR/elager.log
+(macOS),
+.I %LOCALAPPDATA%\(rsElageR\(rselager.log
+(Windows).
+Die PID-Datei
+.I elager.pid
+wird daneben geschrieben.
+Umgebung:
+.BR ELAGER_LOG .
+.TP
+.BR \-h ", " \-\-help
+Gibt die Hilfe aus (auch nach einem Befehl, z.\~B.\&
+.BR "elager serve \-\-help" ).
+.TP
+.BR \-V ", " \-\-version
+Gibt die Version aus.
+.SS Server- und KI-Optionen
+Diese Optionen stellen den Server ein
+.RB ( serve
+oder
+.B elager
+ohne Befehl);
+.B \-\-ai\-user
+und
+.B \-\-ai\-readonly
+gelten auch für den MCP-Server auf stdio
+.RB ( \-\-mcp ,
+.BR mcp ).
+.TP
+.BI \-\-bind " Adresse" : Port
+Adresse, auf der gelauscht wird.
+Standard:
+.B 127.0.0.1:8484
+(oder
+.B [Server] Bind
+in der
+.IR ElageR.ini ).
+IPv6 schreibt man als
+.BR [::1]:8484 .
+Bindet man an eine Adresse außerhalb von Loopback wie
+.BR 0.0.0.0:8484 ,
+ist ElageR aus dem Netz erreichbar; dann sollte
+.B \-\-token
+gesetzt werden.
+Port 0 ist nur zusammen mit
+.B \-f
+erlaubt.
+Umgebung:
+.BR ELAGER_BIND .
+.TP
+.B \-\-no\-browser
+Öffnet beim Start keinen Webbrowser.
+.TP
+.BI \-\-user " Name"
+Standard-Benutzername, der bei Änderungen über die Oberfläche eingetragen wird.
+Standard: der Benutzer des Betriebssystems.
+Umgebung:
+.BR ELAGER_USER .
+.TP
+.BI \-\-ai\-user " Name"
+Benutzername, der bei Änderungen über die KI-Schnittstelle eingetragen wird.
+Standard:
+.BR KI\-Agent .
+Umgebung:
+.BR ELAGER_AI_USER .
+.TP
+.B \-\-ai\-readonly
+Die KI-Schnittstelle darf nur lesen: Schreibende MCP-Werkzeuge werden weder
+aufgelistet noch ausgeführt.
+.TP
+.BI \-\-token " Geheimnis"
+Bearer-Token, das für
+.B /api
+und
+.B /mcp
+verlangt wird.
+Clients senden
+.BR "\%Authorization: Bearer " \fIGeheimnis\fP.
+Dringend empfohlen, wenn ins Netz gebunden wird.
+Umgebung:
+.BR ELAGER_TOKEN .
+.SS Dokumentenzugriff
+EleLa speichert Pfade so, wie der Windows-Client sie gesehen hat
+.RB ( \(rs\(rsPDC\(rsUsers\(rs... ,
+.BR H:\(rs... ,
+.BR ($P)\(rsProjekt\(rs ).
+ElageR löst sie in drei Schritten auf:
+.IP 1. 4
+.B ($P)
+am Anfang eines Pfades wird durch das Projektverzeichnis ersetzt,
+.B ($B)
+durch das Bauteilverzeichnis; beide stammen aus der EleLa-Tabelle
+.B param
+.RB ( VerzProjekt ,
+.BR VerzBauteil ).
+.IP 2. 4
+Das erste passende
+.B \-\-path\-map
+schreibt das Präfix um (längstes Präfix zuerst, ohne Beachtung der
+Groß-/Kleinschreibung,
+.B \(rs
+und
+.B /
+gelten als gleich, Treffer enden an einer Ordnergrenze).
+.IP 3. 4
+Das Ergebnis muss ein absoluter Pfad sein, der nach Auflösen symbolischer
+Links und von
+.B ..
+innerhalb eines der
+.BR \-\-doc\-root -Verzeichnisse
+liegt.
+.PP
+Auch innerhalb eines Dokumentenverzeichnisses liefert ElageR niemals aus:
+versteckte Dateien oder Ordner (jeder Pfadbestandteil, der mit einem Punkt
+beginnt), Einstellungs- und Datenbankdateien sowie deren Sicherungen (Namen,
+die auf
+.BR .ini ,
+.BR .ini.bak ,
+.BR .bak ,
+.BR .sq3 ,
+.BR .sqlite ,
+.BR .sqlite3 ,
+.BR .db ,
+.BR .env ,
+.BR .pem ,
+.B .key
+enden oder
+.B .elager\-tmp
+enthalten).
+Ordnerlisten steigen nicht in symbolisch verlinkte Ordner ab.
+.SH UMGEBUNG
+.TP
+.B ELAGER_CONFIG
+Wie
+.BR \-\-config .
+.TP
+.B ELAGER_INI
+Wie
+.BR \-\-ini .
+.TP
+.B ELAGER_DB_URL
+Wie
+.BR \-\-db .
+.TP
+.B ELAGER_LOG
+Wie
+.BR \-\-log .
+.TP
+.B ELAGER_BIND
+Wie
+.BR \-\-bind .
+.TP
+.B ELAGER_USER
+Wie
+.BR \-\-user .
+.TP
+.B ELAGER_TOKEN
+Wie
+.BR \-\-token .
+.TP
+.B ELAGER_AI_USER
+Wie
+.BR \-\-ai\-user .
+.PP
+Eine Kommandozeilenoption hat Vorrang vor ihrer Umgebungsvariablen; beide
+haben Vorrang vor der
+.IR ElageR.ini .
+.TP
+.B RUST_LOG
+Protokollfilter (Standard
+.BR info,sqlx=warn ),
+z.\~B.\&
+.B RUST_LOG=debug
+für mehr Einzelheiten.
+.TP
+.BR XDG_CONFIG_HOME ", " XDG_STATE_HOME ", " HOME
+Basisverzeichnisse der
+.I ElageR.ini
+und der Protokolldatei unter Linux und anderen Unix-Systemen.
+.TP
+.BR APPDATA ", " LOCALAPPDATA
+Basisverzeichnisse der
+.I ElageR.ini
+und der Protokolldatei unter Windows.
+.TP
+.B ELAGER_DAEMON_CHILD
+Wird intern im Hintergrundprozess gesetzt; nicht selbst setzen.
+.SH DATEIEN
+.TP
+.I EleLa.ini
+Die Einstellungsdatei von EleLa, gemeinsam mit EleLa genutzt.
+ElageR liest daraus die Datenbankverbindung im Abschnitt
+.B [DB]
+(siehe
+.BR elager.ini (5))
+und kann die ganze Datei auf der Seite Einstellungen der Oberfläche
+bearbeiten.
+Gesucht wird wie unter
+.B BESCHREIBUNG
+beschrieben.
+.TP
+.I ElageR.ini
+ElageRs eigene Einstellungen, siehe
+.BR elager.ini (5).
+Ort: siehe
+.BR \-\-config .
+Wird von der Seite Einstellungen angelegt und ist nur für den Eigentümer
+lesbar (Modus 0600).
+.TP
+.I ~/.local/state/elager/elager.log
+Protokolldatei des Hintergrundservers (Standard; für macOS und Windows siehe
+.BR \-\-log ).
+.TP
+.I ~/.local/state/elager/elager.pid
+PID des Hintergrundservers, immer neben der Protokolldatei.
+Wird entfernt, wenn dieser Server endet.
+.TP
+.IR EleLa.ini.bak ", " ElageR.ini.bak
+Vorherige Fassung einer Einstellungsdatei; wird beim Speichern auf der Seite
+Einstellungen daneben geschrieben.
+.TP
+.I ~/.local/state/elager/backup/
+Sicherungsverzeichnis für den Fall, dass eine Einstellungsdatei beschreibbar
+ist, ihr Ordner aber nicht (etwa eine
+.I EleLa.ini
+in einem Ordner, der root gehört): Die Datei wird dann an Ort und Stelle
+neu geschrieben, und die vorherige Fassung landet hier als
+.IB Name .bak
+mit Modus 0600.
+Unter macOS
+.IR ~/Library/Logs/ElageR/backup ,
+unter Windows
+.IR %LOCALAPPDATA%\(rsElageR\(rsbackup .
+Dieser Ort richtet sich nicht nach
+.BR \-\-log .
+.SH HINTERGRUNDBETRIEB
+.B elager serve
+(und
+.B elager
+ohne Befehl) startet eine vom Terminal gelöste Kopie seiner selbst (Unix:
+neue Sitzung über
+.BR setsid (2),
+Windows: abgelöster Prozess ohne Konsole) mit zusätzlichem
+.B \-\-foreground
+und hängt deren Ausgabe an die Protokolldatei an.
+Der startende Prozess wartet bis zu 30 Sekunden, bis der Server Verbindungen
+annimmt, schreibt die PID-Datei, gibt PID, URL, Protokolldatei und den Befehl
+zum Beenden aus und endet mit Status 0.
+.PP
+Endet der Hintergrundprozess sofort oder antwortet er nicht rechtzeitig,
+werden die letzten Zeilen angezeigt, die er ins Protokoll geschrieben hat, und
+der Rückgabewert ist 1.
+Ist der Port schon belegt (läuft bereits ein anderes ElageR?), wird nichts
+gestartet.
+.PP
+Den Hintergrundserver beendet man mit
+.BI "kill " PID
+(SIGTERM; unter Windows
+.BI "taskkill /F /PID " PID\fR).\fP
+Bei SIGTERM oder SIGINT beendet der Server offene Anfragen, entfernt seine
+PID-Datei und endet.
+.PP
+Für systemd
+.RB ( Type=simple ),
+Container und zur Fehlersuche
+.B \-f
+verwenden.
+Eine minimale Unit:
+.PP
+.in +4n
+.EX
+[Service]
+Type=simple
+User=elager
+ExecStart=/usr/bin/elager \-f \-\-ini /srv/elela/EleLa.ini serve \-\-no\-browser
+.EE
+.in
+.SH MCP
+ElageR spricht das Model Context Protocol.
+Es bietet 31 Werkzeuge, um den Bestand zu durchsuchen und anzusehen, und,
+sofern erlaubt, um Lagerbuchungen, Inventuren und Umlagerungen vorzunehmen,
+Bauteile und Varianten, Lieferantenangebote und Bestellungen anzulegen.
+Änderungen über MCP werden unter dem KI-Benutzernamen festgehalten
+.RB ( \-\-ai\-user ,
+Standard
+.BR KI\-Agent ).
+Mit
+.B \-\-ai\-readonly
+oder
+.B \-\-readonly
+werden nur die lesenden Werkzeuge aufgelistet, und schreibende Aufrufe werden
+abgewiesen.
+Gespeicherte Passwörter von Adressen werden niemals herausgegeben.
+.SS Lokal (stdio)
+.B elager \-\-mcp
+(oder
+.BR "elager mcp" )
+liest JSON-RPC-Nachrichten zeilenweise von der Standardeingabe und antwortet
+auf der Standardausgabe; die Protokollausgabe geht auf die
+Standardfehlerausgabe.
+Es startet keinen HTTP-Server und löst sich nie vom Terminal, kann also neben
+einem bereits laufenden
+.B elager serve
+auf derselben Datenbank laufen.
+Anmeldung bei Claude Code:
+.PP
+.in +4n
+.EX
+claude mcp add \-\-scope user elager \-\- /usr/bin/elager \-\-mcp \-\-ini /path/EleLa.ini
+.EE
+.in
+.PP
+oder in der Konfiguration von Claude Desktop und ähnlichen Clients:
+.PP
+.in +4n
+.EX
+{ "mcpServers": { "elager": { "command": "/usr/bin/elager",
+  "args": ["\-\-mcp", "\-\-ini", "/path/EleLa.ini"] } } }
+.EE
+.in
+.SS Netzwerk (Streamable HTTP)
+Ein laufendes
+.B elager serve
+beantwortet MCP-Anfragen unter
+.BI http:// Host :8484/mcp\fR.\fP
+.PP
+.in +4n
+.EX
+claude mcp add \-\-transport http elager http://127.0.0.1:8484/mcp
+.EE
+.in
+.PP
+Wurde der Server mit
+.B \-\-token
+gestartet, muss der Client den Header
+.BR "\%Authorization: Bearer " \fIToken\fP
+senden, z.\~B.\&
+.B \-\-header \(dq\%Authorization: Bearer
+.IB Token \(dq
+bei
+.BR "claude mcp add" .
+.SH SICHERHEIT
+.TP
+.B Standardmäßig nur Loopback
+Ohne
+.B \-\-bind
+lauscht der Server nur auf
+.BR 127.0.0.1:8484 .
+Lauscht er ohne Token auf einer Netzwerkadresse, wird eine Warnung
+protokolliert: Dann kann jeder im Netz lesen und buchen.
+.TP
+.B Token
+Mit
+.B \-\-token
+braucht jede Anfrage an
+.B /api
+und
+.B /mcp
+den Header
+.BR "\%Authorization: Bearer " \fIToken\fP.
+Weil Bilder und Dateilinks keinen Header senden können, akzeptieren Bild- und
+Datei-Downloads stattdessen einen eigenen, nur lesenden Schlüssel als
+.BR ?token= ;
+er wird bei jedem Start neu erzeugt und ist nie gleich dem API-Token.
+Ein Token auf der Kommandozeile ist in der Prozessliste sichtbar; besser
+.B ELAGER_TOKEN
+oder
+.B [Server] Token
+in der
+.I ElageR.ini
+verwenden.
+.TP
+.B Origin-Prüfung und Schutz vor DNS-Rebinding
+ElageR sendet keine CORS-Header.
+Anfragen an
+.B /api
+und
+.BR /mcp ,
+die einen Browser-Header
+.B Origin
+tragen, müssen vom selben Ursprung kommen wie der Header
+.BR Host ,
+sonst werden sie mit 403 abgewiesen.
+Ist ElageR an eine Loopback-Adresse gebunden, muss auch der Header
+.B Host
+ein Loopback-Name sein
+.RB ( localhost ,
+.BI * .localhost\fR,\fP
+.BR 127.x.x.x ,
+.BR [::1] );
+das verhindert DNS-Rebinding (eine fremde Domain, die auf 127.0.0.1 auflöst).
+Ein Reverse-Proxy vor einem an Loopback gebundenen ElageR darf deshalb den
+ursprünglichen Hostnamen nicht weiterreichen (nginx: kein
+.BR "proxy_set_header Host $host" ).
+.TP
+.B Serverseitige Werkzeuge
+Der Ordnerbrowser der Pfadauswahl-Knöpfe und der Test der
+Datenbankverbindung auf der Seite Einstellungen funktionieren nur, wenn
+ElageR an Loopback gebunden oder ein Token gesetzt ist.
+.TP
+.B Nur-Lese-Betrieb
+.B \-\-readonly
+öffnet die Datenbank nur lesend und sperrt die Seite Einstellungen;
+.B \-\-ai\-readonly
+schränkt nur die KI-Schnittstelle ein.
+.TP
+.B Geheimnisse
+Datenbankpasswort, Token und API-Schlüssel der Distributoren werden niemals an
+den Browser oder die KI gesendet.
+Die Seite Einstellungen zeigt nur, ob ein solcher Wert gesetzt ist; er kann
+ersetzt oder entfernt, aber nicht gelesen werden.
+Unbekannte Schlüssel, deren Name
+.BR pass ,
+.BR secret ,
+.B token
+oder
+.B key
+enthält, werden genauso behandelt.
+Beim Speichern der Seite Einstellungen nennt das Protokoll nur die geänderten
+Schlüssel, nie deren Werte.
+.TP
+.B Dateien
+Siehe
+.BR Dokumentenzugriff :
+nichts außerhalb der
+.BR \-\-doc\-root -Verzeichnisse
+und keine Einstellungs-, Datenbank- oder versteckten Dateien.
+.PP
+Niemals gegen eine Produktivdatenbank entwickeln oder experimentieren;
+stattdessen eine Kopie verwenden.
+.SH RÜCKGABEWERT
+.TP
+.B 0
+Erfolg; bei
+.B serve
+wurde der Hintergrundserver gestartet und antwortet, oder der
+Vordergrundserver wurde regulär beendet.
+.TP
+.B 1
+Ein Fehler ist aufgetreten (Datenbank nicht erreichbar, keine
+.I EleLa.ini
+gefunden, keine EleLa-Datenbank, Port belegt, Hintergrundprozess
+fehlgeschlagen, \&...).
+Die Meldung erscheint auf der Standardfehlerausgabe mit dem Präfix
+.BR Fehler: .
+.TP
+.B 2
+Ungültige Kommandozeile (unbekannte Option, ungültiger Wert).
+.SH BEISPIELE
+Neben der
+.I EleLa.ini
+im Hintergrund starten und den Browser öffnen:
+.PP
+.in +4n
+.EX
+cd /srv/elela && elager
+.EE
+.in
+.PP
+Im Vordergrund, mit ausdrücklich angegebener Datenbank, ohne Browser:
+.PP
+.in +4n
+.EX
+elager \-f \-\-db sqlite:///srv/elela/EleLa.sq3 serve \-\-no\-browser
+.EE
+.in
+.PP
+PostgreSQL, nur lesend:
+.PP
+.in +4n
+.EX
+elager \-\-readonly \-\-db \(aqpostgres://elela:secret@db.lan:5432/EleLa\(aq
+.EE
+.in
+.PP
+Im Netz erreichbar, mit Token und Dokumentenzugriff:
+.PP
+.in +4n
+.EX
+export ELAGER_TOKEN=$(openssl rand \-hex 24)
+elager \-\-ini /srv/elela/EleLa.ini \e
+    \-\-doc\-root /mnt/pdc \-\-path\-map \(aq\(rs\(rsPDC\(rsUsers=/mnt/pdc\(aq \e
+    serve \-\-bind 0.0.0.0:8484 \-\-no\-browser
+.EE
+.in
+.PP
+Den Hintergrundserver beenden:
+.PP
+.in +4n
+.EX
+kill "$(cat ~/.local/state/elager/elager.pid)"
+.EE
+.in
+.PP
+MCP für Claude Code, die KI darf nur lesen:
+.PP
+.in +4n
+.EX
+claude mcp add \-\-scope user elager \-\- \e
+    /usr/bin/elager \-\-mcp \-\-ai\-readonly \-\-ini /path/EleLa.ini
+.EE
+.in
+.PP
+Eine Testdatenbank anlegen und die Erweiterung installieren:
+.PP
+.in +4n
+.EX
+elager new\-db /tmp/Test.sq3
+elager \-\-db sqlite:///tmp/Test.sq3 db install
+elager \-\-db sqlite:///tmp/Test.sq3 db info
+.EE
+.in
+.SH SIEHE AUCH
+.BR elager.ini (5),
+.BR kill (1),
+.BR systemd.service (5),
+.BR sqlite3 (1),
+.BR psql (1)
+.PP
+.I README.md
+und
+.I docs/DATENMODELL.md
+in den ElageR-Quellen;
+das Model Context Protocol:
+.UR https://modelcontextprotocol.io/
+.UE .

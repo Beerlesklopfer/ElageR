@@ -3,35 +3,26 @@
 .\"
 .\" Manual page for elager(1), man(7) format.
 .TH ELAGER 1 2026-12-03 "ElageR 0.1.0" "User Commands"
+.nh
 .SH NAME
 elager \- electronics inventory server compatible with EleLa, with web GUI, REST API and MCP interface
 .SH SYNOPSIS
 .SY elager
-.RI [ global-options ]
-.RB [ serve
-.RI [ serve-options ]]
+.RI [ options ]
+.RB [ serve ]
 .YS
 .SY elager
-.RI [ global-options ]
-.B \-m
-|
-.B \-\-mcp
+.RI [ options ]
+.BR \-m " | " \-\-mcp " | " mcp
 .YS
 .SY elager
-.RI [ global-options ]
-.B mcp
-.RB [ \-\-ai\-user
-.IR name ]
-.RB [ \-\-ai\-readonly ]
-.YS
-.SY elager
-.RI [ global-options ]
+.RI [ options ]
 .B db
 .BR info " | " ddl " | " install " | " uninstall
 .RB [ \-\-purge ]
 .YS
 .SY elager
-.RI [ global-options ]
+.RI [ options ]
 .B new\-db
 .I path
 .YS
@@ -177,8 +168,12 @@ and
 .B new\-db
 always run in the foreground.
 .SH OPTIONS
-.SS Global options
-These options may be given before or after the command.
+.SS General options
+All options of
+.B elager
+are global: they may be given before or after the command, and also
+without a command.
+Options a command does not use are ignored by it.
 .TP
 .BI \-\-config " file"
 ElageR's own settings file.
@@ -286,7 +281,18 @@ Print help (also after a command, e.g.
 .TP
 .BR \-V ", " \-\-version
 Print the version.
-.SS Options of serve
+.SS Server and AI options
+These options configure the server
+.RB ( serve ,
+or
+.B elager
+without a command);
+.B \-\-ai\-user
+and
+.B \-\-ai\-readonly
+also apply to the stdio MCP server
+.RB ( \-\-mcp ,
+.BR mcp ).
 .TP
 .BI \-\-bind " address" : port
 Address to listen on.
@@ -338,31 +344,6 @@ Clients send
 Strongly recommended when binding to the network.
 Environment:
 .BR ELAGER_TOKEN .
-.SS Options of mcp
-.TP
-.BI \-\-ai\-user " name"
-As for
-.BR serve .
-Environment:
-.BR ELAGER_AI_USER .
-.TP
-.B \-\-ai\-readonly
-As for
-.BR serve .
-.PP
-These two options belong to the
-.B mcp
-command; the short form
-.B \-\-mcp
-does not accept them.
-Use
-.B elager mcp \-\-ai\-readonly
-or set
-.B AiUser
-and
-.B AiReadonly
-in
-.IR ElageR.ini .
 .SS Document access
 EleLa stores paths as the Windows client saw them
 .RB ( \(rs\(rsPDC\(rsUsers\(rs... ,
@@ -426,35 +407,24 @@ Same as
 Same as
 .BR \-\-log .
 .TP
-.BR ELAGER_BIND ", " ELAGER_USER ", " ELAGER_TOKEN
+.B ELAGER_BIND
 Same as
-.BR \-\-bind ,
-.B \-\-user
-and
-.B \-\-token
-of
-.BR serve .
+.BR \-\-bind .
+.TP
+.B ELAGER_USER
+Same as
+.BR \-\-user .
+.TP
+.B ELAGER_TOKEN
+Same as
+.BR \-\-token .
 .TP
 .B ELAGER_AI_USER
 Same as
-.B \-\-ai\-user
-of
-.B serve
-and
-.BR mcp .
+.BR \-\-ai\-user .
 .PP
-The variables of the last two entries are only read when the command
-.RB ( serve
-or
-.BR mcp )
-is written out on the command line.
-When
-.B elager
-is started without a command, or with
-.BR \-\-mcp ,
-they are ignored and the values come from
-.I ElageR.ini
-or the defaults.
+A command line option overrides its environment variable; both override
+.IR ElageR.ini .
 .TP
 .B RUST_LOG
 Log filter (default
@@ -780,7 +750,7 @@ MCP for Claude Code, AI may only read:
 .in +4n
 .EX
 claude mcp add \-\-scope user elager \-\- \e
-    /usr/bin/elager \-\-ini /path/EleLa.ini mcp \-\-ai\-readonly
+    /usr/bin/elager \-\-mcp \-\-ai\-readonly \-\-ini /path/EleLa.ini
 .EE
 .in
 .PP

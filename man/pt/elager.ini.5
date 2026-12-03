@@ -1,0 +1,423 @@
+.\" -*- coding: UTF-8 -*-
+.\" SPDX-FileCopyrightText: 2026 ElageR contributors
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.\"
+.\" Página de manual de elager.ini(5), formato man(7), em português.
+.TH ELAGER.INI 5 2026-12-03 "ElageR 0.1.0" "Formatos de ficheiros"
+.nh
+.SH NOME
+ElageR.ini \- ficheiro de definições do servidor de inventário de eletrónica ElageR
+.SH SINOPSE
+.I ElageR.ini
+junto ao programa
+.B elager
+(instalação portátil)
+.br
+.I ~/.config/elager/ElageR.ini
+(Linux e outros sistemas Unix)
+.br
+.I ~/Library/Application Support/ElageR/ElageR.ini
+(macOS)
+.br
+.I %APPDATA%\(rsElageR\(rsElageR.ini
+(Windows)
+.SH DESCRIÇÃO
+.I ElageR.ini
+contém as definições de
+.BR elager (1)
+que não fazem parte do EleLa: onde está o
+.IR EleLa.ini ,
+como o servidor escuta, que pastas de documentos podem ser servidas e as
+credenciais das interfaces dos distribuidores.
+A ligação à base de dados propriamente dita fica no
+.I EleLa.ini
+partilhado com o EleLa (ver
+.B "PARÂMETROS DO EleLa.ini AVALIADOS PELO ELAGER"
+mais abaixo).
+.PP
+O ficheiro é opcional.
+Sem ele, aplicam-se as predefinições indicadas abaixo.
+.SH LOCALIZAÇÃO
+.B elager
+usa o primeiro dos seguintes:
+.IP 1. 4
+o ficheiro indicado com
+.B \-\-config
+ou com a variável de ambiente
+.B ELAGER_CONFIG
+(não precisa de existir ainda);
+.IP 2. 4
+.I ElageR.ini
+no diretório do executável
+.BR elager ,
+se lá existir esse ficheiro (instalação portátil, como no EleLa);
+.IP 3. 4
+o diretório de configuração do utilizador:
+.I $XDG_CONFIG_HOME/elager/ElageR.ini
+(predefinição
+.IR ~/.config/elager/ElageR.ini )
+em Linux e outros sistemas Unix,
+.I ~/Library/Application Support/ElageR/ElageR.ini
+em macOS,
+.I %APPDATA%\(rsElageR\(rsElageR.ini
+em Windows.
+.PP
+Os caminhos relativos no ficheiro
+.RB ( [EleLa] " Ini" ,
+.BR "[Dateien] DocRoot" )
+são resolvidos a partir da pasta do próprio
+.IR ElageR.ini ,
+pelo que uma instalação portátil pode ser movida como um todo.
+.SH FORMATO
+Um ficheiro INI clássico:
+.IP \(bu 2
+As linhas
+.BI [ secção ]
+iniciam uma secção, as linhas
+.IB chave = valor
+definem um valor.
+Os nomes de secções e de chaves não distinguem maiúsculas de minúsculas.
+.IP \(bu 2
+As linhas que começam por
+.B ;
+ou
+.B #
+são comentários.
+As linhas vazias são ignoradas.
+.IP \(bu 2
+Se uma chave aparecer mais de uma vez numa secção, prevalece a primeira
+ocorrência.
+.IP \(bu 2
+Os espaços no início e no fim de um valor são removidos; um valor vazio conta
+como não definido (aplica-se a predefinição).
+.IP \(bu 2
+Os interruptores estão ligados com
+.BR 1 ,
+.B true
+ou
+.B yes
+(sem distinguir maiúsculas de minúsculas); qualquer outro valor desliga-os.
+.IP \(bu 2
+As listas são separadas por
+.BR ; .
+.IP \(bu 2
+O ficheiro é lido como UTF-8 (com ou sem marca de ordem de bytes) ou, se não
+for UTF-8 válido, como Windows-1252.
+Ao guardar a partir da interface, mantêm-se a codificação, a marca de ordem de
+bytes, os fins de linha, os comentários, a ordem e as entradas desconhecidas.
+.SH PRECEDÊNCIA
+Para cada definição, prevalece a primeira fonte que fornecer um valor:
+.IP 1. 4
+a opção de linha de comandos de
+.BR elager (1);
+.IP 2. 4
+a variável de ambiente
+.B ELAGER_*
+correspondente;
+.IP 3. 4
+.IR ElageR.ini ;
+.IP 4. 4
+a predefinição interna.
+.PP
+Exceções:
+.IP \(bu 2
+.B Readonly
+e
+.B AiReadonly
+são interruptores que só podem ser ligados: ficam ligados se a opção de linha
+de comandos ou o ficheiro assim o indicarem.
+.IP \(bu 2
+.B DocRoot
+e
+.B PathMap
+são listas: assim que for indicado um
+.B \-\-doc\-root
+(ou
+.BR \-\-path\-map )
+na linha de comandos, toda a lista do ficheiro é ignorada, e não combinada.
+.PP
+.I ElageR.ini
+é lido uma única vez, ao arrancar.
+As alterações só produzem efeito depois de reiniciar o ElageR.
+.SH SECÇÕES E CHAVES
+.SS [EleLa]
+.TP
+.BR Ini " (ficheiro; predefinição: vazio)"
+Caminho do
+.I EleLa.ini
+de onde é lida a ligação à base de dados.
+Vazio: procura o
+.I EleLa.ini
+junto ao programa e depois no diretório de trabalho atual.
+Substituído por
+.B \-\-ini
+e
+.BR ELAGER_INI ;
+não é usado de todo se a base de dados for indicada com
+.BR \-\-db .
+.SS [Server]
+.TP
+.BR Bind " (predefinição: " 127.0.0.1:8484 )
+Endereço e porta em que o servidor escuta, na forma
+.IB ip : porta
+.RB ( [::1]:8484
+para IPv6; não são aceites nomes de anfitrião).
+.B 0.0.0.0:8484
+torna o ElageR acessível a partir da rede; nesse caso, defina
+.BR Token .
+Linha de comandos:
+.BR \-\-bind .
+.TP
+.BR User " (predefinição: o utilizador do sistema operativo)"
+Nome de utilizador predefinido registado nas alterações feitas pela interface.
+Linha de comandos:
+.BR \-\-user .
+.TP
+.BR AiUser " (predefinição: " KI\-Agent )
+Nome de utilizador registado nas alterações feitas pela interface de IA (MCP),
+tanto para
+.B serve
+como para
+.BR mcp / \-\-mcp .
+Linha de comandos:
+.BR \-\-ai\-user .
+.TP
+.BR AiReadonly " (interruptor; predefinição: " 0 )
+A interface de IA só pode ler: as ferramentas MCP de escrita não são
+oferecidas nem executadas.
+Aplica-se ao servidor e ao servidor MCP em stdio
+.RB ( "elager \-\-mcp" ).
+Linha de comandos:
+.BR \-\-ai\-readonly .
+.TP
+.BR Readonly " (interruptor; predefinição: " 0 )
+Abre a base de dados só para leitura.
+Ao contrário da opção de linha de comandos
+.BR \-\-readonly ,
+não bloqueia a página de definições, pelo que pode voltar a ser desligado a
+partir da interface.
+.TP
+.BR Token " (segredo; predefinição: vazio)"
+Token Bearer exigido para
+.B /api
+e
+.BR /mcp .
+Vazio: sem token, o que só é seguro enquanto
+.B Bind
+for um endereço de loopback.
+Linha de comandos:
+.BR \-\-token .
+Guardar o token aqui, em vez de na linha de comandos, mantém-no fora da lista
+de processos.
+.SS [Dateien]
+.TP
+.BR DocRoot " (lista de pastas; predefinição: vazio)"
+Pastas, separadas por
+.BR ; ,
+cujos ficheiros (pastas de projeto, PDFs, ficheiros KiCad e Gerber, fichas
+técnicas) podem ser servidos à interface e à IA.
+Vazio: não é servido nenhum ficheiro.
+Todas as pastas têm de existir, caso contrário o ElageR não arranca.
+Linha de comandos:
+.BR \-\-doc\-root .
+.TP
+.BR PathMap " (lista; predefinição: vazio)"
+Traduções de caminhos
+.IB de = para\fR,\fP
+separadas por
+.BR ; ,
+por exemplo
+.BR "\(rs\(rsPDC\(rsUsers=/mnt/pdc;H:=/mnt/h" .
+Converte os caminhos guardados pelo EleLa (tal como um cliente Windows os via)
+em caminhos locais.
+A comparação de prefixos não distingue maiúsculas de minúsculas e trata
+.B \(rs
+e
+.B /
+da mesma forma; prevalece o prefixo correspondente mais longo.
+.B ($P)=/srv/projects
+mapeia o marcador do diretório de projetos do EleLa quando esse diretório não
+está definido no EleLa.
+Linha de comandos:
+.BR \-\-path\-map .
+.SS Interfaces de distribuidores
+Estas secções guardam as credenciais das interfaces de distribuidores
+previstas (preços, stock e referências de encomenda diretamente do
+distribuidor; ver
+.I docs/LIEFERANTEN\-APIS.md
+no código-fonte).
+A página de definições guarda-as; esta versão do ElageR ainda não as usa.
+O seu lugar é aqui e não na base de dados partilhada.
+.TP
+.BR "[Mouser] ApiKey" " (segredo)"
+Chave da Mouser Search API.
+.TP
+.BR "[DigiKey] ClientId" ", " ClientSecret " (segredo)"
+Credenciais de cliente OAuth de uma aplicação DigiKey Product Information v4.
+.TP
+.BR "[DigiKey] Sandbox" " (interruptor; predefinição: " 0 )
+Usa a sandbox da DigiKey em vez da API de produção.
+.TP
+.BR "[Farnell] ApiKey" " (segredo)"
+Chave da element14 Product Search API.
+.TP
+.BR "[Farnell] Store" " (predefinição: " de.farnell.com )
+Loja Farnell; determina o idioma, os preços e a moeda.
+.TP
+.BR "[TME] Token" ", " Secret " (ambos segredos)"
+Token e segredo de aplicação da API da TME.
+.TP
+.BR "[LCSC] Key" ", " Secret " (ambos segredos)"
+Chave e segredo da LCSC Open API.
+.SH PÁGINA DE DEFINIÇÕES
+A página
+.B Definições
+(em alemão
+.BR Einstellungen )
+da interface web edita tanto o
+.I EleLa.ini
+(o ficheiro com que o ElageR funciona, o mesmo que o EleLa lê) como o
+.IR ElageR.ini :
+.IP \(bu 2
+Cada parâmetro conhecido aparece como campo de formulário com a sua
+predefinição; as entradas que o esquema não conhece aparecem como simples
+linhas chave/valor e são mantidas.
+.IP \(bu 2
+Cada campo de pasta e de ficheiro tem um botão de escolha que percorre as
+pastas do computador onde o ElageR está a correr.
+Por segurança, este navegador só funciona quando o ElageR escuta em loopback
+ou está definido um token.
+.IP \(bu 2
+Os segredos (palavra-passe da base de dados,
+.BR Token ,
+chaves e segredos de API, e chaves desconhecidas cujo nome contenha
+.BR pass ,
+.BR secret ,
+.B token
+ou
+.BR key )
+nunca são enviados ao navegador.
+A página só mostra se estão definidos; podem ser substituídos ou removidos.
+.IP \(bu 2
+Um parâmetro documentado deixado vazio é removido do ficheiro, pelo que o
+programa volta à sua predefinição.
+.IP \(bu 2
+Se o ficheiro tiver sido alterado entretanto (pelo EleLa ou por um editor),
+a gravação é recusada; recarregue a página e tente de novo.
+.IP \(bu 2
+A versão anterior é mantida como
+.I EleLa.ini.bak
+ou
+.I ElageR.ini.bak
+ao lado do ficheiro.
+O novo conteúdo é escrito num ficheiro temporário e depois renomeado para o
+lugar do original; as permissões e, quando possível, o proprietário e o grupo
+são mantidos.
+Se apenas o ficheiro, mas não a sua pasta, puder ser escrito, o ficheiro é
+reescrito no próprio local e a cópia de segurança vai para a pasta privada
+.I backup
+junto ao ficheiro de registo predefinido (p.\& ex.\&
+.IR ~/.local/state/elager/backup ),
+com modo 0600.
+.IP \(bu 2
+Um novo
+.I ElageR.ini
+é criado com leitura e escrita apenas para o proprietário (modo 0600), porque
+contém segredos.
+.IP \(bu 2
+Para o
+.IR EleLa.ini ,
+.B Testar conexão
+verifica os campos da base de dados sem guardar.
+Se o protocolo, o anfitrião, a porta ou o utilizador de uma base de dados de
+servidor forem alterados enquanto houver uma palavra-passe guardada, a
+palavra-passe tem de ser introduzida de novo (ou removida), para que a
+guardada nunca seja enviada a outro servidor.
+.IP \(bu 2
+A página fica só de leitura quando o ElageR foi iniciado com
+.BR \-\-readonly ,
+e não está disponível para guardar através de
+.BR "elager \-\-mcp" .
+As alterações que o próprio ElageR avalia só produzem efeito após um
+reinício.
+.SH PARÂMETROS DO EleLa.ini AVALIADOS PELO ELAGER
+Do
+.I EleLa.ini
+próprio do EleLa, o ElageR só avalia a secção
+.BR [DB] ,
+para construir a ligação à base de dados (salvo se for indicado
+.BR \-\-db ).
+Todos os outros parâmetros do EleLa são apenas mostrados e editados na
+página de definições.
+.PP
+O ficheiro é lido como UTF-8 (com ou sem marca de ordem de bytes) ou
+Windows-1252; os nomes de secções e de chaves não distinguem maiúsculas de
+minúsculas e prevalece a primeira ocorrência de uma chave, tal como no EleLa.
+.TP
+.BR Protocol " (predefinição: " sqlite\-3 )
+Tipo de base de dados, com o nome que o EleLa (Zeos) lhe dá.
+Os valores começados por
+.B sqlite
+selecionam SQLite, por
+.B postgres
+PostgreSQL, por
+.B mysql
+ou
+.B mariadb
+MySQL/MariaDB.
+Os outros protocolos suportados pelo EleLa (Firebird, MS SQL Server) são
+rejeitados pelo ElageR.
+.TP
+.BR HostName " (predefinição: " localhost )
+Servidor de base de dados (PostgreSQL, MySQL/MariaDB).
+.TP
+.BR Port " (predefinição: " 5432 " para PostgreSQL, " 3306 " para MySQL/MariaDB)"
+Porta do servidor de base de dados.
+.TP
+.BR Database " (predefinição: " EleLa.sq3 )
+Em SQLite, o ficheiro da base de dados; um caminho relativo conta a partir
+da pasta do
+.IR EleLa.ini ,
+e são aceites barras invertidas.
+Em bases de dados de servidor, o nome da base de dados.
+.TP
+.B User
+Nome de utilizador no servidor de base de dados.
+.TP
+.B Password
+Palavra-passe do servidor de base de dados.
+Nunca é mostrada na interface nem enviada à IA.
+.SH EXEMPLO
+.in +4n
+.EX
+; ElageR.ini
+[EleLa]
+Ini=/srv/elela/EleLa.ini
+
+[Server]
+Bind=0.0.0.0:8484
+Token=4f1c0d7e9a2b...
+AiUser=KI\-Agent
+AiReadonly=1
+
+[Dateien]
+DocRoot=/mnt/pdc;/srv/datasheets
+PathMap=\(rs\(rsPDC\(rsUsers=/mnt/pdc;H:=/mnt/h
+
+[Farnell]
+Store=de.farnell.com
+.EE
+.in
+.SH FICHEIROS
+.TP
+.I ElageR.ini
+Este ficheiro; ver
+.BR LOCALIZAÇÃO .
+.TP
+.I ElageR.ini.bak
+Versão anterior, escrita pela página de definições.
+.TP
+.I EleLa.ini
+Ficheiro de definições do EleLa, origem da ligação à base de dados.
+.SH VEJA TAMBÉM
+.BR elager (1)
