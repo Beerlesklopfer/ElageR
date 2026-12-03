@@ -826,6 +826,15 @@ mod origin_tests {
 // Settings files (EleLa.ini, ElageR.ini) and the server-side path chooser
 // ---------------------------------------------------------------------------
 
+/// Folder browser and connection test only for this computer, or with a token:
+/// otherwise anyone in the network could look around the server or probe hosts.
+fn server_tools_allowed(st: &AppState) -> Result<(), ApiError> {
+    if !st.loopback_only && st.token.is_none() {
+        return Err(DomainError::Conflict("Im Netzwerk ohne --token gesperrt: Ordnerauswahl und Verbindungstest nur lokal oder mit Token".into()).into());
+    }
+    Ok(())
+}
+
 fn settings_file(st: &AppState, id: &str) -> Result<(Option<std::path::PathBuf>, &'static [crate::settings::Param], bool), ApiError> {
     match id {
         "elela" => Ok((st.ini_path.as_ref().map(std::path::PathBuf::from), crate::settings::ELELA, false)),
@@ -844,7 +853,10 @@ async fn settings_get(State(st): State<Shared>) -> R<J> {
         Ok((elela, elager))
     })
     .await??;
-    Ok(Json(json!({ "elela": elela, "elager": elager })))
+    // Path translation for the folder chooser: EleLa.ini must get the paths the
+    // EleLa clients see (\\PDC\…), not the server's (/mnt/pdc/…).
+    let maps: Vec<_> = st.files.maps.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
+    Ok(Json(json!({ "elela": elela, "elager": elager, "path_maps": maps })))
 }
 
 async fn settings_put(State(st): State<Shared>, User(a): User, Path(id): Path<String>, Json(b): Json<crate::settings::Save>) -> R<J> {
@@ -876,6 +888,7 @@ struct TestDb {
 
 /// Tries a read-only connection with the values from the form (nothing is saved).
 async fn settings_test_db(State(st): State<Shared>, Json(b): Json<TestDb>) -> R<J> {
+    server_tools_allowed(&st)?;
     let mut ini = match &st.ini_path {
         Some(p) => crate::config::EleLaIni::load(std::path::Path::new(p)).unwrap_or_else(|_| crate::config::EleLaIni { path: p.into(), ..Default::default() }),
         None => crate::config::EleLaIni::default(),
@@ -921,7 +934,8 @@ struct FsQ {
     ext: String,
 }
 
-async fn fs_list(Query(q): Query<FsQ>) -> R<crate::settings::FsListing> {
+async fn fs_list(State(st): State<Shared>, Query(q): Query<FsQ>) -> R<crate::settings::FsListing> {
+    server_tools_allowed(&st)?;
     let l = tokio::task::spawn_blocking(move || crate::settings::list_dir(q.path.as_deref(), q.files, &q.ext)).await??;
     Ok(Json(l))
 }

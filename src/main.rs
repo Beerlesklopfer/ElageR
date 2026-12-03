@@ -161,11 +161,14 @@ fn db_url(cli: &Cli) -> Result<(String, Option<String>)> {
 
 /// Fills in what neither command line nor environment set from the ElageR.ini.
 fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
+    // relative paths in the ElageR.ini count from its own folder (portable install)
+    let base = ini.path.parent().map(PathBuf::from).unwrap_or_default();
+    let rel = |p: String| base.join(p);
     if cli.ini.is_none() {
-        cli.ini = ini.get("EleLa", "Ini").map(PathBuf::from);
+        cli.ini = ini.get("EleLa", "Ini").map(rel);
     }
     if cli.doc_root.is_empty() {
-        cli.doc_root = ini.list("Dateien", "DocRoot").into_iter().map(PathBuf::from).collect();
+        cli.doc_root = ini.list("Dateien", "DocRoot").into_iter().map(rel).collect();
     }
     if cli.path_map.is_empty() {
         cli.path_map = ini.list("Dateien", "PathMap");
@@ -207,6 +210,9 @@ fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
 
 async fn run() -> Result<()> {
     let mut cli = Cli::parse();
+    // only an explicit --readonly locks the settings files; Readonly=1 in the
+    // ElageR.ini must stay switchable from the settings page
+    let cli_readonly = cli.readonly;
     if cli.mcp {
         match &cli.cmd {
             None => cli.cmd = Some(Cmd::Mcp { ai_user: None, ai_readonly: false }),
@@ -262,7 +268,7 @@ async fn run() -> Result<()> {
         );
     }
 
-    let settings_locked = cli.readonly.then(|| "Schreibgeschützter Betrieb (--readonly): Einstellungen nicht änderbar".to_string());
+    let settings_locked = cli_readonly.then(|| "Schreibgeschützter Betrieb (--readonly): Einstellungen nicht änderbar".to_string());
     match cli.cmd.expect("set by apply_elager_ini") {
         Cmd::Serve { bind, no_browser, user, ai_user, ai_readonly, token } => {
             let bind = bind.expect("set by apply_elager_ini");

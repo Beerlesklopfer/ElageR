@@ -6,7 +6,9 @@
   import PathPicker from './PathPicker.svelte';
   import { t } from '../lib/i18n.svelte.js';
 
-  let { value = $bindable(''), mode = 'dir', ext = '', multi = false, disabled = false, placeholder = '', id } = $props();
+  // toServer: stored value → path to open the chooser at; fromServer: chosen path → stored value
+  let { value = $bindable(''), mode = 'dir', ext = '', multi = false, disabled = false, placeholder = '', id,
+    toServer = (v) => v, fromServer = (p) => p } = $props();
 
   let open = $state(false);
   let target = $state(-1); // row the chooser writes to (-1 = new row / single field)
@@ -18,12 +20,13 @@
     target = i;
     open = true;
   }
-  function picked(p) {
+  function picked(server) {
+    const p = fromServer(server);
     if (!multi) value = p;
     else if (target < 0) setRows([...rows, p]);
     else setRows(rows.map((r, i) => (i === target ? p : r)));
   }
-  const start = $derived(multi ? (rows[target] ?? rows[rows.length - 1] ?? '') : value);
+  const start = $derived(toServer(multi ? (rows[target] ?? rows[rows.length - 1] ?? '') : (value || placeholder)));
   const label = t(mode === 'dir' ? 'picker.choose_dir' : 'picker.choose_file');
 </script>
 

@@ -11,6 +11,20 @@
 
   const tabs = ['general', 'elager', 'elela'];
   let tab = $state('general');
+  let dirty = $state(0);
+  function switchTab(k) {
+    if (k === tab) return;
+    if (dirty && !confirm(t('ini.leave'))) return;
+    dirty = 0;
+    tab = k;
+  }
+  // closing or reloading the page with unsaved settings asks first
+  $effect(() => {
+    if (!dirty) return;
+    const h = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  });
   let files = $state(null);
   let error = $state('');
   async function load() {
@@ -24,14 +38,14 @@
   <h1>{t('settings.title')}</h1>
   <div class="tabs" role="tablist">
     {#each tabs as k}
-      <button role="tab" aria-selected={tab === k} class:on={tab === k} onclick={() => (tab = k)}>{t(`settings.tab.${k}`)}</button>
+      <button role="tab" aria-selected={tab === k} class:on={tab === k} onclick={() => switchTab(k)}>{t(`settings.tab.${k}`)}</button>
     {/each}
   </div>
 
   {#if tab !== 'general'}
     {#if error}<p class="empty">{error}</p>
     {:else if !files}<p class="empty">{t('common.loading')}</p>
-    {:else}<IniEditor file={files[tab]} onsaved={load} />{/if}
+    {:else}{#key tab}<IniEditor file={files[tab]} maps={files.path_maps ?? []} bind:dirty onsaved={load} />{/key}{/if}
   {:else}
   <section class="panel form">
     <label class="field">{t('settings.user')}

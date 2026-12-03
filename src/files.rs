@@ -104,14 +104,27 @@ impl FileAccess {
         self.allowed(&c).then_some(c)
     }
 
-    /// Inside a root, and no hidden component (`.git`, `.ssh`, `.env` …) below it.
+    /// Inside a root, no hidden component (`.git`, `.ssh`, `.env` …) below it, and
+    /// not a settings or database file (EleLa.ini holds the database password,
+    /// ElageR.ini the API keys).
     pub fn allowed(&self, canonical: &Path) -> bool {
+        if canonical.file_name().is_some_and(|n| sensitive_name(&n.to_string_lossy())) {
+            return false;
+        }
         self.roots.iter().any(|r| {
             canonical.strip_prefix(r).is_ok_and(|rest| {
                 !rest.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
             })
         })
     }
+}
+
+/// Files never served, even inside a document root: settings (with passwords and
+/// keys), their backups and temp files, database files.
+pub fn sensitive_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains(".elager-tmp")
+        || [".ini", ".ini.bak", ".bak", ".sq3", ".sqlite", ".sqlite3", ".db", ".env", ".pem", ".key"].iter().any(|e| n.ends_with(e))
 }
 
 /// Rough file category for the GUI and the AI: pdf, kicad, gerber, image, cad, doc, archive, other.
@@ -249,6 +262,10 @@ mod tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".git/config"), b"x").unwrap();
         assert!(fa.resolve(root.join(".git/config").to_str().unwrap(), &ph).is_none());
+        for secret in ["EleLa.ini", "ElageR.INI", "EleLa.ini.bak", "EleLa.sq3"] {
+            std::fs::write(root.join(secret), "x").unwrap();
+            assert!(fa.resolve(root.join(secret).to_str().unwrap(), &ph).is_none(), "{secret}");
+        }
         // symlink loop: listing terminates, each file once
         #[cfg(unix)]
         {

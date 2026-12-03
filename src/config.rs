@@ -36,10 +36,12 @@ impl EleLaIni {
                 continue;
             }
             if let Some((k, v)) = l.split_once('=') {
+                // first occurrence wins, like EleLa's TIniFile
                 sections
                     .entry(cur.clone())
                     .or_default()
-                    .insert(k.trim().to_lowercase(), v.to_string());
+                    .entry(k.trim().to_lowercase())
+                    .or_insert_with(|| v.to_string());
             }
         }
         Ok(EleLaIni {

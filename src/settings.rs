@@ -91,12 +91,11 @@ impl IniDoc {
         out
     }
 
-    /// Last value of `key` in `section` (case-insensitive), like EleLa reads it.
+    /// First value of `key` in `section` (case-insensitive), like EleLa's TIniFile reads it.
     pub fn get(&self, section: &str, key: &str) -> Option<String> {
         self.entries()
             .into_iter()
-            .filter(|(s, k, _)| s.eq_ignore_ascii_case(section) && k.eq_ignore_ascii_case(key))
-            .last()
+            .find(|(s, k, _)| s.eq_ignore_ascii_case(section) && k.eq_ignore_ascii_case(key))
             .map(|(_, _, v)| v)
     }
 
@@ -177,31 +176,103 @@ pub fn fingerprint(bytes: &[u8]) -> String {
     format!("{h:016x}")
 }
 
-/// Writes atomically next to the original (temp file + rename), keeps the
-/// previous content as `<name>.bak`, keeps the file permissions. New files with
-/// secrets (ElageR.ini) are created readable only by the owner.
-pub fn write_file(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
+/// One save at a time: read, compare fingerprint and write must not interleave.
+static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Creates a new file that is never more readable than `mode` (Unix), not even briefly.
+fn create_with_mode(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let f = o.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // the umask may have taken bits away; set exactly what the original had
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    }
+    Ok(f)
+}
+
+/// Writes the settings file safely:
+/// - normally next to the original (temp file, fsync, rename), the previous
+///   content as `<name>.bak`, permissions and (best effort) owner kept;
+/// - if only the file but not its folder is writable (e.g. /opt/EleLa owned by
+///   root), in place; the backup then goes to `backup_dir`, readable by the owner only.
+///
+/// New files with secrets (ElageR.ini) are created readable only by the owner.
+pub fn write_file(path: &Path, bytes: &[u8], private: bool, backup_dir: &Path) -> Result<()> {
+    use std::io::Write;
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = target.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-    std::fs::create_dir_all(&dir).with_context(|| format!("Verzeichnis {} nicht anlegbar", dir.display()))?;
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "settings.ini".into());
-    let tmp = dir.join(format!(".{name}.elager-tmp"));
-    std::fs::write(&tmp, bytes).with_context(|| format!("{} nicht schreibbar (Schreibrechte im Verzeichnis?)", dir.display()))?;
     let existing = std::fs::metadata(&target).ok();
-    if let Some(m) = &existing {
-        let _ = std::fs::set_permissions(&tmp, m.permissions());
-        let _ = std::fs::copy(&target, dir.join(format!("{name}.bak")));
-    } else if private {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        existing.as_ref().map(|m| m.permissions().mode() & 0o7777).unwrap_or(if private { 0o600 } else { 0o644 })
+    };
+    #[cfg(not(unix))]
+    let mode = 0u32;
+    if existing.is_none() {
+        std::fs::create_dir_all(&dir).with_context(|| format!("Verzeichnis {} nicht anlegbar", dir.display()))?;
     }
-    std::fs::rename(&tmp, &target).map_err(|e| {
+    if dir_is_writable(&dir) {
+        let tmp = dir.join(format!(".{name}.{}.elager-tmp", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
-        anyhow::anyhow!("{} nicht ersetzbar: {e}", target.display())
-    })
+        let written = (|| -> Result<()> {
+            let mut f = create_with_mode(&tmp, mode)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+            #[cfg(unix)]
+            if let Some(m) = &existing {
+                use std::os::unix::fs::MetadataExt;
+                // keeps a shared group (EleLa users) when another user saves; may fail, then ours
+                let _ = std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid()));
+            }
+            Ok(())
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.context(format!("{} nicht schreibbar", dir.display())));
+        }
+        if existing.is_some() {
+            let _ = std::fs::copy(&target, dir.join(format!("{name}.bak")));
+        }
+        if let Err(e) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            bail!("{} nicht ersetzbar: {e}", target.display());
+        }
+        #[cfg(unix)]
+        if let Ok(d) = std::fs::File::open(&dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    } else if existing.is_some() {
+        std::fs::create_dir_all(backup_dir).with_context(|| format!("Sicherungsordner {} nicht anlegbar", backup_dir.display()))?;
+        let bak = backup_dir.join(format!("{name}.bak"));
+        let _ = std::fs::remove_file(&bak);
+        let old = std::fs::read(&target)?;
+        let mut b = create_with_mode(&bak, 0o600).with_context(|| format!("Sicherung {} nicht schreibbar", bak.display()))?;
+        b.write_all(&old)?;
+        b.sync_all()?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&target)
+            .with_context(|| format!("{} nicht schreibbar", target.display()))?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    } else {
+        bail!("{} ist nicht beschreibbar", dir.display())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -412,16 +483,18 @@ pub struct Save {
     pub changes: Vec<Change>,
 }
 
-fn dir_writable(path: &Path) -> bool {
+/// The file can be saved: it is writable itself (written in place if the folder is
+/// not), or it does not exist yet and can be created.
+fn can_write(path: &Path) -> bool {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     match std::fs::metadata(path) {
-        Ok(m) => !m.permissions().readonly() && dir_is_writable(dir),
+        Ok(_) => is_writable(path),
         Err(_) => {
             // Not there yet: the nearest existing ancestor must be writable.
             let mut d = Some(dir);
             while let Some(x) = d {
                 if x.exists() {
-                    return dir_is_writable(x);
+                    return is_writable(x);
                 }
                 d = x.parent();
             }
@@ -431,11 +504,15 @@ fn dir_writable(path: &Path) -> bool {
 }
 
 fn dir_is_writable(dir: &Path) -> bool {
+    is_writable(dir)
+}
+
+fn is_writable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
-        if let Ok(c) = CString::new(dir.as_os_str().as_bytes()) {
+        if let Ok(c) = CString::new(path.as_os_str().as_bytes()) {
             // SAFETY: plain libc call with a valid NUL-terminated path.
             return unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0;
         }
@@ -443,7 +520,7 @@ fn dir_is_writable(dir: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        std::fs::metadata(dir).map(|m| !m.permissions().readonly()).unwrap_or(false)
+        std::fs::metadata(path).map(|m| !m.permissions().readonly()).unwrap_or(false)
     }
 }
 
@@ -475,7 +552,7 @@ pub fn view(id: &'static str, path: Option<&Path>, schema: &'static [Param], loc
             Entry { set: !value.trim().is_empty(), value: (!secret).then_some(value), secret, section, key }
         })
         .collect();
-    let writable = dir_writable(path);
+    let writable = can_write(path);
     Ok(FileView {
         id,
         path: Some(path.display().to_string()),
@@ -489,8 +566,43 @@ pub fn view(id: &'static str, path: Option<&Path>, schema: &'static [Param], loc
     })
 }
 
+/// The stored database password may only stay if the server it belongs to stays.
+fn check_password_kept(doc: &IniDoc, changes: &[Change]) -> Result<()> {
+    let stored = doc.get("DB", "Password").is_some_and(|p| !p.trim().is_empty());
+    let pw_changed = changes.iter().any(|c| c.section.eq_ignore_ascii_case("DB") && c.key.eq_ignore_ascii_case("Password"));
+    if !stored || pw_changed {
+        return Ok(());
+    }
+    // SQLite (before and after) sends the password nowhere
+    let proto_after = changes
+        .iter()
+        .find(|c| c.section.eq_ignore_ascii_case("DB") && c.key.eq_ignore_ascii_case("Protocol"))
+        .map(|c| c.value.clone().unwrap_or_default())
+        .or_else(|| doc.get("DB", "Protocol"))
+        .unwrap_or_else(|| "sqlite-3".into());
+    let proto_before = doc.get("DB", "Protocol").unwrap_or_else(|| "sqlite-3".into());
+    let sqlite = |p: &str| p.trim().is_empty() || p.trim().to_lowercase().starts_with("sqlite");
+    if sqlite(&proto_before) && sqlite(&proto_after) {
+        return Ok(());
+    }
+    let moved = changes.iter().any(|c| {
+        c.section.eq_ignore_ascii_case("DB")
+            && ["Protocol", "HostName", "Port", "User"].iter().any(|k| c.key.eq_ignore_ascii_case(k))
+            && !c.value.as_deref().unwrap_or("").trim().eq_ignore_ascii_case(doc.get("DB", &c.key).as_deref().unwrap_or("").trim())
+    });
+    if moved {
+        bail!(crate::domain::DomainError::Invalid(
+            "Datenbanktyp, Server, Port oder Benutzer geändert: bitte das Passwort neu eingeben (oder entfernen), \
+             damit das gespeicherte nicht an einen anderen Server geht"
+                .into()
+        ));
+    }
+    Ok(())
+}
+
 /// Applies the changes; returns the number of entries changed.
 pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<usize> {
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
@@ -507,8 +619,22 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
     } else {
         IniDoc::parse(&bytes)
     };
+    // A documented parameter left empty is removed, so EleLa falls back to its
+    // default (an existing empty key would be read as "", not as the default).
+    let changes: Vec<Change> = s
+        .changes
+        .iter()
+        .map(|c| Change {
+            section: c.section.clone(),
+            key: c.key.clone(),
+            value: c.value.clone().filter(|v| !(v.trim().is_empty() && find_param(schema, &c.section, &c.key).is_some())),
+        })
+        .collect();
+    if find_param(schema, "DB", "Password").is_some() {
+        check_password_kept(&doc, &changes)?;
+    }
     let mut n = 0;
-    for c in &s.changes {
+    for c in &changes {
         if let Some(p) = find_param(schema, &c.section, &c.key) {
             if let Some(v) = &c.value {
                 validate(&p, v).map_err(|e| crate::domain::DomainError::Invalid(format!("[{}] {e}", p.section)))?;
@@ -522,7 +648,8 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
     if n > 0 {
         let out = doc.to_bytes().map_err(|e| crate::domain::DomainError::Invalid(format!("{e:#}")))?;
         if out != bytes {
-            write_file(path, &out, private)?;
+            let backup = crate::daemon::default_log().with_file_name("backup");
+            write_file(path, &out, private, &backup)?;
         }
     }
     Ok(n)
@@ -576,7 +703,7 @@ impl ElagerIni {
     }
 
     pub fn flag(&self, section: &str, key: &str) -> bool {
-        self.get(section, key).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        self.get(section, key).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"))
     }
 
     /// `;`-separated list.
@@ -618,9 +745,10 @@ fn places() -> Vec<FsEntry> {
         add("~", PathBuf::from(h));
     }
     if cfg!(windows) {
-        for d in b'C'..=b'Z' {
-            let p = PathBuf::from(format!("{}:\\", d as char));
-            add(&format!("{}:", d as char), p);
+        // probed once: an offline network drive can take seconds per probe
+        static DRIVES: std::sync::OnceLock<Vec<char>> = std::sync::OnceLock::new();
+        for d in DRIVES.get_or_init(|| (b'C'..=b'Z').map(char::from).filter(|d| Path::new(&format!("{d}:\\")).is_dir()).collect()) {
+            add(&format!("{d}:"), PathBuf::from(format!("{d}:\\")));
         }
     } else {
         add("/", PathBuf::from("/"));
@@ -765,6 +893,85 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    fn fp(f: &Path) -> String {
+        fingerprint(&std::fs::read(f).unwrap_or_default())
+    }
+    fn ch(section: &str, key: &str, value: Option<&str>) -> Change {
+        Change { section: section.into(), key: key.into(), value: value.map(Into::into) }
+    }
+
+    #[test]
+    fn password_stays_with_its_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("EleLa.ini");
+        std::fs::write(&f, "[DB]\nProtocol=postgresql\nHostName=db.lan\nUser=EleLa\nPassword=geheim\n").unwrap();
+        // moving the server without a new password is refused …
+        let bad = Save { fingerprint: fp(&f), changes: vec![ch("db", "hostname", Some("evil.example"))] };
+        assert!(save(&f, ELELA, &bad, false).is_err());
+        let bad = Save { fingerprint: fp(&f), changes: vec![ch("DB", "User", Some("root"))] };
+        assert!(save(&f, ELELA, &bad, false).is_err());
+        // … unchanged value, new password or removed password are fine
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("DB", "HostName", Some("DB.lan "))] };
+        assert!(save(&f, ELELA, &ok, false).is_ok());
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("DB", "HostName", Some("neu.lan")), ch("DB", "Password", Some("neu"))] };
+        assert!(save(&f, ELELA, &ok, false).is_ok());
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("DB", "HostName", Some("x.lan")), ch("DB", "Password", None)] };
+        assert!(save(&f, ELELA, &ok, false).is_ok());
+        assert!(!std::fs::read_to_string(&f).unwrap().contains("Password"));
+    }
+
+    #[test]
+    fn empty_documented_value_removes_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("EleLa.ini");
+        std::fs::write(&f, "[Programm]\nTempDir=/tmp\nEigenes=1\n").unwrap();
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("Programm", "TempDir", Some("")), ch("Programm", "Codierung", Some("")), ch("Programm", "Eigenes", Some(""))] };
+        save(&f, ELELA, &s, false).unwrap();
+        // documented: removed (EleLa uses its default); unknown: kept empty
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "[Programm]\nEigenes=\n");
+    }
+
+    #[test]
+    fn first_duplicate_wins() {
+        let d = IniDoc::parse(b"[DB]\nPort=1\nPort=2\n");
+        assert_eq!(d.get("DB", "Port").as_deref(), Some("1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_in_place_when_folder_is_locked() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("opt");
+        std::fs::create_dir(&locked).unwrap();
+        let f = locked.join("EleLa.ini");
+        std::fs::write(&f, "[DB]\nPort=1\n").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if dir_is_writable(&locked) {
+            return; // running as root: nothing to test
+        }
+        assert!(can_write(&f));
+        let backup = dir.path().join("backup");
+        write_file(&f, b"[DB]\nPort=2\n", false, &backup).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "[DB]\nPort=2\n");
+        assert_eq!(std::fs::read_to_string(backup.join("EleLa.ini.bak")).unwrap(), "[DB]\nPort=1\n");
+        assert_eq!(std::fs::metadata(backup.join("EleLa.ini.bak")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_mode_of_existing_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ElageR.ini");
+        std::fs::write(&f, "").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_file(&f, b"[A]\nb=c\n", true, dir.path()).unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o640);
+        assert!(!std::fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("elager-tmp")));
     }
 
     #[test]

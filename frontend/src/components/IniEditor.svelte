@@ -10,7 +10,9 @@
   import { toast, fail } from '../lib/toast.svelte.js';
   import PathField from './PathField.svelte';
 
-  let { file, onsaved } = $props();
+  // maps: path translation of the server ({from, to}, '/'-normalised); EleLa.ini
+  // gets the paths EleLa's clients see, the chooser browses the server's.
+  let { file, maps = [], onsaved, dirty = $bindable(0) } = $props();
 
   const K = (s, k) => `${s.toLowerCase()}\u0000${k.toLowerCase()}`;
   let edits = $state({}); // K → string | null (remove)
@@ -20,11 +22,11 @@
   let addedNames = $state({}); // K → original spelling of entries added here
   let testing = $state(false);
 
-  $effect(() => { file; edits = {}; test = null; });
+  $effect(() => { file.fingerprint; edits = {}; addedNames = {}; test = null; });
 
   const ro = $derived(!file.writable);
-  // last occurrence wins, like EleLa reads the file
-  const stored = $derived(Object.fromEntries(file.entries.map((e) => [K(e.section, e.key), e])));
+  // first occurrence wins, like EleLa's TIniFile reads the file
+  const stored = $derived(Object.fromEntries([...file.entries].reverse().map((e) => [K(e.section, e.key), e])));
   const known = $derived(new Set(file.schema.map((p) => K(p.section, p.key))));
   const sections = $derived.by(() => {
     const out = [];
@@ -58,10 +60,40 @@
   function setVal(s, k, v) {
     const key = K(s, k);
     const orig = stored[key]?.value ?? '';
-    if (v === orig && stored[key]) delete edits[key];
+    // an emptied documented parameter is removed (EleLa then uses its default)
+    if (v.trim() === '' && known.has(key)) {
+      if (stored[key]) edits[key] = null;
+      else delete edits[key];
+    } else if (v === orig && stored[key]) delete edits[key];
     else edits[key] = v;
   }
-  const dirty = $derived(Object.keys(edits).length);
+  const count = $derived(Object.keys(edits).length);
+  $effect(() => { dirty = count; });
+
+  // same rule as the server (ElagerIni::flag)
+  const truthy = (v) => ['1', 'true', 'yes'].includes(String(v ?? '').trim().toLowerCase());
+
+  // --- paths: EleLa form (\\PDC\…, relative to the EleLa.ini) ↔ server path
+  const baseDir = $derived((file.path ?? '').replace(/[\\/][^\\/]*$/, ''));
+  const slash = (p) => p.replace(/\\/g, '/');
+  const isAbs = (p) => /^([A-Za-z]:|\/)/.test(slash(p));
+  const under = (p, prefix) => p.toLowerCase().startsWith(prefix.toLowerCase()) && (p.length === prefix.length || prefix.endsWith('/') || p[prefix.length] === '/');
+  function toServer(v) {
+    let p = slash((v ?? '').trim());
+    if (!p) return '';
+    const m = maps.find((x) => under(p, x.from));
+    if (m) p = m.to + p.slice(m.from.length);
+    else if (!isAbs(p) && baseDir) p = `${slash(baseDir)}/${p.replace(/^\.\//, '')}`;
+    return p;
+  }
+  function fromServer(p) {
+    if (file.id !== 'elela') return p;
+    const m = [...maps].sort((a, b) => b.to.length - a.to.length).find((x) => under(p, x.to));
+    if (!m) return p;
+    const out = m.from + p.slice(m.to.length);
+    // Windows forms (\\server\share, H:) get backslashes again
+    return /^(\/\/|[A-Za-z]:)/.test(m.from) ? out.replace(/\//g, '\\') : out;
+  }
 
   const tx = (k) => { const s = t(k); return s === k ? null : s; };
   const label = (p) => tx(`ini.${file.id}.${p.section}.${p.key}`) ?? p.key;
@@ -150,7 +182,7 @@
           <div class="f" class:changed>
             <label for={id(p)}>{label(p)} <span class="mono key">{p.key}</span></label>
             {#if p.type === 'bool'}
-              <label class="check"><input id={id(p)} type="checkbox" disabled={ro} checked={(v || p.default) === '1'}
+              <label class="check"><input id={id(p)} type="checkbox" disabled={ro} checked={truthy(v || p.default)}
                 onchange={(e) => setVal(p.section, p.key, e.currentTarget.checked ? '1' : '0')} /> {t('ini.on')}</label>
             {:else if p.type === 'choice'}
               <select id={id(p)} disabled={ro} value={v} onchange={(e) => setVal(p.section, p.key, e.currentTarget.value)}>
@@ -166,14 +198,15 @@
                 oninput={(e) => setVal(p.section, p.key, e.currentTarget.value)} />
             {:else if p.type === 'dir' || p.type === 'dirs' || p.type === 'file'}
               <PathField id={id(p)} mode={p.type === 'file' ? 'file' : 'dir'} ext={p.ext ?? ''} multi={p.type === 'dirs'}
-                disabled={ro} placeholder={p.default} bind:value={() => current(p.section, p.key), (x) => setVal(p.section, p.key, x)} />
+                disabled={ro} placeholder={p.default} {toServer} {fromServer}
+                bind:value={() => current(p.section, p.key), (x) => setVal(p.section, p.key, x)} />
             {:else if p.type === 'secret'}
               {@const s = secretState(p.section, p.key)}
               <div class="row">
                 <input id={id(p)} type="password" class="grow" autocomplete="new-password" disabled={ro}
                   value={typeof edits[K(p.section, p.key)] === 'string' ? edits[K(p.section, p.key)] : ''}
                   placeholder={t(`ini.secret_${s}`)}
-                  oninput={(e) => { const x = e.currentTarget.value; if (x) edits[K(p.section, p.key)] = x; else delete edits[K(p.section, p.key)]; }} />
+                  oninput={(e) => { const x = e.currentTarget.value; if (x) edits[K(p.section, p.key)] = x; else if (edits[K(p.section, p.key)] !== null) delete edits[K(p.section, p.key)]; }} />
                 {#if s === 'set'}
                   <button type="button" class="btn small quiet danger" disabled={ro} onclick={() => (edits[K(p.section, p.key)] = null)}>{t('ini.remove')}</button>
                 {:else if s === 'remove' || s === 'new'}
@@ -197,8 +230,9 @@
             <div class="row">
               {#if e.secret}
                 <input id={`x-${file.id}-${e.section}-${e.key}`} type="password" class="grow" autocomplete="new-password" disabled={ro}
+                  value={typeof edits[K(e.section, e.key)] === 'string' ? edits[K(e.section, e.key)] : ''}
                   placeholder={t(`ini.secret_${secretState(e.section, e.key)}`)}
-                  oninput={(ev) => { const x = ev.currentTarget.value; if (x) edits[K(e.section, e.key)] = x; else delete edits[K(e.section, e.key)]; }} />
+                  oninput={(ev) => { const x = ev.currentTarget.value; if (x) edits[K(e.section, e.key)] = x; else if (edits[K(e.section, e.key)] !== null) delete edits[K(e.section, e.key)]; }} />
               {:else}
                 <input id={`x-${file.id}-${e.section}-${e.key}`} type="text" class="mono grow" disabled={ro || edits[K(e.section, e.key)] === null}
                   value={current(e.section, e.key)} oninput={(ev) => setVal(e.section, e.key, ev.currentTarget.value)} />
@@ -234,9 +268,9 @@
     </form>
   {/if}
 
-  {#if dirty}
-    <div class="savebar panel" role="region" aria-label={t('ini.unsaved', { n: dirty })}>
-      <span class="grow">{t('ini.unsaved', { n: dirty })}</span>
+  {#if count}
+    <div class="savebar panel" role="region" aria-label={t('ini.unsaved', { n: count })}>
+      <span class="grow">{t('ini.unsaved', { n: count })}</span>
       <button class="btn" onclick={() => { edits = {}; addedNames = {}; }} disabled={saving}>{t('ini.discard')}</button>
       <button class="btn primary" onclick={save} disabled={saving || ro}>{t('common.save')}</button>
     </div>
