@@ -14,6 +14,8 @@
   import DocLink from '../components/DocLink.svelte';
   import FileBrowser from '../components/FileBrowser.svelte';
   import SumBom from '../components/SumBom.svelte';
+  import Board3D from '../components/Board3D.svelte';
+  import GerberView from '../components/GerberView.svelte';
   import { app } from '../lib/app.svelte.js';
 
   let list = $state([]);
@@ -141,7 +143,7 @@
     try { await api.del(`/t/projektdoku/${docId}`); toast(t('common.deleted')); docOpen = false; loadDetail(); } catch (e) { fail(e); }
   }
   const fotos = $derived(d ? d.fotos.filter((f) => f.hat_bild) : []);
-  const tabs = ['bom', 'sum', 'docs', 'pictures', 'folder'];
+  const tabs = ['bom', 'sum', 'docs', 'pictures', 'board3d', 'gerber', 'folder'];
   const count = (k) => (k === 'bom' ? d?.positionen.length : k === 'docs' ? d?.dokumente.length : k === 'pictures' ? fotos.length : 0);
   const short = $derived(avail ? avail.lines.filter((l) => l.missing > 0).length : 0);
 </script>
@@ -298,6 +300,14 @@
           <p class="empty">{t('projects.no_pictures')}</p>
         {/if}
 
+      {:else if tab === 'board3d' || tab === 'gerber'}
+        {#if !d.projekt.handbuch}
+          <p class="empty">{t('files.no_folder')}</p>
+        {:else if tab === 'board3d'}
+          <Board3D path={d.projekt.handbuch} />
+        {:else}
+          <GerberView path={d.projekt.handbuch} />
+        {/if}
       {:else if tab === 'folder'}
         <p class="muted small mono">{d.projekt.handbuch ?? ''}</p>
         <FileBrowser root={d.projekt.handbuch} />

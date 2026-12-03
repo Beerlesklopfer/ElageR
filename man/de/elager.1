@@ -434,7 +434,13 @@ Wie
 .BR \-\-ai\-user .
 .TP
 .B ELAGER_KICAD
-Das KiCad-Programm, das „In KiCad öffnen“ startet (Vorgabe: \fBkicad\fR im PATH oder in \fI~/.local/bin\fR, Flatpak, unter macOS \fBopen \-a KiCad\fR, unter Windows die neueste \fIkicad.exe\fR unter \fIProgram Files\\KiCad\fR).
+Das KiCad-Programm, das „In KiCad öffnen“ startet (Vorgabe: \fBkicad\fR im PATH oder in \fI~/.local/bin\fR, ein KiCad-AppImage in \fI/opt\fR oder \fI~/Applications\fR, Flatpak, unter macOS \fBopen \-a KiCad\fR, unter Windows die neueste \fIkicad.exe\fR unter \fIProgram Files\\KiCad\fR).
+.TP
+.B ELAGER_KICAD_CLI
+Das kicad-cli-Programm für die 3D-Ansicht (Suche wie bei \fBELAGER_KICAD\fR).
+.TP
+.B ELAGER_GERBVIEW
+Das GerbView-Programm für „In GerbView öffnen“ (Suche wie bei \fBELAGER_KICAD\fR).
 .PP
 Eine Kommandozeilenoption hat Vorrang vor ihrer Umgebungsvariablen; beide
 haben Vorrang vor der

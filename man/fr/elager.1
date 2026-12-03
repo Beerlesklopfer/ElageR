@@ -431,7 +431,13 @@ symboliquement.
 .BR \-\-ai\-user .
 .TP
 .B ELAGER_KICAD
-Le programme KiCad que lance « Ouvrir dans KiCad » (par défaut : \fBkicad\fR dans le PATH ou dans \fI~/.local/bin\fR, Flatpak, sous macOS \fBopen \-a KiCad\fR, sous Windows le \fIkicad.exe\fR le plus récent sous \fIProgram Files\\KiCad\fR).
+Le programme KiCad que lance « Ouvrir dans KiCad » (par défaut : \fBkicad\fR dans le PATH ou dans \fI~/.local/bin\fR, une AppImage KiCad dans \fI/opt\fR ou \fI~/Applications\fR, Flatpak, sous macOS \fBopen \-a KiCad\fR, sous Windows le \fIkicad.exe\fR le plus récent sous \fIProgram Files\\KiCad\fR).
+.TP
+.B ELAGER_KICAD_CLI
+Le programme kicad-cli pour la vue 3D (recherche comme pour \fBELAGER_KICAD\fR).
+.TP
+.B ELAGER_GERBVIEW
+Le programme GerbView pour « Ouvrir dans GerbView » (recherche comme pour \fBELAGER_KICAD\fR).
 .PP
 Une option de ligne de commande a priorité sur sa variable d'environnement\~;
 toutes deux ont priorité sur
