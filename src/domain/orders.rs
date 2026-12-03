@@ -145,12 +145,10 @@ pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated
             return Err(not_found(format!("Lieferant #{l} hat kein Angebot für Variante #{}", n.variante_id)));
         }
     }
-    // Staffel: nur Angebote, deren "ab Menge" erreicht ist; je Lieferant das günstigste.
-    let eff = |o: &Row| {
-        let r = o.float("rabatt").or(o.float("adr_rabatt")).unwrap_or(0.0);
-        o.float("epreis").unwrap_or(f64::MAX) * (1.0 - r / 100.0)
-    };
-    offers.retain(|o| o.float("mengeep").unwrap_or(1.0) <= menge.max(1.0));
+    // Staffel: nur Angebote, deren "ab Menge" (in Bestelleinheiten/VPE, wie `menge`)
+    // erreicht ist; Vergleich über den Stückpreis, je Lieferant das günstigste.
+    let eff = super::parts::piece_price;
+    offers.retain(|o| o.float("epreis").is_some() && super::parts::tier_applies(o, menge));
     offers.sort_by(|a, b| eff(a).partial_cmp(&eff(b)).unwrap_or(std::cmp::Ordering::Equal));
     let mut best: Vec<Row> = Vec::new();
     for o in offers {

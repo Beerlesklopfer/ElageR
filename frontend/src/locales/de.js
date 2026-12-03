@@ -277,4 +277,7 @@ export default {
   'storage.number': "Nummer",
   'storage.select': "Kiste wählen, um ihren Inhalt zu sehen.",
   'storage.size': "Größe",
+  'supplier.price_per_qty': "E-Preis je Menge",
+  'supplier.qty_per_price': "Menge je E-Preis",
+  'supplier.lot': "Stückelung",
 };

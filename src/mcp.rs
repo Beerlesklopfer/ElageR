@@ -220,7 +220,7 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
             if let Some(s) = arg_s(a, "order_no") {
                 d.insert("bestellnr".into(), Value::Text(s));
             }
-            for (k, col) in [("unit_price", "epreis"), ("pack_size", "vpemenge"), ("from_quantity", "mengeep")] {
+            for (k, col) in [("unit_price", "epreis"), ("pack_size", "vpemenge"), ("from_quantity", "epmenge")] {
                 if let Some(f) = arg_f(a, k) {
                     d.insert(col.into(), Value::Float(f));
                 }

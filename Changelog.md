@@ -4,6 +4,16 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Preisstaffel korrigiert (PR `fix/preisstaffel`)
+
+- „Ab Menge“ der Lieferantenangebote liegt in `bauteiladr.EPMenge`, nicht in `MengeEP` (belegt am EleLa-Lieferantenreiter und an den Demodaten). Bisher galten alle Staffelpreise schon ab 1 Stück, sodass Bestellungen den günstigsten Großmengenpreis bekamen.
+- `EPreis` wird aus `EPreisM / MengeEP` berechnet; MCP-Werkzeug `add_supplier_offer` schreibt `from_quantity` nach `EPMenge`.
+- Lieferanten-Dialog der GUI mit den EleLa-Feldern: E-Preis je Menge, Menge je E-Preis, E-Preis (VPE), Ab Menge, VPE, Stückelung, Rabatt.
+- Staffel zählt in Bestelleinheiten (VPE), wie `EPreis` und `bestellen.Menge`; Angebote verschiedener Lieferanten werden über den Stückpreis verglichen (bisher Preis je Packung). „Fehlteile bestellen“ wählt den Lieferanten über die Stückzahl und bestellt dessen Packungen.
+- `EPreis` wird auch dann aus `EPreisM / MengeEP` berechnet, wenn die GUI ein leeres Preisfeld mitschickt oder nur einer der beiden Werte geändert wird (Rest aus dem gespeicherten Satz).
+- Hinweis: Angebote, die mit früheren ElageR-Testständen über MCP `add_supplier_offer` angelegt wurden, tragen die Staffel in `MengeEP`. Produktivdaten sind nicht betroffen (ElageR war noch nicht im Einsatz).
+- Datenmodell-Dokumentation entsprechend berichtigt; Unit-Tests für Staffel, VPE-Vergleich und Preisberechnung.
+
 ### 2026-12-03 – Web-Oberfläche (direkt committet, vor Einführung des PR-Workflows)
 
 - Svelte-5-GUI, ins Programm eingebettet: Übersicht, Bauteile (Typbaum, Liste, Detail mit Varianten, Lagerplätzen, Lieferanten, Bewegungen, Verwendung, Änderungsprotokoll), Lager mit Fächer-Raster, Bestellungen nach Lieferant mit Einlagern, Projekte mit Verfügbarkeitsprüfung, Produktion, Fehlteilbestellung und KiCad-BOM-Import, Adressen/Gehäuse/Wissen, KI-Seite mit MCP-Konfiguration, Einstellungen.

@@ -277,4 +277,7 @@ export default {
   'storage.number': "Number",
   'storage.select': "Select a box to see what is in it.",
   'storage.size': "Size",
+  'supplier.price_per_qty': "Price per quantity",
+  'supplier.qty_per_price': "Quantity per price",
+  'supplier.lot': "Lot size",
 };
