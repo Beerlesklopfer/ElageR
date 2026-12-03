@@ -24,9 +24,9 @@
   // Path to EleLa.ini: local setting first, then the file the server runs with.
   const ini = $derived(session.ini.trim() || app.info?.ini_path || '/path/to/EleLa.ini');
   // Program path: local setting first (the browser may run on another machine), then the server's.
-  // Default: the installed program (/usr/local/bin on Linux/macOS); a build directory
+  // Default: the installed program (/usr/bin, see deploy.sh); a build directory
   // (target/…) is only used if the server really runs from /usr or on Windows.
-  const installed = (p) => !p || /^\/usr\//.test(p) || /^[A-Za-z]:\\/.test(p) ? p : '/usr/local/bin/elager';
+  const installed = (p) => !p || /^\/usr\//.test(p) || /^[A-Za-z]:\\/.test(p) ? p : '/usr/bin/elager';
   const exe = $derived(session.exe.trim() || installed(app.info?.exe_path) || 'elager');
   const iniKnown = $derived(Boolean(session.ini.trim() || app.info?.ini_path));
   // Project scope goes into .mcp.json in the repository: never put the token there,

@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Deploy-Skripte (PR `feat/lieferanten-api`)
+
+- `deploy.sh` (bash) und `deploy.fish` (fish): bauen Oberfläche und Programm, erzeugen in `dist/` ein `elager-<version>-linux-x86_64.tar.gz`, ein Debian-Paket `elager_<version>_amd64.deb` (mit `dpkg-deb`, sonst übersprungen) und `SHA256SUMS`, und installieren nach `/usr/bin/elager`.
+- Optionen: `--no-install` (nur Pakete), `--install-only` (nicht bauen), `--deb` (Installation über `dpkg -i`), `-h`/`--help`.
+- Handbuchseiten aus `man/` (sofern vorhanden) kommen ins tar.gz, ins Debian-Paket und bei direkter Installation nach `/usr/share/man`.
+- Nach der Installation werden die Version und ein Hinweis zum Neustart einer laufenden Hintergrundinstanz ausgegeben; laufende Prozesse werden nicht beendet. `dist/` ist in `.gitignore`.
+
 ### 2026-12-03 – Einstellungen: EleLa.ini und ElageR.ini (PR `feat/lieferanten-api`)
 
 - Neue Reiter unter Einstellungen zum Bearbeiten der **EleLa.ini** (alle Parameter der EleLa-Hilfe als Formular, unbekannte Einträge roh) und der neuen **ElageR.ini**. Die Dateien werden zeilengenau geändert: Kommentare, Reihenfolge, BOM, ANSI/UTF-8 und CRLF bleiben erhalten; vorher wird `.bak` angelegt. Hat EleLa oder ein Editor die Datei zwischenzeitlich geändert, wird nicht überschrieben.
@@ -13,10 +20,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Doku der Distributor-Schnittstellen: `docs/LIEFERANTEN-APIS.md`.
 - Nach Review: Wer Datenbanktyp, Server, Port oder Benutzer ändert, muss das Passwort neu eingeben (sonst ginge das gespeicherte an einen fremden Server). Geleerte Felder entfernen den Eintrag, damit EleLa seinen Standard nimmt. Bei doppelten Einträgen gilt wie in EleLa der erste.
 - Schreiben mit `fsync`, ohne kurz lesbare Temp-Datei, mit Eigentümer/Gruppe des Originals und Sperre gegen gleichzeitiges Speichern. Ist nur die Datei, nicht ihr Ordner beschreibbar (z. B. `/opt/EleLa`), wird an Ort und Stelle geschrieben; die Sicherung liegt dann im ElageR-Statusordner.
-- Dokumentordner liefern nie `*.ini`, `*.bak`, Datenbankdateien (`*.sq3` …) oder Schlüsseldateien aus. Ordnerauswahl und Verbindungstest sind im Netzwerk ohne Token gesperrt.
+- Dokumentordner liefern nie `*.ini` (auch `*.ini.bak`), Datenbankdateien (`*.sq3` …), `.env` oder `.pem` aus. Ordnerauswahl und Verbindungstest sind im Netzwerk ohne Token gesperrt.
 - Pfadauswahl übersetzt für die EleLa.ini zurück in EleLa-Pfade (`/mnt/pdc/…` → `\\PDC\…`) und startet bei relativen Pfaden im EleLa-Verzeichnis. Relative Pfade in der ElageR.ini gelten ab deren Ordner.
 - Reiterwechsel, Wechsel auf eine andere Seite (Menü, Links, Suche, Zurück) und Schließen der Seite fragen bei ungespeicherten Änderungen nach. `Readonly=1` in der ElageR.ini sperrt die Einstellungsseite nicht mehr (nur `--readonly`).
-- Neuer Schalter `-m`/`--mcp`: nur MCP über stdin/stdout, nie HTTP-Server oder Hintergrundbetrieb. Die KI-Einrichtung schlägt `… elager --mcp --ini …` vor und als Programm `/usr/local/bin/elager` statt eines Build-Verzeichnisses.
+- Zweite Review-Runde: Der Passwortschutz prüft das Ergebnis aller Änderungen einer Anfrage. Eine fremde, geteilte EleLa.ini wird an Ort und Stelle geschrieben, damit Eigentümer und Gruppe bleiben. Einstellungen lesen und schreiben im Netzwerk nur mit Token. Die Dateisperre gilt nur für Dateien (Ordner wie `archiv.db` und Keynote-Dateien bleiben sichtbar); unter Windows sind versteckte, System- und `AppData`-Einträge gesperrt.
+- Neuer Schalter `-m`/`--mcp`: nur MCP über stdin/stdout, nie HTTP-Server oder Hintergrundbetrieb. Die KI-Einrichtung schlägt `… elager --mcp --ini …` vor und als Programm `/usr/bin/elager` statt eines Build-Verzeichnisses.
 
 ### 2026-12-03 – Hintergrundbetrieb, `-f/--foreground` (PR `feat/bom-abgleich-werte`)
 

@@ -61,11 +61,11 @@ claude mcp add --transport http elager http://127.0.0.1:8484/mcp
 **Lokal (stdio)**, z. B. Claude Code oder Claude Desktop. `-m`/`--mcp` startet nur den MCP-Server über stdin/stdout – keinen HTTP-Server, kein Hintergrundbetrieb; eine bereits laufende Instanz stört also nicht:
 
 ```sh
-claude mcp add --scope user elager -- /usr/local/bin/elager --mcp --ini /pfad/EleLa.ini
+claude mcp add --scope user elager -- /usr/bin/elager --mcp --ini /pfad/EleLa.ini
 ```
 
 ```json
-{ "mcpServers": { "elager": { "command": "/usr/local/bin/elager", "args": ["--mcp", "--ini", "/pfad/EleLa.ini"] } } }
+{ "mcpServers": { "elager": { "command": "/usr/bin/elager", "args": ["--mcp", "--ini", "/pfad/EleLa.ini"] } } }
 ```
 
 ## Datenbank-Erweiterung (optional)
@@ -78,6 +78,20 @@ elager db uninstall [--purge]
 ```
 
 Die Trigger stempeln `AendDatum`/`IDGUID`/`IDGUIDT` auch bei Änderungen durch EleLa oder andere Programme und schreiben ein Änderungsprotokoll mit Benutzer. Die EleLa-Tabellen selbst werden nicht verändert.
+
+## Bauen und installieren
+
+`deploy.sh` (bash) und `deploy.fish` (fish) tun dasselbe: Oberfläche bauen (`npm ci`, `npm run build`), Programm bauen (`cargo build --release`), Pakete nach `dist/` legen und nach `/usr/bin/elager` installieren (fragt nach dem sudo-Passwort).
+
+```sh
+./deploy.sh                    # bauen, Pakete erzeugen, mit sudo install nach /usr/bin/elager
+./deploy.sh --no-install       # nur bauen und Pakete erzeugen
+./deploy.sh --install-only     # nicht bauen, vorhandenes target/release/elager installieren
+./deploy.sh --deb              # über das Debian-Paket installieren (sudo dpkg -i)
+fish deploy.fish --no-install  # dasselbe mit fish
+```
+
+In `dist/` entstehen `elager-<version>-linux-x86_64.tar.gz` (Programm, README, LICENSE, Changelog, Handbuchseiten aus `man/`), `elager_<version>_amd64.deb` (nur wenn `dpkg-deb` vorhanden ist; `/usr/bin/elager`, Handbuchseiten unter `/usr/share/man`) und `SHA256SUMS`. Ohne `--deb` werden die Handbuchseiten ebenfalls nach `/usr/share/man` installiert. Ein laufender Hintergrund-Server wird nicht angehalten: ihn danach selbst neu starten (PID mit `ss -ltnp | grep elager` oder aus `~/.local/state/elager/elager.pid`). Der in Claude Code eingetragene MCP-Server nutzt `/usr/bin/elager`.
 
 ## Entwicklung
 
