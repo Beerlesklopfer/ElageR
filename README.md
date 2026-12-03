@@ -27,6 +27,7 @@ Wichtige Optionen von `elager serve`:
 |---|---|
 | `-f`, `--foreground` | im Vordergrund bleiben; ohne diese Option startet `serve` im Hintergrund, meldet PID und Logdatei und kehrt zurück |
 | `--log DATEI` | Logdatei des Hintergrundbetriebs (Standard: Linux `~/.local/state/elager/elager.log`, macOS `~/Library/Logs/ElageR/elager.log`, Windows `%LOCALAPPDATA%\ElageR\elager.log`; daneben `elager.pid`) |
+| `-m`, `--mcp` | nur MCP über stdin/stdout (wie `elager mcp`), ohne HTTP-Server und ohne Hintergrundbetrieb |
 | `--config DATEI` | eigene Einstellungsdatei `ElageR.ini` (Standard: neben dem Programm, falls vorhanden, sonst Linux `~/.config/elager/ElageR.ini`, macOS `~/Library/Application Support/ElageR/ElageR.ini`, Windows `%APPDATA%\ElageR\ElageR.ini`) |
 | `--bind 0.0.0.0:8484` | im Netz erreichbar machen (dann unbedingt `--token` setzen) |
 | `--token GEHEIM` | Bearer-Token für `/api` und `/mcp` |
@@ -57,10 +58,14 @@ ElageR spricht das Model Context Protocol – 31 Werkzeuge zum Suchen, Prüfen u
 claude mcp add --transport http elager http://127.0.0.1:8484/mcp
 ```
 
-**Lokal (stdio)**, z. B. Claude Desktop:
+**Lokal (stdio)**, z. B. Claude Code oder Claude Desktop. `-m`/`--mcp` startet nur den MCP-Server über stdin/stdout – keinen HTTP-Server, kein Hintergrundbetrieb; eine bereits laufende Instanz stört also nicht:
+
+```sh
+claude mcp add --scope user elager -- /usr/local/bin/elager --mcp --ini /pfad/EleLa.ini
+```
 
 ```json
-{ "mcpServers": { "elager": { "command": "elager", "args": ["--ini", "/pfad/EleLa.ini", "mcp"] } } }
+{ "mcpServers": { "elager": { "command": "/usr/local/bin/elager", "args": ["--mcp", "--ini", "/pfad/EleLa.ini"] } } }
 ```
 
 ## Datenbank-Erweiterung (optional)

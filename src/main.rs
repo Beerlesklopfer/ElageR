@@ -44,6 +44,10 @@ struct Cli {
     /// Translate EleLa paths, e.g. `\\PDC\Users=/mnt/pdc`; repeatable.
     #[arg(long = "path-map", global = true, value_name = "FROM=TO")]
     path_map: Vec<String>,
+    /// MCP server on stdin/stdout only (same as the `mcp` command): never starts
+    /// the HTTP server and never detaches. For Claude Code, Claude Desktop & co.
+    #[arg(short = 'm', long = "mcp", global = true)]
+    mcp: bool,
     /// Stay in the foreground (default for `serve`: run in the background, output to the log file).
     #[arg(short = 'f', long, global = true)]
     foreground: bool,
@@ -203,6 +207,13 @@ fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
 
 async fn run() -> Result<()> {
     let mut cli = Cli::parse();
+    if cli.mcp {
+        match &cli.cmd {
+            None => cli.cmd = Some(Cmd::Mcp { ai_user: None, ai_readonly: false }),
+            Some(Cmd::Mcp { .. }) => {}
+            Some(_) => bail!("-m/--mcp startet nur den MCP-Server über stdin/stdout und lässt sich nicht mit einem anderen Befehl kombinieren"),
+        }
+    }
     let elager_ini = settings::ElagerIni::load(settings::elager_ini_path(cli.config.as_deref()))?;
     apply_elager_ini(&mut cli, &elager_ini)?;
     // `serve` runs in the background unless -f/--foreground: start a detached copy and return.

@@ -11,6 +11,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Geheimnisse (DB-Passwort, Token, API-Schlüssel) verlassen den Server nie. „Verbindung testen“ benutzt das gespeicherte Passwort nur für den gespeicherten Server.
 - Pfadauswahl für jedes Verzeichnis- und Dateifeld (Ordner des Servers, `/api/fs`).
 - Doku der Distributor-Schnittstellen: `docs/LIEFERANTEN-APIS.md`.
+- Neuer Schalter `-m`/`--mcp`: nur MCP über stdin/stdout, nie HTTP-Server oder Hintergrundbetrieb. Die KI-Einrichtung schlägt `… elager --mcp --ini …` vor und als Programm `/usr/local/bin/elager` statt eines Build-Verzeichnisses.
 
 ### 2026-12-03 – Hintergrundbetrieb, `-f/--foreground` (PR `feat/bom-abgleich-werte`)
 
