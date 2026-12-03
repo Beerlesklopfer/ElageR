@@ -7,6 +7,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 ### 2026-12-03 – Projekt-Ablauf Mikrofonverstärker (PR `feat/projekt-mikrofon`)
 
 - `deploy.sh`/`deploy.fish` brechen beim Bauen als root (`sudo ./deploy.sh`) mit klarer Meldung ab: sonst baut roots Rust-Toolchain (zu alt für `konnect-sexp`) und `frontend/` bzw. `target/` gehören danach root. `sudo` holt das Skript nur zum Installieren selbst; `--install-only` darf als root laufen.
+- Hintergrundserver: Die PID-Datei heißt jetzt wie die Logdatei mit `.pid` (Standard weiterhin `elager.pid`). Vorher hieß sie immer `elager.pid`, sodass Instanzen mit Logs im selben Ordner sich die PID-Datei gegenseitig überschrieben und beim Beenden löschten. Handbuchseiten in allen Sprachen angepasst.
 
 ### 2026-12-03 – Deploy-Skripte (PR `feat/lieferanten-api`)
 
