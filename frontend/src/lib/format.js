@@ -27,3 +27,8 @@ export function dateTime(v) {
   if (isNaN(d)) return String(v);
   return d.toLocaleString(loc(), { dateStyle: 'short', timeStyle: 'short' });
 }
+
+/** First picture id of a row: part, then variant, then package. */
+export function pic(r) {
+  return r?.bauteil_foto_id || r?.variante_foto_id || r?.foto_id || r?.gehause_foto_id || null;
+}

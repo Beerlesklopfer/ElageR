@@ -286,4 +286,6 @@ export default {
   'storage.pos_z': "Position Z",
   'variant.article_no2': "Référence 2",
   'common.copy_failed': "Copie impossible – sélectionnez le texte et copiez-le à la main.",
+  'photo.open': "Afficher l’image de {name}",
+  'photo.title': "Image",
 };

@@ -483,7 +483,7 @@ async fn generic_delete(State(st): State<Shared>, User(a): User, Path((t, id)): 
 async fn photo(State(st): State<Shared>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     match misc::photo(&st.db, id).await? {
         Some((bytes, mime)) => Ok((
-            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=300".to_string())],
+            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=3600".to_string())],
             bytes,
         )
             .into_response()),

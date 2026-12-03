@@ -6,6 +6,7 @@
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import TypeTree from '../components/TypeTree.svelte';
+  import Photo from '../components/Photo.svelte';
   import PartDetail from './PartDetail.svelte';
   import FormDialog from '../components/FormDialog.svelte';
 
@@ -66,8 +67,8 @@
           <tbody>
             {#each page.rows as p (p.id)}
               <tr class="click" class:sel={p.id === selected} onclick={() => go('parts', p.id)}>
-                <td><strong>{p.bezeichnung}</strong>{#if p.unter_min > 0} <span class="chip warn">min</span>{/if}
-                  {#if p.info}<div class="small muted clip">{p.info}</div>{/if}</td>
+                <td><div class="namecell"><Photo id={p.foto_id} alt={p.bezeichnung} /><div class="grow"><strong>{p.bezeichnung}</strong>{#if p.unter_min > 0} <span class="chip warn">min</span>{/if}
+                  {#if p.info}<div class="small muted clip">{p.info}</div>{/if}</div></div></td>
                 <td class="muted">{p.typ ?? ''}</td>
                 <td class="num">{p.varianten}</td>
                 <td class="num mono" class:zero={!p.menge}>{qty(p.menge)}</td>
@@ -113,6 +114,7 @@
   .tools { display: flex; gap: var(--s3); align-items: center; padding: var(--s3); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .list footer { padding: var(--s2) var(--s3); border-top: 1px solid var(--line); }
   .zero { color: var(--ink-3); }
+  .namecell { display: flex; gap: var(--s2); align-items: flex-start; min-height: 28px; }
   .clip { max-width: 44ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail { min-height: 0; }
   @media (max-width: 1200px) {

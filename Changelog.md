@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Bilder mit Vorschau beim Überfahren (PR `feat/bilder-vorschau`)
+
+- Neue Komponente `Photo`: Miniaturbild; beim Überfahren mit der Maus oder Tastaturfokus größere Vorschau neben dem Bild, Klick öffnet das Bild groß. Bilder ohne gespeicherte Daten (nur Dateipfad) blenden sich aus.
+- Bilder in Bauteilliste, Bauteildetail (Hauptbild plus Galerie aller Bauteil-, Varianten- und Gehäusebilder), Varianten- und Lagerplatztabelle, Kisteninhalt und Fächer-Raster, Bestellungen, Projekt-Stückliste, Gehäuse und Adressen. Reihenfolge: Bauteil, Variante, Gehäuse.
+- API liefert dafür `bauteil_foto_id`, `variante_foto_id`, `gehause_foto_id`; Bilder werden eine Stunde im Browser zwischengespeichert.
+
 ### 2026-12-03 – Abgleich mit der EleLa-Oberfläche (PR `feat/elela-abgleich`)
 
 - Bauteil-`Info` (in EleLa die wichtigste Kurzbeschreibung, z. B. „SMD 0805 50V Keramik“) in Liste und Detail; Filter und globale Suche durchsuchen `Info` von Bauteil und Variante.

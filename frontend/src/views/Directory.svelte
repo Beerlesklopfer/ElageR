@@ -5,6 +5,7 @@
   import { fail, toast } from '../lib/toast.svelte.js';
   import { loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
+  import Photo from '../components/Photo.svelte';
 
   let { kind } = $props();
   let q = $state('');
@@ -135,7 +136,7 @@
               {#each cfg.cols as c}
                 <td class:num={c.num} class:clip={c.clip}>
                   {#if c.link && r[c.key]}<a href={c.link(r[c.key])} target="_blank" rel="noopener" onclick={(e) => e.stopPropagation()}>{r[c.key]}</a>
-                  {:else if c.strong}<strong>{r[c.key] ?? ''}</strong>
+                  {:else if c.strong}<span class="withpic"><Photo id={r.foto_id} alt={r[c.key]} /><strong>{r[c.key] ?? ''}</strong></span>
                     {#if kind === 'addresses'}
                       {#if r.lieferant}<span class="chip copper">{t('addresses.is_supplier')}</span>{/if}
                       {#if r.hersteller}<span class="chip">{t('addresses.is_manufacturer')}</span>{/if}
@@ -164,4 +165,5 @@
   .clip { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   tr.blocked td { color: var(--ink-3); text-decoration: line-through; }
   .chip { margin-left: 4px; }
+  .withpic { display: inline-flex; gap: var(--s2); align-items: center; }
 </style>

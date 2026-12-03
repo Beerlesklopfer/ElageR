@@ -78,7 +78,8 @@ pub async fn box_contents(db: &Db, id: Option<i64>) -> Result<Vec<Row>> {
     };
     db.query(
         &format!(
-            "SELECT k.*, b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, g.Bezeichnung AS gehause, v.ArtikelNr AS artikelnr \
+            "SELECT k.*, b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, g.Bezeichnung AS gehause, v.ArtikelNr AS artikelnr, \
+             b.Foto_ID AS bauteil_foto_id, v.Foto_ID AS variante_foto_id, g.Foto_ID AS gehause_foto_id \
              FROM bauteilkiste k \
              LEFT JOIN bauteil b ON b.ID = k.Bauteil_ID \
              LEFT JOIN bauteilvariante v ON v.ID = k.BauteilVariante_ID \

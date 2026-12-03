@@ -1,11 +1,12 @@
 <script>
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
-  import { qty } from '../lib/format.js';
+  import { qty, pic } from '../lib/format.js';
   import { route, go } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
+  import Photo from '../components/Photo.svelte';
   import StockDialog from '../components/StockDialog.svelte';
 
   let boxes = $state([]);
@@ -135,7 +136,7 @@
             <div class="cell" class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
               {#each c.items as e (e.id)}
                 <a href={`#/parts/${e.bauteil_id}`} title={`${e.bauteil} ${e.variante ?? ''}`}>
-                  <span class="cname">{e.bauteil}</span>
+                  <span class="crow"><span class="cname">{e.bauteil}</span><Photo id={pic(e)} size={26} alt={e.bauteil} /></span>
                   <span class="cqty mono">{qty(e.menge)}</span>
                 </a>
               {/each}
@@ -152,7 +153,7 @@
             {#each contents as e (e.id)}
               <tr class:low={low(e)} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)}>
                 <td class="mono">{e.lagernr ?? ''}{#if e.lagerposx} <span class="muted">({e.lagerposx}/{e.lagerposy})</span>{/if}</td>
-                <td><a href={`#/parts/${e.bauteil_id}`}><strong>{e.bauteil}</strong></a></td>
+                <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`}><strong>{e.bauteil}</strong></a></span></td>
                 <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
                 <td class="num mono strong">{qty(e.menge)}</td>
                 <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
@@ -206,6 +207,8 @@
   .cqty { font-size: 1rem; color: var(--copper-2); }
   .pos { font-size: 0.72rem; align-self: end; }
   .strong { font-weight: 700; }
+  .withpic { display: inline-flex; gap: var(--s2); align-items: center; }
+  .crow { display: flex; justify-content: space-between; gap: 4px; align-items: flex-start; }
   .rowbtns { white-space: nowrap; }
   tr.low td { background: var(--amber-tint); }
   @media (max-width: 900px) {

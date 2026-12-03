@@ -1,5 +1,5 @@
 <script>
-  import { api, qs, photoUrl } from '../lib/api.js';
+  import { api, qs } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
   import { qty, money, dateTime } from '../lib/format.js';
   import { go } from '../lib/router.svelte.js';
@@ -10,6 +10,7 @@
   import StockDialog from '../components/StockDialog.svelte';
   import AuditTable from '../components/AuditTable.svelte';
   import DocLink from '../components/DocLink.svelte';
+  import Photo from '../components/Photo.svelte';
 
   let { id, onchange } = $props();
   let d = $state(null);
@@ -144,7 +145,7 @@
 {#if d}
   <article class="part">
     <header class="head">
-      {#if d.bauteil.foto_id}<img class="photo" src={photoUrl(d.bauteil.foto_id)} alt="" />{/if}
+      <Photo id={d.bauteil.foto_id || d.fotos[0]?.id} size={88} preview={380} alt={d.bauteil.bezeichnung} />
       <div class="grow">
         <p class="muted small">{d.typ_pfad}</p>
         <h1>{d.bauteil.bezeichnung}</h1>
@@ -157,6 +158,11 @@
         <strong>{qty(d.menge_gesamt)}</strong>
       </div>
     </header>
+    {#if d.fotos.length > 1}
+      <div class="gallery">
+        {#each d.fotos as f (f.id)}<Photo id={f.id} size={52} preview={340} alt={f.bezeichnung || d.bauteil.bezeichnung} caption={f.bezeichnung || ''} />{/each}
+      </div>
+    {/if}
     <div class="row actions">
       <button class="btn primary" onclick={() => stock('in', null, d.varianten[0] ?? null)} disabled={!d.varianten.length}>{t('storage.book_in')}</button>
       <button class="btn" onclick={() => (partOpen = true)}>{t('common.edit')}</button>
@@ -179,10 +185,13 @@
             <tbody>
               {#each d.varianten as v (v.id)}
                 <tr>
-                  <td>
+                  <td class="withpic">
+                    <Photo id={v.foto_id || v.gehause_foto_id} alt={v.bezeichnung || v.gehause} />
+                    <div>
                     <strong>{v.bezeichnung || v.gehause || '—'}</strong> {#if v.gehause && v.bezeichnung}<span class="chip">{v.gehause}</span>{/if}
                     {#if v.info}<div class="small muted">{v.info}</div>{/if}
                     {#if v.artikelnr}<div class="mono muted">{v.artikelnr}</div>{/if}
+                    </div>
                   </td>
                   <td>{v.hersteller ?? ''}</td>
                   <td><span class="chip {statusClass(v.status)}">{codeText('variante_status', v.status)}</span></td>
@@ -213,7 +222,7 @@
                   <td>{#if e.kiste_id}<a href={`#/storage/${e.kiste_id}`}>{e.kiste}</a>{:else}<span class="muted">{t('storage.without_box')}</span>{/if}
                     {#if e.lagerort}<div class="muted small">{e.lagerort}</div>{/if}</td>
                   <td class="mono">{e.lagernr ?? ''}</td>
-                  <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span></td>
+                  <td class="withpic"><Photo id={e.variante_foto_id || e.gehause_foto_id} alt={e.variante || e.gehause} /><span>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span></span></td>
                   <td class="num mono big">{qty(e.menge)}</td>
                   <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
                   <td class="num rowbtns">
@@ -322,6 +331,8 @@
 <style>
   .part { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }
   .head { display: flex; gap: var(--s4); align-items: flex-start; }
+  .gallery { display: flex; gap: var(--s2); flex-wrap: wrap; }
+  .withpic { display: flex; gap: var(--s2); align-items: flex-start; }
   .photo { width: 88px; height: 88px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: var(--r-s); }
   .info { font-weight: 700; color: var(--ink-2); margin-top: var(--s1); }
   .desc { color: var(--ink-2); margin-top: var(--s1); white-space: pre-line; max-width: 70ch; }
