@@ -135,10 +135,13 @@
           {#each grid.cells as c (c.x + ':' + c.y)}
             <div class="cell" class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
               {#each c.items as e (e.id)}
-                <a href={`#/parts/${e.bauteil_id}`} title={`${e.bauteil} ${e.variante ?? ''}`}>
-                  <span class="crow"><span class="cname">{e.bauteil}</span><Photo id={pic(e)} size={26} alt={e.bauteil} /></span>
-                  <span class="cqty mono">{qty(e.menge)}</span>
-                </a>
+                <div class="crow">
+                  <a href={`#/parts/${e.bauteil_id}`} title={`${e.bauteil} ${e.variante ?? ''}`}>
+                    <span class="cname">{e.bauteil}</span>
+                    <span class="cqty mono">{qty(e.menge)}</span>
+                  </a>
+                  <Photo id={pic(e)} size={26} alt={e.bauteil} />
+                </div>
               {/each}
               {#if !c.items.length}<span class="pos mono">{c.x}/{c.y}</span>{/if}
             </div>

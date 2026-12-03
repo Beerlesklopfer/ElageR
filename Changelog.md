@@ -8,7 +8,8 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 - Neue Komponente `Photo`: Miniaturbild; beim Überfahren mit der Maus oder Tastaturfokus größere Vorschau neben dem Bild, Klick öffnet das Bild groß. Bilder ohne gespeicherte Daten (nur Dateipfad) blenden sich aus.
 - Bilder in Bauteilliste, Bauteildetail (Hauptbild plus Galerie aller Bauteil-, Varianten- und Gehäusebilder), Varianten- und Lagerplatztabelle, Kisteninhalt und Fächer-Raster, Bestellungen, Projekt-Stückliste, Gehäuse und Adressen. Reihenfolge: Bauteil, Variante, Gehäuse.
-- API liefert dafür `bauteil_foto_id`, `variante_foto_id`, `gehause_foto_id`; Bilder werden eine Stunde im Browser zwischengespeichert.
+- API liefert dafür `bauteil_foto_id`, `variante_foto_id`, `gehause_foto_id`; Bilder werden 5 Minuten im Browser zwischengespeichert. Ist ein Bild nicht ladbar, wird das nächste (Variante, Gehäuse) versucht.
+- Mit `--token` dürfen Bilder den Token als `?token=` tragen (nur `GET /api/photos/{id}`), da `<img>` keinen Header senden kann.
 
 ### 2026-12-03 – Abgleich mit der EleLa-Oberfläche (PR `feat/elela-abgleich`)
 

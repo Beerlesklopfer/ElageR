@@ -101,6 +101,22 @@ pub fn check_token(state: &AppState, headers: &HeaderMap) -> bool {
     }
 }
 
+/// `<img>` cannot send an Authorization header: pictures (GET /photos/{id}) may carry
+/// the token as `?token=` instead. Only for this read-only path.
+fn photo_token_ok(state: &AppState, req: &axum::extract::Request) -> bool {
+    let Some(t) = &state.token else { return true };
+    let path = req.uri().path();
+    if req.method() != axum::http::Method::GET || !(path.starts_with("/photos/") || path.starts_with("/api/photos/")) {
+        return false;
+    }
+    req.uri()
+        .query()
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("token=")))
+        .and_then(|v| percent_encoding::percent_decode_str(v).decode_utf8().ok())
+        .map(|v| constant_eq(v.as_bytes(), t.as_bytes()))
+        .unwrap_or(false)
+}
+
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
@@ -110,7 +126,7 @@ async fn auth(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if !check_token(&st, req.headers()) {
+    if !check_token(&st, req.headers()) && !photo_token_ok(&st, &req) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Anmeldung erforderlich (Bearer-Token)"}))).into_response();
     }
     next.run(req).await
@@ -483,7 +499,7 @@ async fn generic_delete(State(st): State<Shared>, User(a): User, Path((t, id)): 
 async fn photo(State(st): State<Shared>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     match misc::photo(&st.db, id).await? {
         Some((bytes, mime)) => Ok((
-            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=3600".to_string())],
+            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=300".to_string())],
             bytes,
         )
             .into_response()),

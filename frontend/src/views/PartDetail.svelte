@@ -145,7 +145,7 @@
 {#if d}
   <article class="part">
     <header class="head">
-      <Photo id={d.bauteil.foto_id || d.fotos[0]?.id} size={88} preview={380} alt={d.bauteil.bezeichnung} />
+      <Photo id={[d.bauteil.foto_id, ...d.fotos.map((f) => f.id)]} size={88} preview={380} alt={d.bauteil.bezeichnung} />
       <div class="grow">
         <p class="muted small">{d.typ_pfad}</p>
         <h1>{d.bauteil.bezeichnung}</h1>
@@ -186,7 +186,7 @@
               {#each d.varianten as v (v.id)}
                 <tr>
                   <td class="withpic">
-                    <Photo id={v.foto_id || v.gehause_foto_id} alt={v.bezeichnung || v.gehause} />
+                    <Photo id={[v.foto_id, v.gehause_foto_id]} alt={v.bezeichnung || v.gehause} />
                     <div>
                     <strong>{v.bezeichnung || v.gehause || '—'}</strong> {#if v.gehause && v.bezeichnung}<span class="chip">{v.gehause}</span>{/if}
                     {#if v.info}<div class="small muted">{v.info}</div>{/if}
@@ -222,7 +222,7 @@
                   <td>{#if e.kiste_id}<a href={`#/storage/${e.kiste_id}`}>{e.kiste}</a>{:else}<span class="muted">{t('storage.without_box')}</span>{/if}
                     {#if e.lagerort}<div class="muted small">{e.lagerort}</div>{/if}</td>
                   <td class="mono">{e.lagernr ?? ''}</td>
-                  <td class="withpic"><Photo id={e.variante_foto_id || e.gehause_foto_id} alt={e.variante || e.gehause} /><span>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span></span></td>
+                  <td class="withpic"><Photo id={[e.variante_foto_id, e.gehause_foto_id]} alt={e.variante || e.gehause} /><span>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span></span></td>
                   <td class="num mono big">{qty(e.menge)}</td>
                   <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
                   <td class="num rowbtns">

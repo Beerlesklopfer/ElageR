@@ -28,7 +28,7 @@ export function dateTime(v) {
   return d.toLocaleString(loc(), { dateStyle: 'short', timeStyle: 'short' });
 }
 
-/** First picture id of a row: part, then variant, then package. */
+/** Picture ids of a row in order of preference: part, variant, package. */
 export function pic(r) {
-  return r?.bauteil_foto_id || r?.variante_foto_id || r?.foto_id || r?.gehause_foto_id || null;
+  return [r?.bauteil_foto_id, r?.variante_foto_id, r?.foto_id, r?.gehause_foto_id].filter(Boolean);
 }
