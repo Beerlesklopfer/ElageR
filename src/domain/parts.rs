@@ -541,7 +541,7 @@ pub async fn delete_variant(db: &Db, actor: &Actor, id: i64) -> Result<()> {
 ///
 /// Column meaning (verified against EleLa's supplier tab and demo data):
 /// `EPMenge` = "Ab Menge" (price tier), `MengeEP` = "Menge je E-Preis".
-pub fn normalize_supplier(data: &mut Data) {
+pub fn normalize_supplier(data: &mut Data, existing: Option<&Row>) {
     for k in ["vpemenge", "epmenge", "mengeep", "divmenge"] {
         if let Some(v) = data.get(k) {
             if v.as_f64().map(|f| f <= 0.0).unwrap_or(false) {
@@ -549,18 +549,28 @@ pub fn normalize_supplier(data: &mut Data) {
             }
         }
     }
-    let pm = data.get("epreism").and_then(Value::as_f64);
-    let mp = data.get("mengeep").and_then(Value::as_f64);
-    if let (Some(pm), Some(mp)) = (pm, mp) {
-        if mp > 0.0 && !data.contains_key("epreis") {
-            data.insert("epreis".into(), Value::Float(pm / mp));
+    // EPreis (per pack) follows "E-Preis je Menge" / "Menge je E-Preis" whenever one of
+    // them is part of the change and no explicit EPreis was given. Values missing from a
+    // partial update come from the stored row.
+    let explicit_price = data.get("epreis").map(|v| !matches!(v, Value::Null)).unwrap_or(false);
+    let touches = data.contains_key("epreism") || data.contains_key("mengeep");
+    if touches && !explicit_price {
+        let pick = |k: &str| data.get(k).or_else(|| existing.and_then(|r| r.get(k))).and_then(Value::as_f64);
+        if let (Some(pm), Some(mp)) = (pick("epreism"), pick("mengeep")) {
+            if mp > 0.0 {
+                data.insert("epreis".into(), Value::Float(pm / mp));
+            }
         }
     }
 }
 
 pub async fn upsert_supplier(db: &Db, actor: &Actor, id: Option<i64>, mut data: Data) -> Result<i64> {
-    normalize_supplier(&mut data);
     let mut tx = db.begin(&actor.user).await?;
+    let existing = match id {
+        Some(id) => crud::get_tx(&mut tx, "bauteiladr", id).await?,
+        None => None,
+    };
+    normalize_supplier(&mut data, existing.as_ref());
     let id = match id {
         Some(id) => {
             crud::update(&mut tx, "bauteiladr", id, &data).await?;
@@ -587,24 +597,48 @@ pub fn tier_applies(offer: &Row, quantity: f64) -> bool {
     offer.float("epmenge").filter(|m| *m > 0.0).unwrap_or(1.0) <= quantity.max(1.0)
 }
 
-/// Bestes Lieferantenangebot einer Variante für eine Menge (Preisstaffel).
-pub async fn best_offer(db: &Db, variant_id: i64, menge: f64) -> Result<Option<Row>> {
+/// Effective price per piece of an offer: EPreis is per pack (VPE), minus discount.
+pub fn piece_price(offer: &Row) -> f64 {
+    let Some(p) = offer.float("epreis") else { return f64::MAX };
+    let rab = offer
+        .float("rabatt")
+        .or(offer.float("adr_rabatt"))
+        .or(offer.float("lieferant_rabatt"))
+        .unwrap_or(0.0);
+    p * (1.0 - rab / 100.0) / pack_size(offer)
+}
+
+/// Pack size (VPE) of an offer, at least 1.
+pub fn pack_size(offer: &Row) -> f64 {
+    offer.float("vpemenge").filter(|v| *v > 0.0).unwrap_or(1.0)
+}
+
+/// Picks the cheapest offer per piece for `pieces` pieces. Price tiers ("Ab Menge")
+/// count order units (packs), like EPreis and `bestellen.Menge`.
+/// Returns the offer and the number of packs to order.
+pub fn choose_offer(offers: Vec<Row>, pieces: f64) -> Option<(Row, f64)> {
+    offers
+        .into_iter()
+        .filter(|o| o.float("epreis").is_some())
+        .map(|o| {
+            let packs = (pieces.max(1.0) / pack_size(&o)).ceil();
+            (o, packs)
+        })
+        .filter(|(o, packs)| tier_applies(o, *packs))
+        .min_by(|a, b| piece_price(&a.0).partial_cmp(&piece_price(&b.0)).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// Bestes Lieferantenangebot einer Variante für eine Stückzahl (Preisstaffel, VPE).
+pub async fn best_offer(db: &Db, variant_id: i64, pieces: f64) -> Result<Option<(Row, f64)>> {
     let rows = db
         .query(
             "SELECT a.*, l.Bezeichnung AS lieferant, l.Rabatt AS lieferant_rabatt FROM bauteiladr a \
-             LEFT JOIN adr l ON l.ID = a.Adr_ID WHERE a.BauteilVariante_ID = ? AND a.EPreis IS NOT NULL",
+             LEFT JOIN adr l ON l.ID = a.Adr_ID \
+             WHERE a.BauteilVariante_ID = ? AND a.EPreis IS NOT NULL AND (l.Gesperrt = 0 OR l.Gesperrt IS NULL)",
             &[Value::Int(variant_id)],
         )
         .await?;
-    let eff = |r: &Row| {
-        let p = r.float("epreis").unwrap_or(f64::MAX);
-        let rab = r.float("rabatt").or(r.float("lieferant_rabatt")).unwrap_or(0.0);
-        p * (1.0 - rab / 100.0)
-    };
-    Ok(rows
-        .into_iter()
-        .filter(|r| tier_applies(r, menge))
-        .min_by(|a, b| eff(a).partial_cmp(&eff(b)).unwrap_or(std::cmp::Ordering::Equal)))
+    Ok(choose_offer(rows, pieces))
 }
 
 #[cfg(test)]
@@ -633,8 +667,60 @@ mod tier_tests {
         d.insert("epreism".into(), Value::Float(2.0));
         d.insert("mengeep".into(), Value::Float(100.0));
         d.insert("epmenge".into(), Value::Float(0.0));
-        normalize_supplier(&mut d);
+        normalize_supplier(&mut d, None);
         assert_eq!(d.get("epreis").and_then(Value::as_f64), Some(0.02));
         assert_eq!(d.get("epmenge").and_then(Value::as_f64), Some(1.0));
+    }
+
+    #[test]
+    fn null_price_from_form_is_computed() {
+        // The GUI form sends empty fields as null.
+        let mut d = Data::new();
+        d.insert("epreis".into(), Value::Null);
+        d.insert("epreism".into(), Value::Float(5.0));
+        d.insert("mengeep".into(), Value::Float(10.0));
+        normalize_supplier(&mut d, None);
+        assert_eq!(d.get("epreis").and_then(Value::as_f64), Some(0.5));
+    }
+
+    #[test]
+    fn partial_update_uses_stored_values() {
+        let mut stored = Row::new();
+        stored.insert("epreism".into(), Value::Float(3.0));
+        stored.insert("mengeep".into(), Value::Float(100.0));
+        stored.insert("epreis".into(), Value::Float(0.03));
+        let mut d = Data::new();
+        d.insert("epreism".into(), Value::Float(4.0));
+        normalize_supplier(&mut d, Some(&stored));
+        assert_eq!(d.get("epreis").and_then(Value::as_f64), Some(0.04));
+        // An explicit price wins.
+        let mut d = Data::new();
+        d.insert("epreism".into(), Value::Float(4.0));
+        d.insert("epreis".into(), Value::Float(0.05));
+        normalize_supplier(&mut d, Some(&stored));
+        assert_eq!(d.get("epreis").and_then(Value::as_f64), Some(0.05));
+    }
+
+    fn priced(adr: i64, epreis: f64, vpe: f64, ab: f64) -> Row {
+        let mut r = offer(ab, 1.0);
+        r.insert("adr_id".into(), Value::Int(adr));
+        r.insert("epreis".into(), Value::Float(epreis));
+        r.insert("vpemenge".into(), Value::Float(vpe));
+        r
+    }
+
+    #[test]
+    fn choose_offer_counts_tiers_in_packs_and_compares_per_piece() {
+        // Supplier 1: pack of 200 for 1.99 (0.00995/pc). Supplier 2: single pieces 0.02, from 100: 0.012.
+        let offers = vec![priced(1, 1.99, 200.0, 1.0), priced(2, 0.02, 1.0, 1.0), priced(2, 0.012, 1.0, 100.0)];
+        let (o, packs) = choose_offer(offers.clone(), 150.0).unwrap();
+        assert_eq!((o.int("adr_id"), packs), (Some(1), 1.0));
+        // Pack price is not compared with piece price: 50 pieces still cheapest per piece at supplier 1.
+        let (o, _) = choose_offer(offers.clone(), 50.0).unwrap();
+        assert_eq!(o.int("adr_id"), Some(1));
+        // Without the pack offer: tier "ab 100" applies only from 100 pieces.
+        let only2: Vec<Row> = offers.into_iter().filter(|o| o.int("adr_id") == Some(2)).collect();
+        assert_eq!(piece_price(&choose_offer(only2.clone(), 99.0).unwrap().0), 0.02);
+        assert_eq!(piece_price(&choose_offer(only2, 100.0).unwrap().0), 0.012);
     }
 }

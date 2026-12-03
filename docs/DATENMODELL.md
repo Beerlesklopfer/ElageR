@@ -100,6 +100,7 @@ Ein **Bauteil** ist der Oberbegriff („R 10 Ohm“). Erst die **Variante** besc
 
 - Eine Preisstaffel ist je „ab Menge“ eine eigene Zeile in `bauteiladr` (gleiche Adresse, Variante, Bestellnummer).
 - `EPreis = EPreisM / MengeEP`, wenn beide gesetzt sind. `VPEMenge`, `EPMenge`, `MengeEP`, `DivMenge` ≤ 0 werden auf 1 korrigiert.
+- „Ab Menge“ zählt in Bestelleinheiten (VPE) wie `EPreis` und `bestellen.Menge`; Lieferanten werden über den Stückpreis `EPreis × (1 − Rabatt) / VPEMenge` verglichen.
 - Die Zuordnung `EPMenge` = „Ab Menge“ ist am EleLa-Lieferantenreiter und an den Demodaten belegt (Staffel 1/100/1000 in `EPMenge`, `MengeEP` überall 1).
 - Rabatt der Zeile hat Vorrang vor dem Rabatt der Adresse. Eingetragen wird der Listenpreis.
 - Varianten mit `Status` = 7 (gesperrt) erscheinen nicht in der Bauteilauswahl und werden nicht bestellt.

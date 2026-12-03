@@ -288,15 +288,18 @@ pub async fn order_missing(db: &Db, actor: &Actor, id: i64, quantity: f64) -> Re
     let mut created = Vec::new();
     for l in avail.lines.iter().filter(|l| l.missing > 0.0) {
         let Some(vid) = l.variante_id else { continue };
-        let offer = super::parts::best_offer(db, vid, l.missing).await?;
-        let pack = offer.as_ref().and_then(|o| o.float("vpemenge")).filter(|v| *v > 0.0).unwrap_or(1.0);
-        let packs = (l.missing / pack).ceil();
+        // Choose the supplier on the piece count, then order that supplier's packs.
+        let (lieferant_id, packs) = match super::parts::best_offer(db, vid, l.missing).await? {
+            Some((o, packs)) => (o.int("adr_id"), packs),
+            None => (None, l.missing.ceil()),
+        };
         let r = super::orders::create(
             db,
             actor,
             &super::orders::NewOrder {
                 variante_id: vid,
                 quantity: Some(packs),
+                lieferant_id,
                 projekt_id: Some(id),
                 allow_duplicate: true,
                 ..Default::default()
