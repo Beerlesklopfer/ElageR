@@ -546,51 +546,26 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
         Some(r) => r.clone(),
         None => csv_rows(imp)?,
     };
+    let stock = super::bommatch::Stock::load(db).await?;
     let mut lines = Vec::new();
     for BomRow { refs, value, footprint, mpn } in rows {
-        // Match: MPN against ArtikelNr/ArtikelNr2, else value+footprint against variant/part names.
-        let mut variant: Option<Row> = None;
-        let mut match_by = None;
-        if !mpn.is_empty() {
-            variant = db
-                .query_one(
-                    "SELECT ID, Bauteil_ID FROM bauteilvariante WHERE LOWER(ArtikelNr) = LOWER(?) OR LOWER(ArtikelNr2) = LOWER(?)",
-                    &[Value::Text(mpn.clone()), Value::Text(mpn.clone())],
-                )
-                .await?;
-            if variant.is_some() {
-                match_by = Some("mpn".to_string());
-            }
-        }
-        if variant.is_none() && !value.is_empty() && !footprint.is_empty() {
-            variant = db
-                .query_one(
-                    "SELECT v.ID, v.Bauteil_ID FROM bauteilvariante v LEFT JOIN gehause g ON g.ID = v.Gehause_ID \
-                     LEFT JOIN bauteil b ON b.ID = v.Bauteil_ID \
-                     WHERE (LOWER(v.Bezeichnung) LIKE ? OR LOWER(b.Bezeichnung) LIKE ?) \
-                     AND (LOWER(g.Bezeichnung) = LOWER(?) OR LOWER(?) LIKE '%' || LOWER(g.Bezeichnung) || '%')",
-                    &[super::like(&value), super::like(&value), Value::Text(footprint.clone()), Value::Text(footprint.clone())],
-                )
-                .await
-                .unwrap_or(None);
-            if variant.is_some() {
-                match_by = Some("wert+gehäuse".to_string());
-            }
-        }
+        // MPN against article numbers, else electrical value / part number + package.
+        let hit = stock.find(&value, &footprint, &mpn, refs.first().map(String::as_str).unwrap_or(""));
+        let match_by = hit.as_ref().map(|h| h.by.to_string());
         for r in refs {
             lines.push(BomLine {
                 symbol: r,
                 wert: value.clone(),
                 gehause: footprint.clone(),
                 mpn: mpn.clone(),
-                variante_id: variant.as_ref().and_then(|v| v.int("id")),
-                bauteil_id: variant.as_ref().and_then(|v| v.int("bauteil_id")),
+                variante_id: hit.as_ref().and_then(|h| h.variant_id),
+                bauteil_id: hit.as_ref().map(|h| h.part_id),
                 match_by: match_by.clone(),
             });
         }
     }
     lines.sort_by_cached_key(|l| super::kicad::natural(&l.symbol));
-    let matched = lines.iter().filter(|l| l.variante_id.is_some()).count();
+    let matched = lines.iter().filter(|l| l.bauteil_id.is_some()).count();
     if imp.dry_run {
         return Ok(BomResult { warnings: vec![], lines, imported: 0, matched });
     }

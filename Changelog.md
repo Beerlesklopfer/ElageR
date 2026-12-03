@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Stückliste: Abgleich nach Wert und Gehäuse (PR `feat/bom-abgleich-werte`)
+
+- Werte werden als elektrische Größen verglichen: KiCad `33k`, `4k7`, `3p3`, `10 uF / 50V` finden EleLa-Bauteile wie `R 33 KOhm`, `R 4,7 KOhm`, `100nF`. Die Art (Ω/F/H) kommt aus Einheit, Bezeichner (R/C/L) oder Kategorie; ein 33-pF-Kondensator trifft also nie den 33-kΩ-Widerstand, Potis (RV) keine Widerstände.
+- Gehäuse werden wortweise verglichen: `R_Axial_DIN0207_…` ↔ `0207`, `DIP-8_W7.62mm` ↔ `DIP 8`, `SOIC-8` ↔ `SO 08`, `TO-92_Wide` ↔ `TO-92`.
+- Gibt es das Bauteil, aber nicht im passenden Gehäuse, wird das Bauteil zugeordnet und als „Wert (Gehäuse fehlt)“ markiert. Bei mehreren Treffern gewinnt die Variante im passenden Gehäuse mit dem meisten Bestand.
+
 ## [0.1.0] – 2026-12-03
 
 Erste Veröffentlichung. Programmdateien für Linux (x86_64) und Windows (x86_64); macOS folgt.
