@@ -27,9 +27,16 @@
   // Project scope goes into .mcp.json in the repository: never put the token there,
   // Claude Code expands ${ELAGER_TOKEN} from the environment instead.
   const scopes = ['local', 'user', 'project'];
+  // Double quotes work in cmd, PowerShell and bash; only a token with " $ ` needs POSIX quoting.
+  const headerArg = (v) => (/["$`]/.test(v) ? shellQuote(v) : `"${v}"`);
   const authHeader = $derived(!session.token ? ''
     : session.scope === 'project' ? ` --header 'Authorization: Bearer \${ELAGER_TOKEN}'`
-    : ` --header ${shellQuote(`Authorization: Bearer ${session.token}`)}`);
+    : ` --header ${headerArg(`Authorization: Bearer ${session.token}`)}`);
+  // For the shared .mcp.json: the file content itself, independent of any shell.
+  const mcpJson = $derived(JSON.stringify({ mcpServers: { elager: {
+    type: 'http', url,
+    ...(session.token ? { headers: { Authorization: 'Bearer ${ELAGER_TOKEN}' } } : {}),
+  } } }, null, 2));
   const claudeCode = $derived(`claude mcp add --transport http --scope ${session.scope} elager ${url}${authHeader}`);
   const desktop = $derived(JSON.stringify({ mcpServers: { elager: { command: exe, args: ['--ini', ini, 'mcp'] } } }, null, 2));
   const claudeStdio = $derived(`claude mcp add --scope ${session.scope} elager -- ${shellQuote(exe)} --ini ${shellQuote(ini)} mcp`);
@@ -55,6 +62,10 @@
     </div>
     <p class="muted small">{t(`ai.scope.${session.scope}_hint`)}</p>
     {#if session.scope === 'project' && session.token}<p class="small warnline">{t('ai.scope.project_token')}</p>{/if}
+    {#if session.scope === 'project'}
+      <p class="muted small">{t('ai.scope.project_json')}</p>
+      <div class="code"><pre>{mcpJson}</pre><button class="btn small" onclick={() => copy(mcpJson)}>{t('ai.copy')}</button></div>
+    {/if}
   </section>
 
   <section class="panel">

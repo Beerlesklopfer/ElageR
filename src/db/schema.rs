@@ -282,7 +282,8 @@ mod coerce_tests {
         assert_eq!(coerce(ColKind::Int, Value::Text(String::new())), Value::NullOf(ColKind::Int));
         assert_eq!(coerce(ColKind::Int, Value::Text("abc".into())), Value::NullOf(ColKind::Int));
         assert_eq!(coerce(ColKind::Date, Value::Text(" ".into())), Value::NullOf(ColKind::Date));
-        assert_eq!(coerce(ColKind::Float, Value::Text("2,5".into())), coerce(ColKind::Float, Value::Text("2,5".into())));
+        assert_eq!(coerce(ColKind::Float, Value::Text("2.5".into())), Value::Float(2.5));
+        assert_eq!(coerce(ColKind::Float, Value::Null), Value::NullOf(ColKind::Float));
         assert_eq!(coerce(ColKind::Int, Value::Text("7".into())), Value::Int(7));
         assert!(coerce(ColKind::Text, Value::Null).is_null());
     }

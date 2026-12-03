@@ -339,4 +339,5 @@ export default {
   'ai.scope.user_hint': "Disponível em todas as suas pastas e projetos.",
   'ai.scope.project_hint': "Gravado em .mcp.json na pasta do projeto: todos que trabalham no repositório o recebem. Os caminhos do programa e do EleLa.ini precisam valer para todos.",
   'ai.scope.project_token': "O token não vai para o .mcp.json: defina a variável de ambiente ELAGER_TOKEN antes de iniciar o Claude Code.",
+  'ai.scope.project_json': "Ou coloque este conteúdo no .mcp.json da pasta do projeto (funciona com qualquer shell). O Claude Code pede aprovação uma vez para servidores de projeto.",
 };

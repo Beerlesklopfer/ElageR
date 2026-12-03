@@ -404,7 +404,9 @@ fn bind_all_pg<'q>(mut q: Query<'q, Postgres, PgArguments>, params: &[Value]) ->
             Value::Null => q.bind(None::<String>),
             // Typed NULL: int8/float8/date/timestamp are assignment-compatible with
             // EleLa's integer/numeric/date columns, text is not.
-            Value::NullOf(ColKind::Int | ColKind::Bool) => q.bind(None::<i64>),
+            Value::NullOf(ColKind::Int) => q.bind(None::<i64>),
+            // ColKind::Bool only comes from real `boolean` columns
+            Value::NullOf(ColKind::Bool) => q.bind(None::<bool>),
             Value::NullOf(ColKind::Float) => q.bind(None::<f64>),
             Value::NullOf(ColKind::Date) => q.bind(None::<chrono::NaiveDate>),
             Value::NullOf(ColKind::DateTime) => q.bind(None::<chrono::NaiveDateTime>),

@@ -338,5 +338,6 @@ export default {
   'ai.scope.local_hint': "Available only when Claude Code runs in the current folder. Stored just for you.",
   'ai.scope.user_hint': "Available in all your folders and projects.",
   'ai.scope.project_hint': "Written to .mcp.json in the project folder, so everyone working on the repository gets it. Paths to the program and EleLa.ini must then be valid for all of them.",
-  'ai.scope.project_token': "The token is not written to .mcp.json: set the environment variable ELAGER_TOKEN before starting Claude Code.",
+  'ai.scope.project_token': "The token is not written to .mcp.json: set the environment variable ELAGER_TOKEN before starting Claude Code – without it Claude Code cannot read the entry. The command is for bash and PowerShell; in cmd replace the single quotes with double quotes.",
+  'ai.scope.project_json': "Or put this into .mcp.json in the project folder (works with any shell). Claude Code asks once for approval of project servers.",
 };
