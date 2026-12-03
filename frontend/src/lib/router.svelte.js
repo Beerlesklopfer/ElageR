@@ -10,7 +10,25 @@ function parse() {
 
 export const route = $state(parse());
 
-window.addEventListener('hashchange', () => Object.assign(route, { id: null, sub: null, query: {} }, parse()));
+// A page with unsaved input can veto leaving it (menu, links, search, back button).
+let leaveGuard = null;
+let current = location.hash;
+
+/** Registers `fn` (returns true = may leave); returns the function that removes it again. */
+export function setLeaveGuard(fn) {
+  leaveGuard = fn;
+  return () => { if (leaveGuard === fn) leaveGuard = null; };
+}
+
+window.addEventListener('hashchange', () => {
+  if (location.hash !== current && leaveGuard && !leaveGuard()) {
+    // stay: put the old address back without another hashchange
+    history.replaceState(null, '', current || location.pathname + location.search);
+    return;
+  }
+  current = location.hash;
+  Object.assign(route, { id: null, sub: null, query: {} }, parse());
+});
 
 export function go(view, id = null, query = null) {
   let h = `#/${view}`;

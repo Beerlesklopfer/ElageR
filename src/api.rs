@@ -36,6 +36,10 @@ pub struct AppState {
     /// Read-only key for picture and file links (`?token=`), new on every start.
     /// Links end up in browser history; this key cannot write anything.
     pub read_token: String,
+    /// ElageR's own settings file (may not exist yet).
+    pub elager_ini: std::path::PathBuf,
+    /// Settings files may not be written (read-only mode), with the reason.
+    pub settings_locked: Option<String>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -235,6 +239,10 @@ pub fn router(state: Shared) -> Router {
         .route("/files", get(files))
         .route("/files/zip", get(files_zip))
         .route("/audit", get(audit))
+        .route("/settings", get(settings_get))
+        .route("/settings/{file}", put(settings_put))
+        .route("/settings/test-db", post(settings_test_db))
+        .route("/fs", get(fs_list))
         // Unknown API paths answer as JSON, not with the GUI page.
         .fallback(|| async {
             (axum::http::StatusCode::NOT_FOUND, Json(json!({"error": "Unbekannter API-Pfad"})))
@@ -812,4 +820,125 @@ mod origin_tests {
         assert!(!origin_allowed(&h("127.0.0.1.nip.io:8484", None), true));
         assert!(origin_allowed(&h("127.1.2.3:8484", None), true));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Settings files (EleLa.ini, ElageR.ini) and the server-side path chooser
+// ---------------------------------------------------------------------------
+
+/// Settings, folder browser and connection test only for this computer, or with a
+/// token: otherwise anyone in the network could rewrite the settings, look around
+/// the server or probe hosts.
+fn server_tools_allowed(st: &AppState) -> Result<(), ApiError> {
+    if !st.loopback_only && st.token.is_none() {
+        return Err(DomainError::Conflict("Im Netzwerk ohne --token gesperrt: Einstellungen, Ordnerauswahl und Verbindungstest nur lokal oder mit Token".into()).into());
+    }
+    Ok(())
+}
+
+fn settings_file(st: &AppState, id: &str) -> Result<(Option<std::path::PathBuf>, &'static [crate::settings::Param], bool), ApiError> {
+    match id {
+        "elela" => Ok((st.ini_path.as_ref().map(std::path::PathBuf::from), crate::settings::ELELA, false)),
+        "elager" => Ok((Some(st.elager_ini.clone()), crate::settings::ELAGER, true)),
+        _ => Err(DomainError::NotFound(format!("Unbekannte Einstellungsdatei {id}")).into()),
+    }
+}
+
+async fn settings_get(State(st): State<Shared>) -> R<J> {
+    server_tools_allowed(&st)?;
+    let st2 = st.clone();
+    let (elela, elager) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let (p, schema, _) = settings_file(&st2, "elela").map_err(|e| e.0)?;
+        let elela = crate::settings::view("elela", p.as_deref(), schema, st2.settings_locked.clone())?;
+        let (p, schema, _) = settings_file(&st2, "elager").map_err(|e| e.0)?;
+        let elager = crate::settings::view("elager", p.as_deref(), schema, st2.settings_locked.clone())?;
+        Ok((elela, elager))
+    })
+    .await??;
+    // Path translation for the folder chooser: EleLa.ini must get the paths the
+    // EleLa clients see (\\PDC\…), not the server's (/mnt/pdc/…).
+    let maps: Vec<_> = st.files.maps.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
+    Ok(Json(json!({ "elela": elela, "elager": elager, "path_maps": maps })))
+}
+
+async fn settings_put(State(st): State<Shared>, User(a): User, Path(id): Path<String>, Json(b): Json<crate::settings::Save>) -> R<J> {
+    server_tools_allowed(&st)?;
+    if let Some(why) = &st.settings_locked {
+        return Err(DomainError::Conflict(why.clone()).into());
+    }
+    let (path, schema, private) = settings_file(&st, &id)?;
+    let Some(path) = path else {
+        return Err(DomainError::Invalid("Keine EleLa.ini: ElageR wurde mit --db gestartet".into()).into());
+    };
+    let shown = path.display().to_string();
+    let keys: Vec<String> = b.changes.iter().map(|c| format!("[{}] {}", c.section, c.key)).collect();
+    let n = tokio::task::spawn_blocking(move || crate::settings::save(&path, schema, &b, private)).await??;
+    // Names only: values may be secrets.
+    tracing::info!("Einstellungen {shown} geändert von {}: {}", a.user, keys.join(", "));
+    Ok(Json(json!({ "ok": true, "changed": n })))
+}
+
+#[derive(Deserialize)]
+struct TestDb {
+    protocol: Option<String>,
+    hostname: Option<String>,
+    port: Option<String>,
+    database: Option<String>,
+    user: Option<String>,
+    /// None: use the password stored in the EleLa.ini.
+    password: Option<String>,
+}
+
+/// Tries a read-only connection with the values from the form (nothing is saved).
+async fn settings_test_db(State(st): State<Shared>, Json(b): Json<TestDb>) -> R<J> {
+    server_tools_allowed(&st)?;
+    let mut ini = match &st.ini_path {
+        Some(p) => crate::config::EleLaIni::load(std::path::Path::new(p)).unwrap_or_else(|_| crate::config::EleLaIni { path: p.into(), ..Default::default() }),
+        None => crate::config::EleLaIni::default(),
+    };
+    let db = ini.sections.entry("db".into()).or_default();
+    // The stored password only goes to the stored server: otherwise anyone with
+    // access to the GUI could send it to a host of their choice.
+    if b.password.is_none() && db.get("password").is_some_and(|p| !p.trim().is_empty()) {
+        let same = |k: &str, v: &Option<String>| v.as_deref().is_none_or(|v| v.trim().eq_ignore_ascii_case(db.get(k).map(|s| s.trim()).unwrap_or("")));
+        if !(same("protocol", &b.protocol) && same("hostname", &b.hostname) && same("port", &b.port) && same("user", &b.user)) {
+            return Err(DomainError::Invalid("Server oder Benutzer geändert: bitte das Passwort für den Test eingeben".into()).into());
+        }
+    }
+    for (k, v) in [("protocol", b.protocol), ("hostname", b.hostname), ("port", b.port), ("database", b.database), ("user", b.user), ("password", b.password)] {
+        if let Some(v) = v {
+            db.insert(k.into(), v);
+        }
+    }
+    let url = ini.db_url().map_err(|e| DomainError::Invalid(format!("{e:#}")))?;
+    let opts = crate::db::ConnectOptions { url, readonly: true, create: false };
+    let res = tokio::time::timeout(std::time::Duration::from_secs(10), crate::db::Db::connect(opts)).await;
+    let msg = match res {
+        Err(_) => return Ok(Json(json!({ "ok": false, "message": "Keine Antwort nach 10 s" }))),
+        Ok(Err(e)) => return Ok(Json(json!({ "ok": false, "message": format!("{e:#}") }))),
+        Ok(Ok(db)) => {
+            let s = db.schema().await;
+            if s.is_elela() {
+                format!("Verbunden: {} · EleLa {}", db.display_url, s.elela_version.as_deref().unwrap_or("?"))
+            } else {
+                return Ok(Json(json!({ "ok": false, "message": format!("Verbunden mit {}, aber das ist keine EleLa-Datenbank", db.display_url) })));
+            }
+        }
+    };
+    Ok(Json(json!({ "ok": true, "message": msg })))
+}
+
+#[derive(Deserialize)]
+struct FsQ {
+    path: Option<String>,
+    #[serde(default)]
+    files: bool,
+    #[serde(default)]
+    ext: String,
+}
+
+async fn fs_list(State(st): State<Shared>, Query(q): Query<FsQ>) -> R<crate::settings::FsListing> {
+    server_tools_allowed(&st)?;
+    let l = tokio::task::spawn_blocking(move || crate::settings::list_dir(q.path.as_deref(), q.files, &q.ext)).await??;
+    Ok(Json(l))
 }

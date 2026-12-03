@@ -104,14 +104,45 @@ impl FileAccess {
         self.allowed(&c).then_some(c)
     }
 
-    /// Inside a root, and no hidden component (`.git`, `.ssh`, `.env` …) below it.
+    /// Inside a root, no hidden component (`.git`, `.ssh`, `.env` …) below it, and
+    /// not a settings or database file (EleLa.ini holds the database password,
+    /// ElageR.ini the API keys).
     pub fn allowed(&self, canonical: &Path) -> bool {
+        if canonical.file_name().is_some_and(|n| sensitive_name(&n.to_string_lossy())) && !canonical.is_dir() {
+            return false;
+        }
+        if hidden_on_windows(canonical) {
+            return false;
+        }
         self.roots.iter().any(|r| {
             canonical.strip_prefix(r).is_ok_and(|rest| {
                 !rest.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
             })
         })
     }
+}
+
+/// Files never served, even inside a document root: settings (with passwords and
+/// keys), their backups and temp files, database files.
+pub fn sensitive_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains(".elager-tmp")
+        || [".ini", ".ini.bak", ".sq3", ".sqlite", ".sqlite3", ".db", ".env", ".pem"].iter().any(|e| n.ends_with(e))
+}
+
+/// Windows: hidden or system entries and anything below `AppData` (browser
+/// profiles, tokens) are never served, like dot-folders on Unix.
+#[cfg(windows)]
+fn hidden_on_windows(p: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    p.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("AppData"))
+        || std::fs::metadata(p).is_ok_and(|m| m.file_attributes() & (HIDDEN | SYSTEM) != 0)
+}
+#[cfg(not(windows))]
+fn hidden_on_windows(_: &Path) -> bool {
+    false
 }
 
 /// Rough file category for the GUI and the AI: pdf, kicad, gerber, image, cad, doc, archive, other.
@@ -255,6 +286,15 @@ mod tests {
             std::os::unix::fs::symlink(&root, root.join("sub/loop")).unwrap();
             let files = find_files(&fa, &std::fs::canonicalize(&root).unwrap(), 8, 1000);
             assert_eq!(files.len(), 1, "{files:?}");
+        }
+        std::fs::create_dir(root.join("archiv.db")).unwrap();
+        std::fs::write(root.join("archiv.db/a.pdf"), "x").unwrap();
+        assert!(fa.resolve(root.join("archiv.db/a.pdf").to_str().unwrap(), &ph).is_some());
+        std::fs::write(root.join("Vortrag.key"), "x").unwrap();
+        assert!(fa.resolve(root.join("Vortrag.key").to_str().unwrap(), &ph).is_some());
+        for secret in ["EleLa.ini", "ElageR.INI", "EleLa.ini.bak", "EleLa.sq3"] {
+            std::fs::write(root.join(secret), "x").unwrap();
+            assert!(fa.resolve(root.join(secret).to_str().unwrap(), &ph).is_none(), "{secret}");
         }
         std::fs::remove_dir_all(&base).unwrap();
     }

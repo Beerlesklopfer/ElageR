@@ -217,7 +217,6 @@ struct Variant {
     id: i64,
     package: String,
     key: String,
-    articles: Vec<String>,
     stock: f64,
 }
 
@@ -284,14 +283,13 @@ impl Stock {
             let Some(&pi) = index.get(&pid) else { continue };
             let arts: Vec<String> = [v.text("artikelnr"), v.text("artikelnr2")].into_iter().flatten().map(|a| name_key(&a)).filter(|a| !a.is_empty()).collect();
             let vi = out[pi].variants.len();
-            for a in &arts {
-                articles.entry(a.clone()).or_insert((pi, vi));
+            for a in arts {
+                articles.entry(a).or_insert((pi, vi));
             }
             out[pi].variants.push(Variant {
                 id,
                 package: v.text("gehause").unwrap_or_default(),
                 key: v.text("bezeichnung").map(|b| name_key(&b)).unwrap_or_default(),
-                articles: arts,
                 stock: v.float("menge").unwrap_or(0.0),
             });
         }

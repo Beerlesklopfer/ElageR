@@ -24,7 +24,10 @@
   // Path to EleLa.ini: local setting first, then the file the server runs with.
   const ini = $derived(session.ini.trim() || app.info?.ini_path || '/path/to/EleLa.ini');
   // Program path: local setting first (the browser may run on another machine), then the server's.
-  const exe = $derived(session.exe.trim() || app.info?.exe_path || 'elager');
+  // Default: the installed program (/usr/bin, see deploy.sh); a build directory
+  // (target/…) is only used if the server really runs from /usr or on Windows.
+  const installed = (p) => !p || /^\/usr\//.test(p) || /^[A-Za-z]:\\/.test(p) ? p : '/usr/bin/elager';
+  const exe = $derived(session.exe.trim() || installed(app.info?.exe_path) || 'elager');
   const iniKnown = $derived(Boolean(session.ini.trim() || app.info?.ini_path));
   // Project scope goes into .mcp.json in the repository: never put the token there,
   // Claude Code expands ${ELAGER_TOKEN} from the environment instead.
@@ -40,8 +43,8 @@
     ...(session.token ? { headers: { Authorization: 'Bearer ${ELAGER_TOKEN}' } } : {}),
   } } }, null, 2));
   const claudeCode = $derived(`claude mcp add --transport http --scope ${session.scope} elager ${url}${authHeader}`);
-  const desktop = $derived(JSON.stringify({ mcpServers: { elager: { command: exe, args: ['--ini', ini, 'mcp'] } } }, null, 2));
-  const claudeStdio = $derived(`claude mcp add --scope ${session.scope} elager -- ${shellQuote(exe)} --ini ${shellQuote(ini)} mcp`);
+  const desktop = $derived(JSON.stringify({ mcpServers: { elager: { command: exe, args: ['--mcp', '--ini', ini] } } }, null, 2));
+  const claudeStdio = $derived(`claude mcp add --scope ${session.scope} elager -- ${shellQuote(exe)} --mcp --ini ${shellQuote(ini)}`);
   function setScope(s) { session.scope = s; saveSession(); }
 
   async function copy(text) {

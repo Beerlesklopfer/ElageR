@@ -27,6 +27,8 @@ Wichtige Optionen von `elager serve`:
 |---|---|
 | `-f`, `--foreground` | im Vordergrund bleiben; ohne diese Option startet `serve` im Hintergrund, meldet PID und Logdatei und kehrt zurück |
 | `--log DATEI` | Logdatei des Hintergrundbetriebs (Standard: Linux `~/.local/state/elager/elager.log`, macOS `~/Library/Logs/ElageR/elager.log`, Windows `%LOCALAPPDATA%\ElageR\elager.log`; daneben `elager.pid`) |
+| `-m`, `--mcp` | nur MCP über stdin/stdout (wie `elager mcp`), ohne HTTP-Server und ohne Hintergrundbetrieb |
+| `--config DATEI` | eigene Einstellungsdatei `ElageR.ini` (Standard: neben dem Programm, falls vorhanden, sonst Linux `~/.config/elager/ElageR.ini`, macOS `~/Library/Application Support/ElageR/ElageR.ini`, Windows `%APPDATA%\ElageR\ElageR.ini`) |
 | `--bind 0.0.0.0:8484` | im Netz erreichbar machen (dann unbedingt `--token` setzen) |
 | `--token GEHEIM` | Bearer-Token für `/api` und `/mcp` |
 | `--user NAME` | Standard-Benutzername für Buchungen (sonst OS-Benutzer) |
@@ -56,10 +58,14 @@ ElageR spricht das Model Context Protocol – 31 Werkzeuge zum Suchen, Prüfen u
 claude mcp add --transport http elager http://127.0.0.1:8484/mcp
 ```
 
-**Lokal (stdio)**, z. B. Claude Desktop:
+**Lokal (stdio)**, z. B. Claude Code oder Claude Desktop. `-m`/`--mcp` startet nur den MCP-Server über stdin/stdout – keinen HTTP-Server, kein Hintergrundbetrieb; eine bereits laufende Instanz stört also nicht:
+
+```sh
+claude mcp add --scope user elager -- /usr/bin/elager --mcp --ini /pfad/EleLa.ini
+```
 
 ```json
-{ "mcpServers": { "elager": { "command": "elager", "args": ["--ini", "/pfad/EleLa.ini", "mcp"] } } }
+{ "mcpServers": { "elager": { "command": "/usr/bin/elager", "args": ["--mcp", "--ini", "/pfad/EleLa.ini"] } } }
 ```
 
 ## Datenbank-Erweiterung (optional)
@@ -73,6 +79,20 @@ elager db uninstall [--purge]
 
 Die Trigger stempeln `AendDatum`/`IDGUID`/`IDGUIDT` auch bei Änderungen durch EleLa oder andere Programme und schreiben ein Änderungsprotokoll mit Benutzer. Die EleLa-Tabellen selbst werden nicht verändert.
 
+## Bauen und installieren
+
+`deploy.sh` (bash) und `deploy.fish` (fish) tun dasselbe: Oberfläche bauen (`npm ci`, `npm run build`), Programm bauen (`cargo build --release`), Pakete nach `dist/` legen und nach `/usr/bin/elager` installieren (fragt nach dem sudo-Passwort).
+
+```sh
+./deploy.sh                    # bauen, Pakete erzeugen, mit sudo install nach /usr/bin/elager
+./deploy.sh --no-install       # nur bauen und Pakete erzeugen
+./deploy.sh --install-only     # nicht bauen, vorhandenes target/release/elager installieren
+./deploy.sh --deb              # über das Debian-Paket installieren (sudo dpkg -i)
+fish deploy.fish --no-install  # dasselbe mit fish
+```
+
+In `dist/` entstehen `elager-<version>-linux-x86_64.tar.gz` (Programm, README, LICENSE, Changelog, Handbuchseiten aus `man/`), `elager_<version>_amd64.deb` (nur wenn `dpkg-deb` vorhanden ist; `/usr/bin/elager`, Handbuchseiten unter `/usr/share/man`) und `SHA256SUMS`. Ohne `--deb` werden die Handbuchseiten ebenfalls nach `/usr/share/man` installiert. Ein laufender Hintergrund-Server wird nicht angehalten: ihn danach selbst neu starten (PID mit `ss -ltnp | grep elager` oder aus `~/.local/state/elager/elager.pid`). Der in Claude Code eingetragene MCP-Server nutzt `/usr/bin/elager`.
+
 ## Entwicklung
 
 ```sh
@@ -81,7 +101,22 @@ cargo build --release                          # bettet frontend/dist ein
 cd frontend && npm run dev                     # GUI-Entwicklung, Proxy auf :8484
 ```
 
-Datenmodell: [docs/DATENMODELL.md](docs/DATENMODELL.md) · Offene Punkte: [BACKLOG.md](BACKLOG.md) · Änderungen: [Changelog.md](Changelog.md)
+### Einstellungen
+
+Unter **Einstellungen** lassen sich beide INI-Dateien bearbeiten:
+
+- **EleLa.ini** – die Datei, mit der ElageR läuft (dieselbe, die EleLa liest). Alle in der EleLa-Hilfe dokumentierten Parameter erscheinen als Formularfelder, unbekannte Einträge als einfache Zeilen. Kommentare, Reihenfolge, Zeichensatz (UTF-8/ANSI) und Zeilenenden bleiben erhalten, die vorige Fassung liegt als `EleLa.ini.bak` daneben. „Verbindung testen“ prüft die Datenbankangaben, ohne zu speichern.
+- **ElageR.ini** – eigene Einstellungen: Pfad zur EleLa.ini, Server (Adresse, Benutzer, Token, Nur-Lesen), freigegebene Dokumentordner, Pfadübersetzung und die Zugangsdaten der Distributoren. Kommandozeile und Umgebungsvariablen haben Vorrang; Änderungen wirken nach einem Neustart. Die Datei wird nur für das eigene Benutzerkonto lesbar angelegt.
+
+Passwörter, Token und API-Schlüssel werden nie an den Browser geschickt, nur ersetzt oder entfernt. Jedes Verzeichnis- und Dateifeld hat einen Auswahlknopf, der die Ordner des Rechners zeigt, auf dem ElageR läuft. Mit `--readonly` beim Start sind die Einstellungen nur lesbar; `Readonly=1` in der ElageR.ini schützt nur die Datenbank, damit es sich auf der Einstellungsseite wieder abschalten lässt.
+
+Einzelheiten:
+
+- `--doc-root` bzw. `--path-map` auf der Kommandozeile ersetzen die Listen `DocRoot`/`PathMap` der ElageR.ini vollständig (keine Zusammenführung).
+- ElageR.ini und Log beachten `$XDG_CONFIG_HOME` bzw. `$XDG_STATE_HOME`. Ist nur die Datei, nicht ihr Ordner beschreibbar, liegt die Sicherung unter `~/.local/state/elager/backup/` (unabhängig von `--log`).
+- Server- und KI-Optionen (`--bind`, `--token`, `--user`, `--ai-user`, `--ai-readonly`, `--no-browser`) und ihre Umgebungsvariablen gelten auch ohne Unterbefehl, also für `elager` und `elager --mcp`.
+
+Datenmodell: [docs/DATENMODELL.md](docs/DATENMODELL.md) · Distributor-APIs: [docs/LIEFERANTEN-APIS.md](docs/LIEFERANTEN-APIS.md) · Offene Punkte: [BACKLOG.md](BACKLOG.md) · Änderungen: [Changelog.md](Changelog.md)
 
 **Nie gegen die Produktivdatenbank entwickeln** – immer auf einer Kopie testen.
 
