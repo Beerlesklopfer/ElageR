@@ -15,7 +15,8 @@
       const out = {};
       for (const f of fields) {
         let x = v[f.key];
-        if (f.type === 'number') x = x === '' || x === undefined || x === null ? null : Number(x);
+        if (f.type === 'number' || f.type === 'int') x = x === '' || x === undefined || x === null ? null : Number(x);
+        if (f.type === 'int' && x !== null) x = Math.round(x);
         if (f.type === 'checkbox') x = x ? 1 : 0;
         if (f.type === 'select' && f.numeric) x = x === '' || x === undefined || x === null ? null : Number(x);
         if (x !== values[f.key] || f.always) out[f.key] = x;
@@ -43,6 +44,8 @@
             </select>
           {:else if f.type === 'number'}
             <input type="number" step="any" bind:value={v[f.key]} />
+          {:else if f.type === 'int'}
+            <input type="number" step="1" bind:value={v[f.key]} />
           {:else}
             <input type="text" bind:value={v[f.key]} required={f.required} />
           {/if}

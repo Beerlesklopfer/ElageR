@@ -80,9 +80,10 @@ pub async fn search(db: &Db, q: &str, limit: i64) -> Result<Vec<Hit>> {
                 "SELECT v.ID, v.Bauteil_ID, b.Bezeichnung AS bezeichnung, v.Bezeichnung AS variante, v.ArtikelNr, v.SMD_Text \
                  FROM bauteilvariante v LEFT JOIN bauteil b ON b.ID = v.Bauteil_ID \
                  WHERE LOWER(v.Bezeichnung) LIKE ? OR LOWER(v.ArtikelNr) LIKE ? OR LOWER(v.ArtikelNr2) LIKE ? \
-                 OR LOWER(v.SMD_Text) LIKE ? OR LOWER(v.BezKurz) LIKE ? ORDER BY b.Bezeichnung LIMIT {lim}"
+                 OR LOWER(v.SMD_Text) LIKE ? OR LOWER(v.BezKurz) LIKE ? OR LOWER(v.Info) LIKE ? \
+                 ORDER BY b.Bezeichnung LIMIT {lim}"
             ),
-            &[like(q), like(q), like(q), like(q), like(q)],
+            &[like(q), like(q), like(q), like(q), like(q), like(q)],
         )
         .await?;
     add(&mut hits, rows, "variante", &|r| {

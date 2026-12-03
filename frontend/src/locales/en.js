@@ -285,4 +285,5 @@ export default {
   'storage.pos_y': "Position Y",
   'storage.pos_z': "Position Z",
   'variant.article_no2': "Article no. 2",
+  'common.copy_failed': "Could not copy – select the text and copy it by hand.",
 };

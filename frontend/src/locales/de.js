@@ -285,4 +285,5 @@ export default {
   'storage.pos_y': "Position Y",
   'storage.pos_z': "Position Z",
   'variant.article_no2': "Artikel-Nr. 2",
+  'common.copy_failed': "Kopieren nicht möglich – Text markieren und von Hand kopieren.",
 };

@@ -84,9 +84,9 @@
   const entryFields = $derived([
     { key: 'lagernr', label: t('storage.compartment') },
     { key: 'bezeichnung', label: t('common.name') },
-    { key: 'lagerposx', label: t('storage.pos_x'), type: 'number' },
-    { key: 'lagerposy', label: t('storage.pos_y'), type: 'number' },
-    { key: 'lagerposz', label: t('storage.pos_z'), type: 'number' },
+    { key: 'lagerposx', label: t('storage.pos_x'), type: 'int' },
+    { key: 'lagerposy', label: t('storage.pos_y'), type: 'int' },
+    { key: 'lagerposz', label: t('storage.pos_z'), type: 'int' },
     { key: 'barcode', label: t('variant.barcode') },
     { key: 'mengemin', label: t('storage.minimum'), type: 'number' },
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
