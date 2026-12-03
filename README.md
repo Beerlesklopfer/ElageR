@@ -108,7 +108,13 @@ Unter **Einstellungen** lassen sich beide INI-Dateien bearbeiten:
 - **EleLa.ini** – die Datei, mit der ElageR läuft (dieselbe, die EleLa liest). Alle in der EleLa-Hilfe dokumentierten Parameter erscheinen als Formularfelder, unbekannte Einträge als einfache Zeilen. Kommentare, Reihenfolge, Zeichensatz (UTF-8/ANSI) und Zeilenenden bleiben erhalten, die vorige Fassung liegt als `EleLa.ini.bak` daneben. „Verbindung testen“ prüft die Datenbankangaben, ohne zu speichern.
 - **ElageR.ini** – eigene Einstellungen: Pfad zur EleLa.ini, Server (Adresse, Benutzer, Token, Nur-Lesen), freigegebene Dokumentordner, Pfadübersetzung und die Zugangsdaten der Distributoren. Kommandozeile und Umgebungsvariablen haben Vorrang; Änderungen wirken nach einem Neustart. Die Datei wird nur für das eigene Benutzerkonto lesbar angelegt.
 
-Passwörter, Token und API-Schlüssel werden nie an den Browser geschickt, nur ersetzt oder entfernt. Jedes Verzeichnis- und Dateifeld hat einen Auswahlknopf, der die Ordner des Rechners zeigt, auf dem ElageR läuft. Mit `--readonly` sind die Einstellungen nur lesbar.
+Passwörter, Token und API-Schlüssel werden nie an den Browser geschickt, nur ersetzt oder entfernt. Jedes Verzeichnis- und Dateifeld hat einen Auswahlknopf, der die Ordner des Rechners zeigt, auf dem ElageR läuft. Mit `--readonly` beim Start sind die Einstellungen nur lesbar; `Readonly=1` in der ElageR.ini schützt nur die Datenbank, damit es sich auf der Einstellungsseite wieder abschalten lässt.
+
+Einzelheiten:
+
+- `--doc-root` bzw. `--path-map` auf der Kommandozeile ersetzen die Listen `DocRoot`/`PathMap` der ElageR.ini vollständig (keine Zusammenführung).
+- ElageR.ini und Log beachten `$XDG_CONFIG_HOME` bzw. `$XDG_STATE_HOME`. Ist nur die Datei, nicht ihr Ordner beschreibbar, liegt die Sicherung unter `~/.local/state/elager/backup/` (unabhängig von `--log`).
+- Server- und KI-Optionen (`--bind`, `--token`, `--user`, `--ai-user`, `--ai-readonly`, `--no-browser`) und ihre Umgebungsvariablen gelten auch ohne Unterbefehl, also für `elager` und `elager --mcp`.
 
 Datenmodell: [docs/DATENMODELL.md](docs/DATENMODELL.md) · Distributor-APIs: [docs/LIEFERANTEN-APIS.md](docs/LIEFERANTEN-APIS.md) · Offene Punkte: [BACKLOG.md](BACKLOG.md) · Änderungen: [Changelog.md](Changelog.md)
 

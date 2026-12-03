@@ -10,8 +10,9 @@ angelegt (`Lieferant = 1`).
 **Schlüssel sind Geheimnisse.** Sie gehören weder in die Datenbank noch ins
 Repository, sondern in die `ElageR.ini` des Benutzers (Einstellungen →
 ElageR.ini, Abschnitte `[Mouser]`, `[DigiKey]`, `[Farnell]`, `[TME]`, `[LCSC]`;
-nur für den Eigentümer lesbar) oder in Umgebungsvariablen, die Vorrang haben.
-Die vorgesehenen Variablennamen stehen unten je Anbieter. Abfragen über die KI-Schnittstelle (MCP) dürfen die Schlüssel nie
+nur für den Eigentümer lesbar). Gelesen werden sie erst mit der Anbindung;
+die Umgebungsvariablen in der Tabelle sind dafür vorgesehen und sollen dann
+Vorrang vor der ElageR.ini haben (noch nicht umgesetzt). Abfragen über die KI-Schnittstelle (MCP) dürfen die Schlüssel nie
 zurückgeben.
 
 Mit „ungeprüft“ markierte Angaben stammen aus Sekundärquellen und müssen bei
@@ -19,7 +20,7 @@ der Implementierung gegen die offizielle Dokumentation geprüft werden.
 
 ## Übersicht
 
-| Anbieter | API | Authentifizierung | Zugang | Variablen |
+| Anbieter | API | Authentifizierung | Zugang | Variablen (geplant) |
 |---|---|---|---|---|
 | Mouser | Search API v1/v2 (REST, JSON/XML) | API-Key als Query-Parameter | MyMouser-Konto + Antrag | `ELAGER_MOUSER_KEY` |
 | DigiKey | Product Information v4 (REST, JSON) | OAuth 2.0, 2-legged (client credentials) | Developer-Portal, App anlegen | `ELAGER_DIGIKEY_CLIENT_ID`, `ELAGER_DIGIKEY_CLIENT_SECRET` |

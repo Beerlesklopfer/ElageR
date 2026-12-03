@@ -24,6 +24,8 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Pfadauswahl übersetzt für die EleLa.ini zurück in EleLa-Pfade (`/mnt/pdc/…` → `\\PDC\…`) und startet bei relativen Pfaden im EleLa-Verzeichnis. Relative Pfade in der ElageR.ini gelten ab deren Ordner.
 - Reiterwechsel, Wechsel auf eine andere Seite (Menü, Links, Suche, Zurück) und Schließen der Seite fragen bei ungespeicherten Änderungen nach. `Readonly=1` in der ElageR.ini sperrt die Einstellungsseite nicht mehr (nur `--readonly`).
 - Zweite Review-Runde: Der Passwortschutz prüft das Ergebnis aller Änderungen einer Anfrage. Eine fremde, geteilte EleLa.ini wird an Ort und Stelle geschrieben, damit Eigentümer und Gruppe bleiben. Einstellungen lesen und schreiben im Netzwerk nur mit Token. Die Dateisperre gilt nur für Dateien (Ordner wie `archiv.db` und Keynote-Dateien bleiben sichtbar); unter Windows sind versteckte, System- und `AppData`-Einträge gesperrt.
+- Server- und KI-Optionen sind jetzt global: `ELAGER_TOKEN`, `ELAGER_BIND`, `ELAGER_USER` und `ELAGER_AI_USER` wirkten bei `elager` ohne Unterbefehl bisher nicht (Token stillschweigend ignoriert); `elager --mcp --ai-readonly` geht jetzt.
+- Handbuchseiten `elager(1)` und `elager.ini(5)` auf Englisch, Deutsch, Französisch, Spanisch und Portugiesisch (`man/`).
 - Neuer Schalter `-m`/`--mcp`: nur MCP über stdin/stdout, nie HTTP-Server oder Hintergrundbetrieb. Die KI-Einrichtung schlägt `… elager --mcp --ini …` vor und als Programm `/usr/bin/elager` statt eines Build-Verzeichnisses.
 
 ### 2026-12-03 – Hintergrundbetrieb, `-f/--foreground` (PR `feat/bom-abgleich-werte`)

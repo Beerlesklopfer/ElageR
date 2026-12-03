@@ -51,11 +51,6 @@ impl IniDoc {
         IniDoc { lines, bom, crlf, ansi }
     }
 
-    pub fn load(path: &Path) -> Result<IniDoc> {
-        let bytes = std::fs::read(path).with_context(|| format!("{} nicht lesbar", path.display()))?;
-        Ok(IniDoc::parse(&bytes))
-    }
-
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let nl = if self.crlf { "\r\n" } else { "\n" };
         let mut text = String::new();

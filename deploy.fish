@@ -49,7 +49,13 @@ set -g man_pages \
     man/elager.1:man1/elager.1.gz \
     man/elager.ini.5:man5/elager.ini.5.gz \
     man/de/elager.1:de/man1/elager.1.gz \
-    man/de/elager.ini.5:de/man5/elager.ini.5.gz
+    man/de/elager.ini.5:de/man5/elager.ini.5.gz \
+    man/fr/elager.1:fr/man1/elager.1.gz \
+    man/fr/elager.ini.5:fr/man5/elager.ini.5.gz \
+    man/es/elager.1:es/man1/elager.1.gz \
+    man/es/elager.ini.5:es/man5/elager.ini.5.gz \
+    man/pt/elager.1:pt/man1/elager.1.gz \
+    man/pt/elager.ini.5:pt/man5/elager.ini.5.gz
 
 # Write the gzipped man pages that exist below $argv[1]; prints their relative paths.
 function gzip_man
