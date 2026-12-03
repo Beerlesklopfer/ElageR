@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+## [0.1.0] – 2026-12-03
+
+Erste Veröffentlichung. Programmdateien für Linux (x86_64) und Windows (x86_64); macOS folgt.
+
+### 2026-12-03 – Release 0.1.0 (PR `release/v0.1.0`)
+
+- Versionsstand 0.1.0 festgelegt, Changelog-Abschnitt für die Veröffentlichung.
+
 ### 2026-12-03 – SPDX-Kennungen (PR `feat/kicad-schaltplan-stueckliste`)
 
 - Alle Quelldateien (Rust, Svelte, JavaScript, CSS, HTML, `Cargo.toml`) tragen einen SPDX-Kopf: `SPDX-FileCopyrightText: 2026 ElageR contributors` und `SPDX-License-Identifier: AGPL-3.0-only`.
