@@ -280,4 +280,10 @@ export default {
   'supplier.price_per_qty': "E-Preis je Menge",
   'supplier.qty_per_price': "Menge je E-Preis",
   'supplier.lot': "Stückelung",
+  'common.copy_path': "Pfad kopieren",
+  'storage.pos_x': "Position X",
+  'storage.pos_y': "Position Y",
+  'storage.pos_z': "Position Z",
+  'variant.article_no2': "Artikel-Nr. 2",
+  'common.copy_failed': "Kopieren nicht möglich – Text markieren und von Hand kopieren.",
 };

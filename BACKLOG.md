@@ -11,4 +11,7 @@ Offene Arbeitspakete. Jedes Paket wird als eigener PR umgesetzt (inkl. Eintrag i
 | 5 | Weitere Datenbanken | MS SQL Server und Firebird anbinden (EleLa unterstützt beide). | Datenmodell |
 | 6 | Etiketten/Barcodes | Etikettendruck mit QR-/Barcode für Kisten und Bauteile, 2D-Scan (EleLa-Steuercodes). | README |
 | 7 | Positionen verknüpfen | In der Projekt-Stückliste eine Position per Suche mit einer Bauteilvariante verknüpfen (bisher nur per BOM-Import oder MCP). | GUI-Test |
-| 8 | Fächer-Positionen pflegen | LagerPosX/LagerPosY im Lagerplatz-Dialog editierbar machen, damit das Fächer-Raster ohne EleLa gefüllt werden kann. | GUI-Test |
+| 9 | Lagerplatz-Status | Bedeutung der Statusbuchstaben F G L P N A M von `bauteilkiste.Status` (EleLa-Reiter Kiste/Lager) belegen und in der GUI anzeigen. | EleLa-Screenshots |
+| 10 | Datenblätter ausliefern | Datenblatt-Pfade über konfigurierbare Pfad-Zuordnung (z. B. `//PDC/Users` → Serververzeichnis) vom Server ausliefern. | EleLa-Screenshots |
+| 11 | Haltbarkeit | `bauteilkiste.Haltbar` anzeigen/pflegen; 30.12.1899 (Delphi-Null) als „kein Datum“ behandeln (EleLa zeigt dort „Restdauer −1545 Monate“). | EleLa-Screenshots |
+| 12 | Projektversionen | Projektversionen und Filter „Nur aktuelle Projekte“ wie in EleLa. | EleLa-Screenshots |

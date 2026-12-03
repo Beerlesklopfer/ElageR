@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Abgleich mit der EleLa-Oberfläche (PR `feat/elela-abgleich`)
+
+- Bauteil-`Info` (in EleLa die wichtigste Kurzbeschreibung, z. B. „SMD 0805 50V Keramik“) in Liste und Detail; Filter und globale Suche durchsuchen `Info` von Bauteil und Variante.
+- Varianten ohne Bezeichnung werden wie in EleLa über ihr Gehäuse benannt; Varianten-Dialog um Artikel-Nr. 2 und Info ergänzt.
+- Datenblätter (`Handbuch`) sind in EleLa meist Dateipfade (UNC, Laufwerk, SMB): Anzeige des Dateinamens mit „Pfad kopieren“, Link nur bei http(s).
+- Lagerplatz-Dialog: Fachposition X/Y/Z, Bezeichnung und Barcode editierbar – damit füllt sich das Fächer-Raster auch ohne EleLa (Backlog #8).
+- Unbekannte `/api/…`-Pfade liefern 404 als JSON statt der GUI-Seite.
+
 ### 2026-12-03 – Preisstaffel korrigiert (PR `fix/preisstaffel`)
 
 - „Ab Menge“ der Lieferantenangebote liegt in `bauteiladr.EPMenge`, nicht in `MengeEP` (belegt am EleLa-Lieferantenreiter und an den Demodaten). Bisher galten alle Staffelpreise schon ab 1 Stück, sodass Bestellungen den günstigsten Großmengenpreis bekamen.

@@ -63,14 +63,16 @@ pub async fn search(db: &Db, q: &str, limit: i64) -> Result<Vec<Hit>> {
     let rows = db
         .query(
             &format!(
-                "SELECT b.ID, b.ID AS bauteil_id, b.Bezeichnung, t.Bezeichnung AS typ FROM bauteil b \
+                "SELECT b.ID, b.ID AS bauteil_id, b.Bezeichnung, t.Bezeichnung AS typ, b.Info FROM bauteil b \
                  LEFT JOIN tree_typ t ON t.ID = b.tree_typ_ID \
-                 WHERE LOWER(b.Bezeichnung) LIKE ? ORDER BY b.Bezeichnung LIMIT {lim}"
+                 WHERE LOWER(b.Bezeichnung) LIKE ? OR LOWER(b.Info) LIKE ? ORDER BY b.Bezeichnung LIMIT {lim}"
             ),
-            &p1,
+            &[p1[0].clone(), p1[0].clone()],
         )
         .await?;
-    add(&mut hits, rows, "bauteil", &|r| r.text("typ").unwrap_or_default());
+    add(&mut hits, rows, "bauteil", &|r| {
+        [r.text("typ"), r.text("info")].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    });
 
     let rows = db
         .query(
@@ -78,9 +80,10 @@ pub async fn search(db: &Db, q: &str, limit: i64) -> Result<Vec<Hit>> {
                 "SELECT v.ID, v.Bauteil_ID, b.Bezeichnung AS bezeichnung, v.Bezeichnung AS variante, v.ArtikelNr, v.SMD_Text \
                  FROM bauteilvariante v LEFT JOIN bauteil b ON b.ID = v.Bauteil_ID \
                  WHERE LOWER(v.Bezeichnung) LIKE ? OR LOWER(v.ArtikelNr) LIKE ? OR LOWER(v.ArtikelNr2) LIKE ? \
-                 OR LOWER(v.SMD_Text) LIKE ? OR LOWER(v.BezKurz) LIKE ? ORDER BY b.Bezeichnung LIMIT {lim}"
+                 OR LOWER(v.SMD_Text) LIKE ? OR LOWER(v.BezKurz) LIKE ? OR LOWER(v.Info) LIKE ? \
+                 ORDER BY b.Bezeichnung LIMIT {lim}"
             ),
-            &[like(q), like(q), like(q), like(q), like(q)],
+            &[like(q), like(q), like(q), like(q), like(q), like(q)],
         )
         .await?;
     add(&mut hits, rows, "variante", &|r| {

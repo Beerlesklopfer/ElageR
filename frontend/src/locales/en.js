@@ -280,4 +280,10 @@ export default {
   'supplier.price_per_qty': "Price per quantity",
   'supplier.qty_per_price': "Quantity per price",
   'supplier.lot': "Lot size",
+  'common.copy_path': "Copy path",
+  'storage.pos_x': "Position X",
+  'storage.pos_y': "Position Y",
+  'storage.pos_z': "Position Z",
+  'variant.article_no2': "Article no. 2",
+  'common.copy_failed': "Could not copy – select the text and copy it by hand.",
 };
