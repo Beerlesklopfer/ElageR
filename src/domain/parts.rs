@@ -275,7 +275,7 @@ pub async fn part_detail(db: &Db, id: i64) -> Result<PartDetail> {
              FROM bauteiladr a \
              LEFT JOIN adr l ON l.ID = a.Adr_ID \
              LEFT JOIN bauteilvariante v ON v.ID = a.BauteilVariante_ID \
-             WHERE a.Bauteil_ID = ? ORDER BY v.Bezeichnung, l.Bezeichnung, a.MengeEP",
+             WHERE a.Bauteil_ID = ? ORDER BY v.Bezeichnung, l.Bezeichnung, a.EPMenge",
             &p,
         )
         .await?;
@@ -535,10 +535,14 @@ pub async fn delete_variant(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Lieferanten-Zuordnung (bauteiladr) anlegen/ändern. EleLa-Regel: VPE und
-/// "Ab Menge" ≤ 0 werden auf 1 korrigiert; E-Preis (VPE) = Preis je Menge / Menge je Preis.
+/// Lieferanten-Zuordnung (bauteiladr) anlegen/ändern. EleLa-Regel: VPE, "Ab Menge",
+/// "Menge je E-Preis" und Stückelung ≤ 0 werden auf 1 korrigiert;
+/// E-Preis (VPE) = E-Preis je Menge (`EPreisM`) / Menge je E-Preis (`MengeEP`).
+///
+/// Column meaning (verified against EleLa's supplier tab and demo data):
+/// `EPMenge` = "Ab Menge" (price tier), `MengeEP` = "Menge je E-Preis".
 pub fn normalize_supplier(data: &mut Data) {
-    for k in ["vpemenge", "mengeep", "divmenge"] {
+    for k in ["vpemenge", "epmenge", "mengeep", "divmenge"] {
         if let Some(v) = data.get(k) {
             if v.as_f64().map(|f| f <= 0.0).unwrap_or(false) {
                 data.insert(k.into(), Value::Float(1.0));
@@ -546,7 +550,7 @@ pub fn normalize_supplier(data: &mut Data) {
         }
     }
     let pm = data.get("epreism").and_then(Value::as_f64);
-    let mp = data.get("epmenge").and_then(Value::as_f64);
+    let mp = data.get("mengeep").and_then(Value::as_f64);
     if let (Some(pm), Some(mp)) = (pm, mp) {
         if mp > 0.0 && !data.contains_key("epreis") {
             data.insert("epreis".into(), Value::Float(pm / mp));
@@ -568,7 +572,7 @@ pub async fn upsert_supplier(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
                     return Err(invalid(format!("{k} fehlt")));
                 }
             }
-            for (k, d) in [("vpemenge", 1.0), ("mengeep", 1.0), ("divmenge", 1.0)] {
+            for (k, d) in [("vpemenge", 1.0), ("epmenge", 1.0), ("mengeep", 1.0), ("divmenge", 1.0)] {
                 data.entry(k.into()).or_insert(Value::Float(d));
             }
             crud::insert(&mut tx, "bauteiladr", &data).await?
@@ -576,6 +580,11 @@ pub async fn upsert_supplier(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
     };
     tx.commit().await?;
     Ok(id)
+}
+
+/// Does the price tier of a supplier offer apply to `quantity`? ("Ab Menge" = `EPMenge`)
+pub fn tier_applies(offer: &Row, quantity: f64) -> bool {
+    offer.float("epmenge").filter(|m| *m > 0.0).unwrap_or(1.0) <= quantity.max(1.0)
 }
 
 /// Bestes Lieferantenangebot einer Variante für eine Menge (Preisstaffel).
@@ -594,6 +603,38 @@ pub async fn best_offer(db: &Db, variant_id: i64, menge: f64) -> Result<Option<R
     };
     Ok(rows
         .into_iter()
-        .filter(|r| r.float("mengeep").unwrap_or(1.0) <= menge.max(1.0))
+        .filter(|r| tier_applies(r, menge))
         .min_by(|a, b| eff(a).partial_cmp(&eff(b)).unwrap_or(std::cmp::Ordering::Equal)))
+}
+
+#[cfg(test)]
+mod tier_tests {
+    use super::*;
+
+    fn offer(epmenge: f64, mengeep: f64) -> Row {
+        let mut r = Row::new();
+        r.insert("epmenge".into(), Value::Float(epmenge));
+        r.insert("mengeep".into(), Value::Float(mengeep));
+        r
+    }
+
+    #[test]
+    fn tier_uses_epmenge_not_mengeep() {
+        // Demo data: tiers 1/100/1000 in EPMenge, MengeEP always 1.
+        assert!(tier_applies(&offer(1.0, 1.0), 1.0));
+        assert!(!tier_applies(&offer(100.0, 1.0), 1.0));
+        assert!(!tier_applies(&offer(1000.0, 1.0), 999.0));
+        assert!(tier_applies(&offer(1000.0, 1.0), 1000.0));
+    }
+
+    #[test]
+    fn unit_price_from_price_per_quantity() {
+        let mut d = Data::new();
+        d.insert("epreism".into(), Value::Float(2.0));
+        d.insert("mengeep".into(), Value::Float(100.0));
+        d.insert("epmenge".into(), Value::Float(0.0));
+        normalize_supplier(&mut d);
+        assert_eq!(d.get("epreis").and_then(Value::as_f64), Some(0.02));
+        assert_eq!(d.get("epmenge").and_then(Value::as_f64), Some(1.0));
+    }
 }

@@ -70,9 +70,12 @@
     { key: 'adr_id', label: t('supplier.supplier'), type: 'select', options: suppliers, numeric: true, required: true, always: true },
     { key: 'bauteilvariante_id', label: t('variant.name'), type: 'select', options: variantOpts, numeric: true },
     { key: 'bestellnr', label: t('supplier.order_no'), wide: true },
+    { key: 'epreism', label: t('supplier.price_per_qty'), type: 'number' },
+    { key: 'mengeep', label: t('supplier.qty_per_price'), type: 'number' },
     { key: 'epreis', label: t('supplier.price'), type: 'number' },
+    { key: 'epmenge', label: t('supplier.from_qty'), type: 'number' },
     { key: 'vpemenge', label: t('supplier.pack'), type: 'number' },
-    { key: 'mengeep', label: t('supplier.from_qty'), type: 'number' },
+    { key: 'divmenge', label: t('supplier.lot'), type: 'number' },
     { key: 'rabatt', label: t('supplier.discount'), type: 'number' },
   ]);
   const entryFields = $derived([
@@ -104,7 +107,7 @@
     try { await api.post('/orders', { variante_id: v.id }); toast(t('variant.ordered')); refresh(); } catch (e) { fail(e); }
   }
 
-  function newSupplier() { supId = null; supValues = { bauteilvariante_id: d.varianten[0]?.id ?? null, vpemenge: 1, mengeep: 1 }; supOpen = true; }
+  function newSupplier() { supId = null; supValues = { bauteilvariante_id: d.varianten[0]?.id ?? null, vpemenge: 1, epmenge: 1, mengeep: 1 }; supOpen = true; }
   function editSupplier(s) { supId = s.id; supValues = { ...s }; supOpen = true; }
   async function saveSupplier(v) {
     try {
@@ -230,7 +233,7 @@
                   <td class="muted">{s.variante ?? ''}</td>
                   <td class="num mono">{money(s.epreis)}</td>
                   <td class="num mono">{qty(s.vpemenge)}</td>
-                  <td class="num mono">{qty(s.mengeep)}</td>
+                  <td class="num mono">{qty(s.epmenge)}</td>
                   <td class="num rowbtns">
                     <button class="btn small quiet" onclick={() => editSupplier(s)}>{t('common.edit')}</button>
                     <button class="btn small quiet danger" onclick={() => deleteSupplier(s)} aria-label={t('common.delete')}>✕</button>

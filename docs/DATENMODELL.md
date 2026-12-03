@@ -94,12 +94,13 @@ Ein **Bauteil** ist der Oberbegriff („R 10 Ohm“). Erst die **Variante** besc
 | `bauteilverwandt` | Gruppe austauschbarer Varianten (pin-/funktionskompatibel) | `Bezeichnung` | `Bezeichnung` |
 | `gehause` | Gehäuse/Footprint | `Typ`, `Normbez`, `Herstellerbez`, `Pins`, `Raster`, `SMD`, `Gewicht`, `Library`, `LibraryRef` (JSON, mehrere Footprints), Bestückungsversatz `VersatzX/Y/Z/RZ`, `Status` | `Bezeichnung` |
 | `adr` | Adressen: Lieferanten, Hersteller, Kunden, Kontakte | `ID_ID` (Firma → Ansprechpartner), `Firma`, Anschrift, Kontaktdaten, `KundNr`, `Login`/`Passwort` (Lieferantenportal), `Lieferant`, `Hersteller`, `Kunde`, `Privat`, `Gesperrt`, `Rabatt` (%), `Internet` (Platzhalter `<BESTELLNR>`), `Bewertung` | `(ID_ID, Bezeichnung)` |
-| `bauteiladr` | Lieferantenangebot je Variante inkl. Preisstaffel | `Bauteil_ID`, `BauteilVariante_ID`, `Adr_ID`, `BestellNr`, `EPreis` (Preis je VPE-Einheit), `EPreisM` + `EPMenge` (Preis für n Stück), `MengeEP` („ab Menge“), `VPEMenge` (Packungsgröße), `DivMenge` (Stückelung), `Rabatt` (%), `WDatum` (letzte Webabfrage) | – |
+| `bauteiladr` | Lieferantenangebot je Variante inkl. Preisstaffel | `Bauteil_ID`, `BauteilVariante_ID`, `Adr_ID`, `BestellNr`, `EPreis` (Preis je VPE-Einheit), `EPreisM` („E-Preis je Menge“) + `MengeEP` („Menge je E-Preis“), `EPMenge` („Ab Menge“, Preisstaffel), `VPEMenge` (Packungsgröße), `DivMenge` (Stückelung), `Rabatt` (%), `WDatum` (letzte Webabfrage) | – |
 
 **Regeln aus EleLa**
 
 - Eine Preisstaffel ist je „ab Menge“ eine eigene Zeile in `bauteiladr` (gleiche Adresse, Variante, Bestellnummer).
-- `EPreis = EPreisM / EPMenge`, wenn beide gesetzt sind. `VPEMenge`, `MengeEP`, `DivMenge` ≤ 0 werden auf 1 korrigiert.
+- `EPreis = EPreisM / MengeEP`, wenn beide gesetzt sind. `VPEMenge`, `EPMenge`, `MengeEP`, `DivMenge` ≤ 0 werden auf 1 korrigiert.
+- Die Zuordnung `EPMenge` = „Ab Menge“ ist am EleLa-Lieferantenreiter und an den Demodaten belegt (Staffel 1/100/1000 in `EPMenge`, `MengeEP` überall 1).
 - Rabatt der Zeile hat Vorrang vor dem Rabatt der Adresse. Eingetragen wird der Listenpreis.
 - Varianten mit `Status` = 7 (gesperrt) erscheinen nicht in der Bauteilauswahl und werden nicht bestellt.
 - Wird `Library` geändert, wird `LibraryRef` geleert (KiCad-Symbolbibliothek).

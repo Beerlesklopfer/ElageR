@@ -150,7 +150,7 @@ pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated
         let r = o.float("rabatt").or(o.float("adr_rabatt")).unwrap_or(0.0);
         o.float("epreis").unwrap_or(f64::MAX) * (1.0 - r / 100.0)
     };
-    offers.retain(|o| o.float("mengeep").unwrap_or(1.0) <= menge.max(1.0));
+    offers.retain(|o| super::parts::tier_applies(o, menge));
     offers.sort_by(|a, b| eff(a).partial_cmp(&eff(b)).unwrap_or(std::cmp::Ordering::Equal));
     let mut best: Vec<Row> = Vec::new();
     for o in offers {

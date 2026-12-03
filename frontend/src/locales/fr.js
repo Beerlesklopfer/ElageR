@@ -277,4 +277,7 @@ export default {
   'storage.number': "Numéro",
   'storage.select': "Choisissez une boîte pour voir son contenu.",
   'storage.size': "Taille",
+  'supplier.price_per_qty': "Prix par quantité",
+  'supplier.qty_per_price': "Quantité par prix",
+  'supplier.lot': "Multiple de commande",
 };
