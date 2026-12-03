@@ -222,6 +222,7 @@ pub fn router(state: Shared) -> Router {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}", get(get_project).put(update_project))
         .route("/projects/{id}/availability", get(project_availability))
+        .route("/projects/{id}/summary", get(project_summary))
         .route("/projects/{id}/produce", post(project_produce))
         .route("/projects/{id}/order-missing", post(project_order_missing))
         .route("/open-kicad", post(open_kicad))
@@ -487,6 +488,10 @@ struct QtyQ {
 
 async fn project_availability(State(st): State<Shared>, Path(id): Path<i64>, Query(q): Query<QtyQ>) -> R<projects::Availability> {
     Ok(Json(projects::availability(&st.db, id, q.quantity.unwrap_or(1.0)).await?))
+}
+
+async fn project_summary(State(st): State<Shared>, Path(id): Path<i64>, Query(q): Query<QtyQ>) -> R<projects::Summary> {
+    Ok(Json(projects::summary(&st.db, id, q.quantity.unwrap_or(1.0)).await?))
 }
 
 async fn project_produce(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(q): Json<QtyQ>) -> R<projects::ProductionResult> {

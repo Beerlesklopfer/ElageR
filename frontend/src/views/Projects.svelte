@@ -13,6 +13,7 @@
   import BomImport from '../components/BomImport.svelte';
   import DocLink from '../components/DocLink.svelte';
   import FileBrowser from '../components/FileBrowser.svelte';
+  import SumBom from '../components/SumBom.svelte';
   import { app } from '../lib/app.svelte.js';
 
   let list = $state([]);
@@ -140,7 +141,7 @@
     try { await api.del(`/t/projektdoku/${docId}`); toast(t('common.deleted')); docOpen = false; loadDetail(); } catch (e) { fail(e); }
   }
   const fotos = $derived(d ? d.fotos.filter((f) => f.hat_bild) : []);
-  const tabs = ['bom', 'docs', 'pictures', 'folder'];
+  const tabs = ['bom', 'sum', 'docs', 'pictures', 'folder'];
   const count = (k) => (k === 'bom' ? d?.positionen.length : k === 'docs' ? d?.dokumente.length : k === 'pictures' ? fotos.length : 0);
   const short = $derived(avail ? avail.lines.filter((l) => l.missing > 0).length : 0);
 </script>
@@ -253,6 +254,9 @@
       {:else}
         <p class="empty">{t('projects.no_positions')}</p>
       {/if}
+
+      {:else if tab === 'sum'}
+        <SumBom projectId={sel} {boards} name={d.projekt.bezeichnung} />
 
       {:else if tab === 'docs'}
         <div class="row">
