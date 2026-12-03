@@ -27,6 +27,7 @@ Wichtige Optionen von `elager serve`:
 |---|---|
 | `-f`, `--foreground` | im Vordergrund bleiben; ohne diese Option startet `serve` im Hintergrund, meldet PID und Logdatei und kehrt zurück |
 | `--log DATEI` | Logdatei des Hintergrundbetriebs (Standard: Linux `~/.local/state/elager/elager.log`, macOS `~/Library/Logs/ElageR/elager.log`, Windows `%LOCALAPPDATA%\ElageR\elager.log`; daneben `elager.pid`) |
+| `--config DATEI` | eigene Einstellungsdatei `ElageR.ini` (Standard: neben dem Programm, falls vorhanden, sonst Linux `~/.config/elager/ElageR.ini`, macOS `~/Library/Application Support/ElageR/ElageR.ini`, Windows `%APPDATA%\ElageR\ElageR.ini`) |
 | `--bind 0.0.0.0:8484` | im Netz erreichbar machen (dann unbedingt `--token` setzen) |
 | `--token GEHEIM` | Bearer-Token für `/api` und `/mcp` |
 | `--user NAME` | Standard-Benutzername für Buchungen (sonst OS-Benutzer) |
@@ -80,6 +81,15 @@ cd frontend && npm install && npm run build   # GUI nach frontend/dist
 cargo build --release                          # bettet frontend/dist ein
 cd frontend && npm run dev                     # GUI-Entwicklung, Proxy auf :8484
 ```
+
+### Einstellungen
+
+Unter **Einstellungen** lassen sich beide INI-Dateien bearbeiten:
+
+- **EleLa.ini** – die Datei, mit der ElageR läuft (dieselbe, die EleLa liest). Alle in der EleLa-Hilfe dokumentierten Parameter erscheinen als Formularfelder, unbekannte Einträge als einfache Zeilen. Kommentare, Reihenfolge, Zeichensatz (UTF-8/ANSI) und Zeilenenden bleiben erhalten, die vorige Fassung liegt als `EleLa.ini.bak` daneben. „Verbindung testen“ prüft die Datenbankangaben, ohne zu speichern.
+- **ElageR.ini** – eigene Einstellungen: Pfad zur EleLa.ini, Server (Adresse, Benutzer, Token, Nur-Lesen), freigegebene Dokumentordner, Pfadübersetzung und die Zugangsdaten der Distributoren. Kommandozeile und Umgebungsvariablen haben Vorrang; Änderungen wirken nach einem Neustart. Die Datei wird nur für das eigene Benutzerkonto lesbar angelegt.
+
+Passwörter, Token und API-Schlüssel werden nie an den Browser geschickt, nur ersetzt oder entfernt. Jedes Verzeichnis- und Dateifeld hat einen Auswahlknopf, der die Ordner des Rechners zeigt, auf dem ElageR läuft. Mit `--readonly` sind die Einstellungen nur lesbar.
 
 Datenmodell: [docs/DATENMODELL.md](docs/DATENMODELL.md) · Distributor-APIs: [docs/LIEFERANTEN-APIS.md](docs/LIEFERANTEN-APIS.md) · Offene Punkte: [BACKLOG.md](BACKLOG.md) · Änderungen: [Changelog.md](Changelog.md)
 

@@ -8,9 +8,10 @@ direkt beim Distributor abfragen, Datenblatt-Links übernehmen, Warenkörbe für
 angelegt (`Lieferant = 1`).
 
 **Schlüssel sind Geheimnisse.** Sie gehören weder in die Datenbank noch ins
-Repository, sondern in Umgebungsvariablen bzw. eine lokale, nicht
-eingecheckte Konfiguration. Die vorgesehenen Variablennamen stehen unten je
-Anbieter. Abfragen über die KI-Schnittstelle (MCP) dürfen die Schlüssel nie
+Repository, sondern in die `ElageR.ini` des Benutzers (Einstellungen →
+ElageR.ini, Abschnitte `[Mouser]`, `[DigiKey]`, `[Farnell]`, `[TME]`, `[LCSC]`;
+nur für den Eigentümer lesbar) oder in Umgebungsvariablen, die Vorrang haben.
+Die vorgesehenen Variablennamen stehen unten je Anbieter. Abfragen über die KI-Schnittstelle (MCP) dürfen die Schlüssel nie
 zurückgeben.
 
 Mit „ungeprüft“ markierte Angaben stammen aus Sekundärquellen und müssen bei

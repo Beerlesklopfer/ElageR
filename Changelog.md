@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Einstellungen: EleLa.ini und ElageR.ini (PR `feat/lieferanten-api`)
+
+- Neue Reiter unter Einstellungen zum Bearbeiten der **EleLa.ini** (alle Parameter der EleLa-Hilfe als Formular, unbekannte Einträge roh) und der neuen **ElageR.ini**. Die Dateien werden zeilengenau geändert: Kommentare, Reihenfolge, BOM, ANSI/UTF-8 und CRLF bleiben erhalten; vorher wird `.bak` angelegt. Hat EleLa oder ein Editor die Datei zwischenzeitlich geändert, wird nicht überschrieben.
+- **ElageR.ini** (`--config`, `ELAGER_CONFIG`): Pfad zur EleLa.ini, Server-Einstellungen, Dokumentordner, Pfadübersetzung, Zugangsdaten für Mouser, DigiKey, Farnell, TME und LCSC. Kommandozeile und Umgebung haben Vorrang. Neue Datei nur für den Eigentümer lesbar (Unix 0600).
+- Geheimnisse (DB-Passwort, Token, API-Schlüssel) verlassen den Server nie. „Verbindung testen“ benutzt das gespeicherte Passwort nur für den gespeicherten Server.
+- Pfadauswahl für jedes Verzeichnis- und Dateifeld (Ordner des Servers, `/api/fs`).
+- Doku der Distributor-Schnittstellen: `docs/LIEFERANTEN-APIS.md`.
+
 ### 2026-12-03 – Hintergrundbetrieb, `-f/--foreground` (PR `feat/bom-abgleich-werte`)
 
 - `elager serve` (auch der Start ohne Unterbefehl) läuft auf allen Plattformen im Hintergrund: startet sich losgelöst neu, wartet bis der Server antwortet und meldet PID, Adresse und Logdatei. Schlägt der Start fehl, erscheint das Ende des Logs im Terminal; ist der Port belegt, wird gar nicht erst gestartet.

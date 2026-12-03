@@ -11,6 +11,7 @@ mod db;
 mod domain;
 mod files;
 mod mcp;
+mod settings;
 mod web;
 
 use anyhow::{bail, Context, Result};
@@ -22,6 +23,11 @@ use std::sync::Arc;
 #[derive(Parser)]
 #[command(name = "elager", version, about = "ElageR – Elektronik-Lagerverwaltung, drop-in kompatibel zu EleLa, mit KI-Schnittstelle (MCP)")]
 struct Cli {
+    /// ElageR's own settings file (default: ElageR.ini next to the program if present,
+    /// else ~/.config/elager, macOS ~/Library/Application Support/ElageR, Windows %APPDATA%\ElageR).
+    /// Command line and environment take precedence over it.
+    #[arg(long, global = true, env = "ELAGER_CONFIG", value_name = "FILE")]
+    config: Option<PathBuf>,
     /// Path to EleLa.ini (default: next to the program, then working directory).
     #[arg(long, global = true, env = "ELAGER_INI")]
     ini: Option<PathBuf>,
@@ -53,17 +59,18 @@ struct Cli {
 enum Cmd {
     /// Start GUI server, REST API and MCP endpoint (default).
     Serve {
-        #[arg(long, default_value = "127.0.0.1:8484", env = "ELAGER_BIND")]
-        bind: SocketAddr,
+        /// Address to listen on (default 127.0.0.1:8484).
+        #[arg(long, env = "ELAGER_BIND")]
+        bind: Option<SocketAddr>,
         /// Do not open the browser.
         #[arg(long)]
         no_browser: bool,
         /// Default user name for GUI requests (default: OS user).
         #[arg(long, env = "ELAGER_USER")]
         user: Option<String>,
-        /// User name for changes made through the AI interface.
-        #[arg(long, default_value = "KI-Agent", env = "ELAGER_AI_USER")]
-        ai_user: String,
+        /// User name for changes made through the AI interface (default KI-Agent).
+        #[arg(long, env = "ELAGER_AI_USER")]
+        ai_user: Option<String>,
         /// AI interface may only read.
         #[arg(long)]
         ai_readonly: bool,
@@ -73,8 +80,8 @@ enum Cmd {
     },
     /// MCP server on stdin/stdout (for Claude Desktop, Claude Code, …).
     Mcp {
-        #[arg(long, default_value = "KI-Agent", env = "ELAGER_AI_USER")]
-        ai_user: String,
+        #[arg(long, env = "ELAGER_AI_USER")]
+        ai_user: Option<String>,
         #[arg(long)]
         ai_readonly: bool,
     },
@@ -148,12 +155,59 @@ fn db_url(cli: &Cli) -> Result<(String, Option<String>)> {
     }
 }
 
+/// Fills in what neither command line nor environment set from the ElageR.ini.
+fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
+    if cli.ini.is_none() {
+        cli.ini = ini.get("EleLa", "Ini").map(PathBuf::from);
+    }
+    if cli.doc_root.is_empty() {
+        cli.doc_root = ini.list("Dateien", "DocRoot").into_iter().map(PathBuf::from).collect();
+    }
+    if cli.path_map.is_empty() {
+        cli.path_map = ini.list("Dateien", "PathMap");
+    }
+    cli.readonly |= ini.flag("Server", "Readonly");
+    let ini_bind = || -> Result<SocketAddr> {
+        match ini.get("Server", "Bind") {
+            Some(b) => b.parse().with_context(|| format!("{}: [Server] Bind={b} ist keine Adresse", ini.path.display())),
+            None => Ok(DEFAULT_BIND.parse()?),
+        }
+    };
+    let ai_user = |u: &mut Option<String>| {
+        if u.is_none() {
+            *u = Some(ini.get("Server", "AiUser").unwrap_or_else(|| "KI-Agent".into()));
+        }
+    };
+    match cli.cmd.get_or_insert(Cmd::Serve { bind: None, no_browser: false, user: None, ai_user: None, ai_readonly: false, token: None }) {
+        Cmd::Serve { bind, user, ai_user: au, ai_readonly, token, .. } => {
+            if bind.is_none() {
+                *bind = Some(ini_bind()?);
+            }
+            if user.is_none() {
+                *user = ini.get("Server", "User");
+            }
+            ai_user(au);
+            *ai_readonly |= ini.flag("Server", "AiReadonly");
+            if token.is_none() {
+                *token = ini.get("Server", "Token");
+            }
+        }
+        Cmd::Mcp { ai_user: au, ai_readonly } => {
+            ai_user(au);
+            *ai_readonly |= ini.flag("Server", "AiReadonly");
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 async fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    let elager_ini = settings::ElagerIni::load(settings::elager_ini_path(cli.config.as_deref()))?;
+    apply_elager_ini(&mut cli, &elager_ini)?;
     // `serve` runs in the background unless -f/--foreground: start a detached copy and return.
     let serve_bind = match &cli.cmd {
-        None => Some(DEFAULT_BIND.parse::<SocketAddr>()?),
-        Some(Cmd::Serve { bind, .. }) => Some(*bind),
+        Some(Cmd::Serve { bind, .. }) => *bind,
         _ => None,
     };
     if let Some(bind) = serve_bind {
@@ -197,15 +251,11 @@ async fn run() -> Result<()> {
         );
     }
 
-    match cli.cmd.unwrap_or(Cmd::Serve {
-        bind: DEFAULT_BIND.parse().unwrap(),
-        no_browser: false,
-        user: None,
-        ai_user: "KI-Agent".into(),
-        ai_readonly: false,
-        token: None,
-    }) {
+    let settings_locked = cli.readonly.then(|| "Schreibgeschützter Betrieb (--readonly): Einstellungen nicht änderbar".to_string());
+    match cli.cmd.expect("set by apply_elager_ini") {
         Cmd::Serve { bind, no_browser, user, ai_user, ai_readonly, token } => {
+            let bind = bind.expect("set by apply_elager_ini");
+            let ai_user = ai_user.expect("set by apply_elager_ini");
             if !bind.ip().is_loopback() && token.is_none() {
                 tracing::warn!("Server lauscht im Netzwerk ({bind}) ohne --token – jeder im Netz kann lesen und buchen");
             }
@@ -218,6 +268,8 @@ async fn run() -> Result<()> {
                 ai_user,
                 ai_readonly,
                 token,
+                elager_ini: elager_ini.path.clone(),
+                settings_locked: settings_locked.clone(),
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
@@ -237,6 +289,7 @@ async fn run() -> Result<()> {
             tracing::info!("ElageR beendet");
         }
         Cmd::Mcp { ai_user, ai_readonly } => {
+            let ai_user = ai_user.expect("set by apply_elager_ini");
             let state = Arc::new(api::AppState {
                 db,
                 loopback_only: true,
@@ -246,6 +299,8 @@ async fn run() -> Result<()> {
                 ai_user,
                 ai_readonly,
                 token: None,
+                elager_ini: elager_ini.path.clone(),
+                settings_locked: Some("MCP über stdio".into()),
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             mcp::run_stdio(state).await?;

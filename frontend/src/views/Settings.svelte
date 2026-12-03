@@ -5,11 +5,34 @@
   import { session, saveSession } from '../lib/session.svelte.js';
   import { app } from '../lib/app.svelte.js';
   import AuditTable from '../components/AuditTable.svelte';
+  import IniEditor from '../components/IniEditor.svelte';
+  import { api } from '../lib/api.js';
   $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; saveSession(); });
+
+  const tabs = ['general', 'elager', 'elela'];
+  let tab = $state('general');
+  let files = $state(null);
+  let error = $state('');
+  async function load() {
+    error = '';
+    try { files = await api.get('/settings'); } catch (e) { error = e.message; }
+  }
+  $effect(() => { if (tab !== 'general' && !files) load(); });
 </script>
 
 <div class="page">
   <h1>{t('settings.title')}</h1>
+  <div class="tabs" role="tablist">
+    {#each tabs as k}
+      <button role="tab" aria-selected={tab === k} class:on={tab === k} onclick={() => (tab = k)}>{t(`settings.tab.${k}`)}</button>
+    {/each}
+  </div>
+
+  {#if tab !== 'general'}
+    {#if error}<p class="empty">{error}</p>
+    {:else if !files}<p class="empty">{t('common.loading')}</p>
+    {:else}<IniEditor file={files[tab]} onsaved={load} />{/if}
+  {:else}
   <section class="panel form">
     <label class="field">{t('settings.user')}
       <input type="text" bind:value={session.user} />
@@ -51,10 +74,14 @@
       </section>
     {/if}
   {/if}
+  {/if}
 </div>
 
 <style>
-  .page { padding: var(--s5); display: grid; gap: var(--s4); max-width: 900px; align-content: start; }
+  .page { padding: var(--s5); display: grid; gap: var(--s4); max-width: 1100px; align-content: start; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line-2); overflow-x: auto; overflow-y: hidden; }
+  .tabs button { border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; font: inherit; }
+  .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--copper); }
   section { padding: var(--s4); display: grid; gap: var(--s3); overflow: auto; }
   .form { max-width: 520px; }
   .hint { color: var(--ink-3); font-size: 0.82rem; }
