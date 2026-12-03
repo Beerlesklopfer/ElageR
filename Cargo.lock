@@ -570,6 +570,7 @@ dependencies = [
  "encoding_rs",
  "indexmap",
  "konnect-sexp",
+ "libc",
  "mime_guess",
  "open",
  "percent-encoding",

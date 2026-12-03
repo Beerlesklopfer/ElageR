@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Background operation: `elager serve` restarts itself detached from the
+//! terminal (Unix: new session, Windows: detached process) with `--foreground`,
+//! waits until the server answers and returns. Output of the background process
+//! goes to a log file. `-f/--foreground` skips all of this (systemd, debugging).
+
+use anyhow::{bail, Context, Result};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Set in the background process so it does not detach again.
+const CHILD_ENV: &str = "ELAGER_DAEMON_CHILD";
+
+pub fn is_child() -> bool {
+    std::env::var_os(CHILD_ENV).is_some()
+}
+
+/// Default log file: XDG state dir (Linux), ~/Library/Logs (macOS), %LOCALAPPDATA% (Windows).
+pub fn default_log() -> PathBuf {
+    let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("ElageR")
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Logs/ElageR")
+    } else {
+        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state")).join("elager")
+    };
+    dir.join("elager.log")
+}
+
+/// Starts the background process and waits until it accepts connections on `bind`.
+pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
+    if let Some(dir) = log.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("Log-Verzeichnis {} nicht anlegbar", dir.display()))?;
+    }
+    let out = std::fs::OpenOptions::new().create(true).append(true).open(log).with_context(|| format!("Logdatei {}", log.display()))?;
+    let start_len = out.metadata().map(|m| m.len()).unwrap_or(0);
+    let probe = if bind.ip().is_unspecified() { SocketAddr::new([127, 0, 0, 1].into(), bind.port()) } else { bind };
+    if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
+        bail!("Port {probe} ist schon belegt – läuft ElageR bereits? (PID siehe {})", log.with_file_name("elager.pid").display());
+    }
+    let exe = std::env::current_exe().context("Programmpfad nicht ermittelbar")?;
+    let mut cmd = Command::new(exe);
+    cmd.args(std::env::args_os().skip(1))
+        .arg("--foreground")
+        .env(CHILD_ENV, "1")
+        .stdin(Stdio::null())
+        .stdout(out.try_clone()?)
+        .stderr(out);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid() is async-signal-safe and touches no Rust state.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    let mut child = cmd.spawn().context("Hintergrundprozess nicht startbar")?;
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            bail!("ElageR hat sich gleich wieder beendet ({status}).\n{}", log_tail(log, start_len));
+        }
+        if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
+            // make sure it is our process that answers
+            std::thread::sleep(Duration::from_millis(200));
+            if let Some(status) = child.try_wait()? {
+                bail!("ElageR hat sich gleich wieder beendet ({status}).\n{}", log_tail(log, start_len));
+            }
+            break;
+        }
+        if Instant::now() > deadline {
+            bail!("ElageR antwortet nach 30 s nicht auf {probe} (PID {pid}).\n{}", log_tail(log, start_len));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let pid_file = log.with_file_name("elager.pid");
+    let _ = std::fs::write(&pid_file, format!("{pid}\n"));
+    let url = format!("http://{probe}");
+    let stop = if cfg!(windows) { format!("taskkill /PID {pid}") } else { format!("kill {pid}") };
+    println!("ElageR läuft im Hintergrund (PID {pid}): {url}");
+    println!("Log: {}  ·  Beenden: {stop}  ·  Im Vordergrund starten: -f/--foreground", log.display());
+    Ok(())
+}
+
+/// What the background process wrote since it was started (last 20 lines).
+fn log_tail(log: &Path, from: u64) -> String {
+    let text = std::fs::read(log).unwrap_or_default();
+    let new = String::from_utf8_lossy(text.get(from as usize..).unwrap_or(&[]));
+    let lines: Vec<&str> = new.lines().collect();
+    let tail = lines[lines.len().saturating_sub(20)..].join("\n");
+    if tail.trim().is_empty() {
+        format!("Log: {}", log.display())
+    } else {
+        format!("Aus {}:\n{tail}", log.display())
+    }
+}

@@ -38,6 +38,10 @@ tokio-util = { version = "0.7.20", features = ["io"] }
 # KiCad file parsing (schematics), from Konnect – AGPL-3.0, pinned
 konnect-sexp = { git = "https://github.com/mixelpixx/Konnect", rev = "9488e5f09717cb508cb25779dc16586d1f06f758" }
 
+# Detaching from the terminal (setsid) for background operation
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3"
 

@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – Hintergrundbetrieb, `-f/--foreground` (PR `feat/bom-abgleich-werte`)
+
+- `elager serve` (auch der Start ohne Unterbefehl) läuft auf allen Plattformen im Hintergrund: startet sich losgelöst neu, wartet bis der Server antwortet und meldet PID, Adresse und Logdatei. Schlägt der Start fehl, erscheint das Ende des Logs im Terminal; ist der Port belegt, wird gar nicht erst gestartet.
+- `-f`/`--foreground` bleibt im Vordergrund (systemd, Fehlersuche); `--log DATEI` wählt die Logdatei, daneben liegt `elager.pid`.
+- Linux/macOS: sauberes Beenden auch per `SIGTERM` (`kill <PID>`).
+
 ### 2026-12-03 – Stückliste: Abgleich nach Wert und Gehäuse (PR `feat/bom-abgleich-werte`)
 
 - Werte werden als elektrische Größen verglichen: KiCad `33k`, `4k7`, `3p3`, `10 uF / 50V` finden EleLa-Bauteile wie `R 33 KOhm`, `R 4,7 KOhm`, `100nF`. Die Art (Ω/F/H) kommt aus Einheit, Bezeichner (R/C/L) oder Kategorie; ein 33-pF-Kondensator trifft also nie den 33-kΩ-Widerstand, Potis (RV) keine Widerstände.
