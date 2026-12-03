@@ -165,14 +165,14 @@ pub async fn list_parts(db: &Db, f: &PartFilter) -> Result<Page> {
     if let Some(q) = f.q.as_deref().filter(|q| !q.trim().is_empty()) {
         for w in q.split_whitespace().take(8) {
             wh.push(
-                "(LOWER(b.Bezeichnung) LIKE ? OR LOWER(b.Beschreibung) LIKE ? OR EXISTS (\
+                "(LOWER(b.Bezeichnung) LIKE ? OR LOWER(b.Beschreibung) LIKE ? OR LOWER(b.Info) LIKE ? OR EXISTS (\
                    SELECT 1 FROM bauteilvariante v WHERE v.Bauteil_ID = b.ID AND (\
                    LOWER(v.Bezeichnung) LIKE ? OR LOWER(v.ArtikelNr) LIKE ? OR LOWER(v.ArtikelNr2) LIKE ? \
-                   OR LOWER(v.Barcode) LIKE ? OR LOWER(v.EAN) LIKE ? OR LOWER(v.SMD_Text) LIKE ? OR LOWER(v.BezKurz) LIKE ?)) \
+                   OR LOWER(v.Barcode) LIKE ? OR LOWER(v.EAN) LIKE ? OR LOWER(v.SMD_Text) LIKE ? OR LOWER(v.BezKurz) LIKE ? OR LOWER(v.Info) LIKE ?)) \
                  OR EXISTS (SELECT 1 FROM bauteiladr a WHERE a.Bauteil_ID = b.ID AND LOWER(a.BestellNr) LIKE ?))"
                     .into(),
             );
-            for _ in 0..10 {
+            for _ in 0..12 {
                 params.push(like(w));
             }
         }

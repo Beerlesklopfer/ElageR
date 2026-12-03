@@ -9,6 +9,7 @@
   import FormDialog from '../components/FormDialog.svelte';
   import StockDialog from '../components/StockDialog.svelte';
   import AuditTable from '../components/AuditTable.svelte';
+  import DocLink from '../components/DocLink.svelte';
 
   let { id, onchange } = $props();
   let d = $state(null);
@@ -53,6 +54,7 @@
     { key: 'gehause_id', label: t('variant.package'), type: 'select', options: opts(lookups.packages), numeric: true },
     { key: 'adr_id', label: t('variant.manufacturer'), type: 'select', options: manufacturers, numeric: true },
     { key: 'artikelnr', label: t('variant.article_no') },
+    { key: 'artikelnr2', label: t('variant.article_no2') },
     { key: 'barcode', label: t('variant.barcode') },
     { key: 'smd', label: t('variant.smd'), type: 'checkbox' },
     { key: 'smd_text', label: t('variant.smd_code') },
@@ -60,6 +62,7 @@
     { key: 'mengebestellen', label: t('variant.order_qty'), type: 'number' },
     { key: 'status', label: t('common.status'), type: 'select', options: statusOpts, numeric: true, required: true },
     { key: 'handbuch', label: t('common.datasheet'), wide: true },
+    { key: 'info', label: t('common.info'), wide: true },
     ...(varId ? [] : [
       { key: 'menge', label: t('storage.quantity'), type: 'number' },
       { key: 'kiste_id', label: t('storage.box'), type: 'select', options: opts(lookups.boxes), numeric: true },
@@ -80,6 +83,11 @@
   ]);
   const entryFields = $derived([
     { key: 'lagernr', label: t('storage.compartment') },
+    { key: 'bezeichnung', label: t('common.name') },
+    { key: 'lagerposx', label: t('storage.pos_x'), type: 'number' },
+    { key: 'lagerposy', label: t('storage.pos_y'), type: 'number' },
+    { key: 'lagerposz', label: t('storage.pos_z'), type: 'number' },
+    { key: 'barcode', label: t('variant.barcode') },
     { key: 'mengemin', label: t('storage.minimum'), type: 'number' },
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
   ]);
@@ -141,7 +149,8 @@
         <p class="muted small">{d.typ_pfad}</p>
         <h1>{d.bauteil.bezeichnung}</h1>
         {#if d.bauteil.beschreibung}<p class="desc">{d.bauteil.beschreibung}</p>{/if}
-        {#if d.bauteil.handbuch}<a class="small" href={d.bauteil.handbuch} target="_blank" rel="noopener">{t('common.datasheet')}</a>{/if}
+        {#if d.bauteil.info}<p class="info">{d.bauteil.info}</p>{/if}
+        <DocLink href={d.bauteil.handbuch} />
       </div>
       <div class="total">
         <span class="muted small">{t('part.total')}</span>
@@ -171,7 +180,8 @@
               {#each d.varianten as v (v.id)}
                 <tr>
                   <td>
-                    <strong>{v.bezeichnung || '—'}</strong> {#if v.gehause}<span class="chip">{v.gehause}</span>{/if}
+                    <strong>{v.bezeichnung || v.gehause || '—'}</strong> {#if v.gehause && v.bezeichnung}<span class="chip">{v.gehause}</span>{/if}
+                    {#if v.info}<div class="small muted">{v.info}</div>{/if}
                     {#if v.artikelnr}<div class="mono muted">{v.artikelnr}</div>{/if}
                   </td>
                   <td>{v.hersteller ?? ''}</td>
@@ -313,6 +323,7 @@
   .part { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }
   .head { display: flex; gap: var(--s4); align-items: flex-start; }
   .photo { width: 88px; height: 88px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: var(--r-s); }
+  .info { font-weight: 700; color: var(--ink-2); margin-top: var(--s1); }
   .desc { color: var(--ink-2); margin-top: var(--s1); white-space: pre-line; max-width: 70ch; }
   .total { display: grid; justify-items: end; padding: var(--s2) var(--s4); border-left: 3px solid var(--copper); }
   .total strong { font-size: 2rem; line-height: 1; font-variant-numeric: tabular-nums; }

@@ -161,6 +161,10 @@ pub fn router(state: Shared) -> Router {
         .route("/t/{table}/{id}", get(generic_get).put(generic_update).delete(generic_delete))
         .route("/photos/{id}", get(photo))
         .route("/audit", get(audit))
+        // Unknown API paths answer as JSON, not with the GUI page.
+        .fallback(|| async {
+            (axum::http::StatusCode::NOT_FOUND, Json(json!({"error": "Unbekannter API-Pfad"})))
+        })
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .nest("/api", api)

@@ -280,4 +280,9 @@ export default {
   'supplier.price_per_qty': "Preço por quantidade",
   'supplier.qty_per_price': "Quantidade por preço",
   'supplier.lot': "Múltiplo de encomenda",
+  'common.copy_path': "Copiar caminho",
+  'storage.pos_x': "Posição X",
+  'storage.pos_y': "Posição Y",
+  'storage.pos_z': "Posição Z",
+  'variant.article_no2': "Referência 2",
 };

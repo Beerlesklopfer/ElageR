@@ -63,14 +63,16 @@ pub async fn search(db: &Db, q: &str, limit: i64) -> Result<Vec<Hit>> {
     let rows = db
         .query(
             &format!(
-                "SELECT b.ID, b.ID AS bauteil_id, b.Bezeichnung, t.Bezeichnung AS typ FROM bauteil b \
+                "SELECT b.ID, b.ID AS bauteil_id, b.Bezeichnung, t.Bezeichnung AS typ, b.Info FROM bauteil b \
                  LEFT JOIN tree_typ t ON t.ID = b.tree_typ_ID \
-                 WHERE LOWER(b.Bezeichnung) LIKE ? ORDER BY b.Bezeichnung LIMIT {lim}"
+                 WHERE LOWER(b.Bezeichnung) LIKE ? OR LOWER(b.Info) LIKE ? ORDER BY b.Bezeichnung LIMIT {lim}"
             ),
-            &p1,
+            &[p1[0].clone(), p1[0].clone()],
         )
         .await?;
-    add(&mut hits, rows, "bauteil", &|r| r.text("typ").unwrap_or_default());
+    add(&mut hits, rows, "bauteil", &|r| {
+        [r.text("typ"), r.text("info")].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    });
 
     let rows = db
         .query(
