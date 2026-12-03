@@ -1,5 +1,6 @@
 // Thin client for the ElageR REST API. Errors carry the server's (German) message.
 import { session } from './session.svelte.js';
+import { app } from './app.svelte.js';
 
 async function request(method, path, body) {
   const headers = { 'X-ElageR-User': encodeURIComponent(session.user || '') };
@@ -37,6 +38,16 @@ export const api = {
   del: (p) => request('DELETE', p),
 };
 
-// <img> cannot send headers: the token goes into the query (accepted only for photos).
+// <img>/<a> cannot send headers: the token goes into the query (accepted only for photos and files).
+// The server hands out a read-only key for this (never the API token, which would end
+// up in browser history and copied links).
+const readKey = () => app.info?.read_token;
 export const photoUrl = (id) =>
-  id ? `/api/photos/${id}${session.token ? `?token=${encodeURIComponent(session.token)}` : ''}` : null;
+  id ? `/api/photos/${id}${readKey() ? `?token=${encodeURIComponent(readKey())}` : ''}` : null;
+
+// Document file (PDF, KiCad, Gerber …) by the path EleLa stores; zip = folder as ZIP.
+export const fileUrl = (path, zip = false) => {
+  const p = new URLSearchParams({ path });
+  if (readKey()) p.set('token', readKey());
+  return `/api/files${zip ? '/zip' : ''}?${p}`;
+};

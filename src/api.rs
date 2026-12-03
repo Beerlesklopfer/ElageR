@@ -20,6 +20,8 @@ pub struct AppState {
     pub loopback_only: bool,
     /// EleLa.ini the server was started with (absolute), for the AI setup snippet.
     pub ini_path: Option<String>,
+    /// Access to document files referenced by EleLa paths (`--doc-root`, `--path-map`).
+    pub files: crate::files::FileAccess,
     /// Fallback user for requests without `X-ElageR-User`.
     pub default_user: String,
     /// User name the AI interface books under (shows up in movements and audit).
@@ -28,6 +30,9 @@ pub struct AppState {
     pub ai_readonly: bool,
     /// Optional bearer token protecting /api and /mcp.
     pub token: Option<String>,
+    /// Read-only key for picture and file links (`?token=`), new on every start.
+    /// Links end up in browser history; this key cannot write anything.
+    pub read_token: String,
 }
 
 pub type Shared = Arc<AppState>;
@@ -105,12 +110,15 @@ pub fn check_token(state: &AppState, headers: &HeaderMap) -> bool {
     }
 }
 
-/// `<img>` cannot send an Authorization header: pictures (GET /photos/{id}) may carry
-/// the token as `?token=` instead. Only for this read-only path.
+/// `<img>` and links cannot send an Authorization header: pictures and files may carry
+/// the read-only key as `?token=` instead (never the API token).
 fn photo_token_ok(state: &AppState, req: &axum::extract::Request) -> bool {
-    let Some(t) = &state.token else { return true };
+    if state.token.is_none() {
+        return true;
+    }
+    let t = &state.read_token;
     let path = req.uri().path();
-    if req.method() != axum::http::Method::GET || !(path.starts_with("/photos/") || path.starts_with("/api/photos/")) {
+    if req.method() != axum::http::Method::GET || !(path.starts_with("/photos/") || path.starts_with("/api/photos/") || path == "/files" || path == "/api/files" || path == "/files/zip" || path == "/api/files/zip") {
         return false;
     }
     req.uri()
@@ -221,6 +229,8 @@ pub fn router(state: Shared) -> Router {
         .route("/t/{table}", post(generic_create))
         .route("/t/{table}/{id}", get(generic_get).put(generic_update).delete(generic_delete))
         .route("/photos/{id}", get(photo))
+        .route("/files", get(files))
+        .route("/files/zip", get(files_zip))
         .route("/audit", get(audit))
         // Unknown API paths answer as JSON, not with the GUI page.
         .fallback(|| async {
@@ -255,6 +265,8 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "default_user": st.default_user,
         "ai_readonly": st.ai_readonly,
         "ini_path": st.ini_path,
+        "files_enabled": st.files.enabled(),
+        "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
         "exe_path": std::env::current_exe().ok().map(|p| p.display().to_string()),
     })))
 }
@@ -553,6 +565,152 @@ async fn photo(State(st): State<Shared>, Path(id): Path<i64>) -> Result<Response
             .into_response()),
         None => Ok(StatusCode::NOT_FOUND.into_response()),
     }
+}
+
+#[derive(Deserialize)]
+struct FilesQ {
+    path: String,
+    /// List all files below the directory (depth-limited) instead of one level.
+    #[serde(default)]
+    find: bool,
+}
+
+/// Resolves an EleLa path off the async workers (slow network shares).
+pub async fn resolve_blocking(st: &AppState, raw: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
+    let ph = projects::placeholders(&st.db).await?;
+    let fa = st.files.clone();
+    let raw = raw.to_string();
+    Ok(tokio::task::spawn_blocking(move || fa.resolve(&raw, &ph)).await?)
+}
+
+/// Largest file delivered in one piece.
+const MAX_FILE: u64 = 256 * 1024 * 1024;
+
+/// Types a browser may show inline; everything else (HTML, SVG, …) is a download,
+/// so files from the document folders can never run script on the API's origin.
+fn inline_safe(mime: &str) -> bool {
+    matches!(mime, "application/pdf" | "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "text/plain")
+}
+
+/// File or directory listing for a path as EleLa stores it (`($P)\…`, `\\PDC\…`, local).
+async fn files(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
+    let not_found = |msg: &str| (StatusCode::NOT_FOUND, Json(json!({"error": msg}))).into_response();
+    if !st.files.enabled() {
+        return Ok(not_found("Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten)"));
+    }
+    let Some(p) = resolve_blocking(&st, &q.path).await? else {
+        return Ok(not_found("Datei nicht gefunden oder nicht freigegeben"));
+    };
+    let meta = tokio::fs::metadata(&p).await.map_err(anyhow::Error::from)?;
+    if meta.is_dir() && q.find {
+        let fa = st.files.clone();
+        let root = p.clone();
+        let found = tokio::task::spawn_blocking(move || crate::files::find_files(&fa, &root, 6, 5000))
+            .await
+            .map_err(anyhow::Error::from)?;
+        let mut entries: Vec<J> = found
+            .into_iter()
+            .map(|(f, m)| {
+                let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let modified = m.modified().ok().map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string());
+                json!({
+                    "kind": crate::files::classify(&name),
+                    "rel": f.strip_prefix(&p).unwrap_or(&f).display().to_string(),
+                    "name": name,
+                    "path": f.display().to_string(),
+                    "is_dir": false,
+                    "size": m.len(),
+                    "modified": modified,
+                })
+            })
+            .collect();
+        entries.sort_by(|a, b| a["rel"].as_str().unwrap_or("").to_lowercase().cmp(&b["rel"].as_str().unwrap_or("").to_lowercase()));
+        return Ok(Json(json!({ "path": p.display().to_string(), "entries": entries })).into_response());
+    }
+    if meta.is_dir() {
+        let mut entries = Vec::new();
+        let mut rd = tokio::fs::read_dir(&p).await.map_err(anyhow::Error::from)?;
+        while let Some(e) = rd.next_entry().await.map_err(anyhow::Error::from)? {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let c = match tokio::fs::canonicalize(e.path()).await {
+                Ok(c) if st.files.allowed(&c) => c,
+                _ => continue, // symlink leading outside the document roots
+            };
+            let Ok(m) = tokio::fs::metadata(&c).await else { continue };
+            let modified = m.modified().ok().map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string());
+            entries.push(json!({
+                "kind": if m.is_dir() { "dir" } else { crate::files::classify(&name) },
+                "name": name,
+                "path": e.path().display().to_string(),
+                "is_dir": m.is_dir(),
+                "size": if m.is_file() { Some(m.len()) } else { None },
+                "modified": modified,
+            }));
+        }
+        entries.sort_by(|a, b| {
+            (!a["is_dir"].as_bool().unwrap_or(false), a["name"].as_str().unwrap_or("").to_lowercase())
+                .cmp(&(!b["is_dir"].as_bool().unwrap_or(false), b["name"].as_str().unwrap_or("").to_lowercase()))
+        });
+        let parent = p.parent().filter(|pp| st.files.allowed(pp)).map(|pp| pp.display().to_string());
+        return Ok(Json(json!({ "path": p.display().to_string(), "parent": parent, "entries": entries })).into_response());
+    }
+    if meta.len() > MAX_FILE {
+        return Ok((StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error": "Datei ist zu groß"}))).into_response());
+    }
+    let file = tokio::fs::File::open(&p).await.map_err(anyhow::Error::from)?;
+    let len = meta.len();
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(tokio::io::AsyncReadExt::take(file, len)));
+    let mime = mime_guess::from_path(&p).first_or_octet_stream().essence_str().to_string();
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let enc = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC).to_string();
+    let (ctype, disp) = if inline_safe(&mime) {
+        (mime, "inline")
+    } else {
+        ("application/octet-stream".to_string(), "attachment")
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, ctype),
+            (header::CONTENT_DISPOSITION, format!("{disp}; filename*=UTF-8''{enc}")),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "private, max-age=60".to_string()),
+            (header::REFERRER_POLICY, "no-referrer".to_string()),
+            (header::CONTENT_LENGTH, len.to_string()),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+/// Directory as ZIP download (e.g. the Gerber folder for the board house).
+async fn files_zip(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
+    let Some(p) = resolve_blocking(&st, &q.path).await?.filter(|p| p.is_dir()) else {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "Ordner nicht gefunden oder nicht freigegeben"}))).into_response());
+    };
+    // at most two archives in memory at a time
+    static ZIPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = ZIPS.acquire().await.map_err(anyhow::Error::from)?;
+    let fa = st.files.clone();
+    let dir = p.clone();
+    let bytes = match tokio::task::spawn_blocking(move || crate::files::zip_dir(&fa, &dir, MAX_FILE)).await.map_err(anyhow::Error::from)? {
+        Ok(b) => b,
+        Err(e) => return Ok((StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error": e.to_string()}))).into_response()),
+    };
+    let name = format!("{}.zip", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "ordner".into()));
+    let enc = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC).to_string();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{enc}")),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::REFERRER_POLICY, "no-referrer".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]

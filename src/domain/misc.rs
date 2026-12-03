@@ -16,6 +16,7 @@ pub const GENERIC_TABLES: &[(&str, &str)] = &[
     ("wissen", "bezeichnung"),
     ("tree_typ", "bezeichnung"),
     ("bauteilverwandt", "bezeichnung"),
+    ("projektdoku", "bezeichnung"),
 ];
 
 /// Columns never handed out to the AI interface (plain-text secrets in EleLa).
@@ -211,7 +212,15 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
             return Err(super::conflict(format!("Wird noch verwendet: {n} Einträge in {t}")));
         }
     }
-    if crud::delete(&mut tx, table, id).await? == 0 {
+    // Project documents carry EleLa's "Geloescht" flag: mark instead of removing.
+    let n = if table == "projektdoku" {
+        let mut d = crud::Data::new();
+        d.insert("geloescht".into(), Value::Int(1));
+        crud::update(&mut tx, table, id, &d).await?
+    } else {
+        crud::delete(&mut tx, table, id).await?
+    };
+    if n == 0 {
         return Err(not_found(format!("{table} #{id} nicht gefunden")));
     }
     tx.commit().await?;

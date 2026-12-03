@@ -30,18 +30,20 @@ Wichtige Optionen von `elager serve`:
 | `--readonly` | Datenbank nur lesen |
 | `--ai-readonly` | KI darf nur lesen |
 | `--ai-user NAME` | Benutzername für KI-Änderungen (Standard `KI-Agent`) |
+| `--doc-root DIR` | Verzeichnis, aus dem Projektunterlagen, PDFs, KiCad-/Gerber-Dateien und Datenblätter ausgeliefert werden dürfen (mehrfach möglich; ohne Angabe kein Dateizugriff) |
+| `--path-map VON=NACH` | EleLa-Pfade übersetzen, z. B. `'\\PDC\Users=/mnt/pdc'` oder `H:=/mnt/h` (mehrfach möglich; ist das Projektverzeichnis in EleLa leer: `'($P)=/srv/projekte'`) |
 
 Fremde Webseiten haben keinen Zugriff: `/api` und `/mcp` lehnen Anfragen mit fremdem `Origin` ab; bei Bindung an `127.0.0.1` werden nur Loopback-Hostnamen (`localhost`, `127.x.x.x`, `[::1]`) akzeptiert. Ein Reverse-Proxy vor einem Loopback-gebundenen ElageR muss daher den Host nicht durchreichen (bei nginx kein `proxy_set_header Host $host`).
 
 ## Oberfläche
 
-Übersicht, Bauteile (Typbaum, Varianten, Lagerplätze, Lieferanten, Bewegungen, Verwendung, Änderungsprotokoll), Lager (Kisten mit Fächer-Raster), Bestellungen (nach Lieferant gruppiert, Einlagern mit VPE und gewichtetem Einkaufspreis), Projekte (Stückliste, Verfügbarkeitsprüfung, Produktion buchen, Fehlteile bestellen, KiCad-BOM-Import), Adressen, Gehäuse, Wissen.
+Übersicht, Bauteile (Typbaum, Varianten, Lagerplätze, Lieferanten, Bewegungen, Verwendung, Änderungsprotokoll), Lager (Kisten mit Fächer-Raster), Bestellungen (nach Lieferant gruppiert, Einlagern mit VPE und gewichtetem Einkaufspreis), Projekte (Stückliste, Verfügbarkeitsprüfung, Produktion buchen, Fehlteile bestellen, KiCad-BOM-Import, Dokumente, Bilder, Projektordner mit PDF-/KiCad-/Gerber-Filter und ZIP-Download), Adressen, Gehäuse, Wissen.
 
 Sprachen: Englisch (Standard), Deutsch, Französisch, Spanisch, Portugiesisch.
 
 ## KI-Schnittstelle (MCP)
 
-ElageR spricht das Model Context Protocol – 29 Werkzeuge zum Suchen, Prüfen und (wenn erlaubt) Buchen und Bestellen. Änderungen der KI werden unter eigenem Benutzernamen protokolliert.
+ElageR spricht das Model Context Protocol – 31 Werkzeuge zum Suchen, Prüfen und (wenn erlaubt) Buchen und Bestellen. Änderungen der KI werden unter eigenem Benutzernamen protokolliert.
 
 **Netzwerk (Streamable HTTP):** `http://<host>:8484/mcp`
 
