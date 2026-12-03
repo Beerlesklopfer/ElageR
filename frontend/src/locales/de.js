@@ -331,4 +331,13 @@ export default {
   'files.gerber_zip': "Gerber „{name}“ als ZIP",
   'files.no_folder': "Kein Projektordner eingetragen. Trage ihn unter Bearbeiten ein.",
   'files.disabled': "Der Server liefert noch keine Dateien aus. Starte ihn mit --doc-root (und --path-map für Windows-Pfade), um PDFs, KiCad- und Gerber-Dateien hier zu öffnen.",
+  'ai.scope': "Wo Claude Code den Server einträgt",
+  'ai.scope.local': "Nur dieser Ordner",
+  'ai.scope.user': "Benutzerweit",
+  'ai.scope.project': "Projektweit (.mcp.json)",
+  'ai.scope.local_hint': "Nur verfügbar, wenn Claude Code im aktuellen Ordner läuft. Nur für dich gespeichert.",
+  'ai.scope.user_hint': "In allen deinen Ordnern und Projekten verfügbar.",
+  'ai.scope.project_hint': "Wird in .mcp.json im Projektordner geschrieben – alle, die am Repository arbeiten, bekommen den Server. Pfade zu Programm und EleLa.ini müssen dann für alle stimmen.",
+  'ai.scope.project_token': "Der Token kommt nicht in die .mcp.json: Setze vor dem Start von Claude Code die Umgebungsvariable ELAGER_TOKEN – fehlt sie, kann Claude Code den Eintrag nicht lesen. Der Befehl gilt für bash und PowerShell; in cmd die einfachen durch doppelte Anführungszeichen ersetzen.",
+  'ai.scope.project_json': "Oder diesen Inhalt in die .mcp.json im Projektordner schreiben (unabhängig von der Shell). Claude Code fragt bei Projekt-Servern einmal nach Freigabe.",
 };

@@ -331,4 +331,13 @@ export default {
   'files.gerber_zip': "Gerber «{name}» como ZIP",
   'files.no_folder': "No hay carpeta de proyecto. Indícala en Editar.",
   'files.disabled': "El servidor aún no entrega archivos. Inícialo con --doc-root (y --path-map para rutas de Windows) para abrir aquí PDF, archivos KiCad y Gerber.",
+  'ai.scope': "Dónde guarda Claude Code el servidor",
+  'ai.scope.local': "Solo esta carpeta",
+  'ai.scope.user': "Para el usuario",
+  'ai.scope.project': "Para el proyecto (.mcp.json)",
+  'ai.scope.local_hint': "Disponible solo cuando Claude Code se ejecuta en la carpeta actual. Guardado solo para ti.",
+  'ai.scope.user_hint': "Disponible en todas tus carpetas y proyectos.",
+  'ai.scope.project_hint': "Se escribe en .mcp.json de la carpeta del proyecto: todos los que trabajan en el repositorio lo obtienen. Las rutas al programa y a EleLa.ini deben ser válidas para todos.",
+  'ai.scope.project_token': "El token no se escribe en .mcp.json: define la variable de entorno ELAGER_TOKEN antes de iniciar Claude Code.",
+  'ai.scope.project_json': "O pon este contenido en .mcp.json de la carpeta del proyecto (sirve con cualquier shell). Claude Code pide aprobación una vez para servidores de proyecto.",
 };
