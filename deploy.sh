@@ -48,6 +48,11 @@ done
 if [[ $build -eq 0 && $install -eq 0 ]]; then
     die "--no-install und --install-only schließen sich aus"
 fi
+# Building as root (sudo ./deploy.sh) uses root's Rust toolchain and leaves
+# root-owned files in frontend/ and target/; sudo is only needed for installing.
+if [[ $build -eq 1 && $EUID -eq 0 ]]; then
+    die "nicht mit sudo bzw. als root starten: gebaut wird als normaler Benutzer, sudo fragt das Skript nur zum Installieren selbst ab (nur --install-only darf als root laufen)"
+fi
 
 # Always work from the repository root (directory of this script).
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -96,6 +96,11 @@ end
 if test $build -eq 0 -a $do_install -eq 0
     die "--no-install und --install-only schließen sich aus"
 end
+# Building as root (sudo ./deploy.fish) uses root's Rust toolchain and leaves
+# root-owned files in frontend/ and target/; sudo is only needed for installing.
+if test $build -eq 1 -a (id -u) -eq 0
+    die "nicht mit sudo bzw. als root starten: gebaut wird als normaler Benutzer, sudo fragt das Skript nur zum Installieren selbst ab (nur --install-only darf als root laufen)"
+end
 
 # Always work from the repository root (directory of this script).
 set -l root (path resolve (path dirname (status filename)))
