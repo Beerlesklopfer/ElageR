@@ -382,7 +382,7 @@ fn bind_all_sqlite<'q>(
 ) -> Query<'q, Sqlite, SqliteArguments<'q>> {
     for p in params {
         q = match p.clone() {
-            Value::Null => q.bind(None::<String>),
+            Value::Null | Value::NullOf(_) => q.bind(None::<String>),
             Value::Bool(b) => q.bind(b as i64),
             Value::Int(i) => q.bind(i),
             Value::Float(f) => q.bind(f),
@@ -398,9 +398,19 @@ fn bind_all_sqlite<'q>(
 }
 
 fn bind_all_pg<'q>(mut q: Query<'q, Postgres, PgArguments>, params: &[Value]) -> Query<'q, Postgres, PgArguments> {
+    use schema::ColKind;
     for p in params {
         q = match p.clone() {
             Value::Null => q.bind(None::<String>),
+            // Typed NULL: int8/float8/date/timestamp are assignment-compatible with
+            // EleLa's integer/numeric/date columns, text is not.
+            Value::NullOf(ColKind::Int | ColKind::Bool) => q.bind(None::<i64>),
+            Value::NullOf(ColKind::Float) => q.bind(None::<f64>),
+            Value::NullOf(ColKind::Date) => q.bind(None::<chrono::NaiveDate>),
+            Value::NullOf(ColKind::DateTime) => q.bind(None::<chrono::NaiveDateTime>),
+            Value::NullOf(ColKind::Blob) => q.bind(None::<Vec<u8>>),
+            Value::NullOf(ColKind::Json) => q.bind(None::<sqlx::types::Json<serde_json::Value>>),
+            Value::NullOf(ColKind::Text) => q.bind(None::<String>),
             Value::Bool(b) => q.bind(b),
             Value::Int(i) => q.bind(i),
             Value::Float(f) => q.bind(f),
@@ -417,7 +427,7 @@ fn bind_all_pg<'q>(mut q: Query<'q, Postgres, PgArguments>, params: &[Value]) ->
 fn bind_all_my<'q>(mut q: Query<'q, MySql, MySqlArguments>, params: &[Value]) -> Query<'q, MySql, MySqlArguments> {
     for p in params {
         q = match p.clone() {
-            Value::Null => q.bind(None::<String>),
+            Value::Null | Value::NullOf(_) => q.bind(None::<String>),
             Value::Bool(b) => q.bind(b as i64),
             Value::Int(i) => q.bind(i),
             Value::Float(f) => q.bind(f),

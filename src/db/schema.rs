@@ -115,7 +115,15 @@ impl Schema {
     }
 }
 
+/// Converts a value to the column type; NULL becomes a NULL of that type.
 pub fn coerce(kind: ColKind, v: Value) -> Value {
+    match coerce_value(kind, v) {
+        Value::Null | Value::NullOf(_) => Value::NullOf(kind),
+        v => v,
+    }
+}
+
+fn coerce_value(kind: ColKind, v: Value) -> Value {
     use super::value::{parse_date, parse_datetime};
     match (kind, v) {
         (_, Value::Null) => Value::Null,
@@ -260,5 +268,22 @@ mod tests {
         assert_eq!(ColKind::from_sql_type("VARCHAR(100)"), ColKind::Text);
         assert_eq!(ColKind::from_sql_type("JSON"), ColKind::Json);
         assert_eq!(ColKind::from_sql_type("bytea"), ColKind::Blob);
+    }
+}
+
+#[cfg(test)]
+mod coerce_tests {
+    use super::*;
+
+    #[test]
+    fn nulls_keep_the_column_type() {
+        // Empty select ("Kunde" not chosen) must reach PostgreSQL as an integer NULL.
+        assert_eq!(coerce(ColKind::Int, Value::Null), Value::NullOf(ColKind::Int));
+        assert_eq!(coerce(ColKind::Int, Value::Text(String::new())), Value::NullOf(ColKind::Int));
+        assert_eq!(coerce(ColKind::Int, Value::Text("abc".into())), Value::NullOf(ColKind::Int));
+        assert_eq!(coerce(ColKind::Date, Value::Text(" ".into())), Value::NullOf(ColKind::Date));
+        assert_eq!(coerce(ColKind::Float, Value::Text("2,5".into())), coerce(ColKind::Float, Value::Text("2,5".into())));
+        assert_eq!(coerce(ColKind::Int, Value::Text("7".into())), Value::Int(7));
+        assert!(coerce(ColKind::Text, Value::Null).is_null());
     }
 }

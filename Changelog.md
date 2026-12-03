@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-03 – PostgreSQL: leere Felder; Bereich für `claude mcp add` (PR `feat/mcp-scope`)
+
+- **Behoben:** Auf PostgreSQL schlug das Speichern fehl, wenn ein Zahlen-, Datums- oder Auswahlfeld leer war (z. B. „Neues Projekt“ ohne Kunde: `column "adr_id" is of type integer but expression is of type text`). Leere Werte werden jetzt mit dem Typ der Spalte als NULL übergeben.
+- KI-Schnittstelle: Auswahl, wo Claude Code den Server einträgt – nur dieser Ordner (`--scope local`), benutzerweit (`user`) oder projektweit in `.mcp.json` (`project`; der Token steht dort als `${ELAGER_TOKEN}`, nicht im Klartext). Die Wahl wird im Browser gespeichert.
+- BACKLOG #14: Projekt-Firmware (Ordner/Git-Repository).
+
 ### 2026-12-03 – Projektunterlagen: Dokumente, Bilder, Projektordner mit KiCad und Gerber (PR `feat/projektunterlagen`)
 
 - Projektseite mit Reitern **Stückliste | Dokumente | Bilder | Projektordner**.
