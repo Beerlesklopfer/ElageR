@@ -9,7 +9,7 @@
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import TypeTree from '../components/TypeTree.svelte';
   import Photo from '../components/Photo.svelte';
-  import PartDetail from './PartDetail.svelte';
+  import PartPopup from '../components/PartPopup.svelte';
   import FormDialog from '../components/FormDialog.svelte';
 
   let tree = $state([]);
@@ -23,15 +23,9 @@
 
   const selected = $derived(route.id ? Number(route.id) : null);
 
-  // the part opens as a full-screen popup over the list (native <dialog>: Esc, focus trap);
-  // closing goes back to #/parts, so the browser's back button closes it as well
-  let dlg = $state();
-  $effect(() => {
-    if (!dlg) return;
-    if (selected && !dlg.open) dlg.showModal();
-    if (!selected && dlg.open) dlg.close();
-  });
-  function closePart() { if (selected) go('parts'); }
+  // the part opens as a full-screen popup over the list; closing goes back to #/parts
+  // (the leave guard of unsaved changes may keep it open)
+  const closeRoutePart = () => go('parts');
 
   $effect(() => {
     loadLookups().then((tr) => (tree = tr)).catch(fail);
@@ -97,16 +91,7 @@
 
 </div>
 
-<dialog class="partpop" bind:this={dlg} onclose={closePart} aria-label={t('parts.title')}>
-  <div class="pophead">
-    <button type="button" class="btn quiet" onclick={closePart} aria-label={t('common.close')} title={t('common.close')}>✕</button>
-  </div>
-  <div class="popbody scroll">
-    {#if selected}
-      {#key selected}<PartDetail id={selected} onchange={load} />{/key}
-    {/if}
-  </div>
-</dialog>
+<PartPopup id={selected} onclose={closeRoutePart} onchange={load} />
 
 <FormDialog
   bind:open={newOpen}
@@ -132,15 +117,6 @@
   .zero { color: var(--ink-3); }
   .namecell { display: flex; gap: var(--s2); align-items: flex-start; min-height: 28px; }
   .clip { max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .partpop {
-    width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
-    background: var(--bench); color: var(--ink);
-  }
-  .partpop[open] { display: grid; grid-template-rows: auto 1fr; }
-  .partpop::backdrop { background: rgba(11, 61, 54, 0.35); }
-  .pophead { display: flex; justify-content: flex-end; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); background: var(--silk); }
-  .popbody { min-height: 0; overflow: auto; }
-  .popbody > :global(*) { max-width: 1400px; margin-inline: auto; }
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }
     .types { display: none; }

@@ -521,4 +521,5 @@ export default {
   'gerber.type.drawing': "dibujo",
   'supplier.note_url': "Nota / URL",
   'supplier.note_url_hint': "La primera URL enlaza el número de pedido (página del producto en el proveedor).",
+  'common.discard': "Descartar",
 };

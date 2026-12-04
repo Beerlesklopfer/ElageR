@@ -1,6 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  import { partClick } from '../lib/partpopup.svelte.js';
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { qty, date, pic } from '../lib/format.js';
@@ -205,7 +206,7 @@
               <tbody>
                 {#each avail.lines.filter((l) => l.missing > 0) as l}
                   <tr>
-                    <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`}>{l.bezeichnung}</a>{:else}{l.bezeichnung}{/if}</td>
+                    <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`} onclick={partClick(l.bauteil_id, loadDetail)}>{l.bezeichnung}</a>{:else}{l.bezeichnung}{/if}</td>
                     <td class="mono small">{l.designators.join(', ')}</td>
                     <td class="num mono">{qty(l.need)}</td>
                     <td class="num mono">{qty(l.available)}</td>
@@ -242,7 +243,7 @@
                 <td class="mono">{p.symbol ?? ''}</td>
                 <td>{p.wert ?? p.bezeichnung ?? ''}</td>
                 <td class="muted">{p.gehause ?? ''}</td>
-                <td class="withpic"><Photo id={pic(p)} alt={p.bauteil ?? p.wert} />{#if p.bauteil_id}<a href={`#/parts/${p.bauteil_id}`}>{p.bauteil}</a> <span class="muted">{p.variante ?? ''} {p.v_gehause ?? ''}</span>{:else}<span class="muted">—</span>{/if}</td>
+                <td class="withpic"><Photo id={pic(p)} alt={p.bauteil ?? p.wert} />{#if p.bauteil_id}<a href={`#/parts/${p.bauteil_id}`} onclick={partClick(p.bauteil_id, loadDetail)}>{p.bauteil}</a> <span class="muted">{p.variante ?? ''} {p.v_gehause ?? ''}</span>{:else}<span class="muted">—</span>{/if}</td>
                 <td class="num mono">{qty(p.menge)}</td>
                 <td class="num mono" class:miss={p.bauteilvariante_id && (p.verfuegbar ?? 0) < (p.menge ?? 0) * boards}>{p.bauteilvariante_id ? qty(p.verfuegbar) : ''}</td>
                 <td class="num rowbtns">

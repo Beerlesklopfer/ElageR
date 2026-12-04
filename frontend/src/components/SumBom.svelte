@@ -1,6 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  import { partClick } from '../lib/partpopup.svelte.js';
   // Summed bill of materials (Summenstückliste): one line per part variant for N boards,
   // with stock, shortfall and the cheapest supplier offer; CSV export for ordering.
   import { api, qs } from '../lib/api.js';
@@ -13,9 +14,13 @@
 
   let sum = $state(null);
   let req = 0;
+  // bumped after a part was edited in its popup: load the summary again
+  let version = $state(0);
+  const reload = () => version++;
   let timer;
   $effect(() => {
     const id = projectId, n = Number(boards);
+    version;
     clearTimeout(timer);
     if (!id || !(n > 0)) return;
     timer = setTimeout(() => {
@@ -65,7 +70,7 @@
     <tbody>
       {#each sum.lines as l (l.variante_id ?? `x${l.designators[0]}`)}
         <tr class:unlinked={!l.variante_id}>
-          <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`}>{l.bauteil}</a>{:else}{l.bauteil}{/if}</td>
+          <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`} onclick={partClick(l.bauteil_id, reload)}>{l.bauteil}</a>{:else}{l.bauteil}{/if}</td>
           <td class="muted">{pkg(l)}</td>
           <td class="small">{l.werte.join(', ')}</td>
           <td class="mono small refs">{l.designators.join(', ')}</td>

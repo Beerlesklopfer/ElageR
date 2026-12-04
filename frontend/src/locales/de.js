@@ -567,4 +567,5 @@ export default {
   'gerber.type.drawing': "Zeichnung",
   'supplier.note_url': "Notiz / URL",
   'supplier.note_url_hint': "Die erste URL verlinkt die Bestellnummer (Produktseite beim Lieferanten).",
+  'common.discard': "Verwerfen",
 };
