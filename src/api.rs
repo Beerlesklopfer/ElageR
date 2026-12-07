@@ -58,16 +58,18 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status = match self.0.downcast_ref::<DomainError>() {
+        let ApiError(e) = self;
+        let e = crate::db::user_error(e);
+        let status = match e.downcast_ref::<DomainError>() {
             Some(DomainError::NotFound(_)) => StatusCode::NOT_FOUND,
             Some(DomainError::Invalid(_)) => StatusCode::BAD_REQUEST,
             Some(DomainError::Conflict(_)) => StatusCode::CONFLICT,
             None => StatusCode::INTERNAL_SERVER_ERROR,
         };
         if status == StatusCode::INTERNAL_SERVER_ERROR {
-            tracing::error!("{:#}", self.0);
+            tracing::error!("{e:#}");
         }
-        (status, Json(json!({ "error": format!("{:#}", self.0) }))).into_response()
+        (status, Json(json!({ "error": format!("{e:#}") }))).into_response()
     }
 }
 

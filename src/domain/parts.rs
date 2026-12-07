@@ -430,6 +430,12 @@ pub async fn delete_part(db: &Db, actor: &Actor, id: i64) -> Result<()> {
 async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     // Stock lock: no booking may slip in between the stock check and the delete.
     let mut tx = db.begin_stock(&actor.user).await?;
+    // Lock the part first (lock order, see Db::begin_stock): `create_variant`
+    // locks it too, so no variant of another process can appear (uncommitted,
+    // invisible to the deletes below) and be left behind without its part.
+    if crud::lock_row(&mut tx, "bauteil", id).await?.is_none() {
+        return Err(not_found(format!("Bauteil #{id} nicht gefunden")));
+    }
     let p = [Value::Int(id)];
     let used = tx
         .scalar("SELECT COUNT(*) AS n FROM projektpos WHERE Bauteil_ID = ?", &p)
@@ -482,8 +488,15 @@ async fn create_variant_once(db: &Db, actor: &Actor, mut data: Data) -> Result<i
     data.entry("smd".into()).or_insert(Value::Int(0));
     data.entry("status".into()).or_insert(Value::Int(0));
     let mut tx = db.begin_stock(&actor.user).await?;
-    if crud::get_tx(&mut tx, "bauteil", bauteil_id).await?.is_none() {
+    // Locked, not just read: `delete_part` locks the part before collecting its
+    // variants, so it either sees this variant or this waits and finds the
+    // part gone.
+    if crud::lock_row(&mut tx, "bauteil", bauteil_id).await?.is_none() {
         return Err(not_found(format!("Bauteil #{bauteil_id} nicht gefunden")));
+    }
+    // Box of the new storage entry: must exist and stay (before the ID locks).
+    if let Some(kid) = kiste_id {
+        crud::lock_box(&mut tx, kid).await?;
     }
     let id = crud::insert(&mut tx, "bauteilvariante", &data).await?;
     if menge > 0.0 || kiste_id.is_some() || menge_min.is_some() {

@@ -73,6 +73,41 @@ pub fn lock_failure(e: &anyhow::Error) -> Option<LockFailure> {
     None
 }
 
+/// Message for a lock timeout or deadlock outside a booking (bookings use
+/// [`BUSY_MSG`] via `stock::retrying`).
+pub const LOCKED_MSG: &str = "Datensatz ist gerade durch eine andere Änderung gesperrt – bitte erneut versuchen";
+
+/// MySQL error number of a database error in the chain, if any.
+fn mysql_error(e: &anyhow::Error) -> Option<u16> {
+    e.chain().find_map(|c| match c.downcast_ref::<sqlx::Error>() {
+        Some(sqlx::Error::Database(d)) => d.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().map(|m| m.number()),
+        _ => None,
+    })
+}
+
+/// Last step before an error reaches the user (REST, MCP): a lock timeout
+/// or deadlock that no booking retry handled (e.g. MySQL 1213/1205 in
+/// `create_order` or a master-data save) becomes a 409 conflict with
+/// [`LOCKED_MSG`] instead of the raw database text; MySQL 1665 (READ
+/// COMMITTED with `binlog_format=STATEMENT`) gets a German hint. Domain
+/// errors pass unchanged.
+pub fn user_error(e: anyhow::Error) -> anyhow::Error {
+    if e.downcast_ref::<crate::domain::DomainError>().is_some() {
+        return e;
+    }
+    if lock_failure(&e).is_some() {
+        tracing::warn!("Sperre/Deadlock außerhalb einer Buchung: {e:#}");
+        return crate::domain::conflict(LOCKED_MSG);
+    }
+    if mysql_error(&e) == Some(1665) {
+        return e.context(
+            "MySQL/MariaDB: ElageR schreibt mit READ COMMITTED; bei eingeschaltetem Binärlog \
+             muss binlog_format ROW oder MIXED sein (nicht STATEMENT)",
+        );
+    }
+    e
+}
+
 /// Longest wait for the process-local stock mutex.
 const STOCK_WAIT: Duration = Duration::from_secs(30);
 /// Longest wait for a row lock (PostgreSQL `lock_timeout`, MySQL
@@ -271,15 +306,14 @@ impl Db {
 
     /// Startet eine Schreib-Transaktion. Der Benutzername wird für die
     /// Audit-Trigger (siehe `ddl`) an die Sitzung übergeben.
+    ///
+    /// MySQL: every write transaction runs with READ COMMITTED instead of
+    /// InnoDB's default REPEATABLE READ, so plain `SELECT`s after a lock (row
+    /// lock, `param` lock of `MAX(ID)+1`) see the latest committed data, as on
+    /// PostgreSQL, instead of the snapshot of the transaction's first read.
+    /// With the binary log on this needs `binlog_format` ROW or MIXED (error
+    /// 1665 with STATEMENT, see [`user_error`]).
     pub async fn begin(&self, user: &str) -> Result<Tx> {
-        self.begin_tx(user, false).await
-    }
-
-    /// `read_committed`: MySQL only – start the transaction with READ
-    /// COMMITTED instead of InnoDB's default REPEATABLE READ, so plain
-    /// `SELECT`s after a locking read see the latest committed data (as on
-    /// PostgreSQL) instead of the snapshot of the first read.
-    async fn begin_tx(&self, user: &str, read_committed: bool) -> Result<Tx> {
         if self.readonly {
             bail!("Datenbank ist schreibgeschützt geöffnet (--readonly)");
         }
@@ -305,16 +339,12 @@ impl Db {
                 TxInner::Pg(c)
             }
             Pool::My(p) => {
-                let mut c = if read_committed {
-                    // SET TRANSACTION (without SESSION) applies to the next transaction only.
-                    let mut conn = p.acquire().await?;
-                    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-                        .execute(&mut *conn)
-                        .await?;
-                    Transaction::begin(conn, None).await?
-                } else {
-                    p.begin().await?
-                };
+                // SET TRANSACTION (without SESSION) applies to the next transaction only.
+                let mut conn = p.acquire().await?;
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                    .execute(&mut *conn)
+                    .await?;
+                let mut c = Transaction::begin(conn, None).await?;
                 sqlx::query("SET @elager_user = ?")
                     .bind(user.to_string())
                     .execute(&mut *c)
@@ -343,14 +373,22 @@ impl Db {
     /// reads every row it changes with a locking read ([`crud::lock_row`]).
     /// That protects against a second ElageR and any program that locks the
     /// same rows; whether EleLa does is unverified. On MySQL the transaction
-    /// runs with READ COMMITTED (see `begin_tx`).
+    /// runs with READ COMMITTED (see [`Db::begin`]).
     ///
     /// Lock order of every booking transaction (deadlock-free by order):
+    /// 0. MySQL without automatic IDs: the `param` row of the `MAX(ID)+1`
+    ///    lock ([`crud::lock_id_param`]), taken right here after `BEGIN`.
+    ///    Non-booking transactions take it in `crud::insert` and may hold
+    ///    foreign-key share locks on variants by then; taking it first here
+    ///    keeps bookings from waiting for `param` while holding a variant,
     /// 1. order line (`bestellen`),
-    /// 2. variants (`bauteilvariante`, ascending ID),
-    /// 3. storage entries (`bauteilkiste`, ascending ID),
-    /// 4. ID locks of `MAX(ID)+1` inserts ([`crud::insert`]), in table order
-    ///    `bauteilvariante` → `bauteilkiste` → `bauteilbewegung`.
+    /// 2. part (`bauteil`: deleting a part against creating a variant),
+    /// 3. variants (`bauteilvariante`, ascending ID),
+    /// 4. storage entries (`bauteilkiste`, ascending ID),
+    /// 5. target box (`kiste`, share lock, [`crud::lock_box`]) before a new
+    ///    storage entry is created in it,
+    /// 6. ID locks of `MAX(ID)+1` inserts ([`crud::insert`]), PostgreSQL in
+    ///    table order `bauteilvariante` → `bauteilkiste` → `bauteilbewegung`.
     ///
     /// Waiting is bounded: the mutex for `stock_wait`, row locks by
     /// `lock_timeout` (PostgreSQL, per transaction) or
@@ -365,10 +403,23 @@ impl Db {
         let guard = tokio::time::timeout(self.stock_wait, self.stock_lock.clone().lock_owned())
             .await
             .map_err(|_| crate::domain::conflict(BUSY_MSG))?;
-        let mut tx = self.begin_tx(user, true).await?;
-        if self.backend == Backend::Postgres {
-            tx.execute(&format!("SET LOCAL lock_timeout = '{}s'", LOCK_TIMEOUT.as_secs()), &[])
-                .await?;
+        let mut tx = self.begin(user).await?;
+        match self.backend {
+            Backend::Postgres => {
+                tx.execute(&format!("SET LOCAL lock_timeout = '{}s'", LOCK_TIMEOUT.as_secs()), &[])
+                    .await?;
+            }
+            Backend::MySql => {
+                // Stage 0 of the lock order, only needed when booking tables
+                // get their IDs by MAX(ID)+1.
+                let manual_ids = ["bauteilvariante", "bauteilkiste", "bauteilbewegung"].iter().any(|t| {
+                    tx.schema.table(t).and_then(|ti| ti.col("id")).is_some_and(|c| !c.auto)
+                });
+                if manual_ids {
+                    crud::lock_id_param(&mut tx).await?;
+                }
+            }
+            Backend::Sqlite => {}
         }
         tx.stock_guard = Some(guard);
         Ok(tx)

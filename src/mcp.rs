@@ -383,7 +383,7 @@ pub async fn handle(st: &Shared, msg: &J) -> Option<J> {
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match call_tool(st, name, &args).await {
+            match call_tool(st, name, &args).await.map_err(crate::db::user_error) {
                 Ok(v) => Ok(json!({
                     "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
                     "isError": false,

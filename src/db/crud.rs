@@ -95,9 +95,7 @@ pub async fn insert(tx: &mut Tx, table: &str, data: &Data) -> Result<i64> {
                 )
                 .await?;
             }
-            Backend::MySql => {
-                tx.query("SELECT ParNr FROM param WHERE ParNr = 1 FOR UPDATE", &[]).await?;
-            }
+            Backend::MySql => lock_id_param(tx).await?,
             Backend::Sqlite => {}
         }
         let max_sql = format!("SELECT COALESCE(MAX({}), 0) + 1 AS n FROM {}", id_col.name, ti.name);
@@ -192,6 +190,38 @@ pub async fn get_tx(tx: &mut Tx, table: &str, id: i64) -> Result<Option<Row>> {
     check_ident(table)?;
     tx.query_one(&format!("SELECT * FROM {table} WHERE ID = ?"), &[Value::Int(id)])
         .await
+}
+
+/// MySQL lock of `MAX(ID)+1` (see [`insert`]): row 1 of EleLa's `param`
+/// table (DB-Version), held until commit or rollback. Bookings take it right
+/// after `BEGIN` (stage 0 of the lock order, `Db::begin_stock`). Without that
+/// row nothing would be locked and two writers could compute the same ID, so
+/// the write is refused instead.
+pub async fn lock_id_param(tx: &mut Tx) -> Result<()> {
+    if tx.query("SELECT ParNr FROM param WHERE ParNr = 1 FOR UPDATE", &[]).await?.is_empty() {
+        bail!(
+            "Tabelle param hat keine Zeile ParNr = 1 (DB-Version) – ohne sie kann ElageR \
+             auf MySQL/MariaDB keine neuen IDs sicher vergeben"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that box (`kiste`) `id` exists and keeps it from being deleted
+/// until the transaction ends (share lock: PostgreSQL `FOR KEY SHARE`, MySQL
+/// `LOCK IN SHARE MODE`; SQLite holds the write lock anyway). Taken before a
+/// new storage entry is created in the box; deleting a box locks it
+/// exclusively before checking its references.
+pub async fn lock_box(tx: &mut Tx, id: i64) -> Result<()> {
+    let lock = match tx.backend {
+        Backend::Sqlite => "",
+        Backend::Postgres => " FOR KEY SHARE",
+        Backend::MySql => " LOCK IN SHARE MODE",
+    };
+    if tx.query(&format!("SELECT ID FROM kiste WHERE ID = ?{lock}"), &[Value::Int(id)]).await?.is_empty() {
+        return Err(crate::domain::not_found(format!("Kiste #{id} nicht gefunden")));
+    }
+    Ok(())
 }
 
 /// Reads a record for a read → check → write sequence and locks it until the
