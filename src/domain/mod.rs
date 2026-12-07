@@ -5,6 +5,7 @@
 //! ausschließlich diese Funktionen auf – es gibt nur eine Wahrheit.
 
 pub mod bommatch;
+pub mod cadfiles;
 pub mod codes;
 pub mod ecad;
 pub mod kicad;

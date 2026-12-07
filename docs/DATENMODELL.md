@@ -218,6 +218,8 @@ Die Erweiterung wird nur auf ausdrücklichen Befehl installiert (`elager db inst
 | `elager_meta (name, val, txt)` | Version der Erweiterung (`ddl_version`) |
 | `elager_audit (ID, ts, username, tabelle, row_id, op, idguid)` | Änderungsprotokoll: wer hat wann welchen Datensatz angelegt (I), geändert (U), gelöscht (D) |
 | `elager_session (username)` | nur SQLite: Benutzer der laufenden ElageR-Transaktion |
+| `elager_cad (ID, variante_guid, path, path_hash, kind, bemerkung, ts, username)` | ab v2: CAD-Dateien (STEP, SolidCraft, GLB …) direkt an einer Variante, verknüpft über deren `IDGUID`. Ab v3 eindeutig je (`variante_guid`, `path_hash`). `path_hash` ist SHA-256 (hex) des normalisierten Pfads und wird von ElageR berechnet, auf allen Datenbanken gleich: Windows-Pfade (Laufwerk, UNC, `\`, `($…)`) ohne Groß-/Kleinschreibung und mit beliebigem Schrägstrich, andere Pfade exakt. Unter MySQL also kein Präfix-Index auf `path` mehr; die Tabelle ist `utf8mb4`. `ts`/`username` und Audit (`idguid` = Varianten-GUID) per Trigger. Bleibt bei `--purge` erhalten (Benutzerdaten) |
+| Trigger `elager_cad_cleanup` auf `bauteilvariante` (ab v3) | AFTER DELETE: entfernt die Zuordnungen der gelöschten Variante, auch wenn EleLa oder ein anderes Programm löscht. Unter MySQL ist das ein zweiter AFTER-DELETE-Trigger neben dem Audit (MySQL ab 5.7.2, MariaDB ab 10.2.3) |
 | Trigger je EleLa-Tabelle mit `ID`, `IDGUID`, `IDGUIDT`, `AendDatum` | Zeitstempel und Benutzer |
 
 **Trigger-Verhalten**
@@ -226,6 +228,11 @@ Die Erweiterung wird nur auf ausdrücklichen Befehl installiert (`elager db inst
 - UPDATE: hat der Schreiber `AendDatum` nicht geändert, setzt der Trigger `AendDatum` und `IDGUIDT` auf jetzt; Audit-Eintrag `U`.
 - DELETE: Audit-Eintrag `D` mit der `IDGUID` des gelöschten Satzes.
 - Benutzer: von ElageR pro Transaktion gesetzt (PostgreSQL `set_config('elager.user', …, true)`, MySQL `@elager_user`, SQLite `elager_session`). Schreibt ein anderes Programm (z. B. EleLa), steht dort der Datenbankbenutzer bzw. `extern`.
+- Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash` und `elager_cad_cleanup`. Eine installierte ältere Version wird beim Start des GUI-Servers (`serve`) unter einer Datenbanksperre gehoben (idempotent, nie mit `--readonly`, nicht in `mcp`). v2 → v3 füllt `path_hash` für vorhandene Zeilen. Doppelte Zuordnungen nach dem neuen Schlüssel behalten die älteste Zeile. Zuordnungen zu Varianten, die es nicht mehr gibt, werden einmal entfernt. Die Umstellung selbst wird weder gestempelt noch protokolliert.
+- Sperre: PostgreSQL versucht die Advisory-Sperre höchstens 20 s lang (`pg_try_advisory_xact_lock`), DDL-Anweisungen warten höchstens 5 s auf Tabellensperren (`lock_timeout`). MySQL/MariaDB wartet bis zu 10 s auf `GET_LOCK` und gibt die Verbindung danach nicht in den Pool zurück. `serve` bricht die Aktualisierung nach 60 s ab und startet trotzdem.
+- `ddl_version` sinkt nie: Eine neu installierte Basis (v1) überschreibt eine höhere Version nicht.
+- Stempeln je Tabelle: Hat eine Tabelle den Stempel-Trigger der Erweiterung (`elager_<t>_ai` SQLite, `elager_stamp_<t>` PostgreSQL, `elager_<t>_bi` MySQL), setzt ElageR dort `AendDatum`, `IDGUID` und `IDGUIDT` nicht selbst. Das übernehmen die Trigger mit Uhr und Zeitzone des Datenbankservers. Tabellen ohne Trigger stempelt die Anwendung, etwa eine Tabelle aus einem späteren EleLa-Update oder alle nach `db uninstall`. Erkannt wird das beim Laden des Schemas.
+- PostgreSQL-Zeitzone: Jede Sitzung bekommt die Zeitzone des Servers, wie PostgreSQL sie ohne Client-Vorgabe wählen würde: `ALTER ROLE/DATABASE … SET timezone`, sonst `log_timezone`. Haben Administratoren `log_timezone` und `timezone` unterschiedlich gesetzt, gilt `log_timezone`. Eine `TimeZone` in der Verbindungs-URL (`options=-c TimeZone=…`) hat Vorrang.
 - Umsetzung: PostgreSQL mit einer gemeinsamen Funktion `elager_stamp()` (BEFORE) und `elager_audit_fn()` (AFTER); MySQL/MariaDB mit BEFORE- und AFTER-Triggern; SQLite mit AFTER-Triggern (SQLite kann `NEW` nicht ändern).
 
 ---

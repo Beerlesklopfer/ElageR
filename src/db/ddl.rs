@@ -11,6 +11,14 @@
 //! * `elager_meta`    – Version der installierten Erweiterung
 //! * `elager_audit`   – Änderungsprotokoll (Zeit, Benutzer, Tabelle, ID, I/U/D)
 //! * `elager_session` – nur SQLite: Benutzer der laufenden Transaktion
+//! * `elager_cad`     – (ab v2) CAD-Dateien, die direkt an einer Variante hängen
+//!   (EleLa hat dafür kein Feld); Zeit/Benutzer und Audit pflegen Trigger
+//!
+//! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
+//! als Eindeutigkeit (alle Datenbanken gleich) und ein Trigger auf
+//! `bauteilvariante`, der beim Löschen einer Variante (auch durch EleLa) ihre
+//! Zuordnungen entfernt. Eine ältere Datenbank wird beim Start (nicht
+//! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
 //! `set_config('elager.user', …, true)`, MySQL: `@elager_user`, SQLite:
@@ -20,7 +28,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 1;
+pub const DDL_VERSION: i64 = 3;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -34,8 +42,16 @@ pub fn stamped_tables(schema: &Schema) -> Vec<String> {
         .collect()
 }
 
-/// Erzeugt die DDL-Anweisungen (einzeln ausführbar) für die Installation.
+/// Erzeugt die DDL-Anweisungen (einzeln ausführbar) für die Installation:
+/// Basis (v1) und Upgrade auf die aktuelle Version.
 pub fn install_statements(backend: Backend, tables: &[String]) -> Vec<String> {
+    let mut v = base_statements(backend, tables);
+    v.extend(upgrade_statements(backend));
+    v
+}
+
+/// Base of the extension (v1: triggers, audit), ending with `ddl_version` = 1.
+pub fn base_statements(backend: Backend, tables: &[String]) -> Vec<String> {
     match backend {
         Backend::Sqlite => sqlite_install(tables),
         Backend::Postgres => pg_install(tables),
@@ -53,6 +69,9 @@ pub fn uninstall_statements(backend: Backend, tables: &[String], purge: bool) ->
                     v.push(format!("DROP TRIGGER IF EXISTS elager_{l}_{s}"));
                 }
             }
+            for s in ["ai", "au", "ad", "cleanup"] {
+                v.push(format!("DROP TRIGGER IF EXISTS elager_cad_{s}"));
+            }
         }
         Backend::Postgres => {
             for t in tables {
@@ -62,6 +81,10 @@ pub fn uninstall_statements(backend: Backend, tables: &[String], purge: bool) ->
             }
             v.push("DROP FUNCTION IF EXISTS elager_stamp()".into());
             v.push("DROP FUNCTION IF EXISTS elager_audit_fn()".into());
+            // CASCADE also drops the triggers on elager_cad (works without the table)
+            v.push("DROP FUNCTION IF EXISTS elager_cad_stamp() CASCADE".into());
+            v.push("DROP FUNCTION IF EXISTS elager_cad_audit_fn() CASCADE".into());
+            v.push("DROP FUNCTION IF EXISTS elager_cad_cleanup() CASCADE".into());
         }
         Backend::MySql => {
             for t in tables {
@@ -70,8 +93,12 @@ pub fn uninstall_statements(backend: Backend, tables: &[String], purge: bool) ->
                     v.push(format!("DROP TRIGGER IF EXISTS elager_{l}_{s}"));
                 }
             }
+            for s in ["bi", "bu", "ai", "au", "ad", "cleanup"] {
+                v.push(format!("DROP TRIGGER IF EXISTS elager_cad_{s}"));
+            }
         }
     }
+    // elager_cad holds user data (file links) and stays, also with purge.
     if purge {
         v.push("DROP TABLE IF EXISTS elager_audit".into());
         v.push("DROP TABLE IF EXISTS elager_session".into());
@@ -95,11 +122,59 @@ pub async fn install(db: &Db) -> Result<usize> {
             db.execute_raw(&s).await?;
         }
     }
-    for s in install_statements(db.backend, &tables) {
-        db.execute_raw(&s).await?;
-    }
+    // Base first (ends with ddl_version = 1), then the upgrade under the lock: a
+    // failing v2 part leaves a complete v1 that the next server start upgrades.
+    run(db, &base_statements(db.backend, &tables)).await?;
     db.reload_schema().await?;
+    upgrade(db)
+        .await
+        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabelle elager_cad) ist fehlgeschlagen")))?;
     Ok(tables.len())
+}
+
+/// Raises an installed older extension to [`DDL_VERSION`] (v1 → v2: table
+/// `elager_cad` with its triggers; v2 → v3: `path_hash`, cleanup trigger). Does nothing in read-only mode or without
+/// installed extension. Runs under a database lock and re-reads the version
+/// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
+/// previous version if it upgraded.
+pub async fn upgrade(db: &Db) -> Result<Option<i64>> {
+    if db.readonly {
+        return Ok(None);
+    }
+    let Some(v) = db.schema().await.elager_ddl_version else { return Ok(None) };
+    if v >= DDL_VERSION {
+        return Ok(None);
+    }
+    let res = db.locked_ddl(DDL_VERSION, &upgrade_statements(db.backend)).await;
+    // also after a failure: the schema cache must show what is really there
+    let reload = db.reload_schema().await;
+    let res = res?;
+    reload?;
+    Ok(res)
+}
+
+/// Runs DDL statements (without [`FILL_PATH_HASH`]/[`TRY`] markers: those only
+/// run through [`Db::locked_ddl`]). SQLite gets them as one script on one
+/// connection: a pooled connection with an older schema cache would treat
+/// `DROP TRIGGER IF EXISTS` of a trigger created on another connection as a no-op.
+pub async fn run(db: &Db, statements: &[String]) -> Result<()> {
+    if statements.iter().any(|s| s == FILL_PATH_HASH || s.starts_with(TRY)) {
+        bail!("DDL mit ElageR-Markern nur über Db::locked_ddl ausführen");
+    }
+    if db.backend == Backend::Sqlite {
+        return db.execute_raw(&statements.join(";\n")).await;
+    }
+    for s in statements {
+        db.execute_raw(s).await?;
+    }
+    Ok(())
+}
+
+/// Statements of the upgrade to the current version (each idempotent).
+pub fn upgrade_statements(backend: Backend) -> Vec<String> {
+    let mut v = cad_statements(backend);
+    v.push(meta_upsert(backend, DDL_VERSION));
+    v
 }
 
 pub async fn uninstall(db: &Db, purge: bool) -> Result<()> {
@@ -166,15 +241,212 @@ fn sqlite_install(tables: &[String]) -> Vec<String> {
              END"
         ));
     }
-    v.push(meta_upsert_sqlite());
+    v.push(meta_upsert(Backend::Sqlite, 1));
     v
 }
 
-fn meta_upsert_sqlite() -> String {
-    format!(
-        "INSERT INTO elager_meta (name, val, txt) VALUES ('ddl_version', {DDL_VERSION}, 'ElageR Trigger/Audit') \
-         ON CONFLICT(name) DO UPDATE SET val = excluded.val"
-    )
+/// Sets `ddl_version`, never lowering it: a (re)installed base (v1) must not mark
+/// a newer database as v1 if the following upgrade fails.
+fn meta_upsert(backend: Backend, version: i64) -> String {
+    let head = format!("INSERT INTO elager_meta (name, val, txt) VALUES ('ddl_version', {version}, 'ElageR Trigger/Audit')");
+    match backend {
+        Backend::Sqlite => format!("{head} ON CONFLICT(name) DO UPDATE SET val = MAX(COALESCE(val, 0), excluded.val)"),
+        Backend::Postgres => format!("{head} ON CONFLICT (name) DO UPDATE SET val = GREATEST(elager_meta.val, EXCLUDED.val)"),
+        Backend::MySql => format!("{head} ON DUPLICATE KEY UPDATE val = GREATEST(COALESCE(val, 0), VALUES(val))"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// elager_cad (v2, v3): CAD files linked directly to a variant
+// ---------------------------------------------------------------------------
+
+/// Marker in a DDL list: [`Db::locked_ddl`](super::Db::locked_ddl) fills
+/// `elager_cad.path_hash` here (SHA-256 of the normalised path, computed by
+/// ElageR; duplicates by that key keep the oldest row). `db ddl` prints a note.
+pub const FILL_PATH_HASH: &str = "-- elager:fill_path_hash";
+
+/// Prefix marking a statement that may fail because its object already exists
+/// or is already gone (MySQL lacks `IF [NOT] EXISTS` there; SQLite for ADD
+/// COLUMN). Never used for PostgreSQL, whose failed statement ends the transaction.
+pub const TRY: &str = "-- elager:try\n";
+
+/// Table `elager_cad` with its triggers. Like at the EleLa tables, the triggers
+/// fill the maintenance columns (`ts`, `username`) and write `elager_audit`
+/// (`idguid` = the variant's GUID); the application writes neither.
+///
+/// v3: uniqueness by `path_hash` (SHA-256 hex of the normalised path, the same
+/// on all databases) instead of the path itself, and a trigger on
+/// `bauteilvariante` that removes the links of a variant deleted by any program
+/// (EleLa knows nothing of `elager_cad`). Every statement is idempotent; the
+/// upgrade works from v1 (no table) and v2 (table without `path_hash`).
+pub fn cad_statements(backend: Backend) -> Vec<String> {
+    match backend {
+        Backend::Sqlite => sqlite_cad(),
+        Backend::Postgres => pg_cad(),
+        Backend::MySql => mysql_cad(),
+    }
+}
+
+/// Links of variants that no longer exist (deleted by EleLa before v3).
+const CAD_ORPHANS: &str = "DELETE FROM elager_cad WHERE NOT EXISTS \
+    (SELECT 1 FROM bauteilvariante v WHERE v.IDGUID = elager_cad.variante_guid)";
+
+fn sqlite_cad() -> Vec<String> {
+    let audit = |op: &str, rec: &str| {
+        format!(
+            "INSERT INTO elager_audit (ts, username, tabelle, row_id, op, idguid) \
+             VALUES ({SQ_NOW}, {SQ_USER}, 'elager_cad', {rec}.ID, '{op}', {rec}.variante_guid);"
+        )
+    };
+    let mut v = vec![
+        "CREATE TABLE IF NOT EXISTS elager_cad (ID INTEGER NOT NULL PRIMARY KEY, variante_guid VARCHAR(38) NOT NULL, \
+         path VARCHAR(500) NOT NULL, path_hash VARCHAR(64), kind VARCHAR(20), bemerkung VARCHAR(255), ts DATETIME, \
+         username VARCHAR(100))"
+            .to_string(),
+    ];
+    // the migration below must not stamp or audit the rows it touches
+    for s in ["ai", "au", "ad"] {
+        v.push(format!("DROP TRIGGER IF EXISTS elager_cad_{s}"));
+    }
+    v.extend([
+        format!("{TRY}ALTER TABLE elager_cad ADD COLUMN path_hash VARCHAR(64)"),
+        FILL_PATH_HASH.to_string(),
+        // v2: unique by path; an early development build also had a separate index
+        "DROP INDEX IF EXISTS elager_cad_UX".to_string(),
+        "DROP INDEX IF EXISTS elager_cad_var_IX".to_string(),
+        "CREATE UNIQUE INDEX IF NOT EXISTS elager_cad_hash_UX ON elager_cad(variante_guid, path_hash)".to_string(),
+        CAD_ORPHANS.to_string(),
+        format!(
+            "CREATE TRIGGER elager_cad_ai AFTER INSERT ON elager_cad BEGIN \
+             UPDATE elager_cad SET ts = COALESCE(NEW.ts, {SQ_NOW}), username = COALESCE(NEW.username, {SQ_USER}) \
+             WHERE ID = NEW.ID AND (NEW.ts IS NULL OR NEW.username IS NULL); {} END",
+            audit("I", "NEW")
+        ),
+        // the completion by the INSERT trigger (ts was NULL) is not logged twice
+        format!(
+            "CREATE TRIGGER elager_cad_au AFTER UPDATE ON elager_cad \
+             WHEN NOT (OLD.ts IS NULL AND NEW.ts IS NOT NULL) BEGIN \
+             UPDATE elager_cad SET ts = {SQ_NOW}, username = {SQ_USER} WHERE ID = NEW.ID AND NEW.ts IS OLD.ts; {} END",
+            audit("U", "NEW")
+        ),
+        format!("CREATE TRIGGER elager_cad_ad AFTER DELETE ON elager_cad BEGIN {} END", audit("D", "OLD")),
+        "DROP TRIGGER IF EXISTS elager_cad_cleanup".to_string(),
+        "CREATE TRIGGER elager_cad_cleanup AFTER DELETE ON bauteilvariante BEGIN \
+         DELETE FROM elager_cad WHERE variante_guid = OLD.IDGUID; END"
+            .to_string(),
+    ]);
+    v
+}
+
+const PG_USER: &str = "COALESCE(NULLIF(current_setting('elager.user', true), ''), current_user)";
+
+fn pg_cad() -> Vec<String> {
+    vec![
+        "CREATE TABLE IF NOT EXISTS elager_cad (id BIGSERIAL PRIMARY KEY, variante_guid VARCHAR(38) NOT NULL, \
+         path VARCHAR(500) NOT NULL, path_hash VARCHAR(64), kind VARCHAR(20), bemerkung VARCHAR(255), ts TIMESTAMP(3), \
+         username VARCHAR(100))"
+            .to_string(),
+        // the migration below must not stamp or audit the rows it touches
+        "DROP TRIGGER IF EXISTS elager_stamp_elager_cad ON elager_cad".to_string(),
+        "DROP TRIGGER IF EXISTS elager_audit_elager_cad ON elager_cad".to_string(),
+        "ALTER TABLE elager_cad ADD COLUMN IF NOT EXISTS path_hash VARCHAR(64)".to_string(),
+        FILL_PATH_HASH.to_string(),
+        "ALTER TABLE elager_cad DROP CONSTRAINT IF EXISTS elager_cad_ux".to_string(),
+        "DROP INDEX IF EXISTS elager_cad_var_ix".to_string(),
+        "CREATE UNIQUE INDEX IF NOT EXISTS elager_cad_hash_ux ON elager_cad(variante_guid, path_hash)".to_string(),
+        CAD_ORPHANS.to_string(),
+        format!(
+            r#"CREATE OR REPLACE FUNCTION elager_cad_stamp() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.ts IS NULL THEN NEW.ts := localtimestamp(3); END IF;
+    IF NEW.username IS NULL THEN NEW.username := {PG_USER}; END IF;
+  ELSIF NEW.ts IS NOT DISTINCT FROM OLD.ts THEN
+    NEW.ts := localtimestamp(3);
+    NEW.username := {PG_USER};
+  END IF;
+  RETURN NEW;
+END
+$f$"#
+        ),
+        format!(
+            r#"CREATE OR REPLACE FUNCTION elager_cad_audit_fn() RETURNS trigger LANGUAGE plpgsql AS $f$
+DECLARE
+  rid bigint;
+  gid varchar;
+BEGIN
+  IF TG_OP = 'DELETE' THEN rid := OLD.id; gid := OLD.variante_guid; ELSE rid := NEW.id; gid := NEW.variante_guid; END IF;
+  INSERT INTO elager_audit (ts, username, tabelle, row_id, op, idguid)
+    VALUES (localtimestamp(3), {PG_USER}, TG_TABLE_NAME, rid, left(TG_OP, 1), gid);
+  RETURN NULL;
+END
+$f$"#
+        ),
+        "CREATE TRIGGER elager_stamp_elager_cad BEFORE INSERT OR UPDATE ON elager_cad FOR EACH ROW EXECUTE FUNCTION elager_cad_stamp()"
+            .to_string(),
+        "CREATE TRIGGER elager_audit_elager_cad AFTER INSERT OR UPDATE OR DELETE ON elager_cad FOR EACH ROW EXECUTE FUNCTION elager_cad_audit_fn()"
+            .to_string(),
+        r#"CREATE OR REPLACE FUNCTION elager_cad_cleanup() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  IF OLD.idguid IS NOT NULL THEN
+    DELETE FROM elager_cad WHERE variante_guid = OLD.idguid;
+  END IF;
+  RETURN NULL;
+END
+$f$"#
+            .to_string(),
+        "DROP TRIGGER IF EXISTS elager_cad_cleanup ON bauteilvariante".to_string(),
+        "CREATE TRIGGER elager_cad_cleanup AFTER DELETE ON bauteilvariante FOR EACH ROW EXECUTE FUNCTION elager_cad_cleanup()".to_string(),
+    ]
+}
+
+fn mysql_cad() -> Vec<String> {
+    let user = "COALESCE(@elager_user, CURRENT_USER())";
+    let mut v = vec![
+        // utf8mb4 explicitly: an old latin1 database must not lose characters of paths
+        "CREATE TABLE IF NOT EXISTS elager_cad (ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, variante_guid VARCHAR(38) NOT NULL, \
+         path VARCHAR(500) NOT NULL, path_hash VARCHAR(64), kind VARCHAR(20), bemerkung VARCHAR(255), ts DATETIME(3), \
+         username VARCHAR(100)) DEFAULT CHARSET=utf8mb4"
+            .to_string(),
+    ];
+    // the migration below must not stamp or audit the rows it touches
+    for s in ["bi", "bu", "ai", "au", "ad"] {
+        v.push(format!("DROP TRIGGER IF EXISTS elager_cad_{s}"));
+    }
+    v.extend([
+        format!("{TRY}ALTER TABLE elager_cad ADD COLUMN path_hash VARCHAR(64)"),
+        FILL_PATH_HASH.to_string(),
+        // v2: unique by a 191-character prefix of the path, which mixed up long paths
+        format!("{TRY}DROP INDEX elager_cad_UX ON elager_cad"),
+        format!("{TRY}CREATE UNIQUE INDEX elager_cad_hash_UX ON elager_cad(variante_guid, path_hash)"),
+        CAD_ORPHANS.to_string(),
+        format!(
+            "CREATE TRIGGER elager_cad_bi BEFORE INSERT ON elager_cad FOR EACH ROW BEGIN \
+             IF NEW.ts IS NULL THEN SET NEW.ts = NOW(3); END IF; \
+             IF NEW.username IS NULL THEN SET NEW.username = {user}; END IF; \
+             END"
+        ),
+        format!(
+            "CREATE TRIGGER elager_cad_bu BEFORE UPDATE ON elager_cad FOR EACH ROW BEGIN \
+             IF NEW.ts <=> OLD.ts THEN SET NEW.ts = NOW(3); SET NEW.username = {user}; END IF; \
+             END"
+        ),
+    ]);
+    for (s, ev, op, rec) in [("ai", "INSERT", "I", "NEW"), ("au", "UPDATE", "U", "NEW"), ("ad", "DELETE", "D", "OLD")] {
+        v.push(format!(
+            "CREATE TRIGGER elager_cad_{s} AFTER {ev} ON elager_cad FOR EACH ROW \
+             INSERT INTO elager_audit (ts, username, tabelle, row_id, op, idguid) \
+             VALUES (NOW(3), {user}, 'elager_cad', {rec}.ID, '{op}', {rec}.variante_guid)"
+        ));
+    }
+    // a second AFTER DELETE trigger next to the audit one: MySQL 5.7.2+ / MariaDB 10.2.3+
+    v.push("DROP TRIGGER IF EXISTS elager_cad_cleanup".to_string());
+    v.push(
+        "CREATE TRIGGER elager_cad_cleanup AFTER DELETE ON bauteilvariante FOR EACH ROW \
+         DELETE FROM elager_cad WHERE variante_guid = OLD.IDGUID"
+            .to_string(),
+    );
+    v
 }
 
 // ---------------------------------------------------------------------------
@@ -233,10 +505,7 @@ $f$"#
             "CREATE TRIGGER elager_audit_{l} AFTER INSERT OR UPDATE OR DELETE ON {t} FOR EACH ROW EXECUTE FUNCTION elager_audit_fn()"
         ));
     }
-    v.push(format!(
-        "INSERT INTO elager_meta (name, val, txt) VALUES ('ddl_version', {DDL_VERSION}, 'ElageR Trigger/Audit') \
-         ON CONFLICT (name) DO UPDATE SET val = EXCLUDED.val"
-    ));
+    v.push(meta_upsert(Backend::Postgres, 1));
     v
 }
 
@@ -282,10 +551,7 @@ fn mysql_install(tables: &[String]) -> Vec<String> {
             ));
         }
     }
-    v.push(format!(
-        "INSERT INTO elager_meta (name, val, txt) VALUES ('ddl_version', {DDL_VERSION}, 'ElageR Trigger/Audit') \
-         ON DUPLICATE KEY UPDATE val = VALUES(val)"
-    ));
+    v.push(meta_upsert(Backend::MySql, 1));
     v
 }
 
@@ -297,8 +563,16 @@ pub fn script(backend: Backend, tables: &[String]) -> String {
         backend.name()
     );
     for st in install_statements(backend, tables) {
-        s.push_str(&st);
-        s.push_str(";\n\n");
+        if st == FILL_PATH_HASH {
+            s.push_str("-- elager_cad.path_hash: SHA-256 (hex) des normalisierten Pfads je Zeile füllt ElageR selbst\n\n");
+        } else if let Some(t) = st.strip_prefix(TRY) {
+            s.push_str("-- darf scheitern (Objekt schon vorhanden bzw. schon entfernt):\n");
+            s.push_str(t);
+            s.push_str(";\n\n");
+        } else {
+            s.push_str(&st);
+            s.push_str(";\n\n");
+        }
     }
     s
 }
