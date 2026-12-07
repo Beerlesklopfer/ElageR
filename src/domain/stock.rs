@@ -1011,6 +1011,61 @@ mod tests {
         p
     }
 
+    /// `cadfiles::link` against `delete_variant` (needs the ElageR extension
+    /// with `elager_cad`, skipped without): afterwards either the variant is
+    /// gone together with all its CAD links, or it exists with every link that
+    /// succeeded. A link committed while the delete ran must not be left
+    /// behind without its variant.
+    async fn s_link_vs_delete_variant(dbs: Vec<Db>, tag: String, s: S) -> Vec<String> {
+        let mut p = Vec::new();
+        let db = &dbs[0];
+        if !super::super::cadfiles::available(db).await {
+            return p;
+        }
+        for round in 0..8 {
+            let tag = format!("{tag}-r{round}");
+            let (_, v) = part(db, &s, &tag).await;
+            let guid = db
+                .scalar("SELECT IDGUID FROM bauteilvariante WHERE ID = ?", &[Value::Int(v)])
+                .await
+                .unwrap()
+                .to_text()
+                .unwrap_or_default();
+            let mut tasks = Vec::new();
+            for i in 0..N / 4 {
+                let db = dbs[i % dbs.len()].clone();
+                let path = format!("/elager-mutex-test/{tag}-{i}.step");
+                tasks.push(tokio::spawn(async move {
+                    super::super::cadfiles::link(&db, &actor(), v, &path, None).await.map(|_| ())
+                }));
+            }
+            let del_db = dbs[dbs.len() - 1].clone();
+            let del = tokio::spawn(async move { super::super::parts::delete_variant(&del_db, &actor(), v).await });
+            let r = results(tasks).await;
+            let deleted = del.await.unwrap();
+            let ok = r.iter().filter(|x| x.is_ok()).count() as i64;
+            unexpected(&tag, &r, &["nicht gefunden"], &mut p);
+            let links = db
+                .scalar("SELECT COUNT(*) FROM elager_cad WHERE variante_guid = ?", &[Value::Text(guid.clone())])
+                .await
+                .unwrap()
+                .as_i64()
+                .unwrap_or(-1);
+            match deleted {
+                Ok(()) if links != 0 => p.push(format!("{tag}: variant deleted, but {links} CAD links left (orphans)")),
+                Ok(()) => {}
+                Err(e) => p.push(format!("{tag}: delete_variant failed ({links} links of {ok}): {e:#}")),
+            }
+            // links are keyed by IDGUID: remove what is left (orphans of a failed round too)
+            let mut tx = db.begin(USER).await.unwrap();
+            tx.execute("DELETE FROM elager_cad WHERE variante_guid = ?", &[Value::Text(guid)])
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        p
+    }
+
     /// All scenarios with one and with two `Db`; problems of all are collected.
     async fn all_scenarios(dbs_for: impl Fn(usize) -> Vec<Db>, prefix: &str) -> Vec<String> {
         let mut p = Vec::new();
@@ -1036,6 +1091,8 @@ mod tests {
             p.extend(guarded(&db, |s| s_id_locks(d, t("id-locks"), s)).await);
             let d = dbs.clone();
             p.extend(guarded(&db, |s| s_delete_part_vs_variant(d, t("delete-part-vs-variant"), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_link_vs_delete_variant(d, t("link-vs-delete-variant"), s)).await);
         }
         p
     }
