@@ -32,8 +32,11 @@ pub fn default_log() -> PathBuf {
     dir.join("elager.log")
 }
 
-/// Starts the background process and waits until it accepts connections on `bind`.
-pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
+/// Starts the background process and waits until it is ready: it accepts
+/// connections on `bind` and is verifiably our child (its IPC hello or the
+/// PID file it writes names its PID). `envs` carries secrets the parent read
+/// from the environment (removed there, see main).
+pub async fn detach(bind: SocketAddr, log: &Path, envs: &[(&str, String)], kind: &crate::instance::Kind) -> Result<()> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("Log-Verzeichnis {} nicht anlegbar", dir.display()))?;
     }
@@ -48,18 +51,18 @@ pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
         bail!("Im Hintergrund wird ein fester Port gebraucht (--bind …:8484); mit Port 0 nur zusammen mit -f");
     }
     if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
-        // ElageR instances were already asked over IPC (see instance.rs)
+        // ElageR instances of this user were already asked over IPC (see instance.rs)
         bail!(
-            "Port {} ist bereits von einem anderen Programm belegt (keine ElageR-Instanz mit Einzelinstanz-Prüfung; \
-             eine ältere ElageR-Version? PID siehe {}). Das Programm beenden oder mit --bind einen anderen Port wählen.",
-            bind.port(),
-            pid_file(log).display()
+            "Port {} ist bereits belegt (ein anderes Programm oder ElageR eines anderen Benutzers). \
+             Das Programm beenden oder mit --bind einen anderen Port wählen.",
+            bind.port()
         );
     }
     let exe = std::env::current_exe().context("Programmpfad nicht ermittelbar")?;
     let mut cmd = Command::new(exe);
     cmd.args(std::env::args_os().skip(1))
         .arg("--foreground")
+        .envs(envs.iter().map(|(k, v)| (*k, v.as_str())))
         .env(CHILD_ENV, "1")
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
@@ -84,32 +87,66 @@ pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
     }
     let mut child = cmd.spawn().context("Hintergrundprozess nicht startbar")?;
     let pid = child.id();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + crate::instance::WAIT;
     loop {
         if let Some(status) = child.try_wait()? {
             bail!("ElageR hat sich gleich wieder beendet ({status}).\n{}", log_tail(log, start_len));
         }
         if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
-            // make sure it is our process that answers
-            std::thread::sleep(Duration::from_millis(200));
-            if let Some(status) = child.try_wait()? {
-                bail!("ElageR hat sich gleich wieder beendet ({status}).\n{}", log_tail(log, start_len));
+            // make sure it is our process that answers, not a foreign one
+            let ours = crate::instance::running(kind).await.is_some_and(|h| h.pid == pid)
+                || read_pid(&pid_file(log)) == Some(pid);
+            if ours && child.try_wait()?.is_none() {
+                break;
             }
-            break;
         }
         if Instant::now() > deadline {
             let _ = child.kill();
-            bail!("ElageR antwortet nach 30 s nicht auf {probe} und wurde wieder beendet (PID {pid}).\n{}", log_tail(log, start_len));
+            bail!(
+                "ElageR antwortet nach 30 s nicht auf {probe} und wurde wieder beendet (PID {pid}).\n{}",
+                log_tail(log, start_len)
+            );
         }
-        std::thread::sleep(Duration::from_millis(200));
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let pid_path = pid_file(log);
-    let _ = std::fs::write(&pid_path, format!("{pid}\n"));
     let url = format!("http://{probe}");
     let stop = if cfg!(windows) { format!("taskkill /F /PID {pid}") } else { format!("kill {pid}") };
     println!("ElageR läuft im Hintergrund (PID {pid}): {url}");
     println!("Log: {}  ·  Beenden: {stop}  ·  Im Vordergrund starten: -f/--foreground", log.display());
     Ok(())
+}
+
+fn read_pid(f: &Path) -> Option<u32> {
+    std::fs::read_to_string(f).ok()?.trim().parse().ok()
+}
+
+/// Is a process with this PID alive? (Windows: unknown, assume not.)
+fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only checks for existence and permission.
+        let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// The background server records its PID next to the log, unless the file
+/// names another live process (another instance sharing the log folder).
+pub fn write_pid_file(log: &Path) {
+    let f = pid_file(log);
+    match read_pid(&f) {
+        Some(p) if p != std::process::id() && alive(p) => {
+            tracing::info!("{} nennt den laufenden Prozess {p} – nicht überschrieben", f.display());
+        }
+        _ => {
+            let _ = std::fs::write(&f, format!("{}\n", std::process::id()));
+        }
+    }
 }
 
 /// What the background process wrote since it was started (last 20 lines).

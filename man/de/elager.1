@@ -28,6 +28,10 @@ elager \- EleLa-kompatibler Server für die Elektronik-Lagerverwaltung mit Web-O
 .I Pfad
 .YS
 .SY elager
+.RI [ Optionen ]
+.B status
+.YS
+.SY elager
 .BR \-h " | " \-\-help " | " \-V " | " \-\-version
 .YS
 .SH BESCHREIBUNG
@@ -113,9 +117,13 @@ Der Browser wird mit der Oberfläche geöffnet, außer bei
 .BR \-\-no\-browser .
 .TP
 .B mcp
-MCP-Server auf stdin/stdout für lokale KI-Clients (Claude Code, Claude Desktop
-und andere).
-Es wird kein HTTP-Server gestartet; der Prozess bleibt immer im Vordergrund.
+MCP über stdin/stdout für lokale KI-Clients (Claude Code, Claude Desktop und
+andere).
+Öffnet die Datenbank nie selbst, sondern reicht die Nachrichten an die
+laufende ElageR-Instanz der Datenbank weiter (siehe
+.BR EINZELINSTANZ )
+und startet sie im Hintergrund, wenn keine läuft.
+Der Prozess bleibt immer im Vordergrund.
 Gleichbedeutend mit der globalen Option
 .BR \-m / \-\-mcp .
 .TP
@@ -166,6 +174,10 @@ oder lässt den Abschnitt
 einer
 .I EleLa.ini
 auf sie zeigen.
+.TP
+.B status
+Listet die laufenden ElageR-Instanzen dieses Benutzers mit PID, Adresse,
+Modus, Datenbank, Zustand und IPC-Endpunkt.
 .PP
 .BR mcp ,
 .B db
@@ -247,10 +259,11 @@ abbilden:
 .BR \(aq($P)=/srv/projects\(aq .
 .TP
 .BR \-m ", " \-\-mcp
-Nur MCP-Server auf stdin/stdout, wie der Befehl
+MCP über stdin/stdout, gleichbedeutend mit dem Befehl
 .BR mcp :
-startet nie den HTTP-Server und löst sich nie vom Terminal.
-Nicht mit einem anderen Befehl kombinierbar
+spricht mit der laufenden Instanz der Datenbank und startet sie bei Bedarf im
+Hintergrund; öffnet die Datenbank nie selbst.
+Lässt sich nicht mit einem anderen Befehl kombinieren
 .RB ( serve ,
 .BR db ,
 .BR new\-db ).
@@ -455,6 +468,32 @@ und der Protokolldatei unter Windows.
 .TP
 .B ELAGER_DAEMON_CHILD
 Wird intern im Hintergrundprozess gesetzt; nicht selbst setzen.
+.TP
+.B RUNTIME_DIRECTORY
+Ordner für die IPC-Sockets, von systemd gesetzt
+.RB ( RuntimeDirectory= );
+hat Vorrang vor
+.BR XDG_RUNTIME_DIR .
+.TP
+.B XDG_RUNTIME_DIR
+Der Unterordner
+.B elager
+enthält die IPC-Sockets (siehe
+.BR EINZELINSTANZ ).
+.TP
+.B ELAGER_MCP_STANDALONE
+Mit dem Wert
+.B 1
+öffnet
+.B elager \-\-mcp
+die Datenbank selbst, statt die laufende Instanz zu benutzen.
+Nur für Tests; die Datenbanksperre gilt trotzdem.
+.PP
+.B ELAGER_DB_URL
+und
+.B ELAGER_TOKEN
+werden nach dem Einlesen aus der Umgebung entfernt, damit von ElageR
+gestartete Programme (Browser, KiCad, ...) sie nicht erben.
 .SH DATEIEN
 .TP
 .I EleLa.ini
@@ -545,6 +584,83 @@ User=elager
 ExecStart=/usr/bin/elager \-f \-\-ini /srv/elela/EleLa.ini serve \-\-no\-browser
 .EE
 .in
+.SH EINZELINSTANZ
+Auf einer Datenbank darf nur ein ElageR-Prozess arbeiten, und auf einem Port
+darf nur einer lauschen.
+Das wird doppelt sichergestellt:
+.TP
+.B Datenbanksperre
+PostgreSQL: Advisory Lock
+.RB ( pg_try_advisory_lock )
+auf einer eigenen Verbindung mit dem Anwendungsnamen
+.RI \(dqElageR " Version " "PID " "pid " "auf " Rechner\(dq ;
+MySQL/MariaDB:
+.B GET_LOCK(\(aqelager_instance_\(aq + Datenbank)
+auf einer eigenen Verbindung; SQLite: eine Sperrdatei, benannt nach Gerät und
+Inode der Datenbankdatei, in
+.I ~/.local/state/elager/locks
+(neben der Datenbank wird nichts angelegt).
+Die Sperre wird gesetzt, bevor irgendetwas die Datenbank berührt, und gilt
+auch für andere Benutzer, andere Rechner und andere Schreibweisen derselben
+Datenbank.
+Ein zweiter Prozess wird abgewiesen; der Halter wird genannt, soweit sichtbar.
+Reißt die Sperrverbindung ab, verbindet ElageR neu und sperrt erneut; hält
+inzwischen ein anderer Prozess die Sperre, beendet sich der Server mit einem
+Logeintrag.
+.TP
+.B IPC-Endpunkt
+Jede Instanz lauscht auf einem lokalen Endpunkt je Datenbank und je Port;
+so kann ein zweiter Prozess sie benennen (PID, Adresse, Modus) und
+.B elager \-\-mcp
+mit ihr sprechen.
+Unix: Sockets
+.BI db\- hash .sock
+und
+.BI port\- port .sock
+(Ordner 0700, Socket 0600, nur derselbe Benutzer darf sich verbinden) in
+.B $RUNTIME_DIRECTORY
+(systemd
+.BR RuntimeDirectory= ),
+sonst
+.BR $XDG_RUNTIME_DIR/elager ,
+sonst
+.BI /run/user/ uid /elager\fR,\fP
+sonst
+.IR ~/.local/state/elager/run .
+Die Sperren, denen sie gehören, liegen in
+.IR ~/.local/state/elager/locks .
+Verschwindet der Socket (z.\~B. leert eine Abmeldung
+.BR /run/user ),
+legt der Server ihn binnen zehn Sekunden neu an.
+Windows: Named Pipes
+.BI \e\e.\epipe\eelager\- benutzer \-db\- hash\fR.\fP
+Lässt sich kein Endpunkt anlegen (gehärteter Dienst), warnt ElageR und läuft
+ohne IPC; die Datenbanksperre gilt weiter.
+.PP
+Ein zweites
+.B elager serve
+für eine Datenbank, die schon bedient wird, meldet die laufende Instanz und
+öffnet, sofern nicht
+.B \-\-no\-browser
+angegeben ist, deren Oberfläche (Rückgabewert 0); mit
+.B \-f
+ist es ein Fehler.
+Eine weitere ElageR-Instanz auf demselben Port wird ebenfalls abgewiesen.
+.B db install
+und
+.B db uninstall
+verweigern, solange eine Instanz läuft;
+.B db info
+und
+.B db ddl
+sind erlaubt.
+Für einen gehärteten systemd-Dienst
+.B RuntimeDirectory=elager
+setzen (Systemdienst:
+.BR /run/elager ,
+Benutzerdienst:
+.BR $XDG_RUNTIME_DIR/elager );
+Clients suchen auch dort.
 .SH MCP
 ElageR spricht das Model Context Protocol.
 Es bietet 31 Werkzeuge, um den Bestand zu durchsuchen und anzusehen, und,
@@ -568,10 +684,32 @@ Gespeicherte Passwörter von Adressen werden niemals herausgegeben.
 liest JSON-RPC-Nachrichten zeilenweise von der Standardeingabe und antwortet
 auf der Standardausgabe; die Protokollausgabe geht auf die
 Standardfehlerausgabe.
-Es startet keinen HTTP-Server und löst sich nie vom Terminal, kann also neben
-einem bereits laufenden
+Es öffnet die Datenbank nicht, sondern verbindet sich über den lokalen
+IPC-Endpunkt mit der laufenden ElageR-Instanz der Datenbank und reicht die
+Nachrichten weiter; die Werkzeuge sind also genau die des Endpunkts
+.BR /mcp .
+Läuft keine Instanz, wird
 .B elager serve
-auf derselben Datenbank laufen.
+im Hintergrund gestartet, ohne Browser, mit den angegebenen neutralen Optionen
+.RB ( \-\-config ,
+.BR \-\-ini ,
+.BR \-\-db ,
+.BR \-\-doc\-root ,
+.BR \-\-path\-map ,
+.BR \-\-bind ,
+.BR \-\-log ,
+.BR \-\-user ,
+.BR \-\-token ,
+.BR \-\-ai\-user );
+sie läuft danach weiter.
+.B \-\-readonly
+und
+.B \-\-ai\-readonly
+des Clients schränken nur dessen eigene Sitzung ein.
+Endet die Instanz, bekommen offene Anfragen einen JSON-RPC-Fehler; der Client
+verbindet sich neu (startet bei Bedarf eine Instanz) und wiederholt den
+MCP-Handshake.
+Eine bestehende Client-Einrichtung muss nicht geändert werden.
 Anmeldung bei Claude Code:
 .PP
 .in +4n

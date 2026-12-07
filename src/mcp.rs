@@ -454,20 +454,32 @@ pub async fn http_get() -> Response {
     StatusCode::METHOD_NOT_ALLOWED.into_response()
 }
 
+/// Longest accepted message line (stdio, IPC).
+pub const LINE_LIMIT: u64 = 64 * 1024 * 1024;
+
 /// stdio transport: one JSON-RPC message per line.
 pub async fn run_stdio(st: Shared) -> Result<()> {
     serve_lines(&st, &Session::default(), tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
 }
 
 /// Line-framed JSON-RPC over any stream (stdio, IPC): one message per line.
-pub async fn serve_lines<R, W>(st: &Shared, sess: &Session, r: R, mut out: W) -> Result<()>
+pub async fn serve_lines<R, W>(st: &Shared, sess: &Session, mut r: R, mut out: W) -> Result<()>
 where
     R: tokio::io::AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let mut lines = r.lines();
-    while let Some(line) = lines.next_line().await? {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = (&mut r).take(LINE_LIMIT).read_until(b'\n', &mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if buf.last() != Some(&b'\n') && n as u64 >= LINE_LIMIT {
+            anyhow::bail!("MCP-Nachricht länger als {} MB – Verbindung beendet", LINE_LIMIT >> 20);
+        }
+        let line = String::from_utf8_lossy(&buf);
         if line.trim().is_empty() {
             continue;
         }

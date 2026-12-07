@@ -3,39 +3,50 @@
 
 //! Single instance: at most one ElageR process per database and per port.
 //!
-//! Every process that works on a database (server, standalone MCP, write
-//! admin commands) claims a local IPC endpoint named after the database
-//! identity (`db-<hash>`), a server additionally one per TCP port
-//! (`port-<port>`):
+//! Two layers:
+//! * the hard guarantee is the database lock (`db::lock`: advisory lock in
+//!   PostgreSQL/MySQL, a lock file keyed by the SQLite file's inode); it also
+//!   covers other OS users, other machines and other spellings of the URL;
+//! * this module adds a local IPC endpoint per database (`db-<hash>`) and per
+//!   TCP port (`port-<port>`), so a second process can name the running one,
+//!   and `elager --mcp` can talk to it instead of opening the database.
 //!
-//! * Linux/macOS: Unix domain socket `<run dir>/<name>.sock` (dir 0700,
-//!   socket 0600). The run dir is `$XDG_RUNTIME_DIR/elager`, else
-//!   `/run/user/<uid>/elager`, else a `run` folder in the state dir. An
-//!   exclusive `flock` on `<name>.lock`, held for the life of the process,
-//!   makes claiming race-free; a socket file found while holding the lock is
-//!   stale by definition and is removed.
-//! * Windows: named pipe `\\.\pipe\elager-<name>`; creating the first pipe
-//!   instance is atomic and acts as the lock.
+//! Linux/macOS: Unix domain socket `<run dir>/<name>.sock` (dir 0700, socket
+//! 0600, peers must have the same UID). The run dir is `$RUNTIME_DIRECTORY`
+//! (systemd `RuntimeDirectory=`), else `$XDG_RUNTIME_DIR/elager`, else
+//! `/run/user/<uid>/elager`, else `run/` in the state dir. Ownership of an
+//! endpoint is an exclusive `flock` on `<state dir>/locks/<name>.lock`, which
+//! survives a logout that wipes `/run/user/<uid>`; the server re-creates its
+//! socket when it disappears. Windows: named pipe
+//! `\\.\pipe\elager-<user hash>-<name>`; creating the first instance is the lock.
 //!
 //! Protocol: newline-delimited JSON. The client's first line is the request:
 //! `{"op":"hello"}` → one line with [`Hello`];
-//! `{"op":"mcp","readonly":bool,"ai_user":"…"}` → `{"ok":true}`, then the
-//! connection is an MCP JSON-RPC stream (one message per line, as stdio MCP),
-//! served by the instance's own MCP handler with the AI actor.
+//! `{"op":"mcp","readonly":bool,"ai_user":"…"}` → `{"ok":true}` (or
+//! `{"error":"…"}`), then the connection is an MCP JSON-RPC stream (one
+//! message per line, as stdio MCP) served by the instance's MCP handler.
 
 use crate::api::Shared;
+use crate::mcp::LINE_LIMIT;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as J};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 
 /// Test-only escape hatch: `elager --mcp` opens the database itself instead of
 /// talking to (or starting) the running instance.
 pub const STANDALONE_ENV: &str = "ELAGER_MCP_STANDALONE";
+
+/// How long to wait for a starting instance (same as the background start).
+pub const WAIT: Duration = Duration::from_secs(30);
+
+/// How often a server checks that its socket still exists.
+#[cfg(unix)]
+const SOCKET_CHECK: Duration = Duration::from_secs(10);
 
 // ---------------------------------------------------------------- identity
 
@@ -54,19 +65,24 @@ fn decode(s: &str) -> String {
     percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned()
 }
 
+/// File of an SQLite URL as given (None for in-memory databases and other backends).
+pub fn sqlite_file(url: &str) -> Option<PathBuf> {
+    let rest = url.trim().strip_prefix("sqlite:")?;
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    let file = decode(rest.split('?').next().unwrap_or(""));
+    (!file.is_empty() && file != ":memory:").then(|| PathBuf::from(file))
+}
+
 /// Stable identity of a database without credentials:
 /// `sqlite:<absolute canonical path>` or `<postgres|mysql>://<host>:<port>/<db>`.
 pub fn db_key(url: &str) -> Result<String> {
     let url = url.trim();
-    if let Some(rest) = url.strip_prefix("sqlite:") {
-        let rest = rest.strip_prefix("//").unwrap_or(rest);
-        let file = decode(rest.split('?').next().unwrap_or(""));
-        if file.is_empty() || file == ":memory:" {
+    if url.starts_with("sqlite:") {
+        let Some(p) = sqlite_file(url) else {
             // private to this process, nothing to share
             return Ok(format!("sqlite::memory:#{}", std::process::id()));
-        }
-        let p = Path::new(&file);
-        let abs = std::fs::canonicalize(p).or_else(|_| std::path::absolute(p)).with_context(|| format!("Pfad {file} nicht auflösbar"))?;
+        };
+        let abs = std::fs::canonicalize(&p).or_else(|_| std::path::absolute(&p)).with_context(|| format!("Pfad {} nicht auflösbar", p.display()))?;
         let s = abs.display().to_string();
         // Windows file systems ignore case
         return Ok(format!("sqlite:{}", if cfg!(windows) { s.to_lowercase() } else { s }));
@@ -107,7 +123,7 @@ pub fn db_key(url: &str) -> Result<String> {
     let host = if host.is_empty() {
         "localhost".to_string()
     } else if host.starts_with('/') || host.contains('\\') {
-        host // socket path or directory: case matters
+        host.trim_end_matches('/').to_string() // socket path or directory: case matters
     } else {
         match host.to_ascii_lowercase().as_str() {
             "127.0.0.1" | "::1" => "localhost".to_string(),
@@ -161,6 +177,9 @@ pub struct Hello {
     pub user: String,
     #[serde(default)]
     pub endpoint: String,
+    /// connecting | ready | error: …
+    #[serde(default)]
+    pub state: String,
 }
 
 impl Hello {
@@ -175,6 +194,7 @@ impl Hello {
             ai_readonly,
             user: crate::domain::os_user(),
             endpoint: String::new(),
+            state: "connecting".into(),
         }
     }
 
@@ -191,56 +211,142 @@ impl Hello {
     }
 }
 
-// ---------------------------------------------------------------- endpoints
+/// Life cycle of the instance behind an endpoint.
+#[derive(Clone)]
+pub enum State {
+    Connecting,
+    Ready(Shared),
+    Failed(String),
+}
 
-#[cfg(unix)]
-fn state_run_dir() -> PathBuf {
-    let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/ElageR/run")
+impl State {
+    fn label(&self) -> String {
+        match self {
+            State::Connecting => "connecting".into(),
+            State::Ready(_) => "ready".into(),
+            State::Failed(e) => format!("error: {e}"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- directories
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
+
+/// ElageR's state dir (survives logout and reboot): `$XDG_STATE_HOME/elager`
+/// (`~/.local/state/elager`), macOS `~/Library/Application Support/ElageR`,
+/// Windows `%LOCALAPPDATA%\ElageR`.
+pub fn state_dir() -> PathBuf {
+    if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("ElageR")
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/ElageR")
     } else {
         std::env::var_os("XDG_STATE_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home().join(".local/state"))
-            .join("elager/run")
+            .join("elager")
     }
 }
 
-/// Run directories, the one this process binds in first. Clients look in all
-/// of them, so a service started without `XDG_RUNTIME_DIR` is still found.
+/// Lock files (endpoint ownership, SQLite database lock).
+pub fn lock_dir() -> PathBuf {
+    state_dir().join("locks")
+}
+
+/// Creates a private directory (0700 on Unix).
+pub fn ensure_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("Verzeichnis {} nicht anlegbar", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("Rechte von {} nicht setzbar", dir.display()))?;
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
-pub fn run_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+fn uid() -> u32 {
+    // SAFETY: getuid() has no preconditions.
+    unsafe { libc::getuid() }
+}
+
+#[cfg(unix)]
+fn user_run_dir() -> Option<PathBuf> {
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        Some(x) => dirs.push(PathBuf::from(x).join("elager")),
+        Some(x) => Some(PathBuf::from(x).join("elager")),
         None => {
-            // SAFETY: getuid() has no preconditions.
-            let uid = unsafe { libc::getuid() };
-            let user_run = PathBuf::from(format!("/run/user/{uid}"));
-            if user_run.is_dir() {
-                dirs.push(user_run.join("elager"));
-            }
+            let d = PathBuf::from(format!("/run/user/{}", uid()));
+            d.is_dir().then(|| d.join("elager"))
         }
     }
-    let st = state_run_dir();
-    if !dirs.contains(&st) {
-        dirs.push(st);
+}
+
+/// Where this process binds its sockets.
+#[cfg(unix)]
+pub fn bind_dir() -> PathBuf {
+    if let Some(r) = std::env::var_os("RUNTIME_DIRECTORY").filter(|v| !v.is_empty()) {
+        // systemd passes a colon-separated list
+        if let Some(first) = r.to_string_lossy().split(':').find(|s| !s.is_empty()) {
+            return PathBuf::from(first);
+        }
     }
+    user_run_dir().unwrap_or_else(|| state_dir().join("run"))
+}
+
+/// A run dir only counts if it is ours and nobody else may write into it.
+#[cfg(unix)]
+fn dir_trusted(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata(dir) {
+        Ok(m) if m.is_dir() && m.uid() == uid() && m.mode() & 0o022 == 0 => true,
+        Ok(_) => {
+            tracing::debug!("IPC-Verzeichnis {} gehört nicht diesem Benutzer oder ist für andere beschreibbar – ignoriert", dir.display());
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+/// Run dirs where clients look for instances: own bind dir, the user's
+/// runtime dir, `/run/elager` (system service with `RuntimeDirectory=elager`)
+/// and the state dir fallback.
+#[cfg(unix)]
+pub fn lookup_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![bind_dir()];
+    for d in [user_run_dir(), Some(PathBuf::from("/run/elager")), Some(state_dir().join("run"))].into_iter().flatten() {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs.retain(|d| dir_trusted(d));
     dirs
+}
+
+#[cfg(windows)]
+fn pipe_name(kind: &Kind) -> PathBuf {
+    // per user: pipes live in one global namespace
+    let user = format!("{:08x}", fnv1a64(crate::domain::os_user().to_lowercase().as_bytes()) as u32);
+    PathBuf::from(format!(r"\\.\pipe\elager-{user}-{}", kind.name()))
 }
 
 /// All addresses where an instance of `kind` may listen.
 fn endpoints(kind: &Kind) -> Vec<PathBuf> {
     #[cfg(unix)]
     {
-        run_dirs().into_iter().map(|d| d.join(format!("{}.sock", kind.name()))).collect()
+        lookup_dirs().into_iter().map(|d| d.join(format!("{}.sock", kind.name()))).collect()
     }
     #[cfg(windows)]
     {
-        vec![PathBuf::from(format!(r"\\.\pipe\elager-{}", kind.name()))]
+        vec![pipe_name(kind)]
     }
 }
+
+// ---------------------------------------------------------------- client side
 
 /// Any bidirectional byte stream (Unix socket, named pipe).
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -278,12 +384,23 @@ pub enum Probe {
     Absent,
 }
 
-async fn read_json_line<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R, wait: Duration) -> Option<J> {
-    let mut line = String::new();
-    match tokio::time::timeout(wait, r.read_line(&mut line)).await {
-        Ok(Ok(n)) if n > 0 => serde_json::from_str(&line).ok(),
-        _ => None,
+/// One line of at most [`LINE_LIMIT`] bytes (None: EOF, error, too long, timeout).
+async fn read_line_limited<R: AsyncBufRead + Unpin>(r: &mut R, wait: Option<Duration>) -> Option<String> {
+    let mut buf = Vec::new();
+    let mut limited = (&mut *r).take(LINE_LIMIT);
+    let read = limited.read_until(b'\n', &mut buf);
+    let n = match wait {
+        Some(w) => tokio::time::timeout(w, read).await.ok()?.ok()?,
+        None => read.await.ok()?,
+    };
+    if n == 0 || (buf.last() != Some(&b'\n') && n as u64 >= LINE_LIMIT) {
+        return None;
     }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+async fn read_json_line<R: AsyncBufRead + Unpin>(r: &mut R, wait: Duration) -> Option<J> {
+    serde_json::from_str(&read_line_limited(r, Some(wait)).await?).ok()
 }
 
 async fn probe_endpoint(ep: &Path) -> Probe {
@@ -301,7 +418,12 @@ async fn probe_endpoint(ep: &Path) -> Probe {
     }
     let _ = w.flush().await;
     match read_json_line(&mut BufReader::new(r), Duration::from_secs(3)).await.and_then(|v| serde_json::from_value::<Hello>(v).ok()) {
-        Some(h) => Probe::Running(h),
+        Some(mut h) => {
+            if h.endpoint.is_empty() {
+                h.endpoint = ep.display().to_string();
+            }
+            Probe::Running(h)
+        }
         None => Probe::Busy,
     }
 }
@@ -311,12 +433,7 @@ pub async fn probe(kind: &Kind) -> Probe {
     let mut busy = false;
     for ep in endpoints(kind) {
         match probe_endpoint(&ep).await {
-            Probe::Running(mut h) => {
-                if h.endpoint.is_empty() {
-                    h.endpoint = ep.display().to_string();
-                }
-                return Probe::Running(h);
-            }
+            Probe::Running(h) => return Probe::Running(h),
             Probe::Busy => busy = true,
             Probe::Absent => {}
         }
@@ -340,45 +457,70 @@ pub async fn running(kind: &Kind) -> Option<Hello> {
 
 /// An endpoint this process owns (not yet answering).
 pub struct Claim {
-    endpoint: PathBuf,
     #[cfg(unix)]
-    listener: tokio::net::UnixListener,
+    name: String,
     #[cfg(unix)]
     lock: std::fs::File,
     #[cfg(unix)]
-    ino: (u64, u64),
+    sock: Option<Bound>,
+    #[cfg(windows)]
+    endpoint: PathBuf,
     #[cfg(windows)]
     first: tokio::net::windows::named_pipe::NamedPipeServer,
 }
 
 #[cfg(unix)]
-fn ensure_dir(dir: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(dir).with_context(|| format!("IPC-Verzeichnis {} nicht anlegbar", dir.display()))?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("Rechte von {} nicht setzbar", dir.display()))?;
-    Ok(())
+struct Bound {
+    path: PathBuf,
+    listener: tokio::net::UnixListener,
+    ino: (u64, u64),
+}
+
+/// Binds `<bind dir>/<name>.sock`, replacing whatever is there (the caller
+/// holds the endpoint lock, so a file found there is stale).
+#[cfg(unix)]
+fn bind_socket(name: &str) -> Result<Bound> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = bind_dir();
+    ensure_private_dir(&dir).context("IPC-Verzeichnis")?;
+    let path = dir.join(format!("{name}.sock"));
+    if std::fs::symlink_metadata(&path).is_ok() {
+        std::fs::remove_file(&path).with_context(|| format!("Veralteter IPC-Socket {} nicht entfernbar", path.display()))?;
+        tracing::info!("Veralteten IPC-Socket {} entfernt", path.display());
+    }
+    let listener = tokio::net::UnixListener::bind(&path).with_context(|| format!("IPC-Socket {} nicht anlegbar", path.display()))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let m = std::fs::metadata(&path)?;
+    Ok(Bound { path, listener, ino: (m.dev(), m.ino()) })
+}
+
+/// Records who holds an endpoint lock and where it listens.
+#[cfg(unix)]
+fn write_lock_info(lock: &std::fs::File, endpoint: Option<&Path>) {
+    use std::io::{Seek, Write};
+    let mut f = lock;
+    let info = json!({"pid": std::process::id(), "endpoint": endpoint.map(|p| p.display().to_string())});
+    let _ = f.set_len(0);
+    let _ = f.seek(std::io::SeekFrom::Start(0));
+    let _ = writeln!(f, "{info}");
 }
 
 impl Claim {
-    /// Claims the endpoint of `kind`. `Ok(Err(hello))` = another instance holds
-    /// it (None: it does not answer).
+    /// Claims the endpoint of `kind`. `Ok(Err(hello))`: another instance holds
+    /// it (None: it does not answer). `Err`: no IPC possible here (no lock dir …).
     pub async fn acquire(kind: &Kind) -> Result<std::result::Result<Claim, Option<Hello>>> {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+            use std::os::unix::fs::OpenOptionsExt;
             use std::os::unix::io::AsRawFd;
-            let dirs = run_dirs();
-            let dir = &dirs[0];
-            ensure_dir(dir)?;
-            // instances in the other candidate dirs count too
-            for d in &dirs[1..] {
-                if let Probe::Running(h) = probe_endpoint(&d.join(format!("{}.sock", kind.name()))).await {
-                    return Ok(Err(Some(h)));
-                }
+            // an instance may listen in any of the candidate dirs
+            if let Probe::Running(h) = probe(kind).await {
+                return Ok(Err(Some(h)));
             }
-            let lock_path = dir.join(format!("{}.lock", kind.name()));
-            let sock = dir.join(format!("{}.sock", kind.name()));
+            let name = kind.name();
+            let dir = lock_dir();
+            ensure_private_dir(&dir)?;
+            let lock_path = dir.join(format!("{name}.lock"));
             let lock = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -393,11 +535,16 @@ impl Claim {
                 if e.raw_os_error() != Some(libc::EWOULDBLOCK) {
                     return Err(e).with_context(|| format!("Sperre {} nicht setzbar", lock_path.display()));
                 }
-                // the holder may still be starting: give it a moment to answer
+                // the holder wrote its endpoint into the lock file; it may still be starting
                 let deadline = Instant::now() + Duration::from_secs(3);
                 loop {
-                    if let Probe::Running(mut h) = probe_endpoint(&sock).await {
-                        h.endpoint = sock.display().to_string();
+                    let info: Option<J> = std::fs::read_to_string(&lock_path).ok().and_then(|s| serde_json::from_str(s.trim()).ok());
+                    if let Some(ep) = info.as_ref().and_then(|i| i.get("endpoint")).and_then(|e| e.as_str()) {
+                        if let Probe::Running(h) = probe_endpoint(Path::new(ep)).await {
+                            return Ok(Err(Some(h)));
+                        }
+                    }
+                    if let Probe::Running(h) = probe(kind).await {
                         return Ok(Err(Some(h)));
                     }
                     if Instant::now() > deadline {
@@ -406,23 +553,28 @@ impl Claim {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }
-            // We hold the lock: a socket file left behind is stale.
-            if std::fs::symlink_metadata(&sock).is_ok() {
-                std::fs::remove_file(&sock).with_context(|| format!("Veralteter IPC-Socket {} nicht entfernbar", sock.display()))?;
-                tracing::info!("Veralteten IPC-Socket {} entfernt", sock.display());
-            }
-            let listener = tokio::net::UnixListener::bind(&sock).with_context(|| format!("IPC-Socket {} nicht anlegbar", sock.display()))?;
-            std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))?;
-            let m = std::fs::metadata(&sock)?;
-            Ok(Ok(Claim { endpoint: sock, listener, lock, ino: (m.dev(), m.ino()) }))
+            // We own the name. Without a socket (hardened service, run dir
+            // missing) the lock still counts; the server retries binding.
+            let sock = match bind_socket(&name) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    tracing::warn!("IPC vorerst aus: {e:#}");
+                    None
+                }
+            };
+            write_lock_info(&lock, sock.as_ref().map(|b| b.path.as_path()));
+            Ok(Ok(Claim { name, lock, sock }))
         }
         #[cfg(windows)]
         {
             use tokio::net::windows::named_pipe::ServerOptions;
-            let ep = endpoints(kind).remove(0);
+            const ERROR_ACCESS_DENIED: i32 = 5;
+            const ERROR_PIPE_BUSY: i32 = 231;
+            let ep = pipe_name(kind);
             match ServerOptions::new().first_pipe_instance(true).create(&ep) {
                 Ok(first) => Ok(Ok(Claim { endpoint: ep, first })),
-                Err(_) => {
+                // the pipe exists already: somebody holds it
+                Err(e) if matches!(e.raw_os_error(), Some(ERROR_ACCESS_DENIED) | Some(ERROR_PIPE_BUSY)) => {
                     let deadline = Instant::now() + Duration::from_secs(3);
                     loop {
                         if let Probe::Running(h) = probe_endpoint(&ep).await {
@@ -434,53 +586,88 @@ impl Claim {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 }
+                Err(e) => Err(e).with_context(|| format!("Named Pipe {} nicht anlegbar", ep.display())),
             }
         }
     }
 
-    /// Starts answering on the endpoint. `mcp` delivers the application state
-    /// once the database is open (None: this endpoint offers no MCP).
-    pub fn serve(self, mut hello: Hello, mcp: Option<watch::Receiver<Option<Shared>>>) -> Guard {
-        hello.endpoint = self.endpoint.display().to_string();
-        let ctx = Arc::new(Ctx { hello, mcp });
+    /// Starts answering on the endpoint. `mcp`: this endpoint offers MCP
+    /// sessions once `state` is ready.
+    pub fn serve(self, hello: Hello, state: watch::Receiver<State>, mcp: bool) -> Guard {
         #[cfg(unix)]
         {
-            let Claim { endpoint, listener, lock, ino } = self;
+            let Claim { name, lock, sock } = self;
+            let current = Arc::new(std::sync::Mutex::new(sock.as_ref().map(|b| (b.path.clone(), b.ino))));
+            let shown = Arc::new(std::sync::Mutex::new(sock.as_ref().map(|b| b.path.clone())));
+            let ctx = Arc::new(Ctx { hello, state, mcp, endpoint: shown.clone() });
+            let cur = current.clone();
+            let lock = Arc::new(lock);
+            let lock2 = lock.clone();
             let task = tokio::spawn(async move {
+                let mut listener = sock.map(|b| b.listener);
+                let mut tick = tokio::time::interval(SOCKET_CHECK);
+                tick.tick().await;
+                let mut warned = false;
                 loop {
-                    match listener.accept().await {
-                        Ok((s, _)) => {
-                            tokio::spawn(handle_conn(s, ctx.clone()));
-                        }
-                        Err(e) => {
-                            tracing::warn!("IPC: {e}");
-                            tokio::time::sleep(Duration::from_millis(200)).await;
+                    tokio::select! {
+                        acc = async { match &listener { Some(l) => l.accept().await, None => std::future::pending().await } } => match acc {
+                            Ok((s, _)) => {
+                                // only the same OS user may talk to us
+                                match s.peer_cred() {
+                                    Ok(c) if c.uid() == uid() => {
+                                        tokio::spawn(handle_conn(s, ctx.clone()));
+                                    }
+                                    Ok(c) => tracing::warn!("IPC: Verbindung von fremder UID {} abgewiesen", c.uid()),
+                                    Err(e) => tracing::warn!("IPC: Absender nicht prüfbar ({e}) – abgewiesen"),
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!("IPC: {e}");
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                            }
+                        },
+                        _ = tick.tick() => {
+                            // a logout may have wiped /run/user/<uid>, or someone removed the socket
+                            let ok = cur.lock().unwrap().as_ref().is_some_and(|(p, ino)| socket_is(p, *ino));
+                            if !ok {
+                                match bind_socket(&name) {
+                                    Ok(b) => {
+                                        tracing::info!("IPC-Socket {} neu angelegt", b.path.display());
+                                        write_lock_info(&lock2, Some(&b.path));
+                                        *cur.lock().unwrap() = Some((b.path.clone(), b.ino));
+                                        *shown.lock().unwrap() = Some(b.path.clone());
+                                        listener = Some(b.listener);
+                                        warned = false;
+                                    }
+                                    Err(e) if !warned => {
+                                        tracing::warn!("IPC weiter aus: {e:#}");
+                                        warned = true;
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
                         }
                     }
                 }
             });
-            Guard { task, endpoint, ino, _lock: lock }
+            Guard { task, current, _lock: lock }
         }
         #[cfg(windows)]
         {
-            use tokio::net::windows::named_pipe::ServerOptions;
             let Claim { endpoint, first } = self;
+            let shown = Arc::new(std::sync::Mutex::new(Some(endpoint.clone())));
+            let ctx = Arc::new(Ctx { hello, state, mcp, endpoint: shown });
             let name = endpoint.clone();
             let task = tokio::spawn(async move {
                 let mut server = first;
                 loop {
                     if let Err(e) = server.connect().await {
                         tracing::warn!("IPC: {e}");
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        // this instance is unusable now: replace it
+                        server = next_pipe(&name).await;
                         continue;
                     }
-                    let next = match ServerOptions::new().create(&name) {
-                        Ok(n) => n,
-                        Err(e) => {
-                            tracing::warn!("IPC: {e}");
-                            break;
-                        }
-                    };
+                    let next = next_pipe(&name).await;
                     let conn = std::mem::replace(&mut server, next);
                     tokio::spawn(handle_conn(conn, ctx.clone()));
                 }
@@ -490,19 +677,54 @@ impl Claim {
     }
 }
 
+/// Next instance of our pipe; retries with backoff instead of giving up.
+#[cfg(windows)]
+async fn next_pipe(name: &Path) -> tokio::net::windows::named_pipe::NamedPipeServer {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let mut delay = Duration::from_millis(100);
+    loop {
+        match ServerOptions::new().create(name) {
+            Ok(s) => return s,
+            Err(e) => {
+                tracing::warn!("IPC: neue Pipe-Instanz nicht anlegbar ({e}), neuer Versuch in {} ms", delay.as_millis());
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(5));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn socket_is(path: &Path, ino: (u64, u64)) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m| (m.dev(), m.ino()) == ino)
+}
+
+#[cfg(unix)]
+type CurrentSocket = Arc<std::sync::Mutex<Option<(PathBuf, (u64, u64))>>>;
+
 /// Keeps the endpoint while alive; removes the socket on drop.
 pub struct Guard {
     task: tokio::task::JoinHandle<()>,
+    #[cfg(unix)]
+    current: CurrentSocket,
+    #[cfg(unix)]
+    _lock: Arc<std::fs::File>,
+    #[cfg(windows)]
     endpoint: PathBuf,
-    #[cfg(unix)]
-    ino: (u64, u64),
-    #[cfg(unix)]
-    _lock: std::fs::File,
 }
 
 impl Guard {
-    pub fn endpoint(&self) -> &Path {
-        &self.endpoint
+    /// Where the endpoint currently listens (None: IPC off for now).
+    pub fn endpoint(&self) -> Option<PathBuf> {
+        #[cfg(unix)]
+        {
+            self.current.lock().unwrap().as_ref().map(|(p, _)| p.clone())
+        }
+        #[cfg(windows)]
+        {
+            Some(self.endpoint.clone())
+        }
     }
 }
 
@@ -511,10 +733,11 @@ impl Drop for Guard {
         self.task.abort();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::MetadataExt;
             // only our own socket (the lock file stays: removing it would race)
-            if std::fs::symlink_metadata(&self.endpoint).is_ok_and(|m| (m.dev(), m.ino()) == self.ino) {
-                let _ = std::fs::remove_file(&self.endpoint);
+            if let Some((p, ino)) = self.current.lock().unwrap().as_ref() {
+                if socket_is(p, *ino) {
+                    let _ = std::fs::remove_file(p);
+                }
             }
         }
     }
@@ -522,7 +745,9 @@ impl Drop for Guard {
 
 struct Ctx {
     hello: Hello,
-    mcp: Option<watch::Receiver<Option<Shared>>>,
+    state: watch::Receiver<State>,
+    mcp: bool,
+    endpoint: Arc<std::sync::Mutex<Option<PathBuf>>>,
 }
 
 async fn write_line<W: AsyncWrite + Unpin>(w: &mut W, v: &J) -> std::io::Result<()> {
@@ -539,17 +764,37 @@ async fn handle_conn<S: Io + 'static>(s: S, ctx: Arc<Ctx>) {
     };
     match req.get("op").and_then(|o| o.as_str()).unwrap_or("") {
         "hello" => {
-            let _ = write_line(&mut w, &serde_json::to_value(&ctx.hello).unwrap_or(J::Null)).await;
+            let mut h = ctx.hello.clone();
+            h.state = ctx.state.borrow().label();
+            if let Some(p) = ctx.endpoint.lock().unwrap().as_ref() {
+                h.endpoint = p.display().to_string();
+            }
+            let _ = write_line(&mut w, &serde_json::to_value(&h).unwrap_or(J::Null)).await;
         }
         "mcp" => {
-            let Some(rx) = &ctx.mcp else {
+            if !ctx.mcp {
                 let _ = write_line(&mut w, &json!({"error": format!("Diese ElageR-Instanz (Modus {}) bietet hier kein MCP an", ctx.hello.mode)})).await;
                 return;
+            }
+            let mut rx = ctx.state.clone();
+            let waited = tokio::time::timeout(WAIT, rx.wait_for(|s| !matches!(s, State::Connecting)))
+                .await
+                .map(|r| r.map(|s| s.clone()));
+            let st = match waited {
+                Ok(Ok(s)) => s,
+                Ok(Err(_)) => return,
+                Err(_) => {
+                    let _ = write_line(&mut w, &json!({"error": "Die ElageR-Instanz ist nach 30 s noch nicht bereit"})).await;
+                    return;
+                }
             };
-            let mut rx = rx.clone();
-            let st = match rx.wait_for(|s| s.is_some()).await {
-                Ok(s) => s.clone().expect("checked by wait_for"),
-                Err(_) => return,
+            let st = match st {
+                State::Ready(st) => st,
+                State::Failed(e) => {
+                    let _ = write_line(&mut w, &json!({"error": e})).await;
+                    return;
+                }
+                State::Connecting => unreachable!(),
             };
             let session = crate::mcp::Session {
                 readonly: req.get("readonly").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -572,64 +817,247 @@ async fn handle_conn<S: Io + 'static>(s: S, ctx: Arc<Ctx>) {
 
 // ---------------------------------------------------------------- MCP client
 
-/// Proxies stdin/stdout to the MCP stream of the instance at `endpoint` until
-/// stdin closes (or the instance goes away).
-pub async fn mcp_proxy(endpoint: &str, readonly: bool, ai_user: Option<&str>) -> Result<()> {
+/// What `elager --mcp` needs to find or start the instance.
+pub struct ProxyOpts {
+    pub kind: Kind,
+    /// Session restriction asked by the client (`--readonly`/`--ai-readonly`).
+    pub readonly: bool,
+    pub ai_user: Option<String>,
+    /// Neutral options for a server started on demand; secrets in `envs`.
+    pub args: Vec<std::ffi::OsString>,
+    pub envs: Vec<(&'static str, String)>,
+    /// Log file of a server started on demand (for messages).
+    pub log: PathBuf,
+}
+
+type Rx = tokio::io::Lines<BufReader<tokio::io::ReadHalf<Box<dyn Io>>>>;
+type Tx = tokio::io::WriteHalf<Box<dyn Io>>;
+
+/// Finds the running instance, starting one in the background if none runs.
+pub async fn find_or_start(o: &ProxyOpts) -> Result<Hello> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match probe(&o.kind).await {
+            Probe::Running(h) => return Ok(h),
+            // locked, but not answering yet: probably just starting
+            Probe::Busy if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(200)).await,
+            Probe::Busy => bail!("Die ElageR-Instanz dieser Datenbank antwortet nicht auf dem IPC-Kanal"),
+            Probe::Absent => {
+                tracing::info!("Keine ElageR-Instanz für diese Datenbank – starte 'elager serve' im Hintergrund");
+                return spawn_serve(o).await.context("MCP braucht eine laufende ElageR-Instanz");
+            }
+        }
+    }
+}
+
+async fn open_session(endpoint: &str, o: &ProxyOpts) -> Result<(Rx, Tx)> {
     let s = connect(Path::new(endpoint)).await.with_context(|| format!("ElageR-Instanz unter {endpoint} nicht erreichbar"))?;
     let (r, mut w) = tokio::io::split(s);
     let mut r = BufReader::new(r);
-    let mut req = json!({"op": "mcp", "readonly": readonly});
-    if let Some(u) = ai_user {
-        req["ai_user"] = J::String(u.into());
+    let mut req = json!({"op": "mcp", "readonly": o.readonly});
+    if let Some(u) = &o.ai_user {
+        req["ai_user"] = J::String(u.clone());
     }
     write_line(&mut w, &req).await.context("Anfrage an die ElageR-Instanz fehlgeschlagen")?;
     // the instance may still be opening its database
-    match read_json_line(&mut r, Duration::from_secs(30)).await {
-        Some(v) if v.get("ok").and_then(|o| o.as_bool()) == Some(true) => {}
+    match read_json_line(&mut r, WAIT + Duration::from_secs(5)).await {
+        Some(v) if v.get("ok").and_then(|o| o.as_bool()) == Some(true) => Ok((r.lines(), w)),
         Some(v) => bail!("ElageR-Instanz lehnt MCP ab: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("unbekannter Grund")),
         None => bail!("ElageR-Instanz unter {endpoint} antwortet nicht"),
     }
-    let up = async {
-        let mut stdin = BufReader::new(tokio::io::stdin()).lines();
-        while let Ok(Some(line)) = stdin.next_line().await {
-            if w.write_all(format!("{line}\n").as_bytes()).await.is_err() || w.flush().await.is_err() {
-                break;
+}
+
+const REINIT_ID: &str = "elager-proxy-reinit";
+
+/// Notes requests (for error answers after a disconnect) and the handshake (for replay).
+fn track(m: &J, pending: &mut Vec<J>, init: &mut Option<J>, initialized: &mut bool) {
+    if let J::Array(a) = m {
+        for x in a {
+            track(x, pending, init, initialized);
+        }
+        return;
+    }
+    let method = m.get("method").and_then(|v| v.as_str());
+    match method {
+        Some("initialize") => *init = Some(m.clone()),
+        Some("notifications/initialized") => *initialized = true,
+        _ => {}
+    }
+    if let (Some(_), Some(id)) = (method, m.get("id")) {
+        pending.push(id.clone());
+    }
+}
+
+fn answered(m: &J, pending: &mut Vec<J>) {
+    match m {
+        J::Array(a) => a.iter().for_each(|x| answered(x, pending)),
+        _ => {
+            if let Some(id) = m.get("id") {
+                pending.retain(|p| p != id);
             }
         }
-        // stdin closed: the instance answers what is pending and then closes
-        let _ = w.shutdown().await;
-    };
-    let down = async {
-        let mut out = tokio::io::stdout();
-        let mut lines = r.lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if out.write_all(format!("{line}\n").as_bytes()).await.is_err() || out.flush().await.is_err() {
-                break;
-            }
-        }
-    };
-    tokio::pin!(down);
-    tokio::select! {
-        _ = up => down.await,
-        _ = &mut down => {}
+    }
+}
+
+fn rpc_error(id: &J, msg: &str) -> J {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": msg}})
+}
+
+/// Answers a client request with an error while no instance is connected.
+async fn refuse_line<W: AsyncWrite + Unpin>(out: &mut W, line: &str, msg: &str) -> std::io::Result<()> {
+    let Ok(m) = serde_json::from_str::<J>(line) else { return Ok(()) };
+    let mut ids = Vec::new();
+    let (mut i, mut d) = (None, false);
+    track(&m, &mut ids, &mut i, &mut d);
+    for id in ids {
+        write_line(out, &rpc_error(&id, msg)).await?;
     }
     Ok(())
 }
 
+/// Connects again (finding or starting the instance) and replays the MCP
+/// handshake. Meanwhile client requests get an error. None: stdin closed.
+async fn reconnect<R, W>(o: &ProxyOpts, stdin: &mut tokio::io::Lines<R>, out: &mut W, init: &Option<J>, initialized: bool) -> Result<Option<(Rx, Tx)>>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut delay = Duration::ZERO;
+    loop {
+        let wait = delay;
+        let attempt = async move {
+            tokio::time::sleep(wait).await;
+            let h = find_or_start(o).await?;
+            let (mut rx, mut tx) = open_session(&h.endpoint, o).await?;
+            if let Some(i) = init {
+                let mut i = i.clone();
+                i["id"] = J::String(REINIT_ID.into());
+                write_line(&mut tx, &i).await?;
+                let replayed = tokio::time::timeout(WAIT, async {
+                    while let Ok(Some(l)) = rx.next_line().await {
+                        if serde_json::from_str::<J>(&l).ok().and_then(|m| m.get("id").cloned()) == Some(J::String(REINIT_ID.into())) {
+                            return true;
+                        }
+                    }
+                    false
+                })
+                .await;
+                if replayed != Ok(true) {
+                    bail!("MCP-Handshake mit der neuen ElageR-Instanz fehlgeschlagen");
+                }
+                if initialized {
+                    write_line(&mut tx, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await?;
+                }
+            }
+            Ok::<_, anyhow::Error>((h, rx, tx))
+        };
+        tokio::pin!(attempt);
+        let res = loop {
+            tokio::select! {
+                r = &mut attempt => break r,
+                line = stdin.next_line() => match line {
+                    Ok(Some(l)) => refuse_line(out, &l, "Verbindung zur ElageR-Instanz wird wiederhergestellt – bitte gleich noch einmal versuchen").await?,
+                    _ => return Ok(None),
+                },
+            }
+        };
+        match res {
+            Ok((h, rx, tx)) => {
+                tracing::info!("Wieder mit der ElageR-Instanz verbunden ({})", h.describe());
+                return Ok(Some((rx, tx)));
+            }
+            Err(e) => {
+                delay = (delay * 2).clamp(Duration::from_millis(500), Duration::from_secs(5));
+                tracing::warn!("Neuverbindung fehlgeschlagen: {e:#} – neuer Versuch in {} ms", delay.as_millis());
+            }
+        }
+    }
+}
+
+/// Proxies stdin/stdout to the MCP stream of the instance until stdin closes.
+/// If the instance goes away, pending requests get a JSON-RPC error and the
+/// proxy reconnects (finding or starting an instance) and replays the handshake.
+pub async fn mcp_proxy(o: &ProxyOpts) -> Result<()> {
+    let h = find_or_start(o).await?;
+    tracing::info!("MCP über die laufende ElageR-Instanz ({}) · IPC {}", h.describe(), h.endpoint);
+    let mut conn = Some(open_session(&h.endpoint, o).await?);
+    let mut stdin = BufReader::new(tokio::io::stdin()).lines();
+    let mut out = tokio::io::stdout();
+    let (mut init, mut initialized) = (None, false);
+    loop {
+        let (mut rx, mut tx) = match conn.take() {
+            Some(c) => c,
+            None => match reconnect(o, &mut stdin, &mut out, &init, initialized).await? {
+                Some(c) => c,
+                None => return Ok(()),
+            },
+        };
+        let mut pending: Vec<J> = Vec::new();
+        let client_done = loop {
+            tokio::select! {
+                line = stdin.next_line() => match line {
+                    Ok(Some(l)) => {
+                        if l.trim().is_empty() {
+                            continue;
+                        }
+                        if let Ok(m) = serde_json::from_str::<J>(&l) {
+                            track(&m, &mut pending, &mut init, &mut initialized);
+                        }
+                        if tx.write_all(format!("{l}\n").as_bytes()).await.is_err() || tx.flush().await.is_err() {
+                            break false;
+                        }
+                    }
+                    _ => {
+                        // stdin closed: the instance answers what is pending and then closes
+                        let _ = tx.shutdown().await;
+                        break true;
+                    }
+                },
+                line = rx.next_line() => match line {
+                    Ok(Some(l)) => {
+                        if let Ok(m) = serde_json::from_str::<J>(&l) {
+                            answered(&m, &mut pending);
+                        }
+                        out.write_all(format!("{l}\n").as_bytes()).await?;
+                        out.flush().await?;
+                    }
+                    _ => break false,
+                },
+            }
+        };
+        if client_done {
+            let _ = tokio::time::timeout(WAIT, async {
+                while let Ok(Some(l)) = rx.next_line().await {
+                    if out.write_all(format!("{l}\n").as_bytes()).await.is_err() {
+                        break;
+                    }
+                    let _ = out.flush().await;
+                }
+            })
+            .await;
+            return Ok(());
+        }
+        tracing::warn!("Verbindung zur ElageR-Instanz verloren – verbinde neu");
+        for id in pending.drain(..) {
+            write_line(&mut out, &rpc_error(&id, "Die ElageR-Instanz wurde beendet – Anfrage bitte wiederholen")).await?;
+        }
+    }
+}
+
 /// Starts `elager serve` in the background (same executable) and waits up to
-/// 15 s until it answers on the database endpoint.
-pub async fn spawn_serve(kind: &Kind, args: &[std::ffi::OsString], envs: &[(&str, String)]) -> Result<Hello> {
+/// 30 s until it answers on the database endpoint.
+pub async fn spawn_serve(o: &ProxyOpts) -> Result<Hello> {
     let exe = std::env::current_exe().context("Programmpfad nicht ermittelbar")?;
     let mut cmd = tokio::process::Command::new(&exe);
     cmd.arg("serve")
         .arg("--no-browser")
-        .args(args)
-        .envs(envs.iter().map(|(k, v)| (*k, v.as_str())))
+        .args(&o.args)
+        .envs(o.envs.iter().map(|(k, v)| (*k, v.as_str())))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().with_context(|| format!("{} serve ließ sich nicht starten", exe.display()))?;
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + WAIT;
     let mut exited_ok = false;
     loop {
         if !exited_ok {
@@ -638,23 +1066,24 @@ pub async fn spawn_serve(kind: &Kind, args: &[std::ffi::OsString], envs: &[(&str
                     exited_ok = true;
                 } else {
                     // perhaps another client started the server at the same moment
-                    if let Some(h) = running(kind).await {
+                    if let Some(h) = running(&o.kind).await {
                         return Ok(h);
                     }
                     let out = child.wait_with_output().await?;
                     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-                    bail!("ElageR-Server ließ sich nicht starten ({status}):\n{}", text.trim());
+                    let text: Vec<&str> = text.lines().map(|l| l.strip_prefix("Fehler: ").unwrap_or(l)).collect();
+                    bail!("ElageR-Server ließ sich nicht starten ({status}): {}", text.join("\n").trim());
                 }
             }
         }
         // wait for the starter to finish too, so its output pipe stays open
         if exited_ok {
-            if let Some(h) = running(kind).await {
+            if let Some(h) = running(&o.kind).await {
                 return Ok(h);
             }
         }
         if Instant::now() > deadline {
-            bail!("ElageR-Server antwortet nach 15 s nicht auf dem IPC-Kanal (siehe Logdatei)");
+            bail!("ElageR-Server antwortet nach 30 s nicht auf dem IPC-Kanal (Log: {})", o.log.display());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -666,7 +1095,7 @@ pub async fn spawn_serve(kind: &Kind, args: &[std::ffi::OsString], envs: &[(&str
 pub async fn status() -> Result<()> {
     let mut eps: Vec<PathBuf> = Vec::new();
     #[cfg(unix)]
-    for d in run_dirs() {
+    for d in lookup_dirs() {
         if let Ok(rd) = std::fs::read_dir(&d) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
@@ -677,10 +1106,13 @@ pub async fn status() -> Result<()> {
         }
     }
     #[cfg(windows)]
-    if let Ok(rd) = std::fs::read_dir(r"\\.\pipe\") {
-        for e in rd.flatten() {
-            if e.file_name().to_string_lossy().starts_with("elager-db-") {
-                eps.push(PathBuf::from(r"\\.\pipe\").join(e.file_name()));
+    {
+        let prefix = pipe_name(&Kind::Db(String::new())).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Ok(rd) = std::fs::read_dir(r"\\.\pipe\") {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with(&prefix) {
+                    eps.push(PathBuf::from(r"\\.\pipe\").join(e.file_name()));
+                }
             }
         }
     }
@@ -691,7 +1123,14 @@ pub async fn status() -> Result<()> {
             Probe::Running(h) => {
                 n += 1;
                 println!("{}", h.describe());
-                println!("    ElageR {} · Benutzer {} · IPC {}{}", h.elager, h.user, ep.display(), if h.readonly { " · schreibgeschützt" } else { "" });
+                println!(
+                    "    ElageR {} · Benutzer {} · Zustand {} · IPC {}{}",
+                    h.elager,
+                    h.user,
+                    h.state,
+                    ep.display(),
+                    if h.readonly { " · schreibgeschützt" } else { "" }
+                );
             }
             Probe::Busy => println!("{}: antwortet nicht", ep.display()),
             Probe::Absent => println!("{}: veraltet (kein Prozess)", ep.display()),
@@ -733,6 +1172,7 @@ mod tests {
         // via a detour
         let detour = dir.path().join(".").join("x.sq3");
         assert_eq!(db_key(&format!("sqlite://{}", detour.display())).unwrap(), abs);
+        assert!(db_key("sqlite::memory:").unwrap().starts_with("sqlite::memory:#"));
     }
 
     /// `to` relative to `from` (both absolute).
@@ -759,9 +1199,9 @@ mod tests {
         assert_ne!(db_key("postgres://pdc.local:5433/EleLa").unwrap(), k);
         assert_eq!(db_key("postgres://u:p@127.0.0.1/db").unwrap(), "postgres://localhost:5432/db");
         assert_eq!(db_key("postgres://u:p@[::1]:6000/db").unwrap(), "postgres://localhost:6000/db");
-        // unix socket directory
+        // unix socket directory, both spellings
         assert_eq!(db_key("postgres://u@%2Fvar%2Frun%2Fpostgresql/db").unwrap(), "postgres:///var/run/postgresql:5432/db");
-        assert_eq!(db_key("postgres:///db?host=/var/run/postgresql").unwrap(), "postgres:///var/run/postgresql:5432/db");
+        assert_eq!(db_key("postgres:///db?host=/var/run/postgresql/").unwrap(), "postgres:///var/run/postgresql:5432/db");
         // default database = user name
         assert_eq!(db_key("postgres://elela:pw@pdc").unwrap(), "postgres://pdc:5432/elela");
         // password with @ and :
@@ -784,5 +1224,17 @@ mod tests {
         assert_eq!(h.url().as_deref(), Some("http://127.0.0.1:8484"));
         h.bind = None;
         assert!(h.describe().contains("ohne HTTP-Server"));
+    }
+
+    #[test]
+    fn proxy_tracks_requests_and_handshake() {
+        let (mut p, mut i, mut d) = (Vec::new(), None, false);
+        track(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"}), &mut p, &mut i, &mut d);
+        track(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}), &mut p, &mut i, &mut d);
+        track(&json!([{"jsonrpc":"2.0","id":"a","method":"tools/list"},{"jsonrpc":"2.0","id":2,"method":"ping"}]), &mut p, &mut i, &mut d);
+        assert!(i.is_some() && d);
+        assert_eq!(p, vec![json!(1), json!("a"), json!(2)]);
+        answered(&json!([{"id":"a","result":{}},{"id":1,"result":{}}]), &mut p);
+        assert_eq!(p, vec![json!(2)]);
     }
 }

@@ -10,6 +10,7 @@
 
 pub mod crud;
 pub mod ddl;
+pub mod lock;
 pub mod schema;
 pub mod value;
 
