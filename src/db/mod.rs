@@ -10,6 +10,8 @@
 
 pub mod crud;
 pub mod ddl;
+pub mod guard;
+pub mod lock;
 pub mod schema;
 pub mod value;
 
@@ -30,6 +32,89 @@ use tokio::sync::RwLock;
 
 pub use schema::{ColKind, Schema};
 pub use value::{Row, RowExt, Value};
+
+/// Message for every "stock is locked" situation (mutex wait, lock timeout,
+/// deadlock, SQLite busy).
+pub const BUSY_MSG: &str = "Lager ist gerade durch eine andere Buchung belegt – bitte erneut versuchen";
+
+/// Kind of a database lock failure, see [`lock_failure`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockFailure {
+    /// The database aborted the transaction to resolve a deadlock (worth a retry).
+    Deadlock,
+    /// Lock wait timed out / database busy.
+    Busy,
+}
+
+/// Recognises lock timeouts and deadlocks of all three backends in an error
+/// chain: PostgreSQL 40P01 (deadlock), 40001 (serialisation), 55P03 (lock
+/// timeout); MySQL 1213 (deadlock), 1205 (lock wait timeout); SQLite
+/// SQLITE_BUSY / SQLITE_LOCKED ("database is locked").
+pub fn lock_failure(e: &anyhow::Error) -> Option<LockFailure> {
+    for cause in e.chain() {
+        let Some(sqlx::Error::Database(d)) = cause.downcast_ref::<sqlx::Error>() else {
+            continue;
+        };
+        if let Some(my) = d.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+            return match my.number() {
+                1213 => Some(LockFailure::Deadlock),
+                1205 => Some(LockFailure::Busy),
+                _ => None,
+            };
+        }
+        if d.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
+            let code: i64 = d.code().and_then(|c| c.parse().ok()).unwrap_or(0);
+            return matches!(code & 0xff, 5 | 6).then_some(LockFailure::Busy);
+        }
+        return match d.code().as_deref() {
+            Some("40P01") | Some("40001") => Some(LockFailure::Deadlock),
+            Some("55P03") => Some(LockFailure::Busy),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// Message for a lock timeout or deadlock outside a booking (bookings use
+/// [`BUSY_MSG`] via `stock::retrying`).
+pub const LOCKED_MSG: &str = "Datensatz ist gerade durch eine andere Änderung gesperrt – bitte erneut versuchen";
+
+/// MySQL error number of a database error in the chain, if any.
+fn mysql_error(e: &anyhow::Error) -> Option<u16> {
+    e.chain().find_map(|c| match c.downcast_ref::<sqlx::Error>() {
+        Some(sqlx::Error::Database(d)) => d.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().map(|m| m.number()),
+        _ => None,
+    })
+}
+
+/// Last step before an error reaches the user (REST, MCP): a lock timeout
+/// or deadlock that no booking retry handled (e.g. MySQL 1213/1205 in
+/// `create_order` or a master-data save) becomes a 409 conflict with
+/// [`LOCKED_MSG`] instead of the raw database text; MySQL 1665 (READ
+/// COMMITTED with `binlog_format=STATEMENT`) gets a German hint. Domain
+/// errors pass unchanged.
+pub fn user_error(e: anyhow::Error) -> anyhow::Error {
+    if e.downcast_ref::<crate::domain::DomainError>().is_some() {
+        return e;
+    }
+    if lock_failure(&e).is_some() {
+        tracing::warn!("Sperre/Deadlock außerhalb einer Buchung: {e:#}");
+        return crate::domain::conflict(LOCKED_MSG);
+    }
+    if mysql_error(&e) == Some(1665) {
+        return e.context(
+            "MySQL/MariaDB: ElageR schreibt mit READ COMMITTED; bei eingeschaltetem Binärlog \
+             muss binlog_format ROW oder MIXED sein (nicht STATEMENT)",
+        );
+    }
+    e
+}
+
+/// Longest wait for the process-local stock mutex.
+const STOCK_WAIT: Duration = Duration::from_secs(30);
+/// Longest wait for a row lock (PostgreSQL `lock_timeout`, MySQL
+/// `innodb_lock_wait_timeout`); same as the SQLite busy timeout.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -65,6 +150,16 @@ pub struct Db {
     /// Verbindungs-URL ohne Passwort, für Anzeige.
     pub display_url: String,
     schema: Arc<RwLock<Schema>>,
+    /// Process-local mutex that queues the stock bookings of *this* process
+    /// (web requests, MCP calls) one after another, so they wait in a fair
+    /// in-memory queue instead of piling up on database locks (PostgreSQL /
+    /// MySQL row locks, SQLite busy loop). It does not protect against other
+    /// processes or computers: that is the job of the database locks taken in
+    /// the booking transaction (`BEGIN IMMEDIATE`, `SELECT … FOR UPDATE`, see
+    /// [`Db::begin_stock`] and [`crud::lock_row`]).
+    stock_lock: Arc<tokio::sync::Mutex<()>>,
+    /// How long [`Db::begin_stock`] waits for `stock_lock`.
+    pub(crate) stock_wait: Duration,
 }
 
 pub struct ConnectOptions {
@@ -75,13 +170,113 @@ pub struct ConnectOptions {
 
 /// Entfernt das Passwort aus einer URL für Log/Anzeige.
 pub fn redact_url(url: &str) -> String {
-    if let Some((scheme, rest)) = url.split_once("://") {
-        if let Some((cred, host)) = rest.rsplit_once('@') {
-            let user = cred.split(':').next().unwrap_or("");
-            return format!("{scheme}://{user}:***@{host}");
-        }
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url, None),
+    };
+    let mut out = match base.split_once("://") {
+        Some((scheme, rest)) => match rest.rsplit_once('@') {
+            Some((cred, host)) => format!("{scheme}://{}:***@{host}", cred.split(':').next().unwrap_or("")),
+            None => base.to_string(),
+        },
+        None => base.to_string(),
+    };
+    if let Some(q) = query {
+        // secrets may also come as query parameters (libpq/sqlx and MySQL spellings)
+        let pairs: Vec<String> = q
+            .split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((k, _)) if SECRET_PARAMS.contains(&k.to_ascii_lowercase().replace('-', "_").as_str()) => format!("{k}=***"),
+                _ => pair.to_string(),
+            })
+            .collect();
+        out.push('?');
+        out.push_str(&pairs.join("&"));
     }
-    url.to_string()
+    out
+}
+
+/// Query parameters of a database URL whose value is never shown (`-` counts as `_`).
+const SECRET_PARAMS: &[&str] = &["password", "passwd", "pwd", "sslpassword", "sslkey", "ssl_key", "ssl_password"];
+
+/// Server-side time zone of the PostgreSQL session, as PostgreSQL itself would choose it
+/// without a client override: `ALTER ROLE/DATABASE … SET timezone` (role+database,
+/// role, database), else the server's own setting. sqlx sends `TimeZone=UTC` in the
+/// startup packet, which hides postgresql.conf's `timezone`; `log_timezone` is not
+/// overridden by clients and initdb sets both to the same zone.
+const PG_SERVER_TZ: &str = "SELECT COALESCE(\
+    (SELECT substring(c FROM 10) FROM pg_db_role_setting s, unnest(s.setconfig) AS c \
+     WHERE c ILIKE 'timezone=%' \
+       AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) \
+       AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user)) \
+     ORDER BY (s.setrole <> 0) DESC, (s.setdatabase <> 0) DESC LIMIT 1), \
+    current_setting('log_timezone'))";
+
+/// Gives a new PostgreSQL connection the server's time zone, so trigger time stamps
+/// (`localtimestamp`) follow the RDBMS setting like EleLa's sessions do.
+async fn set_pg_server_timezone(conn: &mut sqlx::PgConnection) -> std::result::Result<(), sqlx::Error> {
+    let tz: String = sqlx::query_scalar(PG_SERVER_TZ).fetch_one(&mut *conn).await?;
+    sqlx::query("SELECT set_config('TimeZone', $1, false)").bind(tz).execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// How long a start waits for the ElageR DDL lock of another session (PostgreSQL).
+const PG_DDL_LOCK_WAIT: Duration = Duration::from_secs(20);
+
+/// Takes the transaction-scoped ElageR DDL lock, trying for at most
+/// [`PG_DDL_LOCK_WAIT`] instead of waiting without limit.
+async fn pg_ddl_lock(c: &mut sqlx::PgConnection) -> Result<()> {
+    let until = std::time::Instant::now() + PG_DDL_LOCK_WAIT;
+    loop {
+        // fixed key for all ElageR DDL ("ELAGER" in ASCII)
+        let got: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(76698571698082)").fetch_one(&mut *c).await?;
+        if got {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= until {
+            bail!(
+                "Sperre für die ElageR-Erweiterung nach {} s nicht erhalten – läuft gerade „elager db install“ oder hält eine andere Sitzung sie?",
+                PG_DDL_LOCK_WAIT.as_secs()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// One statement of a DDL list on connection `$c`: plain SQL, a statement that may
+/// fail ([`ddl::TRY`]) or the fill of `elager_cad.path_hash` ([`ddl::FILL_PATH_HASH`]).
+macro_rules! ddl_step {
+    ($self:ident, $c:ident, $s:expr, $decode:ident) => {{
+        let s: &str = $s;
+        if s == ddl::FILL_PATH_HASH {
+            let rows: Vec<Row> = sqlx::query("SELECT ID, variante_guid, path, path_hash FROM elager_cad ORDER BY ID")
+                .fetch_all(&mut *$c)
+                .await?
+                .iter()
+                .map($decode)
+                .collect();
+            // existing keys first; among rows without key the oldest wins
+            let mut seen: std::collections::HashSet<(String, String)> = rows
+                .iter()
+                .filter_map(|r| Some((r.text("variante_guid")?, r.text("path_hash")?)))
+                .collect();
+            for r in rows.iter().filter(|r| r.text("path_hash").is_none()) {
+                let Some(id) = r.int("id") else { continue };
+                let h = crate::domain::cadfiles::path_hash(&r.text("path").unwrap_or_default());
+                if seen.insert((r.text("variante_guid").unwrap_or_default(), h.clone())) {
+                    let sql = $self.prepare_sql("UPDATE elager_cad SET path_hash = ? WHERE ID = ?");
+                    sqlx::query(&sql).bind(h).bind(id).execute(&mut *$c).await.context("elager_cad.path_hash nicht füllbar")?;
+                } else {
+                    let sql = $self.prepare_sql("DELETE FROM elager_cad WHERE ID = ?");
+                    sqlx::query(&sql).bind(id).execute(&mut *$c).await.context("elager_cad: Doppel nicht entfernbar")?;
+                }
+            }
+        } else if let Some(sql) = s.strip_prefix(ddl::TRY) {
+            let _ = sqlx::raw_sql(sql).execute(&mut *$c).await;
+        } else {
+            sqlx::raw_sql(s).execute(&mut *$c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+        }
+    }};
 }
 
 impl Db {
@@ -96,29 +291,56 @@ impl Db {
                 // ElageR parallel auf derselben Datei arbeiten können.
                 .foreign_keys(false)
                 .journal_mode(SqliteJournalMode::Delete)
-                .busy_timeout(Duration::from_secs(15))
+                .busy_timeout(LOCK_TIMEOUT)
                 .read_only(opts.readonly);
             let p = SqlitePoolOptions::new()
                 .max_connections(4)
                 .connect_with(o)
                 .await
-                .with_context(|| format!("SQLite-Datenbank {display_url} lässt sich nicht öffnen"))?;
+                // lasting for `--mcp`: a new start would fail the same way
+                .map_err(|e| crate::daemon::Lasting::unusable(format!("SQLite-Datenbank {display_url} lässt sich nicht öffnen: {e}")))?;
             (Pool::Sqlite(p), Backend::Sqlite)
         } else if url.starts_with("postgres:") || url.starts_with("postgresql:") {
             let o = PgConnectOptions::from_str(url)?.application_name("ElageR");
+            // a TimeZone given in the URL (options=-c TimeZone=…) wins
+            let tz_in_url = url.to_ascii_lowercase().contains("timezone");
             let p = PgPoolOptions::new()
                 .max_connections(8)
                 .acquire_timeout(Duration::from_secs(10))
+                // sqlx starts every session with TimeZone=UTC; trigger time stamps
+                // (localtimestamp) must follow the server's setting.
+                .after_connect(move |conn, _| {
+                    Box::pin(async move {
+                        if tz_in_url {
+                            return Ok(());
+                        }
+                        set_pg_server_timezone(conn).await
+                    })
+                })
                 .connect_with(o)
                 .await
                 .with_context(|| format!("PostgreSQL {display_url} nicht erreichbar"))?;
             (Pool::Pg(p), Backend::Postgres)
         } else if url.starts_with("mysql:") || url.starts_with("mariadb:") {
             let url = url.replacen("mariadb:", "mysql:", 1);
-            let o = MySqlConnectOptions::from_str(&url)?.charset("utf8mb4");
+            // sqlx defaults to time_zone '+00:00'; None keeps the server's time_zone,
+            // so NOW() in triggers follows the RDBMS setting.
+            let o = MySqlConnectOptions::from_str(&url)?.charset("utf8mb4").timezone(None);
             let p = MySqlPoolOptions::new()
                 .max_connections(8)
                 .acquire_timeout(Duration::from_secs(10))
+                // Bounded row-lock waits (default 50 s) for every connection of the pool.
+                .after_connect(|c, _| {
+                    Box::pin(async move {
+                        sqlx::query(&format!(
+                            "SET SESSION innodb_lock_wait_timeout = {}",
+                            LOCK_TIMEOUT.as_secs()
+                        ))
+                        .execute(c)
+                        .await
+                        .map(|_| ())
+                    })
+                })
                 .connect_with(o)
                 .await
                 .with_context(|| format!("MySQL/MariaDB {display_url} nicht erreichbar"))?;
@@ -132,6 +354,8 @@ impl Db {
             readonly: opts.readonly,
             display_url,
             schema: Arc::new(RwLock::new(Schema::default())),
+            stock_lock: Arc::new(tokio::sync::Mutex::new(())),
+            stock_wait: STOCK_WAIT,
         };
         db.reload_schema().await?;
         Ok(db)
@@ -178,6 +402,146 @@ impl Db {
             .unwrap_or(Value::Null))
     }
 
+    /// Runs DDL `statements` under a database-wide lock if the stored extension
+    /// version (`elager_meta.ddl_version`), re-read under the lock, is below `target`.
+    /// Returns the previous version if it ran. Concurrent starts thus never run the
+    /// DDL twice at the same time.
+    /// - SQLite: one `BEGIN IMMEDIATE` transaction on one connection.
+    /// - PostgreSQL: one transaction with `pg_advisory_xact_lock` (DDL is transactional).
+    /// - MySQL/MariaDB: `GET_LOCK` on one connection; DDL commits implicitly there, so
+    ///   the statements must be idempotent and set the version last.
+    pub async fn locked_ddl(&self, target: i64, statements: &[String]) -> Result<Option<i64>> {
+        self.locked(Some(target), &[], None, statements).await
+    }
+
+    /// Runs `statements` under the same database-wide lock as
+    /// [`Db::locked_ddl`] unless `probe`, asked under the lock after `pre`,
+    /// returns a row. True if they ran. MySQL/MariaDB: DDL commits implicitly,
+    /// so only the `GET_LOCK` serializes ElageR processes there.
+    pub async fn locked_unless(&self, pre: &[String], probe: &str, statements: &[String]) -> Result<bool> {
+        Ok(self.locked(None, pre, Some(probe), statements).await?.is_some())
+    }
+
+    async fn locked(&self, target: Option<i64>, pre: &[String], probe: Option<&str>, statements: &[String]) -> Result<Option<i64>> {
+        if self.readonly {
+            bail!("Datenbank ist schreibgeschützt geöffnet");
+        }
+        // without a target no version is read (elager_meta may not exist)
+        let version_sql = |no_row: &'static str| if target.is_some() { "SELECT val FROM elager_meta WHERE name = 'ddl_version'" } else { no_row };
+        const NO_ROW: &str = "SELECT 0 AS val WHERE 1 = 0";
+        const NO_ROW_MY: &str = "SELECT 0 AS val FROM DUAL WHERE 1 = 0";
+        let version = |r: Option<Row>| r.and_then(|r| r.get("val").and_then(Value::as_i64));
+        let skip = |v: Option<i64>, probed: bool| probed || target.is_some_and(|t| v.is_some_and(|v| v >= t));
+        match &self.pool {
+            Pool::Sqlite(p) => {
+                let mut c = p.begin_with("BEGIN IMMEDIATE").await?;
+                for s in pre {
+                    sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                }
+                let v = version(sqlx::query(version_sql(NO_ROW)).fetch_optional(&mut *c).await?.as_ref().map(decode_sqlite));
+                let probed = match probe {
+                    Some(q) => sqlx::query(q).fetch_optional(&mut *c).await?.is_some(),
+                    None => false,
+                };
+                if skip(v, probed) {
+                    return Ok(None);
+                }
+                for s in statements {
+                    ddl_step!(self, c, s, decode_sqlite);
+                }
+                c.commit().await?;
+                Ok(Some(v.unwrap_or(0)))
+            }
+            Pool::Pg(p) => {
+                let mut c = p.begin().await?;
+                // bounded: a hanging `db install` or an open transaction elsewhere must not
+                // block the start forever; lock_timeout also covers the DDL's table locks
+                sqlx::raw_sql("SET LOCAL lock_timeout = '5s'").execute(&mut *c).await?;
+                pg_ddl_lock(&mut c).await?;
+                for s in pre {
+                    sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                }
+                let v = version(sqlx::query(version_sql(NO_ROW)).fetch_optional(&mut *c).await?.as_ref().map(decode_pg));
+                let probed = match probe {
+                    Some(q) => sqlx::query(q).fetch_optional(&mut *c).await?.is_some(),
+                    None => false,
+                };
+                if skip(v, probed) {
+                    return Ok(None);
+                }
+                for s in statements {
+                    ddl_step!(self, c, s, decode_pg);
+                }
+                c.commit().await?;
+                Ok(Some(v.unwrap_or(0)))
+            }
+            Pool::My(p) => {
+                // detached from the pool: if this future is dropped (shutdown), the
+                // connection closes and the server releases GET_LOCK with it
+                let mut conn = p.acquire().await?.detach();
+                let c = &mut conn;
+                let got: Option<i64> = sqlx::query_scalar("SELECT GET_LOCK('elager_ddl', 10)").fetch_one(&mut *c).await?;
+                if got != Some(1) {
+                    bail!("Sperre elager_ddl nicht erhalten – läuft gerade eine andere ElageR-Installation?");
+                }
+                let res: Result<Option<i64>> = async {
+                    for s in pre {
+                        sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                    }
+                    let v = version(sqlx::query(version_sql(NO_ROW_MY)).fetch_optional(&mut *c).await?.as_ref().map(decode_my));
+                    let probed = match probe {
+                        Some(q) => sqlx::query(q).fetch_optional(&mut *c).await?.is_some(),
+                        None => false,
+                    };
+                    if skip(v, probed) {
+                        return Ok(None);
+                    }
+                    for s in statements {
+                        ddl_step!(self, c, s, decode_my);
+                    }
+                    Ok(Some(v.unwrap_or(0)))
+                }
+                .await;
+                let _ = sqlx::raw_sql("DO RELEASE_LOCK('elager_ddl')").execute(&mut *c).await;
+                let _ = sqlx::Connection::close(conn).await;
+                res
+            }
+        }
+    }
+
+    /// Like [`Db::execute_raw`] for one DDL statement, but waits at most a few
+    /// seconds for table locks: an open transaction of another program on the
+    /// table (pgAdmin, a hanging client) must not block a start without limit.
+    /// PostgreSQL: `SET LOCAL lock_timeout` in its own transaction; MySQL/MariaDB:
+    /// `lock_wait_timeout` for this one statement; SQLite: the busy timeout.
+    pub async fn execute_bounded(&self, sql: &str) -> Result<()> {
+        if self.readonly {
+            bail!("Datenbank ist schreibgeschützt geöffnet");
+        }
+        match &self.pool {
+            Pool::Sqlite(p) => {
+                sqlx::raw_sql(sql).execute(p).await?;
+            }
+            Pool::Pg(p) => {
+                let mut c = p.begin().await?;
+                sqlx::raw_sql("SET LOCAL lock_timeout = '5s'").execute(&mut *c).await?;
+                sqlx::raw_sql(sql).execute(&mut *c).await?;
+                c.commit().await?;
+            }
+            Pool::My(p) => {
+                let mut c = p.acquire().await?;
+                sqlx::raw_sql("SET SESSION lock_wait_timeout = 5").execute(&mut *c).await?;
+                let r = sqlx::raw_sql(sql).execute(&mut *c).await;
+                // back to the server default before the connection returns to the pool
+                if sqlx::raw_sql("SET SESSION lock_wait_timeout = DEFAULT").execute(&mut *c).await.is_err() {
+                    c.detach();
+                }
+                r?;
+            }
+        }
+        Ok(())
+    }
+
     /// Ausführung außerhalb einer Transaktion (nur für Verwaltungsbefehle wie DDL).
     pub async fn execute_raw(&self, sql: &str) -> Result<()> {
         if self.readonly {
@@ -199,6 +563,13 @@ impl Db {
 
     /// Startet eine Schreib-Transaktion. Der Benutzername wird für die
     /// Audit-Trigger (siehe `ddl`) an die Sitzung übergeben.
+    ///
+    /// MySQL: every write transaction runs with READ COMMITTED instead of
+    /// InnoDB's default REPEATABLE READ, so plain `SELECT`s after a lock (row
+    /// lock, `param` lock of `MAX(ID)+1`) see the latest committed data, as on
+    /// PostgreSQL, instead of the snapshot of the transaction's first read.
+    /// With the binary log on this needs `binlog_format` ROW or MIXED (error
+    /// 1665 with STATEMENT, see [`user_error`]).
     pub async fn begin(&self, user: &str) -> Result<Tx> {
         if self.readonly {
             bail!("Datenbank ist schreibgeschützt geöffnet (--readonly)");
@@ -225,7 +596,12 @@ impl Db {
                 TxInner::Pg(c)
             }
             Pool::My(p) => {
-                let mut c = p.begin().await?;
+                // SET TRANSACTION (without SESSION) applies to the next transaction only.
+                let mut conn = p.acquire().await?;
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                    .execute(&mut *conn)
+                    .await?;
+                let mut c = Transaction::begin(conn, None).await?;
                 sqlx::query("SET @elager_user = ?")
                     .bind(user.to_string())
                     .execute(&mut *c)
@@ -239,7 +615,71 @@ impl Db {
             schema: self.schema.read().await.clone(),
             has_session,
             user: user.to_string(),
+            stock_guard: None,
         })
+    }
+
+    /// Starts a write transaction for stock bookings: takes the process-local
+    /// stock mutex *before* `BEGIN` and keeps it inside the [`Tx`] until the
+    /// transaction ends, so bookings of this process run one after another.
+    /// Every path that reads a stock quantity and writes it back must use this
+    /// (enforced in `stock::book_in_tx`).
+    ///
+    /// Other processes and computers are kept out by the database only:
+    /// `BEGIN IMMEDIATE` on SQLite; on PostgreSQL and MySQL the booking code
+    /// reads every row it changes with a locking read ([`crud::lock_row`]).
+    /// That protects against a second ElageR and any program that locks the
+    /// same rows; whether EleLa does is unverified. On MySQL the transaction
+    /// runs with READ COMMITTED (see [`Db::begin`]).
+    ///
+    /// Lock order of every booking transaction (deadlock-free by order):
+    /// 0. MySQL without automatic IDs: the `param` row of the `MAX(ID)+1`
+    ///    lock ([`crud::lock_id_param`]), taken right here after `BEGIN`.
+    ///    Non-booking transactions take it in `crud::insert` and may hold
+    ///    foreign-key share locks on variants by then; taking it first here
+    ///    keeps bookings from waiting for `param` while holding a variant,
+    /// 1. order line (`bestellen`),
+    /// 2. part (`bauteil`: deleting a part against creating a variant),
+    /// 3. variants (`bauteilvariante`, ascending ID),
+    /// 4. storage entries (`bauteilkiste`, ascending ID),
+    /// 5. target box (`kiste`, share lock, [`crud::lock_box`]) before a new
+    ///    storage entry is created in it,
+    /// 6. ID locks of `MAX(ID)+1` inserts ([`crud::insert`]), PostgreSQL in
+    ///    table order `bauteilvariante` → `bauteilkiste` → `bauteilbewegung`.
+    ///
+    /// Waiting is bounded: the mutex for `stock_wait`, row locks by
+    /// `lock_timeout` (PostgreSQL, per transaction) or
+    /// `innodb_lock_wait_timeout` (MySQL, per connection), SQLite by its
+    /// busy timeout – all 15 s. Run the whole transaction through
+    /// `stock::retrying`, which maps lock timeouts and deadlocks to
+    /// [`BUSY_MSG`] and retries deadlocks.
+    pub async fn begin_stock(&self, user: &str) -> Result<Tx> {
+        if self.readonly {
+            bail!("Datenbank ist schreibgeschützt geöffnet (--readonly)");
+        }
+        let guard = tokio::time::timeout(self.stock_wait, self.stock_lock.clone().lock_owned())
+            .await
+            .map_err(|_| crate::domain::conflict(BUSY_MSG))?;
+        let mut tx = self.begin(user).await?;
+        match self.backend {
+            Backend::Postgres => {
+                tx.execute(&format!("SET LOCAL lock_timeout = '{}s'", LOCK_TIMEOUT.as_secs()), &[])
+                    .await?;
+            }
+            Backend::MySql => {
+                // Stage 0 of the lock order, only needed when booking tables
+                // get their IDs by MAX(ID)+1.
+                let manual_ids = ["bauteilvariante", "bauteilkiste", "bauteilbewegung"].iter().any(|t| {
+                    tx.schema.table(t).and_then(|ti| ti.col("id")).is_some_and(|c| !c.auto)
+                });
+                if manual_ids {
+                    crud::lock_id_param(&mut tx).await?;
+                }
+            }
+            Backend::Sqlite => {}
+        }
+        tx.stock_guard = Some(guard);
+        Ok(tx)
     }
 
     fn prepare_sql(&self, sql: &str) -> String {
@@ -285,6 +725,15 @@ pub struct Tx {
     pub schema: Schema,
     has_session: bool,
     pub user: String,
+    /// Stock mutex of [`Db::begin_stock`]. On `commit()` it is released after
+    /// the commit has completed. On drop (error path) sqlx only *queues* the
+    /// rollback: the connection goes back to the pool in a spawned task that
+    /// flushes the `ROLLBACK` before the connection is reused, so the mutex can
+    /// be free a moment before the rollback has really run. That is harmless:
+    /// the rolled-back booking changed nothing visible, and its database locks
+    /// (SQLite write lock, PostgreSQL/MySQL row locks) stay until the rollback
+    /// is done, so the next booking waits for them in the database.
+    stock_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 pub struct ExecResult {
@@ -295,6 +744,25 @@ pub struct ExecResult {
 impl Tx {
     fn inner(&mut self) -> Result<&mut TxInner> {
         self.inner.as_mut().ok_or_else(|| anyhow!("Transaktion bereits beendet"))
+    }
+
+    /// True if this transaction was opened with [`Db::begin_stock`].
+    pub fn holds_stock_lock(&self) -> bool {
+        self.stock_guard.is_some()
+    }
+
+    /// Row-lock suffix for a `SELECT`. PostgreSQL: `FOR NO KEY UPDATE` – it
+    /// blocks other writers but not the `KEY SHARE` locks of foreign-key
+    /// checks (EleLa can create foreign keys), so inserting a journal row that
+    /// references a locked variant does not wait. MySQL: `FOR UPDATE`. SQLite
+    /// has no row locks; `BEGIN IMMEDIATE` already holds the database write
+    /// lock for the whole transaction.
+    pub fn for_update(&self) -> &'static str {
+        match self.backend {
+            Backend::Sqlite => "",
+            Backend::Postgres => " FOR NO KEY UPDATE",
+            Backend::MySql => " FOR UPDATE",
+        }
     }
 
     pub async fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
@@ -588,5 +1056,14 @@ mod tests {
     #[test]
     fn redacts() {
         assert_eq!(redact_url("postgres://u:geheim@h:5432/db"), "postgres://u:***@h:5432/db");
+        assert_eq!(
+            redact_url("postgres://u@h/db?password=geheim&sslmode=require&SSLPassword=x&sslkey=/k.pem"),
+            "postgres://u:***@h/db?password=***&sslmode=require&SSLPassword=***&sslkey=***"
+        );
+        assert_eq!(redact_url("postgres:///db?host=/run/pg&password=geheim"), "postgres:///db?host=/run/pg&password=***");
+        assert_eq!(redact_url("mysql://h/db?ssl-key=/k.pem&pwd=x"), "mysql://h/db?ssl-key=***&pwd=***");
+        // an @ in the query is not taken for the credentials
+        assert_eq!(redact_url("postgres://h/db?application_name=a@b"), "postgres://h/db?application_name=a@b");
+        assert_eq!(redact_url("sqlite:///tmp/a.sq3"), "sqlite:///tmp/a.sq3");
     }
 }

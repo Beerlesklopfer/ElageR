@@ -1,6 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  import { partClick } from '../lib/partpopup.svelte.js';
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { qty, date, pic } from '../lib/format.js';
@@ -14,6 +15,10 @@
   import BomImport from '../components/BomImport.svelte';
   import DocLink from '../components/DocLink.svelte';
   import FileBrowser from '../components/FileBrowser.svelte';
+  import SumBom from '../components/SumBom.svelte';
+  import Board3D from '../components/Board3D.svelte';
+  import GerberView from '../components/GerberView.svelte';
+  import { app } from '../lib/app.svelte.js';
 
   let list = $state([]);
   let q = $state('');
@@ -76,11 +81,15 @@
     { key: 'adr_id', label: t('projects.customer'), type: 'select', options: opts(lookups.addresses), numeric: true, add: () => createAddress({ kunde: 1 }), addLabel: t('addresses.new') },
     { key: 'termin', label: t('projects.due') },
     { key: 'auftrag', label: t('orders.order_no') },
-    { key: 'handbuch', label: t('projects.folder'), wide: true, hint: t('projects.folder_hint') },
+    { key: 'handbuch', label: t('projects.folder'), type: 'dir', wide: true, hint: t('projects.folder_hint') },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
   ]);
   function newProject() { projId = null; projValues = {}; projOpen = true; }
   function editProject() { projId = sel; projValues = { ...d.projekt }; projOpen = true; }
+  // KiCad opens on the machine ElageR runs on: only offered when that is this one (loopback)
+  async function openKicad() {
+    try { const r = await api.post('/open-kicad', { path: d.projekt.handbuch }); toast(t('projects.kicad_opened', { file: r.opened })); } catch (e) { fail(e); }
+  }
   async function saveProject(v) {
     try {
       if (projId) await api.put(`/projects/${projId}`, v);
@@ -118,8 +127,8 @@
     { key: 'revision', label: t('docs.revision') },
     { key: 'bearbeiter', label: t('docs.editor') },
     { key: 'datum', label: t('common.date') },
-    { key: 'handbuchpdf', label: t('docs.pdf'), wide: true },
-    { key: 'handbuch', label: t('docs.file'), wide: true },
+    { key: 'handbuchpdf', label: t('docs.pdf'), type: 'file', ext: 'pdf', wide: true },
+    { key: 'handbuch', label: t('docs.file'), type: 'file', wide: true },
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
   ]);
   function newDoc() { docId = null; docValues = { datum: new Date().toISOString().slice(0, 10) }; docOpen = true; }
@@ -136,7 +145,7 @@
     try { await api.del(`/t/projektdoku/${docId}`); toast(t('common.deleted')); docOpen = false; loadDetail(); } catch (e) { fail(e); }
   }
   const fotos = $derived(d ? d.fotos.filter((f) => f.hat_bild) : []);
-  const tabs = ['bom', 'docs', 'pictures', 'folder'];
+  const tabs = ['bom', 'sum', 'docs', 'pictures', 'board3d', 'gerber', 'folder'];
   const count = (k) => (k === 'bom' ? d?.positionen.length : k === 'docs' ? d?.dokumente.length : k === 'pictures' ? fotos.length : 0);
   const short = $derived(avail ? avail.lines.filter((l) => l.missing > 0).length : 0);
 </script>
@@ -170,6 +179,9 @@
           <h1>{d.projekt.bezeichnung}</h1>
           {#if d.projekt.beschreibung}<p class="desc">{d.projekt.beschreibung}</p>{/if}
         </div>
+        {#if app.info?.local && d.projekt.handbuch}
+          <button class="btn" onclick={openKicad}>{t('projects.open_kicad')}</button>
+        {/if}
         <button class="btn" onclick={editProject}>{t('common.edit')}</button>
       </header>
 
@@ -195,7 +207,7 @@
               <tbody>
                 {#each avail.lines.filter((l) => l.missing > 0) as l}
                   <tr>
-                    <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`}>{l.bezeichnung}</a>{:else}{l.bezeichnung}{/if}</td>
+                    <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`} onclick={partClick(l.bauteil_id, loadDetail)}>{l.bezeichnung}</a>{:else}{l.bezeichnung}{/if}</td>
                     <td class="mono small">{l.designators.join(', ')}</td>
                     <td class="num mono">{qty(l.need)}</td>
                     <td class="num mono">{qty(l.available)}</td>
@@ -232,7 +244,7 @@
                 <td class="mono">{p.symbol ?? ''}</td>
                 <td>{p.wert ?? p.bezeichnung ?? ''}</td>
                 <td class="muted">{p.gehause ?? ''}</td>
-                <td class="withpic"><Photo id={pic(p)} alt={p.bauteil ?? p.wert} />{#if p.bauteil_id}<a href={`#/parts/${p.bauteil_id}`}>{p.bauteil}</a> <span class="muted">{p.variante ?? ''} {p.v_gehause ?? ''}</span>{:else}<span class="muted">—</span>{/if}</td>
+                <td class="withpic"><Photo id={pic(p)} alt={p.bauteil ?? p.wert} />{#if p.bauteil_id}<a href={`#/parts/${p.bauteil_id}`} onclick={partClick(p.bauteil_id, loadDetail)}>{p.bauteil}</a> <span class="muted">{p.variante ?? ''} {p.v_gehause ?? ''}</span>{:else}<span class="muted">—</span>{/if}</td>
                 <td class="num mono">{qty(p.menge)}</td>
                 <td class="num mono" class:miss={p.bauteilvariante_id && (p.verfuegbar ?? 0) < (p.menge ?? 0) * boards}>{p.bauteilvariante_id ? qty(p.verfuegbar) : ''}</td>
                 <td class="num rowbtns">
@@ -246,6 +258,9 @@
       {:else}
         <p class="empty">{t('projects.no_positions')}</p>
       {/if}
+
+      {:else if tab === 'sum'}
+        <SumBom projectId={sel} {boards} name={d.projekt.bezeichnung} />
 
       {:else if tab === 'docs'}
         <div class="row">
@@ -287,6 +302,14 @@
           <p class="empty">{t('projects.no_pictures')}</p>
         {/if}
 
+      {:else if tab === 'board3d' || tab === 'gerber'}
+        {#if !d.projekt.handbuch}
+          <p class="empty">{t('files.no_folder')}</p>
+        {:else if tab === 'board3d'}
+          <Board3D path={d.projekt.handbuch} />
+        {:else}
+          <GerberView path={d.projekt.handbuch} />
+        {/if}
       {:else if tab === 'folder'}
         <p class="muted small mono">{d.projekt.handbuch ?? ''}</p>
         <FileBrowser root={d.projekt.handbuch} />
@@ -318,7 +341,7 @@
   .miss { color: var(--red); font-weight: 700; }
   tr.unlinked td { color: var(--ink-3); }
   .rowbtns { white-space: nowrap; }
-  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line-2); overflow-x: auto; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line-2); }
   .tabs button { border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; }
   .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--copper); }
   .n { margin-left: 6px; font-size: 0.8rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }

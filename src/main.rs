@@ -10,6 +10,8 @@ mod daemon;
 mod db;
 mod domain;
 mod files;
+mod instance;
+mod kicadapp;
 mod mcp;
 mod settings;
 mod web;
@@ -63,6 +65,10 @@ struct Cli {
     /// Do not open the browser (serve).
     #[arg(long, global = true)]
     no_browser: bool,
+    /// Serve without HTTP server, only MCP over IPC for `elager --mcp` (serve;
+    /// `--mcp` uses it when the configured port is taken by another database).
+    #[arg(long, global = true)]
+    ipc_only: bool,
     /// Default user name for GUI requests (serve; default: OS user).
     #[arg(long, global = true, env = "ELAGER_USER")]
     user: Option<String>,
@@ -92,6 +98,8 @@ enum Cmd {
     },
     /// Create a new, empty EleLa-compatible SQLite database.
     NewDb { path: PathBuf },
+    /// List the running ElageR instances of this user.
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -112,6 +120,13 @@ enum DbCmd {
 
 const DEFAULT_BIND: &str = "127.0.0.1:8484";
 
+/// [`shutdown_signal`], then tells the MCP sessions over IPC that the stop is meant.
+async fn shutdown_announced() {
+    shutdown_signal().await;
+    tracing::info!("ElageR wird beendet");
+    instance::announce_shutdown();
+}
+
 /// Ctrl-C, and on Unix also SIGTERM (`kill <pid>`, systemd stop).
 async fn shutdown_signal() {
     #[cfg(unix)]
@@ -128,11 +143,24 @@ async fn shutdown_signal() {
     }
 }
 
-#[tokio::main]
-async fn main() {
-    if let Err(e) = run().await {
+fn main() {
+    let cli = Cli::parse();
+    // Secrets read from the environment must not reach child processes
+    // (browser, KiCad, SolidCraft …); our own children get them explicitly.
+    // Removed before the runtime starts: no other thread may read the
+    // environment meanwhile.
+    std::env::remove_var("ELAGER_DB_URL");
+    std::env::remove_var("ELAGER_TOKEN");
+    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("Fehler: Laufzeitumgebung nicht startbar: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = rt.block_on(run(cli)) {
         eprintln!("Fehler: {e:#}");
-        std::process::exit(1);
+        std::process::exit(daemon::exit_code(&e));
     }
 }
 
@@ -148,10 +176,7 @@ fn db_url(cli: &Cli) -> Result<(String, Option<String>)> {
             let abs = std::path::absolute(&p).unwrap_or(p);
             Ok((url, Some(abs.display().to_string())))
         }
-        None => bail!(
-            "Keine Datenbank angegeben: EleLa.ini nicht gefunden. Mit --ini <Pfad> oder --db <URL> starten \
-             (oder 'elager new-db EleLa.sq3' für eine neue Datenbank)."
-        ),
+        None => Err(daemon::NoDatabase.into()),
     }
 }
 
@@ -192,8 +217,7 @@ fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
     Ok(())
 }
 
-async fn run() -> Result<()> {
-    let mut cli = Cli::parse();
+async fn run(mut cli: Cli) -> Result<()> {
     // only an explicit --readonly locks the settings files; Readonly=1 in the
     // ElageR.ini must stay switchable from the settings page
     let cli_readonly = cli.readonly;
@@ -204,6 +228,9 @@ async fn run() -> Result<()> {
             Some(_) => bail!("-m/--mcp startet nur den MCP-Server über stdin/stdout und lässt sich nicht mit einem anderen Befehl kombinieren"),
         }
     }
+    // what the user gave explicitly, for the server `--mcp` may have to start
+    let passthrough = serve_passthrough(&cli);
+    let explicit_ai_user = cli.ai_user.clone();
     let elager_ini = settings::ElagerIni::load(settings::elager_ini_path(cli.config.as_deref()))?;
     apply_elager_ini(&mut cli, &elager_ini)?;
     // `serve` runs in the background unless -f/--foreground: start a detached copy and return.
@@ -213,7 +240,16 @@ async fn run() -> Result<()> {
     };
     if let Some(bind) = serve_bind {
         if !cli.foreground && !daemon::is_child() {
-            return daemon::detach(bind, &cli.log.clone().unwrap_or_else(daemon::default_log));
+            // refuse in the terminal, before detaching (the background process checks again)
+            let started = async {
+                let (url, _) = db_url(&cli)?;
+                if refuse_if_running(&url, (!cli.ipc_only).then_some(bind), cli.no_browser).await? {
+                    return Ok(()); // already running: its GUI was opened
+                }
+                let log = cli.log.clone().unwrap_or_else(daemon::default_log);
+                daemon::detach(bind, cli.ipc_only, &log, !cli.no_browser, &passthrough.1, &instance::Kind::db(&url)?).await
+            };
+            return started.await.inspect_err(daemon::notify_failure);
         }
     }
     let log_file = cli.log.clone().unwrap_or_else(daemon::default_log);
@@ -229,29 +265,127 @@ async fn run() -> Result<()> {
     if let Some(Cmd::NewDb { path }) = &cli.cmd {
         return new_db(path).await;
     }
-
-    let (url, ini_path) = db_url(&cli)?;
-    let files = files::FileAccess::new(&cli.doc_root, &cli.path_map)?;
-    let db = db::Db::connect(db::ConnectOptions {
-        url,
-        readonly: cli.readonly,
-        create: false,
-    })
-    .await?;
-    {
-        let s = db.schema().await;
-        if !s.is_elela() {
-            bail!("{} ist keine EleLa-Datenbank (Tabellen bauteil/bauteilvariante/kiste fehlen)", db.display_url);
-        }
-        tracing::info!(
-            "Datenbank {} ({}) · EleLa {} · ElageR-Erweiterung {}",
-            db.display_url,
-            db.backend.name(),
-            s.elela_version.as_deref().unwrap_or("?"),
-            s.elager_ddl_version.map(|v| format!("v{v}")).unwrap_or_else(|| "nicht installiert".into())
-        );
+    if let Some(Cmd::Status) = &cli.cmd {
+        return instance::status().await;
     }
 
+    let (url, ini_path) = db_url(&cli)?;
+    let display_url = db::redact_url(&url);
+    let kind = instance::Kind::db(&url)?;
+    let standalone = std::env::var_os(instance::STANDALONE_ENV).is_some_and(|v| v == "1");
+    if stdio_mcp && !standalone {
+        // never open the database next to a running instance: proxy to it
+        let o = instance::ProxyOpts {
+            kind,
+            readonly: cli.readonly || cli.ai_readonly,
+            ai_user: explicit_ai_user,
+            args: passthrough.0,
+            envs: passthrough.1,
+            log: log_file.clone(),
+            bind: cli.bind,
+        };
+        instance::mcp_proxy(&o).await?;
+        // stdin may still be held by a blocking reader thread; do not wait for it
+        std::process::exit(0);
+    }
+
+    // One process per database and per port (other databases and ports are never
+    // affected): IPC endpoints name the running instance; SQLite files are also
+    // locked by inode, the extension in the database by version check and marker.
+    let (state_tx, state_rx) = tokio::sync::watch::channel(instance::State::Connecting);
+    let mut ipc = Vec::new();
+    let mut locking = true;
+    match &cli.cmd {
+        Some(Cmd::Serve) => {
+            let bind = cli.bind.expect("set by apply_elager_ini");
+            if !cli.ipc_only {
+                // the server of another OS user is invisible over IPC; never join it (exit 77)
+                daemon::check_port_owner(bind)?;
+            }
+            let hello = instance::Hello::new(&display_url, (!cli.ipc_only).then_some(bind), "serve", cli.readonly, cli.ai_readonly);
+            ipc.extend(claim(&kind, hello.clone(), state_rx.clone(), true, |h| db_taken(&display_url, h)).await?);
+            if bind.port() != 0 && !cli.ipc_only {
+                ipc.extend(claim(&instance::Kind::Port(bind.port()), hello, state_rx.clone(), false, |h| port_taken(bind.port(), h)).await?);
+            }
+        }
+        Some(Cmd::Mcp) => {
+            let hello = instance::Hello::new(&display_url, None, "mcp", cli.readonly, cli.ai_readonly);
+            ipc.extend(claim(&kind, hello, state_rx.clone(), true, |h| db_taken(&display_url, h)).await?);
+        }
+        Some(Cmd::Db { cmd: DbCmd::Install | DbCmd::Uninstall { .. } }) => {
+            let hello = instance::Hello::new(&display_url, None, "admin", cli.readonly, true);
+            ipc.extend(
+                claim(&kind, hello, state_rx.clone(), false, |h| match h {
+                    Some(h) => format!(
+                        "Für die Datenbank {display_url} läuft ElageR ({}). Bitte diese Instanz zuerst beenden, dann den Befehl wiederholen.",
+                        h.describe()
+                    ),
+                    None => db_taken(&display_url, None),
+                })
+                .await?,
+            );
+        }
+        _ => locking = false,
+    }
+    for g in &ipc {
+        if let Some(p) = g.endpoint() {
+            tracing::info!("IPC: {}", p.display());
+        }
+    }
+
+    // IPC clients see why the start takes longer
+    let waiting = |note: String| {
+        let _ = state_tx.send(instance::State::Waiting(note));
+    };
+    let started = async {
+        // before anything touches the database (connect, extension upgrade)
+        let lock = match locking {
+            true => Some(db::lock::acquire(&url, &display_url)?),
+            false => None,
+        };
+        let db = db::Db::connect(db::ConnectOptions {
+            url: url.clone(),
+            readonly: cli.readonly,
+            create: false,
+        })
+        .await?;
+        {
+            let s = db.schema().await;
+            if !s.is_elela() {
+                return Err(daemon::Lasting::unusable(format!(
+                    "{} ist keine EleLa-Datenbank (Tabellen bauteil/bauteilvariante/kiste fehlen)",
+                    db.display_url
+                )));
+            }
+            tracing::info!(
+                "Datenbank {} ({}) · EleLa {} · ElageR-Erweiterung {}",
+                db.display_url,
+                db.backend.name(),
+                s.elela_version.as_deref().unwrap_or("?"),
+                s.elager_ddl_version.map(|v| format!("v{v}")).unwrap_or_else(|| "nicht installiert".into())
+            );
+        }
+        if locking {
+            // a newer extension or a running upgrade in this database stops us
+            db::guard::check(&db, &waiting).await?;
+            let _ = state_tx.send(instance::State::Connecting);
+        }
+        Ok::<_, anyhow::Error>((lock, db))
+    }
+    .await;
+    let (lock, db) = match started {
+        Ok(x) => x,
+        Err(e) => {
+            // clients waiting on the IPC channel get the real reason
+            let _ = state_tx.send(instance::State::Failed(format!("{e:#}")));
+            if !ipc.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            return Err(e);
+        }
+    };
+
+    let files = files::FileAccess::new(&cli.doc_root, &cli.path_map)?;
     let settings_locked = cli_readonly.then(|| "Schreibgeschützter Betrieb (--readonly): Einstellungen nicht änderbar".to_string());
     match cli.cmd.expect("set by apply_elager_ini") {
         Cmd::Serve => {
@@ -275,16 +409,73 @@ async fn run() -> Result<()> {
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
-            let app = api::router(state);
-            let listener = tokio::net::TcpListener::bind(bind)
-                .await
-                .with_context(|| format!("Port {bind} belegt?"))?;
-            let url = format!("http://{}", if bind.ip().is_unspecified() { format!("localhost:{}", bind.port()) } else { bind.to_string() });
-            tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
-            if !no_browser {
-                let _ = open::that_detached(&url);
+            let http = if cli.ipc_only {
+                None
+            } else {
+                let app = api::router(state.clone());
+                // Foreground (systemd unit, -f): another ElageR on the port is not an
+                // error, otherwise the unit would restart in a loop.
+                if daemon::elager_running(bind) {
+                    tracing::info!("ElageR läuft bereits auf {} – nichts zu tun", daemon::browser_url(bind));
+                    let _ = state_tx.send(instance::State::Failed(format!("ElageR läuft bereits auf {}", daemon::browser_url(bind))));
+                    return Ok(());
+                }
+                let listener = match tokio::net::TcpListener::bind(bind).await {
+                    Ok(l) => l,
+                    Err(e) => {
+                        let e = if e.kind() == std::io::ErrorKind::AddrInUse {
+                            // taken meanwhile by another OS user: same exit code as above
+                            if let Err(f) = daemon::check_port_owner(bind) {
+                                let _ = state_tx.send(instance::State::Failed(format!("{f:#}")));
+                                return Err(f);
+                            }
+                            daemon::Lasting::taken(format!(
+                                "Port {} ist bereits belegt (ein anderes Programm oder ElageR eines anderen Benutzers). \
+                                 Das Programm beenden oder mit --bind einen anderen Port wählen.",
+                                bind.port()
+                            ))
+                        } else {
+                            anyhow::Error::new(e).context(format!("Adresse {bind} nicht nutzbar"))
+                        };
+                        let _ = state_tx.send(instance::State::Failed(format!("{e:#}")));
+                        return Err(e);
+                    }
+                };
+                Some((listener, app))
+            };
+            // Raise an installed older ElageR extension (v1/v2 → v3: table elager_cad,
+            // path_hash, cleanup trigger), only here in the GUI server once it owns the
+            // port, never with --readonly; the marker column in elager_temp keeps other
+            // starters of this database waiting. A failure (e.g. missing rights, lock
+            // held elsewhere) only disables the feature; waiting for markers and the DDL
+            // itself are bounded in guard::upgrade (the marker is removed on timeout).
+            match db::guard::upgrade(&state.db, &waiting).await {
+                Ok(Some(old)) => tracing::info!("ElageR-Erweiterung v{old} → v{} aktualisiert", db::ddl::DDL_VERSION),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("ElageR-Erweiterung ließ sich nicht aktualisieren: {e:#}"),
             }
-            axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+            let _ = state_tx.send(instance::State::Ready(state));
+            if daemon::is_child() {
+                daemon::write_pid_file(&log_file);
+            }
+            match http {
+                Some((listener, app)) => {
+                    let url = daemon::browser_url(bind);
+                    tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
+                    if !no_browser {
+                        let _ = open::that_detached(&url);
+                    }
+                    axum::serve(listener, app).with_graceful_shutdown(shutdown_announced()).await?;
+                }
+                None => {
+                    tracing::info!("ElageR läuft ohne HTTP-Server, nur MCP über IPC (elager --mcp)");
+                    shutdown_announced().await;
+                }
+            }
+            if !ipc.is_empty() {
+                // open MCP sessions send their bye
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
             if daemon::is_child() {
                 daemon::remove_pid_file(&log_file);
             }
@@ -306,6 +497,7 @@ async fn run() -> Result<()> {
                 settings_locked: Some("MCP über stdio".into()),
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
+            let _ = state_tx.send(instance::State::Ready(state.clone()));
             mcp::run_stdio(state).await?;
         }
         Cmd::Db { cmd } => match cmd {
@@ -324,17 +516,143 @@ async fn run() -> Result<()> {
                 print!("{}", db::ddl::script(db.backend, &db::ddl::stamped_tables(&s)));
             }
             DbCmd::Install => {
-                let n = db::ddl::install(&db).await?;
+                let n = db::guard::with_marker(&db, db::guard::Op::Upgrade, db::ddl::DDL_VERSION, &db::guard::quiet, || async {
+                    let n = db::ddl::install(&db).await?;
+                    db::guard::record_program(&db).await?;
+                    Ok(n)
+                })
+                .await?;
                 println!("ElageR-Erweiterung v{} installiert: Trigger auf {n} Tabellen, Audit in elager_audit.", db::ddl::DDL_VERSION);
             }
             DbCmd::Uninstall { purge } => {
-                db::ddl::uninstall(&db, purge).await?;
-                println!("ElageR-Erweiterung entfernt{}.", if purge { " (inkl. Audit-Tabelle)" } else { "" });
+                db::guard::with_marker(&db, db::guard::Op::Uninstall, 0, &db::guard::quiet, || db::ddl::uninstall(&db, purge)).await?;
+                // the marker table goes too, unless another ElageR has a marker set right now
+                let temp = purge && db::guard::drop_table_if_unused(&db).await?;
+                println!(
+                    "ElageR-Erweiterung entfernt{}.",
+                    match (purge, temp) {
+                        (true, true) => " (inkl. Audit-Tabelle und elager_temp)",
+                        (true, false) => " (inkl. Audit-Tabelle; elager_temp bleibt, dort steht ein Marker eines anderen ElageR)",
+                        _ => "",
+                    }
+                );
             }
         },
-        Cmd::NewDb { .. } => unreachable!(),
+        Cmd::NewDb { .. } | Cmd::Status => unreachable!(),
     }
+    drop(ipc);
+    drop(lock);
     Ok(())
+}
+
+/// Arguments for the `elager serve` that `elager --mcp` starts when no instance
+/// runs: only neutral options given explicitly (the ElageR.ini is read by the
+/// server itself). `--readonly`/`--ai-readonly` stay restrictions of the client's
+/// session. Database URL and token go through the environment, not argv.
+fn serve_passthrough(cli: &Cli) -> (Vec<std::ffi::OsString>, Vec<(&'static str, String)>) {
+    let mut a: Vec<std::ffi::OsString> = Vec::new();
+    let mut opt = |k: &str, v: std::ffi::OsString| {
+        a.push(k.into());
+        a.push(v);
+    };
+    let abs = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone()).into_os_string();
+    if let Some(p) = &cli.config {
+        opt("--config", abs(p));
+    }
+    if let Some(p) = &cli.ini {
+        opt("--ini", abs(p));
+    }
+    for d in &cli.doc_root {
+        opt("--doc-root", abs(d));
+    }
+    for m in &cli.path_map {
+        opt("--path-map", m.into());
+    }
+    if let Some(b) = cli.bind {
+        opt("--bind", b.to_string().into());
+    }
+    if let Some(l) = &cli.log {
+        opt("--log", abs(l));
+    }
+    if let Some(u) = &cli.user {
+        opt("--user", u.into());
+    }
+    if let Some(u) = &cli.ai_user {
+        opt("--ai-user", u.into());
+    }
+    let mut env = Vec::new();
+    if let Some(d) = &cli.db {
+        env.push(("ELAGER_DB_URL", d.clone()));
+    }
+    if let Some(t) = &cli.token {
+        env.push(("ELAGER_TOKEN", t.clone()));
+    }
+    (a, env)
+}
+
+fn db_taken(display_url: &str, h: Option<&instance::Hello>) -> String {
+    match h {
+        Some(h) => format!(
+            "Für die Datenbank {display_url} läuft bereits ElageR ({}). Es darf nur ein ElageR-Prozess je Datenbank laufen.",
+            h.describe()
+        ),
+        None => format!(
+            "Die Datenbank {display_url} ist von einem anderen ElageR-Prozess belegt, der nicht antwortet. \
+             Es darf nur ein ElageR-Prozess je Datenbank laufen."
+        ),
+    }
+}
+
+fn port_taken(port: u16, h: Option<&instance::Hello>) -> String {
+    match h {
+        Some(h) => format!(
+            "Port {port} ist bereits von einer ElageR-Instanz belegt ({}). Es darf nur ein ElageR-Prozess je Port laufen – mit --bind einen anderen Port wählen.",
+            h.describe()
+        ),
+        None => format!("Port {port} ist von einem anderen Prozess belegt, der nicht antwortet. Mit --bind einen anderen Port wählen."),
+    }
+}
+
+/// Claims an IPC endpoint and starts answering on it, or fails with `refuse`'s
+/// message. None: IPC is not possible here (SQLite files stay locked by inode).
+async fn claim(
+    kind: &instance::Kind,
+    hello: instance::Hello,
+    state: tokio::sync::watch::Receiver<instance::State>,
+    mcp: bool,
+    refuse: impl FnOnce(Option<&instance::Hello>) -> String,
+) -> Result<Option<instance::Guard>> {
+    match instance::Claim::acquire(kind).await {
+        Ok(Ok(c)) => Ok(Some(c.serve(hello, state, mcp))),
+        Ok(Err(h)) => Err(daemon::Lasting::taken(refuse(h.as_ref()))),
+        Err(e) => {
+            tracing::warn!("IPC aus ({e:#}); eine zweite Instanz auf dieser Datenbank oder diesem Port wird nicht erkannt (SQLite-Dateien bleiben gesperrt)");
+            Ok(None)
+        }
+    }
+}
+
+/// Before detaching `serve`: is an instance already running for this database
+/// (true: its GUI was opened) or is the port taken by another one (error)?
+async fn refuse_if_running(url: &str, bind: Option<SocketAddr>, no_browser: bool) -> Result<bool> {
+    let display_url = db::redact_url(url);
+    if let Some(h) = instance::running(&instance::Kind::db(url)?).await {
+        if let Some(u) = h.url() {
+            eprintln!("ElageR läuft für {display_url} bereits ({}).", h.describe());
+            if !no_browser {
+                let _ = open::that_detached(&u);
+                eprintln!("Öffne {u}");
+            }
+            return Ok(true);
+        }
+        return Err(daemon::Lasting::taken(db_taken(&display_url, Some(&h))));
+    }
+    if let Some(port) = bind.map(|b| b.port()).filter(|p| *p != 0) {
+        if let Some(h) = instance::running(&instance::Kind::Port(port)).await {
+            return Err(daemon::Lasting::taken(port_taken(port, Some(&h))));
+        }
+    }
+    Ok(false)
 }
 
 /// Reference schema of EleLa V4.2 (dumped from the EleLa demo database).

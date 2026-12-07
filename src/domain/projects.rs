@@ -231,6 +231,144 @@ pub async fn availability(db: &Db, id: i64, quantity: f64) -> Result<Availabilit
     })
 }
 
+/// One line of the summed bill of materials (Summenstückliste).
+#[derive(Debug, Serialize)]
+pub struct SumLine {
+    pub variante_id: Option<i64>,
+    pub bauteil_id: Option<i64>,
+    pub bauteil: String,
+    pub variante: Option<String>,
+    pub gehause: Option<String>,
+    /// Distinct values of the positions (KiCad "Value"), e.g. "10 uF / 25V".
+    pub werte: Vec<String>,
+    pub designators: Vec<String>,
+    pub per_board: f64,
+    pub need: f64,
+    pub available: f64,
+    pub missing: f64,
+    /// Cheapest supplier offer for the missing pieces (none when nothing is missing).
+    pub lieferant: Option<String>,
+    pub bestellnr: Option<String>,
+    pub piece_price: Option<f64>,
+    /// Pieces to order: packs × pack size.
+    pub order_qty: f64,
+    pub cost: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    pub projekt_id: i64,
+    pub quantity: f64,
+    pub lines: Vec<SumLine>,
+    /// Sum of `cost`; lines without an offer are not included (see `without_offer`).
+    pub total_cost: f64,
+    pub without_offer: usize,
+}
+
+/// Summed bill of materials for `quantity` boards: one line per variant with
+/// designators, quantities, stock, shortfall and the cheapest offer for it;
+/// positions without a variant are grouped by value and footprint.
+pub async fn summary(db: &Db, id: i64, quantity: f64) -> Result<Summary> {
+    let avail = availability(db, id, quantity).await?;
+    // values per variant from the positions
+    let pos = db
+        .query("SELECT BauteilVariante_ID, Wert FROM projektpos WHERE Projekt_ID = ?", &[Value::Int(id)])
+        .await?;
+    let mut werte: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for p in &pos {
+        if let (Some(v), Some(w)) = (p.int("bauteilvariante_id"), p.text("wert").filter(|w| !w.trim().is_empty())) {
+            let e = werte.entry(v).or_default();
+            if !e.contains(&w) {
+                e.push(w);
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    for l in &avail.lines {
+        let Some(vid) = l.variante_id else { continue };
+        let names = db
+            .query(
+                "SELECT b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, g.Bezeichnung AS gehause FROM bauteilvariante v \
+                 LEFT JOIN bauteil b ON b.ID = v.Bauteil_ID LEFT JOIN gehause g ON g.ID = v.Gehause_ID WHERE v.ID = ?",
+                &[Value::Int(vid)],
+            )
+            .await?;
+        let n = names.first();
+        let mut line = SumLine {
+            variante_id: Some(vid),
+            bauteil_id: l.bauteil_id,
+            bauteil: n.and_then(|r| r.text("bauteil")).unwrap_or_else(|| l.bezeichnung.clone()),
+            variante: n.and_then(|r| r.text("variante")),
+            gehause: n.and_then(|r| r.text("gehause")),
+            werte: werte.remove(&vid).unwrap_or_default(),
+            designators: l.designators.clone(),
+            per_board: l.need / quantity,
+            need: l.need,
+            available: l.available,
+            missing: l.missing,
+            lieferant: None,
+            bestellnr: None,
+            piece_price: None,
+            order_qty: 0.0,
+            cost: None,
+        };
+        if l.missing > 0.0 {
+            if let Some((o, packs)) = super::parts::best_offer(db, vid, l.missing).await? {
+                let pack = super::parts::pack_size(&o);
+                let price = super::parts::piece_price(&o);
+                line.lieferant = o.text("lieferant");
+                line.bestellnr = o.text("bestellnr");
+                line.piece_price = Some(price);
+                line.order_qty = packs * pack;
+                line.cost = Some(price * packs * pack);
+            } else {
+                line.order_qty = l.missing.ceil();
+            }
+        }
+        lines.push(line);
+    }
+    // positions without a variant: grouped by value + footprint
+    let mut loose: BTreeMap<(String, String), SumLine> = BTreeMap::new();
+    for p in &avail.unlinked {
+        let wert = p.text("wert").or_else(|| p.text("bezeichnung")).unwrap_or_default();
+        let geh = p.text("gehause").unwrap_or_default();
+        let menge = p.float("menge").unwrap_or(1.0);
+        let e = loose.entry((wert.clone(), geh.clone())).or_insert_with(|| SumLine {
+            variante_id: None,
+            bauteil_id: p.int("bauteil_id"),
+            bauteil: p.text("bauteil").unwrap_or_else(|| wert.clone()),
+            variante: None,
+            gehause: Some(geh.clone()).filter(|g| !g.is_empty()),
+            werte: Some(wert.clone()).filter(|w| !w.is_empty()).into_iter().collect(),
+            designators: vec![],
+            per_board: 0.0,
+            need: 0.0,
+            available: 0.0,
+            missing: 0.0,
+            lieferant: None,
+            bestellnr: None,
+            piece_price: None,
+            order_qty: 0.0,
+            cost: None,
+        });
+        e.per_board += menge;
+        e.need += menge * quantity;
+        e.missing = e.need;
+        e.order_qty = e.need.ceil();
+        if let Some(s) = p.text("symbol") {
+            e.designators.push(s);
+        }
+    }
+    lines.extend(loose.into_values());
+    for l in &mut lines {
+        l.designators.sort_by_cached_key(|d| super::kicad::natural(d));
+    }
+    lines.sort_by_cached_key(|l| l.designators.first().map(|d| super::kicad::natural(d)));
+    let total_cost = lines.iter().filter_map(|l| l.cost).fold(0.0, |a, c| a + c); // sum() of nothing is -0.0
+    let without_offer = lines.iter().filter(|l| l.missing > 0.0 && l.cost.is_none()).count();
+    Ok(Summary { projekt_id: id, quantity, lines, total_cost, without_offer })
+}
+
 #[derive(Debug, Serialize)]
 pub struct ProductionResult {
     pub bookings: Vec<super::stock::BookingResult>,
@@ -260,11 +398,22 @@ pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related
             list.join("; ")
         )));
     }
-    let mut tx = db.begin(&actor.user).await?;
-    let mut bookings = Vec::new();
-    for line in &avail.lines {
+    super::stock::retrying(|| produce_once(db, actor, id, quantity, use_related, &avail.lines)).await
+}
+
+async fn produce_once(
+    db: &Db,
+    actor: &Actor,
+    id: i64,
+    quantity: f64,
+    use_related: bool,
+    lines: &[NeedLine],
+) -> Result<ProductionResult> {
+    let mut tx = db.begin_stock(&actor.user).await?;
+    // Phase 1: variants each line may draw from.
+    let mut plan: Vec<(&NeedLine, Vec<i64>)> = Vec::new();
+    for line in lines {
         let Some(vid) = line.variante_id else { continue };
-        let mut remaining = line.need;
         let mut variants = vec![vid];
         if use_related && line.related_allowed {
             let rel = tx
@@ -277,37 +426,65 @@ pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related
                 .await?;
             variants.extend(rel.iter().filter_map(|r| r.int("id")));
         }
+        plan.push((line, variants));
+    }
+    // Lock order (see Db::begin_stock): all variants ascending, then all their
+    // storage entries ascending. New entries of a variant are only created
+    // under its lock, so the entry set cannot change until commit.
+    let all_variants: Vec<i64> = plan.iter().flat_map(|(_, v)| v.iter().copied()).collect();
+    crud::lock_ids(&mut tx, "bauteilvariante", &all_variants).await?;
+    let mut entry_ids = Vec::new();
+    for v in &all_variants {
+        let rows = tx
+            .query("SELECT ID FROM bauteilkiste WHERE BauteilVariante_ID = ?", &[Value::Int(*v)])
+            .await?;
+        entry_ids.extend(rows.iter().filter_map(|r| r.int("id")));
+    }
+    // Quantities come from the locked rows.
+    let mut stock: std::collections::HashMap<i64, f64> = crud::lock_ids(&mut tx, "bauteilkiste", &entry_ids)
+        .await?
+        .iter()
+        .filter_map(|e| Some((e.int("id")?, e.float("menge").unwrap_or(0.0))))
+        .collect();
+    // Phase 2: book, largest entry first.
+    let mut bookings = Vec::new();
+    for (line, variants) in plan {
+        let mut remaining = line.need;
         for v in variants {
             if remaining <= 1e-9 {
                 break;
             }
-            let entries = tx
+            // Which entries are available (entry and box status); quantities from `stock`.
+            let usable = tx
                 .query(
                     &format!(
-                        "SELECT k.ID, k.Menge FROM bauteilkiste k LEFT JOIN kiste o ON o.ID = k.Kiste_ID \
-                         WHERE k.BauteilVariante_ID = ? AND k.Menge > 0 \
-                         AND (k.Status IS NULL OR k.Status NOT IN {}) AND (o.Status IS NULL OR o.Status NOT IN {}) \
-                         ORDER BY k.Menge DESC",
+                        "SELECT k.ID FROM bauteilkiste k LEFT JOIN kiste o ON o.ID = k.Kiste_ID \
+                         WHERE k.BauteilVariante_ID = ? \
+                         AND (k.Status IS NULL OR k.Status NOT IN {}) AND (o.Status IS NULL OR o.Status NOT IN {})",
                         codes::KISTE_EINTRAG_NICHT_VERFUEGBAR,
                         codes::KISTE_NICHT_VERFUEGBAR
                     ),
                     &[Value::Int(v)],
                 )
                 .await?;
-            for e in entries {
+            let mut entries: Vec<(i64, f64)> = usable
+                .iter()
+                .filter_map(|r| r.int("id"))
+                .filter_map(|k| Some((k, *stock.get(&k)?)))
+                .filter(|(_, m)| *m > 0.0)
+                .collect();
+            entries.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            for (k, menge) in entries {
                 if remaining <= 1e-9 {
                     break;
                 }
-                let take = remaining.min(e.float("menge").unwrap_or(0.0));
-                if take <= 0.0 {
-                    continue;
-                }
+                let take = remaining.min(menge);
                 bookings.push(
                     book_in_tx(
                         &mut tx,
                         actor,
                         &Booking {
-                            bauteilkiste_id: e.int("id"),
+                            bauteilkiste_id: Some(k),
                             delta: -take,
                             reason: Some(format!("Produktion {quantity} Stück")),
                             projekt_id: Some(id),
@@ -318,6 +495,10 @@ pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related
                     .await?,
                 );
                 remaining -= take;
+                // two lines may draw from the same (related) entry
+                if let Some(m) = stock.get_mut(&k) {
+                    *m -= take;
+                }
             }
         }
         if remaining > 1e-9 {

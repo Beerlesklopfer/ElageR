@@ -82,6 +82,9 @@ pub struct TableInfo {
     pub name: String,
     /// Schlüssel: Spaltenname in Kleinbuchstaben.
     pub columns: IndexMap<String, ColumnInfo>,
+    /// The ElageR stamp trigger of this table exists (fills IDGUID, IDGUIDT and
+    /// AendDatum); without it the application stamps (see `crud`).
+    pub stamped: bool,
 }
 
 impl TableInfo {
@@ -196,6 +199,7 @@ pub async fn load(db: &Db) -> Result<Schema> {
                     .query(&format!("PRAGMA table_info(\"{}\")", tname.replace('"', "")), &[])
                     .await?;
                 let mut ti = TableInfo {
+                    stamped: false,
                     name: tname.clone(),
                     columns: IndexMap::new(),
                 };
@@ -244,6 +248,7 @@ pub async fn load(db: &Db) -> Result<Schema> {
                     .flatten()
                     .and_then(|n| usize::try_from(n).ok());
                 let ti = s.tables.entry(tname.to_lowercase()).or_insert_with(|| TableInfo {
+                    stamped: false,
                     name: tname.clone(),
                     columns: IndexMap::new(),
                 });
@@ -268,6 +273,31 @@ pub async fn load(db: &Db) -> Result<Schema> {
             s.elela_version = r.get("valtext").and_then(Value::to_text);
         }
     }
+    // which tables carry the ElageR stamp trigger: per table, a table added later
+    // (EleLa update) or a removed extension has none, and crud stamps it itself
+    let triggers = match db.backend {
+        Backend::Sqlite => "SELECT tbl_name AS t, name AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'elager%'",
+        Backend::Postgres => {
+            "SELECT c.relname AS t, g.tgname AS n FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid \
+             JOIN pg_namespace ns ON ns.oid = c.relnamespace \
+             WHERE ns.nspname = current_schema() AND NOT g.tgisinternal AND g.tgname LIKE 'elager%'"
+        }
+        Backend::MySql => {
+            "SELECT event_object_table AS t, trigger_name AS n FROM information_schema.triggers \
+             WHERE trigger_schema = database() AND trigger_name LIKE 'elager%'"
+        }
+    };
+    if let Ok(rows) = db.query(triggers, &[]).await {
+        for r in rows {
+            let (Some(t), Some(n)) = (r.get("t").and_then(Value::to_text), r.get("n").and_then(Value::to_text)) else { continue };
+            let l = t.to_lowercase();
+            if n.eq_ignore_ascii_case(&stamp_trigger(db.backend, &l)) {
+                if let Some(ti) = s.tables.get_mut(&l) {
+                    ti.stamped = true;
+                }
+            }
+        }
+    }
     if s.has_table("elager_meta") {
         if let Ok(v) = db
             .scalar("SELECT val FROM elager_meta WHERE name = 'ddl_version'", &[])
@@ -277,6 +307,16 @@ pub async fn load(db: &Db) -> Result<Schema> {
         }
     }
     Ok(s)
+}
+
+/// Name of the ElageR trigger that stamps IDGUID/IDGUIDT/AendDatum of table `l`
+/// (lower case), as created in `ddl`.
+pub fn stamp_trigger(backend: Backend, l: &str) -> String {
+    match backend {
+        Backend::Sqlite => format!("elager_{l}_ai"),
+        Backend::Postgres => format!("elager_stamp_{l}"),
+        Backend::MySql => format!("elager_{l}_bi"),
+    }
 }
 
 #[cfg(test)]

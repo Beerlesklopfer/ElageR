@@ -28,6 +28,10 @@ elager \- EleLa-kompatibler Server für die Elektronik-Lagerverwaltung mit Web-O
 .I Pfad
 .YS
 .SY elager
+.RI [ Optionen ]
+.B status
+.YS
+.SY elager
 .BR \-h " | " \-\-help " | " \-V " | " \-\-version
 .YS
 .SH BESCHREIBUNG
@@ -113,9 +117,13 @@ Der Browser wird mit der Oberfläche geöffnet, außer bei
 .BR \-\-no\-browser .
 .TP
 .B mcp
-MCP-Server auf stdin/stdout für lokale KI-Clients (Claude Code, Claude Desktop
-und andere).
-Es wird kein HTTP-Server gestartet; der Prozess bleibt immer im Vordergrund.
+MCP über stdin/stdout für lokale KI-Clients (Claude Code, Claude Desktop und
+andere).
+Öffnet die Datenbank nie selbst, sondern reicht die Nachrichten an die
+laufende ElageR-Instanz der Datenbank weiter (siehe
+.BR EINZELINSTANZ )
+und startet sie im Hintergrund, wenn keine läuft.
+Der Prozess bleibt immer im Vordergrund.
 Gleichbedeutend mit der globalen Option
 .BR \-m / \-\-mcp .
 .TP
@@ -166,6 +174,10 @@ oder lässt den Abschnitt
 einer
 .I EleLa.ini
 auf sie zeigen.
+.TP
+.B status
+Listet die laufenden ElageR-Instanzen dieses Benutzers mit PID, Adresse,
+Modus, Datenbank, Zustand und IPC-Endpunkt.
 .PP
 .BR mcp ,
 .B db
@@ -247,10 +259,11 @@ abbilden:
 .BR \(aq($P)=/srv/projects\(aq .
 .TP
 .BR \-m ", " \-\-mcp
-Nur MCP-Server auf stdin/stdout, wie der Befehl
+MCP über stdin/stdout, gleichbedeutend mit dem Befehl
 .BR mcp :
-startet nie den HTTP-Server und löst sich nie vom Terminal.
-Nicht mit einem anderen Befehl kombinierbar
+spricht mit der laufenden Instanz der Datenbank und startet sie bei Bedarf im
+Hintergrund; öffnet die Datenbank nie selbst.
+Lässt sich nicht mit einem anderen Befehl kombinieren
 .RB ( serve ,
 .BR db ,
 .BR new\-db ).
@@ -272,9 +285,10 @@ Standard:
 (macOS),
 .I %LOCALAPPDATA%\(rsElageR\(rselager.log
 (Windows).
-Die PID-Datei
-.I elager.pid
-wird daneben geschrieben.
+Die PID-Datei wird daneben geschrieben, benannt nach der Logdatei mit
+.I .pid
+(standardmäßig
+.IR elager.pid ).
 Umgebung:
 .BR ELAGER_LOG .
 .TP
@@ -317,6 +331,16 @@ Port 0 ist nur zusammen mit
 erlaubt.
 Umgebung:
 .BR ELAGER_BIND .
+.TP
+.B \-\-ipc\-only
+.B serve
+ohne HTTP-Server: nur MCP über den IPC-Endpunkt für
+.BR "elager \-\-mcp" .
+.B elager \-\-mcp
+nutzt das von selbst, wenn kein
+.B \-\-bind
+angegeben ist und der eingestellte Port belegt ist (meist von der Instanz
+einer anderen Datenbank).
 .TP
 .B \-\-no\-browser
 Öffnet beim Start keinen Webbrowser.
@@ -431,6 +455,15 @@ Wie
 .B ELAGER_AI_USER
 Wie
 .BR \-\-ai\-user .
+.TP
+.B ELAGER_KICAD
+Das KiCad-Programm, das „In KiCad öffnen“ startet (Vorgabe: \fBkicad\fR im PATH oder in \fI~/.local/bin\fR, ein KiCad-AppImage in \fI/opt\fR oder \fI~/Applications\fR, Flatpak, unter macOS \fBopen \-a KiCad\fR, unter Windows die neueste \fIkicad.exe\fR unter \fIProgram Files\\KiCad\fR).
+.TP
+.B ELAGER_KICAD_CLI
+Das kicad-cli-Programm für die 3D-Ansicht (Suche wie bei \fBELAGER_KICAD\fR).
+.TP
+.B ELAGER_GERBVIEW
+Das GerbView-Programm für „In GerbView öffnen“ (Suche wie bei \fBELAGER_KICAD\fR).
 .PP
 Eine Kommandozeilenoption hat Vorrang vor ihrer Umgebungsvariablen; beide
 haben Vorrang vor der
@@ -455,6 +488,45 @@ und der Protokolldatei unter Windows.
 .TP
 .B ELAGER_DAEMON_CHILD
 Wird intern im Hintergrundprozess gesetzt; nicht selbst setzen.
+.TP
+.B RUNTIME_DIRECTORY
+Ordner für die IPC-Sockets, von systemd gesetzt
+.RB ( RuntimeDirectory= );
+hat Vorrang vor
+.BR XDG_RUNTIME_DIR .
+.TP
+.B XDG_RUNTIME_DIR
+Der Unterordner
+.B elager
+enthält die IPC-Sockets (siehe
+.BR EINZELINSTANZ ).
+.TP
+.B ELAGER_MCP_STANDALONE
+Mit dem Wert
+.B 1
+öffnet
+.B elager \-\-mcp
+die Datenbank selbst, statt die laufende Instanz zu benutzen.
+Nur für Tests.
+.TP
+.B ELAGER_UPGRADE_WAIT
+Sekunden, die ein Start insgesamt auf ein anderswo laufendes Upgrade der
+ElageR-Erweiterung wartet (Marker in
+.BR elager_temp );
+Standard 120.
+.TP
+.B ELAGER_START_WAIT
+Sekunden, die Hintergrundstart,
+.B \-\-mcp
+und der Aufbau einer MCP-Sitzung auf eine startende Instanz warten, zuzüglich
+.BR ELAGER_UPGRADE_WAIT ;
+Standard 30.
+.PP
+.B ELAGER_DB_URL
+und
+.B ELAGER_TOKEN
+werden nach dem Einlesen aus der Umgebung entfernt, damit von ElageR
+gestartete Programme (Browser, KiCad, ...) sie nicht erben.
 .SH DATEIEN
 .TP
 .I EleLa.ini
@@ -520,8 +592,25 @@ zum Beenden aus und endet mit Status 0.
 Endet der Hintergrundprozess sofort oder antwortet er nicht rechtzeitig,
 werden die letzten Zeilen angezeigt, die er ins Protokoll geschrieben hat, und
 der Rückgabewert ist 1.
-Ist der Port schon belegt (läuft bereits ein anderes ElageR?), wird nichts
-gestartet.
+Antwortet auf dem Port bereits ElageR desselben OS-Benutzers, wird nichts
+gestartet: dessen Seite öffnet sich im Browser (außer mit
+.BR \-\-no\-browser ),
+der Rückgabewert ist 0 \(em der Desktop-Starter
+.B ElageR
+ruft bei jedem Klick
+.B elager serve
+auf.
+Mit
+.B \-f
+endet derselbe Fall ebenfalls mit 0, noch bevor die Datenbank geöffnet wird.
+In die Instanz eines Programms eines anderen OS-Benutzers steigt ElageR nie
+ein: Rückgabewert 77 (siehe
+.BR RÜCKGABEWERT ).
+Jedes andere Programm auf dem Port ist ein Fehler.
+Scheitert der Start und ist die Standardfehlerausgabe kein Terminal
+(Desktop-Starter), erscheint die Meldung zusätzlich als
+Desktop-Benachrichtigung
+.RB ( notify\-send ).
 .PP
 Den Hintergrundserver beendet man mit
 .BI "kill " PID
@@ -535,7 +624,32 @@ Für systemd
 Container und zur Fehlersuche
 .B \-f
 verwenden.
-Eine minimale Unit:
+Die Pakete bringen die User-Unit
+.I /usr/lib/systemd/user/elager.service
+.RB ( "elager serve \-\-foreground \-\-no\-browser" ,
+.BR Restart=on\-failure ,
+.B RestartPreventExitStatus
+und
+.B SuccessExitStatus
+für 77 und 78) und den Starter
+.I /usr/share/applications/elager.desktop
+mit.
+Das Debian-Paket schaltet die Unit bei der Erstinstallation für alle Benutzer
+ein
+.RB ( "systemctl \-\-global enable" ;
+ein Upgrade lässt diese Einstellung in Ruhe); sie startet bei der nächsten
+Anmeldung.
+Je Benutzer:
+.B systemctl \-\-user start elager
+startet sofort,
+.B systemctl \-\-user mask \-\-now elager
+schaltet ab.
+Auf einem Rechner mit mehreren Benutzern bekommt jeder einen eigenen Port
+.RB ( "[Server] Bind"
+in der
+.IR ElageR.ini ),
+sonst endet der Dienst des zweiten Benutzers mit Rückgabewert 77.
+Eine minimale System-Unit:
 .PP
 .in +4n
 .EX
@@ -545,6 +659,139 @@ User=elager
 ExecStart=/usr/bin/elager \-f \-\-ini /srv/elela/EleLa.ini serve \-\-no\-browser
 .EE
 .in
+.SH EINZELINSTANZ
+Auf einer Datenbank darf nur ein ElageR-Prozess arbeiten, und auf einem Port
+darf nur einer lauschen \(em eine Instanz pro Datenbank und pro Port.
+Andere Datenbanken auf anderen Ports sind nie betroffen: Neben einer Instanz
+auf PostgreSQL startet eine zweite auf einer Test-SQLite-Datei und einem
+anderen Port ganz normal.
+.TP
+.B SQLite-Sperre
+Eine SQLite-Datei wird zusätzlich über eine Sperrdatei gesperrt, benannt nach
+Gerät und Inode der Datenbankdatei, in
+.I ~/.local/state/elager/locks
+(neben der Datenbank wird nichts angelegt); so zählen auch andere
+Schreibweisen desselben Pfads und andere Laufzeitordner.
+Ein zweiter Prozess wird mit Nennung der laufenden Instanz abgewiesen.
+Der Sperrordner gehört dem OS-Benutzer: Zwei Benutzer auf derselben Datei
+sperren sich nicht gegenseitig.
+Unter Windows gibt es hier keine Inode: Schlüssel ist der kanonische Pfad,
+ein Hardlink oder ein anderer Freigabepfad zählt also als andere Datenbank.
+.TP
+.B IPC-Endpunkt
+Jede Instanz lauscht auf einem lokalen Endpunkt je Datenbank und je Port;
+so kann ein zweiter Prozess sie benennen (PID, Adresse, Modus) und
+.B elager \-\-mcp
+mit ihr sprechen.
+Unix: Sockets
+.BI db\- hash .sock
+und
+.BI port\- port .sock
+(Ordner 0700, Socket 0600, nur derselbe Benutzer darf sich verbinden) in
+.B $RUNTIME_DIRECTORY
+(systemd
+.BR RuntimeDirectory= ),
+sonst
+.BR $XDG_RUNTIME_DIR/elager ,
+sonst
+.BI /run/user/ uid /elager\fR,\fP
+sonst
+.IR ~/.local/state/elager/run .
+Die Sperren, denen sie gehören, liegen in
+.IR ~/.local/state/elager/locks .
+Verschwindet der Socket (z.\~B. leert eine Abmeldung
+.BR /run/user ),
+legt der Server ihn binnen zehn Sekunden neu an.
+Windows: Named Pipes
+.BI \e\e.\epipe\eelager\- benutzer \-db\- hash\fR.\fP
+Die Pipes haben die Standard-Sicherheit des Prozesses: Ihr Name ist
+vorhersagbar, eine eigene Zugriffsliste und eine Prüfung des Prozesses auf der
+Gegenseite gibt es noch nicht.
+Auf einem Windows-Rechner mit weiteren lokalen Benutzern könnte ein anderer
+Benutzer die Pipe zuerst anlegen und sich als Instanz ausgeben; dort ElageR
+nur für einen Benutzer einsetzen.
+Lässt sich kein Endpunkt anlegen (gehärteter Dienst), warnt ElageR und läuft
+ohne IPC.
+Die Erkennung gilt je OS-Benutzer: Ein Dienst unter einem anderen Benutzer
+wird von einem
+.B elager \-\-mcp
+auf dem Desktop nicht gefunden.
+Mehrbenutzerbetrieb ist ausdrücklich nicht Ziel.
+.TP
+.B Versionsschutz
+Ist die ElageR-Erweiterung in der Datenbank
+.RB ( elager_meta ,
+.BR ddl_version )
+neuer, als dieses Programm kennt, brechen
+.BR serve ,
+eine Standalone-MCP-Instanz und
+.B db install\fR/\fPuninstall
+mit einer Meldung ab, die beide Versionen und, falls vermerkt, die
+ElageR-Version nennt, die zuletzt aktualisiert hat
+.RB ( elager_meta.elager_version ).
+.B db info
+funktioniert weiter.
+Geprüft wird nur beim Start; ein schon laufendes älteres ElageR merkt ein
+späteres Upgrade nicht.
+.TP
+.B Upgrade-Marker
+Vor Installation, Upgrade oder Entfernen der Erweiterung legt ElageR in der
+Hilfstabelle
+.B elager_temp
+die Spalte
+.BI upgrade_v Ziel _ Rechner _ ID _ PID
+an (eigene Anweisung, sofort sichtbar), erledigt die Arbeit und löscht die
+Spalte wieder.
+Ein ElageR, das währenddessen auf derselben Datenbank startet, wartet (siehe
+.BR ELAGER_UPGRADE_WAIT )
+und prüft danach die Version erneut; ein Marker, der stehen bleibt, wird mit
+Rechner, PID und Hinweis zum Entfernen von Hand gemeldet.
+Ein Marker dieses Rechners, dessen Prozess nicht mehr läuft, wird
+automatisch entfernt (mit
+.B \-\-readonly
+nur gemeldet).
+Verwaist ist auch ein Marker mit dem Namen dieses Prozesses, den er nicht
+gesetzt hat (PID nach einem Absturz neu vergeben, etwa PID 1 in einem neu
+gestarteten Container).
+.I ID
+benennt den PID-Raum: ein Hash aus Maschinen-ID (die ersten 8 Zeichen von
+.IR /etc/machine\-id ,
+wenn sie Hex sind, sonst eine Ersatz-ID im Zustandsordner, je OS-Benutzer) und
+PID-Namensraum.
+Über Waisen wird nur unter Linux entschieden, wenn beides bekannt ist; sonst
+(macOS, Windows, Zustandsordner nicht beschreibbar) ist die ID zufällig, und
+Marker werden nur abgewartet, nie entfernt.
+Das Entfernen der Erweiterung nutzt
+.BR uninstall_v0_ \&…;
+.B db uninstall \-\-purge
+löscht auch
+.BR elager_temp ,
+außer ein anderes ElageR hat gerade einen Marker gesetzt.
+.PP
+Ein zweites
+.B elager serve
+für eine Datenbank, die schon bedient wird, meldet die laufende Instanz und
+öffnet, sofern nicht
+.B \-\-no\-browser
+angegeben ist, deren Oberfläche (Rückgabewert 0); mit
+.B \-f
+endet er mit Rückgabewert 79.
+Eine weitere ElageR-Instanz auf demselben Port wird ebenfalls abgewiesen.
+.B db install
+und
+.B db uninstall
+verweigern, solange eine Instanz läuft;
+.B db info
+und
+.B db ddl
+sind erlaubt.
+Für einen gehärteten systemd-Dienst
+.B RuntimeDirectory=elager
+setzen (Systemdienst:
+.BR /run/elager ,
+Benutzerdienst:
+.BR $XDG_RUNTIME_DIR/elager );
+Clients suchen auch dort.
 .SH MCP
 ElageR spricht das Model Context Protocol.
 Es bietet 31 Werkzeuge, um den Bestand zu durchsuchen und anzusehen, und,
@@ -568,10 +815,50 @@ Gespeicherte Passwörter von Adressen werden niemals herausgegeben.
 liest JSON-RPC-Nachrichten zeilenweise von der Standardeingabe und antwortet
 auf der Standardausgabe; die Protokollausgabe geht auf die
 Standardfehlerausgabe.
-Es startet keinen HTTP-Server und löst sich nie vom Terminal, kann also neben
-einem bereits laufenden
+Es öffnet die Datenbank nicht, sondern verbindet sich über den lokalen
+IPC-Endpunkt mit der laufenden ElageR-Instanz der Datenbank und reicht die
+Nachrichten weiter; die Werkzeuge sind also genau die des Endpunkts
+.BR /mcp .
+Läuft keine Instanz, wird
 .B elager serve
-auf derselben Datenbank laufen.
+im Hintergrund gestartet, ohne Browser, mit den angegebenen neutralen Optionen
+.RB ( \-\-config ,
+.BR \-\-ini ,
+.BR \-\-db ,
+.BR \-\-doc\-root ,
+.BR \-\-path\-map ,
+.BR \-\-bind ,
+.BR \-\-log ,
+.BR \-\-user ,
+.BR \-\-token ,
+.BR \-\-ai\-user );
+sie läuft danach weiter.
+.B \-\-readonly
+und
+.B \-\-ai\-readonly
+des Clients schränken nur dessen eigene Sitzung ein.
+Einen Server startet der Client nur bei seinem eigenen Start, höchstens
+zweimal; ein bleibender Fehler (Port oder Datenbank belegt, Erweiterung zu
+neu, keine Datenbank; erkannt am Rückgabewert) wird nicht wiederholt, und ein
+solcher Start zeigt nie eine Desktop-Benachrichtigung.
+Ohne
+.B \-\-bind
+und mit belegtem eingestelltem Port (meist von der Instanz einer anderen
+Datenbank) läuft dieser Server ohne HTTP
+.RB ( \-\-ipc\-only ).
+Endet die Instanz später, startet der Client selbst keine neue: Ein absichtlich
+gestoppter Server bleibt gestoppt, und der systemd-Unit kommt nichts in die
+Quere.
+Beim geordneten Beenden verabschiedet sich der Server über IPC.
+Offene Anfragen bekommen einen JSON-RPC-Fehler; bei einem Werkzeugaufruf heißt
+es, das Ergebnis sei unbekannt und vor einer Wiederholung zu prüfen (etwa mit
+.B recent_movements
+oder
+.BR audit_trail ).
+Sobald wieder eine Instanz der Datenbank läuft (etwa nach
+.BR "systemctl \-\-user start elager" ),
+verbindet sich der Client neu und wiederholt den MCP-Handshake.
+Eine bestehende Client-Einrichtung muss nicht geändert werden.
 Anmeldung bei Claude Code:
 .PP
 .in +4n
@@ -707,15 +994,44 @@ wurde der Hintergrundserver gestartet und antwortet, oder der
 Vordergrundserver wurde regulär beendet.
 .TP
 .B 1
-Ein Fehler ist aufgetreten (Datenbank nicht erreichbar, keine
-.I EleLa.ini
-gefunden, keine EleLa-Datenbank, Port belegt, Hintergrundprozess
-fehlgeschlagen, \&...).
+Ein Fehler ist aufgetreten (Datenbank nicht erreichbar, Hintergrundprozess
+fehlgeschlagen, \&...); bleibende Ursachen haben unten eigene Werte.
 Die Meldung erscheint auf der Standardfehlerausgabe mit dem Präfix
 .BR Fehler: .
 .TP
 .B 2
 Ungültige Kommandozeile (unbekannte Option, ungültiger Wert).
+.TP
+.B 65
+Die Datenbank weist dieses ElageR ab, bis jemand eingreift: Die
+ElageR-Erweiterung ist neuer als das Programm, ein Upgrade-Marker ist stehen
+geblieben, es ist keine EleLa-Datenbank, oder die SQLite-Datei lässt sich nicht
+öffnen.
+Die systemd-Unit startet darauf nicht neu.
+.TP
+.B 77
+.B serve
+wurde abgelehnt, weil ein Programm eines anderen OS-Benutzers auf dem Port
+lauscht; in die Instanz eines anderen Benutzers steigt ElageR nie ein.
+Die systemd-Unit startet darauf nicht neu und gilt nicht als fehlgeschlagen.
+.TP
+.B 78
+Keine Datenbank angegeben: keine
+.I EleLa.ini
+gefunden und kein
+.BR \-\-db .
+Die systemd-Unit startet darauf nicht neu und gilt nicht als fehlgeschlagen.
+.TP
+.B 79
+Die Datenbank oder der Port wird schon von einer anderen ElageR-Instanz
+dieses Benutzers bedient (IPC-Endpunkt, SQLite-Sperre oder Port belegt), etwa
+von einer, die
+.B elager \-\-mcp
+gestartet hat.
+Die systemd-Unit startet darauf nicht neu und gilt nicht als fehlgeschlagen.
+.PP
+.B elager \-\-mcp
+wiederholt einen Start nicht, der mit 65, 77, 78 oder 79 endete.
 .SH BEISPIELE
 Neben der
 .I EleLa.ini

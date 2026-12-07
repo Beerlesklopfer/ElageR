@@ -6,6 +6,7 @@
   // a "+" next to it creates the entry and selects it.
   import { tick } from 'svelte';
   import Modal from './Modal.svelte';
+  import PathField from './PathField.svelte';
   import { t } from '../lib/i18n.svelte.js';
   // `error`: message shown inside the dialog (toasts sit behind the modal backdrop).
   // A text field may carry `max` (column length, e.g. VARCHAR(50)): the input takes no more.
@@ -66,6 +67,13 @@
     {#each fields as f}
       {#if f.type === 'checkbox'}
         <label class="check" class:wide={f.wide}><input type="checkbox" bind:checked={v[f.key]} disabled={f.disabled} /> {f.label}</label>
+      {:else if f.type === 'dir' || f.type === 'file'}
+        <!-- no <label> around it: the chooser dialog inside would forward clicks to the input -->
+        <div class="field" class:wide={f.wide}>
+          <label for={`${formId}-${f.key}`}>{f.label}</label>
+          <PathField id={`${formId}-${f.key}`} mode={f.type} ext={f.ext ?? ''} bind:value={v[f.key]} />
+          {#if f.hint}<small class="hint">{f.hint}</small>{/if}
+        </div>
       {:else}
         <label class="field" class:wide={f.wide || f.type === 'textarea'}>
           {f.label}
@@ -106,5 +114,7 @@
   .error { margin: 0; padding: var(--s2) var(--s3); border-left: 3px solid var(--red); color: var(--red); background: rgba(23, 32, 30, 0.04); border-radius: var(--r-s); }
   .pick { display: flex; gap: var(--s2); align-items: center; }
   .pick select { flex: 1; min-width: 0; font-size: 0.95rem; color: var(--ink); }
+  div.field { display: grid; gap: 2px; font-size: 0.86rem; color: var(--ink-2); }
+  div.field :global(input) { font-size: 0.95rem; color: var(--ink); }
   .check { display: flex; align-items: center; gap: var(--s2); align-self: end; height: 34px; }
 </style>

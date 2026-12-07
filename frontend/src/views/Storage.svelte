@@ -1,6 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  import { partClick } from '../lib/partpopup.svelte.js';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { qty, pic } from '../lib/format.js';
@@ -138,7 +139,7 @@
             <div class="cell" class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
               {#each c.items as e (e.id)}
                 <div class="crow">
-                  <a href={`#/parts/${e.bauteil_id}`} title={`${e.bauteil} ${e.variante ?? ''}`}>
+                  <a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh)} title={`${e.bauteil} ${e.variante ?? ''}`}>
                     <span class="cname">{e.bauteil}</span>
                     <span class="cqty mono">{qty(e.menge)}</span>
                   </a>
@@ -158,7 +159,7 @@
             {#each contents as e (e.id)}
               <tr class:low={low(e)} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)}>
                 <td class="mono">{e.lagernr ?? ''}{#if e.lagerposx} <span class="muted">({e.lagerposx}/{e.lagerposy})</span>{/if}</td>
-                <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`}><strong>{e.bauteil}</strong></a></span></td>
+                <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh)}><strong>{e.bauteil}</strong></a></span></td>
                 <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
                 <td class="num mono strong">{qty(e.menge)}</td>
                 <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>

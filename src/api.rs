@@ -58,16 +58,18 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status = match self.0.downcast_ref::<DomainError>() {
+        let ApiError(e) = self;
+        let e = crate::db::user_error(e);
+        let status = match e.downcast_ref::<DomainError>() {
             Some(DomainError::NotFound(_)) => StatusCode::NOT_FOUND,
             Some(DomainError::Invalid(_)) => StatusCode::BAD_REQUEST,
             Some(DomainError::Conflict(_)) => StatusCode::CONFLICT,
             None => StatusCode::INTERNAL_SERVER_ERROR,
         };
         if status == StatusCode::INTERNAL_SERVER_ERROR {
-            tracing::error!("{:#}", self.0);
+            tracing::error!("{e:#}");
         }
-        (status, Json(json!({ "error": format!("{:#}", self.0) }))).into_response()
+        (status, Json(json!({ "error": format!("{e:#}") }))).into_response()
     }
 }
 
@@ -125,7 +127,7 @@ fn photo_token_ok(state: &AppState, req: &axum::extract::Request) -> bool {
     }
     let t = &state.read_token;
     let path = req.uri().path();
-    if req.method() != axum::http::Method::GET || !(path.starts_with("/photos/") || path.starts_with("/api/photos/") || path == "/files" || path == "/api/files" || path == "/files/zip" || path == "/api/files/zip") {
+    if req.method() != axum::http::Method::GET || !(path.starts_with("/photos/") || path.starts_with("/api/photos/") || path == "/files" || path == "/api/files" || path == "/files/zip" || path == "/api/files/zip" || path == "/files/sc/thumb" || path == "/api/files/sc/thumb") {
         return false;
     }
     req.uri()
@@ -204,8 +206,11 @@ pub fn router(state: Shared) -> Router {
         .route("/types", get(types))
         .route("/parts", get(list_parts).post(create_part))
         .route("/parts/{id}", get(get_part).put(update_part).delete(delete_part))
+        .route("/parts/{id}/cad", get(get_part_cad))
         .route("/variants", post(create_variant))
         .route("/variants/{id}", put(update_variant).delete(delete_variant))
+        .route("/variants/{id}/cad-files", post(link_cad_file))
+        .route("/cad-files/{id}", axum::routing::delete(unlink_cad_file))
         .route("/suppliers", post(create_supplier))
         .route("/suppliers/{id}", put(update_supplier).delete(delete_supplier))
         .route("/stock/book", post(book))
@@ -222,8 +227,14 @@ pub fn router(state: Shared) -> Router {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}", get(get_project).put(update_project))
         .route("/projects/{id}/availability", get(project_availability))
+        .route("/projects/{id}/summary", get(project_summary))
         .route("/projects/{id}/produce", post(project_produce))
         .route("/projects/{id}/order-missing", post(project_order_missing))
+        .route("/open-kicad", post(open_kicad))
+        .route("/open-gerbview", post(open_gerbview))
+        .route("/open-solidcraft", post(open_solidcraft))
+        .route("/board3d", get(board3d))
+        .route("/gerbers", get(gerbers))
         .route("/projects/{id}/bom", post(project_bom).layer(axum::extract::DefaultBodyLimit::max(kicad_body_limit())))
         .route("/positions", post(create_position))
         .route("/positions/{id}", put(update_position).delete(delete_position))
@@ -238,6 +249,9 @@ pub fn router(state: Shared) -> Router {
         .route("/photos/{id}", get(photo))
         .route("/files", get(files))
         .route("/files/zip", get(files_zip))
+        .route("/files/model", get(files_model))
+        .route("/files/sc", get(files_sc))
+        .route("/files/sc/thumb", get(files_sc_thumb))
         .route("/audit", get(audit))
         .route("/settings", get(settings_get))
         .route("/settings/{file}", put(settings_put))
@@ -277,6 +291,8 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "ai_readonly": st.ai_readonly,
         "ini_path": st.ini_path,
         "files_enabled": st.files.enabled(),
+        // ElageR runs on this machine: desktop actions (open in KiCad) make sense
+        "local": st.loopback_only,
         "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
         "exe_path": std::env::current_exe().ok().map(|p| p.display().to_string()),
     })))
@@ -296,6 +312,31 @@ async fn list_parts(State(st): State<Shared>, Query(f): Query<parts::PartFilter>
 
 async fn get_part(State(st): State<Shared>, Path(id): Path<i64>) -> R<parts::PartDetail> {
     Ok(Json(parts::part_detail(&st.db, id).await?))
+}
+
+/// ECAD data per variant (symbol, footprints of its package, 3D models). The
+/// local KiCad libraries are only consulted where server tools are allowed.
+async fn get_part_cad(State(st): State<Shared>, Path(id): Path<i64>) -> R<crate::domain::ecad::PartCad> {
+    let resolve = server_tools_allowed(&st).is_ok();
+    Ok(Json(crate::domain::ecad::part_cad(&st.db, &st.files, id, resolve).await?))
+}
+
+#[derive(Deserialize)]
+struct LinkCad {
+    path: String,
+    #[serde(default)]
+    bemerkung: Option<String>,
+}
+
+/// Links a CAD file (STEP, SolidCraft, GLB …) directly to a variant (`elager_cad`).
+async fn link_cad_file(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<LinkCad>) -> R<J> {
+    let id = crate::domain::cadfiles::link(&st.db, &a, id, &b.path, b.bemerkung.as_deref()).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn unlink_cad_file(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    crate::domain::cadfiles::unlink(&st.db, &a, id).await?;
+    Ok(ok())
 }
 
 async fn create_part(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {
@@ -487,6 +528,10 @@ async fn project_availability(State(st): State<Shared>, Path(id): Path<i64>, Que
     Ok(Json(projects::availability(&st.db, id, q.quantity.unwrap_or(1.0)).await?))
 }
 
+async fn project_summary(State(st): State<Shared>, Path(id): Path<i64>, Query(q): Query<QtyQ>) -> R<projects::Summary> {
+    Ok(Json(projects::summary(&st.db, id, q.quantity.unwrap_or(1.0)).await?))
+}
+
 async fn project_produce(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(q): Json<QtyQ>) -> R<projects::ProductionResult> {
     Ok(Json(
         projects::produce(&st.db, &a, id, q.quantity.unwrap_or(1.0), q.use_related.unwrap_or(false)).await?,
@@ -646,6 +691,8 @@ pub async fn resolve_blocking(st: &AppState, raw: &str) -> anyhow::Result<Option
 
 /// Largest file delivered in one piece.
 const MAX_FILE: u64 = 256 * 1024 * 1024;
+/// Largest STEP file the 3D viewer triangulates in the browser (also in Model3D.svelte).
+const MAX_STEP: u64 = 50 * 1024 * 1024;
 
 /// Types a browser may show inline; everything else (HTML, SVG, …) is a download,
 /// so files from the document folders can never run script on the API's origin.
@@ -746,6 +793,109 @@ async fn files(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Resp
         .into_response())
 }
 
+/// A document path that must name an existing file (not a folder).
+async fn resolve_file(st: &AppState, raw: &str) -> Result<Result<std::path::PathBuf, Response>, ApiError> {
+    if !st.files.enabled() {
+        return Ok(Err((StatusCode::NOT_FOUND, Json(json!({"error": "Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten)"}))).into_response()));
+    }
+    match resolve_blocking(st, raw).await?.filter(|p| p.is_file()) {
+        Some(p) => Ok(Ok(p)),
+        None => Ok(Err((StatusCode::NOT_FOUND, Json(json!({"error": "Datei nicht gefunden oder nicht freigegeben"}))).into_response())),
+    }
+}
+
+/// The mesh the 3D viewer shows for a CAD file (see `files::mesh_for`); the format
+/// is in `X-ElageR-Mesh` (glb, stl, obj, step), the file it came from in `X-ElageR-Mesh-File`.
+async fn files_model(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
+    let p = match resolve_file(&st, &q.path).await? {
+        Ok(p) => p,
+        Err(r) => return Ok(r),
+    };
+    let fa = st.files.clone();
+    let src = p.clone();
+    let Some((mesh, kind)) = tokio::task::spawn_blocking(move || crate::files::mesh_for(&fa, &src)).await.map_err(anyhow::Error::from)? else {
+        let stem = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("Kein 3D-Netz zu dieser Datei. Lege daneben ein „{stem}.glb“ (oder .stl/.obj) ab, z. B. als Export aus SolidCraft.")})),
+        )
+            .into_response());
+    };
+    let len = tokio::fs::metadata(&mesh).await.map_err(anyhow::Error::from)?.len();
+    if len > MAX_FILE {
+        return Ok((StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error": "3D-Netz ist zu groß"}))).into_response());
+    }
+    // STEP is triangulated in the browser: its memory need is a multiple of the file size
+    if kind == "step" && len > MAX_STEP {
+        let stem = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Ok((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"error": format!(
+                "STEP-Datei ist mit {} MB zu groß für die Anzeige im Browser (höchstens {} MB). Lege daneben ein „{stem}.glb“ ab (Export aus dem CAD-Programm), dann zeigt ElageR dieses.",
+                len.div_ceil(1024 * 1024),
+                MAX_STEP / (1024 * 1024)
+            )})),
+        )
+            .into_response());
+    }
+    let bytes = tokio::fs::read(&mesh).await.map_err(anyhow::Error::from)?;
+    let name = mesh.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let enc = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC).to_string();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "private, max-age=60".to_string()),
+            (header::HeaderName::from_static("x-elager-mesh"), kind.to_string()),
+            (header::HeaderName::from_static("x-elager-mesh-file"), enc),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// Features, components and thumbnail flag of a SolidCraft design (`.sc`).
+async fn files_sc(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
+    let p = match resolve_file(&st, &q.path).await? {
+        Ok(p) => p,
+        Err(r) => return Ok(r),
+    };
+    let fa = st.files.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let mut info = crate::files::sc_info(&p)?;
+        info["mesh"] = json!(crate::files::mesh_for(&fa, &p).map(|(m, _)| m.file_name().map(|n| n.to_string_lossy().into_owned())));
+        anyhow::Ok(info)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    match res {
+        Ok(info) => Ok(Json(info).into_response()),
+        Err(e) => Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": e.to_string()}))).into_response()),
+    }
+}
+
+/// The thumbnail SolidCraft keeps in a design.
+async fn files_sc_thumb(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
+    let p = match resolve_file(&st, &q.path).await? {
+        Ok(p) => p,
+        Err(r) => return Ok(r),
+    };
+    let png = tokio::task::spawn_blocking(move || crate::files::sc_thumbnail(&p)).await.map_err(anyhow::Error::from)?;
+    match png {
+        Ok(Some(b)) => Ok((
+            [
+                (header::CONTENT_TYPE, "image/png".to_string()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (header::CACHE_CONTROL, "private, max-age=60".to_string()),
+            ],
+            b,
+        )
+            .into_response()),
+        Ok(None) => Ok((StatusCode::NOT_FOUND, Json(json!({"error": "Die Datei hat kein Vorschaubild"}))).into_response()),
+        Err(e) => Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": e.to_string()}))).into_response()),
+    }
+}
+
 /// Directory as ZIP download (e.g. the Gerber folder for the board house).
 async fn files_zip(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
     let Some(p) = resolve_blocking(&st, &q.path).await?.filter(|p| p.is_dir()) else {
@@ -772,6 +922,78 @@ async fn files_zip(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<
         bytes,
     )
         .into_response())
+}
+
+/// Project folder resolved inside the document roots, or the reason why not.
+async fn project_dir(st: &AppState, raw: &str) -> Result<std::path::PathBuf, ApiError> {
+    if !st.files.enabled() {
+        return Err(DomainError::Conflict(
+            "Der Projektordner ist nicht freigegeben: unter Einstellungen → ElageR.ini → Dateien → DocRoot den Ordner eintragen (z. B. ~/Nextcloud/KiCAD) und ElageR neu starten".into(),
+        )
+        .into());
+    }
+    Ok(resolve_blocking(st, raw)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Projektordner nicht gefunden oder nicht freigegeben".into()))?)
+}
+
+/// 3D model of the project's board as GLB (exported by kicad-cli, cached until the board changes).
+/// Header `X-ElageR-Missing-Models`: designators without a 3D model, comma-separated.
+async fn board3d(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
+    let dir = project_dir(&st, &q.path).await?;
+    let fa = st.files.clone();
+    let pcb = tokio::task::spawn_blocking(move || crate::kicadapp::pcb_file(&dir).filter(|f| fa.allowed(f)))
+        .await
+        .map_err(anyhow::Error::from)?
+        .ok_or_else(|| DomainError::NotFound("Keine Platine (.kicad_pcb) im Projektordner".into()))?;
+    let b = crate::kicadapp::board_glb(&pcb).await.map_err(|e| DomainError::Conflict(format!("3D-Export fehlgeschlagen: {e}")))?;
+    let bytes = tokio::fs::read(&b.glb).await.map_err(anyhow::Error::from)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "model/gltf-binary".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::HeaderName::from_static("x-elager-missing-models"), b.missing.join(",")),
+            (header::HeaderName::from_static("x-elager-board"), percent_encoding::utf8_percent_encode(&pcb.file_name().unwrap_or_default().to_string_lossy(), percent_encoding::NON_ALPHANUMERIC).to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// The Gerber set of a project folder (directory with the most Gerber/drill files).
+async fn gerbers(State(st): State<Shared>, Query(q): Query<FilesQ>) -> R<J> {
+    let root = project_dir(&st, &q.path).await?;
+    let fa = st.files.clone();
+    let set = tokio::task::spawn_blocking(move || crate::kicadapp::gerber_set(&fa, &root)).await.map_err(anyhow::Error::from)?;
+    let Some((dir, files)) = set else {
+        return Ok(Json(json!({ "dir": null, "files": [] })));
+    };
+    let files: Vec<J> = files
+        .iter()
+        .map(|f| json!({ "name": f.file_name().map(|n| n.to_string_lossy().into_owned()), "path": f.display().to_string() }))
+        .collect();
+    Ok(Json(json!({ "dir": dir.display().to_string(), "files": files })))
+}
+
+/// Open the project's Gerber set in KiCad's GerbView on this machine.
+async fn open_gerbview(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> {
+    if !st.loopback_only {
+        return Err(DomainError::Conflict("GerbView öffnen geht nur, wenn ElageR auf diesem Rechner läuft (--bind 127.0.0.1)".into()).into());
+    }
+    let root = project_dir(&st, &b.path).await?;
+    let fa = st.files.clone();
+    let (dir, files) = tokio::task::spawn_blocking(move || crate::kicadapp::gerber_set(&fa, &root))
+        .await
+        .map_err(anyhow::Error::from)?
+        .ok_or_else(|| DomainError::NotFound("Keine Gerber-Dateien im Projektordner".into()))?;
+    let n = files.len();
+    let how = tokio::task::spawn_blocking(move || crate::kicadapp::launch(crate::kicadapp::Tool::Gerbview, &files))
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("GerbView nicht startbar: {e}"))?;
+    tracing::info!("GerbView geöffnet ({how}): {} Dateien aus {}", n, dir.display());
+    Ok(Json(json!({ "opened": n })))
 }
 
 #[derive(Deserialize)]
@@ -825,6 +1047,81 @@ mod origin_tests {
 // ---------------------------------------------------------------------------
 // Settings files (EleLa.ini, ElageR.ini) and the server-side path chooser
 // ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct OpenKicad {
+    /// Project folder or KiCad file as stored (EleLa form, placeholders allowed).
+    path: String,
+}
+
+/// Opens the KiCad project of a folder/file with the desktop's default program.
+/// Only when ElageR listens on loopback (a remote browser would start KiCad on the
+/// server, not on its own machine) and only inside the released document folders.
+async fn open_kicad(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> {
+    if !st.loopback_only {
+        return Err(DomainError::Conflict("KiCad öffnen geht nur, wenn ElageR auf diesem Rechner läuft (--bind 127.0.0.1)".into()).into());
+    }
+    if !st.files.enabled() {
+        return Err(DomainError::Conflict(
+            "Der Projektordner ist nicht freigegeben: unter Einstellungen → ElageR.ini → Dateien → DocRoot den Ordner eintragen (z. B. ~/Nextcloud/KiCAD) und ElageR neu starten".into(),
+        )
+        .into());
+    }
+    let path = resolve_blocking(&st, &b.path)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Projektordner nicht gefunden oder nicht freigegeben".into()))?;
+    let fa = st.files.clone();
+    let file = tokio::task::spawn_blocking(move || crate::domain::kicad::project_file(&path).filter(|f| fa.allowed(f)))
+        .await
+        .map_err(anyhow::Error::from)?
+        .ok_or_else(|| DomainError::NotFound("Kein KiCad-Projekt (.kicad_pro) im Projektordner".into()))?;
+    let how = tokio::task::spawn_blocking({
+        let file = file.clone();
+        move || {
+            // not the desktop's default handler: `.kicad_pro` is JSON and would open in a
+            // text editor. Only a schematic or board without project falls back to it.
+            let pro = file.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("kicad_pro"));
+            crate::kicadapp::launch(crate::kicadapp::Tool::Kicad, std::slice::from_ref(&file)).or_else(|e| {
+                if pro {
+                    Err(e.to_string())
+                } else {
+                    open::that_detached(&file).map(|_| "Standardprogramm".to_string()).map_err(|e| e.to_string())
+                }
+            })
+        }
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(|e| DomainError::Conflict(format!("KiCad nicht startbar: {e} (Pfad mit ELAGER_KICAD setzen)")))?;
+    tracing::info!("KiCad geöffnet ({how}): {}", file.display());
+    Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()), "how": how })))
+}
+
+/// Opens a SolidCraft design (`.sc`) or a STEP file in SolidCraft. Like KiCad only
+/// when ElageR and the browser are on the same computer, and only inside the released
+/// document folders.
+async fn open_solidcraft(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> {
+    if !st.loopback_only {
+        return Err(DomainError::Conflict("SolidCraft öffnen geht nur, wenn ElageR auf diesem Rechner läuft (--bind 127.0.0.1)".into()).into());
+    }
+    let file = resolve_blocking(&st, &b.path)
+        .await?
+        .filter(|p| p.is_file())
+        .ok_or_else(|| DomainError::NotFound("Datei nicht gefunden oder nicht freigegeben".into()))?;
+    let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if !matches!(ext.as_str(), "sc" | "step" | "stp") {
+        return Err(DomainError::Conflict("SolidCraft öffnet hier nur .sc- und STEP-Dateien".into()).into());
+    }
+    let how = tokio::task::spawn_blocking({
+        let file = file.clone();
+        move || crate::kicadapp::launch(crate::kicadapp::Tool::SolidCraft, std::slice::from_ref(&file))
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(|_| DomainError::NotFound("SolidCraft ist auf diesem Rechner nicht installiert (oder ELAGER_SOLIDCRAFT setzen)".into()))?;
+    tracing::info!("SolidCraft geöffnet ({how}): {}", file.display());
+    Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()) })))
+}
 
 /// Settings, folder browser and connection test only for this computer, or with a
 /// token: otherwise anyone in the network could rewrite the settings, look around

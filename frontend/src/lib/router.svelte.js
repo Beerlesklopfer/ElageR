@@ -20,6 +20,11 @@ export function setLeaveGuard(fn) {
   return () => { if (leaveGuard === fn) leaveGuard = null; };
 }
 
+/** True if nothing unsaved holds the user back (asks if something does). */
+export function mayLeave() {
+  return !leaveGuard || leaveGuard();
+}
+
 window.addEventListener('hashchange', () => {
   if (location.hash !== current && leaveGuard && !leaveGuard()) {
     // stay: put the old address back without another hashchange

@@ -1,6 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  import { partClick } from '../lib/partpopup.svelte.js';
   import { api, qs } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
   import { qty, money, date, pic } from '../lib/format.js';
@@ -121,7 +122,7 @@
               {@const s = sup(o)}
               <tr>
                 <td class="withpic"><Photo id={pic(o)} alt={o.bauteil ?? o.bezeichnung} /><div>
-                  {#if o.bauteil_id}<a href={`#/parts/${o.bauteil_id}`}><strong>{o.bauteil ?? o.bezeichnung}</strong></a>{:else}<strong>{o.bezeichnung}</strong>{/if}
+                  {#if o.bauteil_id}<a href={`#/parts/${o.bauteil_id}`} onclick={partClick(o.bauteil_id, load)}><strong>{o.bauteil ?? o.bezeichnung}</strong></a>{:else}<strong>{o.bezeichnung}</strong>{/if}
                   <span class="muted">{o.variante ?? ''} {o.gehause ?? ''}</span>
                   {#if o.projekt}<div class="small muted">{t('projects.title')}: {o.projekt}</div>{/if}
                   {#if o.auftrag}<div class="small mono muted">{o.auftrag}</div>{/if}

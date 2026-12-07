@@ -9,7 +9,7 @@
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import TypeTree from '../components/TypeTree.svelte';
   import Photo from '../components/Photo.svelte';
-  import PartDetail from './PartDetail.svelte';
+  import PartPopup from '../components/PartPopup.svelte';
   import FormDialog from '../components/FormDialog.svelte';
 
   let tree = $state([]);
@@ -22,6 +22,10 @@
   let timer;
 
   const selected = $derived(route.id ? Number(route.id) : null);
+
+  // the part opens as a full-screen popup over the list; closing goes back to #/parts
+  // (the leave guard of unsaved changes may keep it open)
+  const closeRoutePart = () => go('parts');
 
   $effect(() => {
     loadLookups().then((tr) => (tree = tr)).catch(fail);
@@ -49,7 +53,7 @@
   }
 </script>
 
-<div class="layout" class:has-detail={selected}>
+<div class="layout">
   <aside class="types scroll">
     <button class="all" class:sel={typ === null} onclick={() => (typ = null)}>{t('parts.all_types')}</button>
     <TypeTree nodes={tree} selected={typ} onselect={(id) => (typ = id)} />
@@ -85,14 +89,9 @@
     <footer class="muted small">{t('parts.count', { n: qty(page.total) })}</footer>
   </section>
 
-  <section class="detail scroll">
-    {#if selected}
-      {#key selected}<PartDetail id={selected} onchange={load} />{/key}
-    {:else}
-      <p class="empty">{t('parts.select')}</p>
-    {/if}
-  </section>
 </div>
+
+<PartPopup id={selected} onclose={closeRoutePart} onchange={load} />
 
 <FormDialog
   bind:open={newOpen}
@@ -102,28 +101,24 @@
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
     { key: 'tree_typ_id', label: t('parts.type'), type: 'select', options: lookups.types, numeric: true, required: true, always: true, wide: true },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
-    { key: 'handbuch', label: t('common.datasheet'), wide: true },
+    { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
   ]}
   onsave={createPart}
 />
 
 <style>
-  .layout { display: grid; grid-template-columns: 240px minmax(360px, 1fr) minmax(420px, 1.25fr); height: 100%; min-height: 0; }
+  .layout { display: grid; grid-template-columns: 240px minmax(360px, 1fr); height: 100%; min-height: 0; }
   .types { padding: var(--s3) var(--s2); border-right: 1px solid var(--line); background: var(--silk); }
   .all { width: 100%; text-align: left; border: 0; background: none; padding: 4px var(--s2) 4px 22px; border-radius: var(--r-s); cursor: pointer; }
   .all.sel { background: var(--copper-tint); font-weight: 700; }
-  .list { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; border-right: 1px solid var(--line); background: var(--silk); }
+  .list { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; background: var(--silk); }
   .tools { display: flex; gap: var(--s3); align-items: center; padding: var(--s3); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .list footer { padding: var(--s2) var(--s3); border-top: 1px solid var(--line); }
   .zero { color: var(--ink-3); }
   .namecell { display: flex; gap: var(--s2); align-items: flex-start; min-height: 28px; }
-  .clip { max-width: 44ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .detail { min-height: 0; }
-  @media (max-width: 1200px) {
-    .layout { grid-template-columns: 200px 1fr; }
-    .detail { display: none; }
-    .layout.has-detail { grid-template-columns: 1fr; }
-    .layout.has-detail .types, .layout.has-detail .list { display: none; }
-    .layout.has-detail .detail { display: block; }
+  .clip { max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    .types { display: none; }
   }
 </style>

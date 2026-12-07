@@ -54,7 +54,7 @@
         { key: 'pins', label: t('packages.pins'), type: 'number' },
         { key: 'raster', label: t('packages.pitch'), type: 'number' },
         { key: 'smd', label: t('variant.smd'), type: 'checkbox' },
-        { key: 'handbuch', label: t('common.datasheet'), wide: true },
+        { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
         { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
       ],
     },
@@ -68,7 +68,7 @@
         { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
         { key: 'thema', label: t('knowledge.topic'), wide: true },
         { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
-        { key: 'handbuch', label: t('common.datasheet'), wide: true },
+        { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
       ],
     },
   }[kind]);
