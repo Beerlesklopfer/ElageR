@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Local instance lock for SQLite databases: one ElageR process per database
-//! file on this machine, whatever path (symlink, hard link, other run dir) it
-//! is opened through. The lock is a file in ElageR's state dir named after the
-//! device and inode of the database file; nothing is created next to the
-//! database (that is EleLa's folder).
+//! file and OS user on this machine, whatever path (symlink, hard link, other
+//! run dir) it is opened through. The lock is a file in the user's ElageR state
+//! dir named after the device and inode of the database file; nothing is
+//! created next to the database (that is EleLa's folder). Two OS users on the
+//! same file do not lock each other out (multi-user operation is no goal).
+//! Windows has no inode here: the key is the hash of the canonical path, so a
+//! hard link or another share path counts as another database.
 //!
 //! PostgreSQL and MySQL need no lock here: one instance per database and per
 //! port is ensured by the IPC endpoints (see `instance`), and the extension
@@ -55,14 +58,18 @@ pub fn acquire(url: &str, display_url: &str) -> Result<DbLock> {
         use std::os::windows::fs::OpenOptionsExt;
         opts.share_mode(0); // exclusive while open
     }
+    // Windows opens the lock file exclusively (share mode 0), so the holder is
+    // also written next to it, where others can read it
+    let info = path.with_extension("info");
     let busy = |f: &std::path::Path| {
-        let who = std::fs::read_to_string(f).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        anyhow::anyhow!(
+        let read = |p: &std::path::Path| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let who = read(f).or_else(|| read(&info));
+        crate::daemon::Lasting::taken(format!(
             "Die Datenbank {display_url} wird bereits von einem anderen ElageR-Prozess benutzt ({}; Sperre {}). \
              Es darf nur ein ElageR-Prozess je Datenbank laufen.",
             who.unwrap_or_else(|| "Halter unbekannt".into()),
             f.display()
-        )
+        ))
     };
     let f = match opts.open(&path) {
         Ok(f) => f,
@@ -84,17 +91,20 @@ pub fn acquire(url: &str, display_url: &str) -> Result<DbLock> {
     }
     {
         use std::io::{Seek, Write};
-        let mut w = &f;
-        let _ = w.set_len(0);
-        let _ = w.seek(std::io::SeekFrom::Start(0));
-        let _ = writeln!(
-            w,
+        let holder = format!(
             "PID {}, Benutzer {}, seit {}, Datei {}",
             std::process::id(),
             crate::domain::os_user(),
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             file.display()
         );
+        let mut w = &f;
+        let _ = w.set_len(0);
+        let _ = w.seek(std::io::SeekFrom::Start(0));
+        let _ = writeln!(w, "{holder}");
+        if cfg!(windows) {
+            let _ = std::fs::write(&info, format!("{holder}\n"));
+        }
     }
     Ok(DbLock { _file: Some(f) })
 }

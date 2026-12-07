@@ -31,14 +31,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - Der Hash (FNV-1a, 64 bit) stammt aus der Datenbank-Identität ohne Zugangsdaten.
   - Protokoll: zeilenweises JSON (`hello` mit Zustand `connecting`/`ready`/`error: …`, `mcp`), Zeilen höchstens 64 MB.
 - **Zweiter Start auf derselben Datenbank oder demselben Port:**
-  - Ein zweites `elager serve` für dieselbe Datenbank meldet die laufende Instanz (PID, Adresse, Modus) und öffnet ohne `--no-browser` deren Oberfläche (Rückgabewert 0). Mit `-f` ist es ein Fehler.
+  - Ein zweites `elager serve` für dieselbe Datenbank meldet die laufende Instanz (PID, Adresse, Modus) und öffnet ohne `--no-browser` deren Oberfläche (Rückgabewert 0). Mit `-f` endet es mit Rückgabewert 79 (siehe unten).
   - Ein zweiter ElageR-Server auf demselben Port wird mit PID und Datenbank der laufenden Instanz abgewiesen.
   - Belegt ein anderes Programm (oder ElageR eines anderen Benutzers) den Port, gibt es eine klare deutsche Meldung.
 - **`elager --mcp`** (und `elager mcp`) öffnet die Datenbank nicht mehr selbst, sondern reicht stdin/stdout an die laufende Instanz *dieser* Datenbank weiter. Die Werkzeuge sind dieselben wie unter `/mcp`.
-  - Läuft keine, startet es `elager serve` im Hintergrund. Dabei gibt es nur die neutralen Optionen weiter: `--config`, `--ini`, `--db`, `--doc-root`, `--path-map`, `--bind`, `--log`, `--user`, `--token`, `--ai-user`. Der Browser bleibt zu. Sobald die Instanz antwortet, verbindet es sich; sie läuft danach weiter.
+  - Läuft beim eigenen Start keine, startet es `elager serve` im Hintergrund (höchstens zweimal, siehe Review-Befunde). Dabei gibt es nur die neutralen Optionen weiter: `--config`, `--ini`, `--db`, `--doc-root`, `--path-map`, `--bind`, `--log`, `--user`, `--token`, `--ai-user`. Der Browser bleibt zu. Sobald die Instanz antwortet, verbindet es sich; sie läuft danach weiter.
   - `--readonly`/`--ai-readonly` am Client schränken nur dessen Sitzung ein. Scheitert der Start, kommt der echte Fehler an.
-  - Endet die Instanz, bekommen offene Anfragen einen JSON-RPC-Fehler. Der Client verbindet sich neu (startet bei Bedarf eine Instanz) und spielt `initialize` und `notifications/initialized` erneut ein.
-  - **Die MCP-Einrichtung in Claude Code (`/usr/bin/elager --mcp --ini …`) kann bleiben, wie sie ist.**
+  - Endet die Instanz, bekommen offene Anfragen einen JSON-RPC-Fehler. Der Client wartet, bis wieder eine Instanz dieser Datenbank läuft, verbindet sich dann neu und spielt `initialize` und `notifications/initialized` erneut ein. Selbst startet er dabei keine (siehe Review-Befunde).
+  - **Die MCP-Einrichtung in Claude Code (`/usr/bin/elager --mcp --ini …`) kann bleiben, wie sie ist.** Läuft auf dem eingestellten Port schon die Instanz einer anderen Datenbank, startet `--mcp` ohne `--bind` den Server ohne HTTP (`--ipc-only`).
   - `ELAGER_MCP_STANDALONE=1` stellt das alte Verhalten her (nur für Tests).
 - `elager db install`/`uninstall` verweigern, solange eine Instanz für die Datenbank läuft („zuerst beenden“). `db info`/`db ddl` laufen weiter.
 - Neuer Befehl `elager status`: listet die laufenden Instanzen mit PID, Adresse, Datenbank, Zustand und IPC-Pfad. Der Start meldet den IPC-Pfad im Log.
@@ -47,7 +47,6 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - Der Elternprozess meldet nur die PID seines eigenen Kindes (geprüft über IPC oder die PID-Datei).
   - Die PID-Datei schreibt der Server selbst. Er überschreibt sie nicht, solange sie einen anderen laufenden Prozess nennt.
 - `ELAGER_DB_URL` und `ELAGER_TOKEN` werden nach dem Einlesen aus der eigenen Umgebung entfernt (vor dem Start der Laufzeitumgebung), damit Browser, KiCad, SolidCraft & Co. sie nicht erben.
-- `--mcp`-Neuverbindung: Dauerhafte Fehler (Schema zu neu, Datenbank lässt sich nicht öffnen, keine EleLa-Datenbank, Marker bleibt stehen, Port belegt) starten nicht endlos neue Server. Der Abstand steigt bis 60 s, und jede Fehlerart wird nur einmal geloggt (Abstände 10, 20, 40 s, danach 60 s).
 - Die Einzelinstanz-Erkennung über IPC gilt je OS-Benutzer. Ein Dienst unter einem anderen Benutzer wird von einem `--mcp` auf dem Desktop nicht gefunden. Mehrbenutzerbetrieb ist ausdrücklich nicht Ziel.
 - Handbuchseiten `elager(1)` in allen fünf Sprachen und README nachgezogen: `--mcp` als Weiterreichung, `status`, Abschnitt Einzelinstanz mit Versionsschutz und Upgrade-Marker, `RUNTIME_DIRECTORY`, `ELAGER_UPGRADE_WAIT`, `ELAGER_START_WAIT`.
 - **Integrationstests** (`tests/einzelinstanz.rs`) mit Wegwerf-SQLite-Datenbanken, optional mit PostgreSQL (`ELAGER_TEST_PG_URL`). Sie decken ab:
@@ -65,6 +64,22 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
   Tests, die Testhaken brauchen (`ELAGER_TEST_MARKER_HOLD_MS`, `ELAGER_TEST_PRESET_OWN_MARKER`, nur in Debug-Builds), sind im Release-Build ausgelassen.
   MySQL/MariaDB ist nicht getestet. Der Windows-Teil (Named Pipes) ist nur kompiliert, nicht ausgeführt.
+- **Review-Befunde (Fable):**
+  - **Kein Neustart über `--mcp` mehr:** Der Proxy startet einen Server nur beim eigenen Start, höchstens zweimal. Beim Wiederverbinden startet er nie einen. Ein absichtlich gestoppter Server (`kill`, `systemctl --user stop elager`, `db install`, Sicherung zurückspielen, Binary tauschen) bleibt gestoppt, und der systemd-Unit kommt kein unverwalteter Daemon mehr zuvor. Bis wieder eine Instanz läuft, bekommen Anfragen einen JSON-RPC-Fehler mit Hinweis, wie sie zu starten ist.
+  - **Geordnetes Beenden:** Bei SIGTERM/Strg-C schickt der Server jeder MCP-Sitzung über IPC `{"bye":"stopped"}` und schließt sie; der Proxy leitet das nicht weiter, sondern wartet auf eine neue Instanz.
+  - **Bleibende Fehler über Rückgabewerte statt Meldungstext:** 79 = Datenbank oder Port schon von einer ElageR-Instanz dieses Benutzers belegt (IPC, SQLite-Inode-Sperre, Port), 65 = Datenbank weist ab, bis jemand eingreift (Erweiterung zu neu, Marker bleibt stehen, keine EleLa-Datenbank, SQLite-Datei lässt sich nicht öffnen), dazu 77 und 78. Der Starter reicht den Rückgabewert des Hintergrundprozesses durch; `--mcp` wiederholt solche Starts nicht. Die systemd-Unit hat `RestartPreventExitStatus=65 77 78 79` und `SuccessExitStatus=77 78 79`: Ein `serve -f`, dessen Datenbank schon läuft, endet mit 79 und lässt die Unit nicht in eine Fehlschleife laufen.
+  - **Keine Desktop-Benachrichtigung** für einen Server, den `--mcp` startet (`ELAGER_MCP_SPAWNED=1`); der Proxy meldet den Fehler dem MCP-Client. Ein solcher Start gibt sich auch nicht mit einem ElageR ohne IPC auf dem Port zufrieden (Rückgabewert 79 statt 160 s Warten).
+  - **`--mcp` neben einer anderen Datenbank:** Ohne `--bind` und mit belegtem eingestelltem Port startet `--mcp` den Server ohne HTTP-Server (`elager serve --ipc-only`, nur MCP über IPC). Neue Option `--ipc-only`.
+  - **Abgebrochener Werkzeugaufruf:** Bricht die Verbindung während eines `tools/call` ab, heißt es „Ergebnis unbekannt – vor einer Wiederholung prüfen (z. B. mit recent_movements oder audit_trail)“ statt „bitte wiederholen“; so entstehen keine doppelten Buchungen.
+  - **Passwörter in Query-Parametern** (`password`, `sslpassword`, `sslkey`, MySQL `ssl-key`, `pwd`) werden in Log, `elager status` und IPC-`hello` maskiert.
+  - Anfragen, die beim ersten Start länger als `ELAGER_START_WAIT` auf die Instanz warten (z. B. `initialize` bei hängendem Marker), bekommen einen verständlichen JSON-RPC-Fehler, statt in den Timeout des Clients zu laufen. Ein leeres Batch `[]` bekommt `-32600 Invalid Request`; Fehler zu Batch-Anfragen kommen als ein Array.
+  - Marker-Anweisungen (`ALTER TABLE elager_temp …`) warten höchstens 5 s auf Tabellensperren (PostgreSQL `lock_timeout`, MySQL `lock_wait_timeout`).
+  - `serve` im Hintergrund gibt `--db` und `--token` nicht mehr in der für alle lesbaren Kommandozeile des Hintergrundprozesses weiter, sondern über die Umgebung.
+  - Schema v3 (PR `feat/variante-cad-dateien`) ist eingebunden: Versionsschutz und Upgrade-Marker gelten für v3; die DDL der Aktualisierung bricht nach 60 s ab und entfernt dabei ihren Marker. Ein ElageR, das nur v2 kennt, startet auf einer v3-Datenbank nicht.
+  - Port-Prüfung aus PR `feat/desktop-dateien` eingebunden: Gehört der Port einem anderen OS-Benutzer, endet `serve` mit 77, auch vor dem IPC-Claim.
+  - Windows: Die Sperrdatei einer SQLite-Datenbank nennt den Halter jetzt in einer lesbaren `.info`-Datei daneben. Die Named Pipes haben noch keine eigene Zugriffsliste und keine Prüfung der Gegenseite (Handbuch und README sagen das); ElageR unter Windows nur für einen Benutzer je Rechner einsetzen.
+  - Doku: Sperren gelten je OS-Benutzer; unter Windows ist der Schlüssel der Pfad, nicht die Inode.
+  - Tests: `notify-send`-Attrappe im `PATH` statt entferntem D-Bus (Benachrichtigungen werden gezählt), `Mcp::call` mit Zeitlimit, neue Tests für Neustart-Verbot nach Stopp (auch bei Port einer anderen Datenbank), bleibenden Startfehler ohne Wiederholung, `--mcp` ohne `--bind` neben einer anderen Datenbank, Rückgabewerte 65/79.
 
 ### 2026-12-07 – Bauteil: CAD-Dateien (STEP, SolidCraft, GLB …) direkt an der Variante (PR `feat/variante-cad-dateien`)
 

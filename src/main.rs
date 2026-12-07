@@ -65,6 +65,10 @@ struct Cli {
     /// Do not open the browser (serve).
     #[arg(long, global = true)]
     no_browser: bool,
+    /// Serve without HTTP server, only MCP over IPC for `elager --mcp` (serve;
+    /// `--mcp` uses it when the configured port is taken by another database).
+    #[arg(long, global = true)]
+    ipc_only: bool,
     /// Default user name for GUI requests (serve; default: OS user).
     #[arg(long, global = true, env = "ELAGER_USER")]
     user: Option<String>,
@@ -116,6 +120,13 @@ enum DbCmd {
 
 const DEFAULT_BIND: &str = "127.0.0.1:8484";
 
+/// [`shutdown_signal`], then tells the MCP sessions over IPC that the stop is meant.
+async fn shutdown_announced() {
+    shutdown_signal().await;
+    tracing::info!("ElageR wird beendet");
+    instance::announce_shutdown();
+}
+
 /// Ctrl-C, and on Unix also SIGTERM (`kill <pid>`, systemd stop).
 async fn shutdown_signal() {
     #[cfg(unix)]
@@ -149,14 +160,7 @@ fn main() {
     };
     if let Err(e) = rt.block_on(run(cli)) {
         eprintln!("Fehler: {e:#}");
-        let code = if e.downcast_ref::<daemon::NoDatabase>().is_some() {
-            daemon::EXIT_CONFIG
-        } else if e.downcast_ref::<daemon::ForeignPort>().is_some() {
-            daemon::EXIT_FOREIGN_PORT
-        } else {
-            1
-        };
-        std::process::exit(code);
+        std::process::exit(daemon::exit_code(&e));
     }
 }
 
@@ -239,11 +243,11 @@ async fn run(mut cli: Cli) -> Result<()> {
             // refuse in the terminal, before detaching (the background process checks again)
             let started = async {
                 let (url, _) = db_url(&cli)?;
-                if refuse_if_running(&url, bind, cli.no_browser).await? {
+                if refuse_if_running(&url, (!cli.ipc_only).then_some(bind), cli.no_browser).await? {
                     return Ok(()); // already running: its GUI was opened
                 }
                 let log = cli.log.clone().unwrap_or_else(daemon::default_log);
-                daemon::detach(bind, &log, !cli.no_browser, &passthrough.1, &instance::Kind::db(&url)?).await
+                daemon::detach(bind, cli.ipc_only, &log, !cli.no_browser, &passthrough.1, &instance::Kind::db(&url)?).await
             };
             return started.await.inspect_err(daemon::notify_failure);
         }
@@ -278,6 +282,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             args: passthrough.0,
             envs: passthrough.1,
             log: log_file.clone(),
+            bind: cli.bind,
         };
         instance::mcp_proxy(&o).await?;
         // stdin may still be held by a blocking reader thread; do not wait for it
@@ -293,11 +298,13 @@ async fn run(mut cli: Cli) -> Result<()> {
     match &cli.cmd {
         Some(Cmd::Serve) => {
             let bind = cli.bind.expect("set by apply_elager_ini");
-            // the server of another OS user is invisible over IPC; never join it (exit 77)
-            daemon::check_port_owner(bind)?;
-            let hello = instance::Hello::new(&display_url, Some(bind), "serve", cli.readonly, cli.ai_readonly);
+            if !cli.ipc_only {
+                // the server of another OS user is invisible over IPC; never join it (exit 77)
+                daemon::check_port_owner(bind)?;
+            }
+            let hello = instance::Hello::new(&display_url, (!cli.ipc_only).then_some(bind), "serve", cli.readonly, cli.ai_readonly);
             ipc.extend(claim(&kind, hello.clone(), state_rx.clone(), true, |h| db_taken(&display_url, h)).await?);
-            if bind.port() != 0 {
+            if bind.port() != 0 && !cli.ipc_only {
                 ipc.extend(claim(&instance::Kind::Port(bind.port()), hello, state_rx.clone(), false, |h| port_taken(bind.port(), h)).await?);
             }
         }
@@ -345,7 +352,10 @@ async fn run(mut cli: Cli) -> Result<()> {
         {
             let s = db.schema().await;
             if !s.is_elela() {
-                bail!("{} ist keine EleLa-Datenbank (Tabellen bauteil/bauteilvariante/kiste fehlen)", db.display_url);
+                return Err(daemon::Lasting::unusable(format!(
+                    "{} ist keine EleLa-Datenbank (Tabellen bauteil/bauteilvariante/kiste fehlen)",
+                    db.display_url
+                )));
             }
             tracing::info!(
                 "Datenbank {} ({}) · EleLa {} · ElageR-Erweiterung {}",
@@ -399,34 +409,39 @@ async fn run(mut cli: Cli) -> Result<()> {
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
-            let app = api::router(state.clone());
-            // Foreground (systemd unit, -f): another ElageR on the port is not an
-            // error, otherwise the unit would restart in a loop.
-            if daemon::elager_running(bind) {
-                tracing::info!("ElageR läuft bereits auf {} – nichts zu tun", daemon::browser_url(bind));
-                let _ = state_tx.send(instance::State::Failed(format!("ElageR läuft bereits auf {}", daemon::browser_url(bind))));
-                return Ok(());
-            }
-            let listener = match tokio::net::TcpListener::bind(bind).await {
-                Ok(l) => l,
-                Err(e) => {
-                    let e = if e.kind() == std::io::ErrorKind::AddrInUse {
-                        // taken meanwhile by another OS user: same exit code as above
-                        if let Err(f) = daemon::check_port_owner(bind) {
-                            let _ = state_tx.send(instance::State::Failed(format!("{f:#}")));
-                            return Err(f);
-                        }
-                        anyhow::anyhow!(
-                            "Port {} ist bereits belegt (ein anderes Programm oder ElageR eines anderen Benutzers). \
-                             Das Programm beenden oder mit --bind einen anderen Port wählen.",
-                            bind.port()
-                        )
-                    } else {
-                        anyhow::Error::new(e).context(format!("Adresse {bind} nicht nutzbar"))
-                    };
-                    let _ = state_tx.send(instance::State::Failed(format!("{e:#}")));
-                    return Err(e);
+            let http = if cli.ipc_only {
+                None
+            } else {
+                let app = api::router(state.clone());
+                // Foreground (systemd unit, -f): another ElageR on the port is not an
+                // error, otherwise the unit would restart in a loop.
+                if daemon::elager_running(bind) {
+                    tracing::info!("ElageR läuft bereits auf {} – nichts zu tun", daemon::browser_url(bind));
+                    let _ = state_tx.send(instance::State::Failed(format!("ElageR läuft bereits auf {}", daemon::browser_url(bind))));
+                    return Ok(());
                 }
+                let listener = match tokio::net::TcpListener::bind(bind).await {
+                    Ok(l) => l,
+                    Err(e) => {
+                        let e = if e.kind() == std::io::ErrorKind::AddrInUse {
+                            // taken meanwhile by another OS user: same exit code as above
+                            if let Err(f) = daemon::check_port_owner(bind) {
+                                let _ = state_tx.send(instance::State::Failed(format!("{f:#}")));
+                                return Err(f);
+                            }
+                            daemon::Lasting::taken(format!(
+                                "Port {} ist bereits belegt (ein anderes Programm oder ElageR eines anderen Benutzers). \
+                                 Das Programm beenden oder mit --bind einen anderen Port wählen.",
+                                bind.port()
+                            ))
+                        } else {
+                            anyhow::Error::new(e).context(format!("Adresse {bind} nicht nutzbar"))
+                        };
+                        let _ = state_tx.send(instance::State::Failed(format!("{e:#}")));
+                        return Err(e);
+                    }
+                };
+                Some((listener, app))
             };
             // Raise an installed older ElageR extension (v1/v2 → v3: table elager_cad,
             // path_hash, cleanup trigger), only here in the GUI server once it owns the
@@ -443,12 +458,24 @@ async fn run(mut cli: Cli) -> Result<()> {
             if daemon::is_child() {
                 daemon::write_pid_file(&log_file);
             }
-            let url = daemon::browser_url(bind);
-            tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
-            if !no_browser {
-                let _ = open::that_detached(&url);
+            match http {
+                Some((listener, app)) => {
+                    let url = daemon::browser_url(bind);
+                    tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
+                    if !no_browser {
+                        let _ = open::that_detached(&url);
+                    }
+                    axum::serve(listener, app).with_graceful_shutdown(shutdown_announced()).await?;
+                }
+                None => {
+                    tracing::info!("ElageR läuft ohne HTTP-Server, nur MCP über IPC (elager --mcp)");
+                    shutdown_announced().await;
+                }
             }
-            axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+            if !ipc.is_empty() {
+                // open MCP sessions send their bye
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
             if daemon::is_child() {
                 daemon::remove_pid_file(&log_file);
             }
@@ -597,7 +624,7 @@ async fn claim(
 ) -> Result<Option<instance::Guard>> {
     match instance::Claim::acquire(kind).await {
         Ok(Ok(c)) => Ok(Some(c.serve(hello, state, mcp))),
-        Ok(Err(h)) => bail!("{}", refuse(h.as_ref())),
+        Ok(Err(h)) => Err(daemon::Lasting::taken(refuse(h.as_ref()))),
         Err(e) => {
             tracing::warn!("IPC aus ({e:#}); eine zweite Instanz auf dieser Datenbank oder diesem Port wird nicht erkannt (SQLite-Dateien bleiben gesperrt)");
             Ok(None)
@@ -607,7 +634,7 @@ async fn claim(
 
 /// Before detaching `serve`: is an instance already running for this database
 /// (true: its GUI was opened) or is the port taken by another one (error)?
-async fn refuse_if_running(url: &str, bind: SocketAddr, no_browser: bool) -> Result<bool> {
+async fn refuse_if_running(url: &str, bind: Option<SocketAddr>, no_browser: bool) -> Result<bool> {
     let display_url = db::redact_url(url);
     if let Some(h) = instance::running(&instance::Kind::db(url)?).await {
         if let Some(u) = h.url() {
@@ -618,11 +645,11 @@ async fn refuse_if_running(url: &str, bind: SocketAddr, no_browser: bool) -> Res
             }
             return Ok(true);
         }
-        bail!("{}", db_taken(&display_url, Some(&h)));
+        return Err(daemon::Lasting::taken(db_taken(&display_url, Some(&h))));
     }
-    if bind.port() != 0 {
-        if let Some(h) = instance::running(&instance::Kind::Port(bind.port())).await {
-            bail!("{}", port_taken(bind.port(), Some(&h)));
+    if let Some(port) = bind.map(|b| b.port()).filter(|p| *p != 0) {
+        if let Some(h) = instance::running(&instance::Kind::Port(port)).await {
+            return Err(daemon::Lasting::taken(port_taken(port, Some(&h))));
         }
     }
     Ok(false)

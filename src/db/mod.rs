@@ -77,14 +77,34 @@ pub struct ConnectOptions {
 
 /// Entfernt das Passwort aus einer URL für Log/Anzeige.
 pub fn redact_url(url: &str) -> String {
-    if let Some((scheme, rest)) = url.split_once("://") {
-        if let Some((cred, host)) = rest.rsplit_once('@') {
-            let user = cred.split(':').next().unwrap_or("");
-            return format!("{scheme}://{user}:***@{host}");
-        }
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url, None),
+    };
+    let mut out = match base.split_once("://") {
+        Some((scheme, rest)) => match rest.rsplit_once('@') {
+            Some((cred, host)) => format!("{scheme}://{}:***@{host}", cred.split(':').next().unwrap_or("")),
+            None => base.to_string(),
+        },
+        None => base.to_string(),
+    };
+    if let Some(q) = query {
+        // secrets may also come as query parameters (libpq/sqlx and MySQL spellings)
+        let pairs: Vec<String> = q
+            .split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((k, _)) if SECRET_PARAMS.contains(&k.to_ascii_lowercase().replace('-', "_").as_str()) => format!("{k}=***"),
+                _ => pair.to_string(),
+            })
+            .collect();
+        out.push('?');
+        out.push_str(&pairs.join("&"));
     }
-    url.to_string()
+    out
 }
+
+/// Query parameters of a database URL whose value is never shown (`-` counts as `_`).
+const SECRET_PARAMS: &[&str] = &["password", "passwd", "pwd", "sslpassword", "sslkey", "ssl_key", "ssl_password"];
 
 /// Server-side time zone of the PostgreSQL session, as PostgreSQL itself would choose it
 /// without a client override: `ALTER ROLE/DATABASE … SET timezone` (role+database,
@@ -184,7 +204,8 @@ impl Db {
                 .max_connections(4)
                 .connect_with(o)
                 .await
-                .with_context(|| format!("SQLite-Datenbank {display_url} lässt sich nicht öffnen"))?;
+                // lasting for `--mcp`: a new start would fail the same way
+                .map_err(|e| crate::daemon::Lasting::unusable(format!("SQLite-Datenbank {display_url} lässt sich nicht öffnen: {e}")))?;
             (Pool::Sqlite(p), Backend::Sqlite)
         } else if url.starts_with("postgres:") || url.starts_with("postgresql:") {
             let o = PgConnectOptions::from_str(url)?.application_name("ElageR");
@@ -379,6 +400,39 @@ impl Db {
                 res
             }
         }
+    }
+
+    /// Like [`Db::execute_raw`] for one DDL statement, but waits at most a few
+    /// seconds for table locks: an open transaction of another program on the
+    /// table (pgAdmin, a hanging client) must not block a start without limit.
+    /// PostgreSQL: `SET LOCAL lock_timeout` in its own transaction; MySQL/MariaDB:
+    /// `lock_wait_timeout` for this one statement; SQLite: the busy timeout.
+    pub async fn execute_bounded(&self, sql: &str) -> Result<()> {
+        if self.readonly {
+            bail!("Datenbank ist schreibgeschützt geöffnet");
+        }
+        match &self.pool {
+            Pool::Sqlite(p) => {
+                sqlx::raw_sql(sql).execute(p).await?;
+            }
+            Pool::Pg(p) => {
+                let mut c = p.begin().await?;
+                sqlx::raw_sql("SET LOCAL lock_timeout = '5s'").execute(&mut *c).await?;
+                sqlx::raw_sql(sql).execute(&mut *c).await?;
+                c.commit().await?;
+            }
+            Pool::My(p) => {
+                let mut c = p.acquire().await?;
+                sqlx::raw_sql("SET SESSION lock_wait_timeout = 5").execute(&mut *c).await?;
+                let r = sqlx::raw_sql(sql).execute(&mut *c).await;
+                // back to the server default before the connection returns to the pool
+                if sqlx::raw_sql("SET SESSION lock_wait_timeout = DEFAULT").execute(&mut *c).await.is_err() {
+                    c.detach();
+                }
+                r?;
+            }
+        }
+        Ok(())
     }
 
     /// Ausführung außerhalb einer Transaktion (nur für Verwaltungsbefehle wie DDL).
@@ -780,5 +834,14 @@ mod tests {
     #[test]
     fn redacts() {
         assert_eq!(redact_url("postgres://u:geheim@h:5432/db"), "postgres://u:***@h:5432/db");
+        assert_eq!(
+            redact_url("postgres://u@h/db?password=geheim&sslmode=require&SSLPassword=x&sslkey=/k.pem"),
+            "postgres://u:***@h/db?password=***&sslmode=require&SSLPassword=***&sslkey=***"
+        );
+        assert_eq!(redact_url("postgres:///db?host=/run/pg&password=geheim"), "postgres:///db?host=/run/pg&password=***");
+        assert_eq!(redact_url("mysql://h/db?ssl-key=/k.pem&pwd=x"), "mysql://h/db?ssl-key=***&pwd=***");
+        // an @ in the query is not taken for the credentials
+        assert_eq!(redact_url("postgres://h/db?application_name=a@b"), "postgres://h/db?application_name=a@b");
+        assert_eq!(redact_url("sqlite:///tmp/a.sq3"), "sqlite:///tmp/a.sq3");
     }
 }

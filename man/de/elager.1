@@ -332,6 +332,16 @@ erlaubt.
 Umgebung:
 .BR ELAGER_BIND .
 .TP
+.B \-\-ipc\-only
+.B serve
+ohne HTTP-Server: nur MCP über den IPC-Endpunkt für
+.BR "elager \-\-mcp" .
+.B elager \-\-mcp
+nutzt das von selbst, wenn kein
+.B \-\-bind
+angegeben ist und der eingestellte Port belegt ist (meist von der Instanz
+einer anderen Datenbank).
+.TP
 .B \-\-no\-browser
 Öffnet beim Start keinen Webbrowser.
 .TP
@@ -663,6 +673,10 @@ Gerät und Inode der Datenbankdatei, in
 (neben der Datenbank wird nichts angelegt); so zählen auch andere
 Schreibweisen desselben Pfads und andere Laufzeitordner.
 Ein zweiter Prozess wird mit Nennung der laufenden Instanz abgewiesen.
+Der Sperrordner gehört dem OS-Benutzer: Zwei Benutzer auf derselben Datei
+sperren sich nicht gegenseitig.
+Unter Windows gibt es hier keine Inode: Schlüssel ist der kanonische Pfad,
+ein Hardlink oder ein anderer Freigabepfad zählt also als andere Datenbank.
 .TP
 .B IPC-Endpunkt
 Jede Instanz lauscht auf einem lokalen Endpunkt je Datenbank und je Port;
@@ -690,6 +704,12 @@ Verschwindet der Socket (z.\~B. leert eine Abmeldung
 legt der Server ihn binnen zehn Sekunden neu an.
 Windows: Named Pipes
 .BI \e\e.\epipe\eelager\- benutzer \-db\- hash\fR.\fP
+Die Pipes haben die Standard-Sicherheit des Prozesses: Ihr Name ist
+vorhersagbar, eine eigene Zugriffsliste und eine Prüfung des Prozesses auf der
+Gegenseite gibt es noch nicht.
+Auf einem Windows-Rechner mit weiteren lokalen Benutzern könnte ein anderer
+Benutzer die Pipe zuerst anlegen und sich als Instanz ausgeben; dort ElageR
+nur für einen Benutzer einsetzen.
 Lässt sich kein Endpunkt anlegen (gehärteter Dienst), warnt ElageR und läuft
 ohne IPC.
 Die Erkennung gilt je OS-Benutzer: Ein Dienst unter einem anderen Benutzer
@@ -755,7 +775,7 @@ für eine Datenbank, die schon bedient wird, meldet die laufende Instanz und
 .B \-\-no\-browser
 angegeben ist, deren Oberfläche (Rückgabewert 0); mit
 .B \-f
-ist es ein Fehler.
+endet er mit Rückgabewert 79.
 Eine weitere ElageR-Instanz auf demselben Port wird ebenfalls abgewiesen.
 .B db install
 und
@@ -817,9 +837,27 @@ sie läuft danach weiter.
 und
 .B \-\-ai\-readonly
 des Clients schränken nur dessen eigene Sitzung ein.
-Endet die Instanz, bekommen offene Anfragen einen JSON-RPC-Fehler; der Client
-verbindet sich neu (startet bei Bedarf eine Instanz) und wiederholt den
-MCP-Handshake.
+Einen Server startet der Client nur bei seinem eigenen Start, höchstens
+zweimal; ein bleibender Fehler (Port oder Datenbank belegt, Erweiterung zu
+neu, keine Datenbank; erkannt am Rückgabewert) wird nicht wiederholt, und ein
+solcher Start zeigt nie eine Desktop-Benachrichtigung.
+Ohne
+.B \-\-bind
+und mit belegtem eingestelltem Port (meist von der Instanz einer anderen
+Datenbank) läuft dieser Server ohne HTTP
+.RB ( \-\-ipc\-only ).
+Endet die Instanz später, startet der Client selbst keine neue: Ein absichtlich
+gestoppter Server bleibt gestoppt, und der systemd-Unit kommt nichts in die
+Quere.
+Beim geordneten Beenden verabschiedet sich der Server über IPC.
+Offene Anfragen bekommen einen JSON-RPC-Fehler; bei einem Werkzeugaufruf heißt
+es, das Ergebnis sei unbekannt und vor einer Wiederholung zu prüfen (etwa mit
+.B recent_movements
+oder
+.BR audit_trail ).
+Sobald wieder eine Instanz der Datenbank läuft (etwa nach
+.BR "systemctl \-\-user start elager" ),
+verbindet sich der Client neu und wiederholt den MCP-Handshake.
 Eine bestehende Client-Einrichtung muss nicht geändert werden.
 Anmeldung bei Claude Code:
 .PP
@@ -956,14 +994,20 @@ wurde der Hintergrundserver gestartet und antwortet, oder der
 Vordergrundserver wurde regulär beendet.
 .TP
 .B 1
-Ein Fehler ist aufgetreten (Datenbank nicht erreichbar, keine
-EleLa-Datenbank, Port belegt, Hintergrundprozess
-fehlgeschlagen, \&...).
+Ein Fehler ist aufgetreten (Datenbank nicht erreichbar, Hintergrundprozess
+fehlgeschlagen, \&...); bleibende Ursachen haben unten eigene Werte.
 Die Meldung erscheint auf der Standardfehlerausgabe mit dem Präfix
 .BR Fehler: .
 .TP
 .B 2
 Ungültige Kommandozeile (unbekannte Option, ungültiger Wert).
+.TP
+.B 65
+Die Datenbank weist dieses ElageR ab, bis jemand eingreift: Die
+ElageR-Erweiterung ist neuer als das Programm, ein Upgrade-Marker ist stehen
+geblieben, es ist keine EleLa-Datenbank, oder die SQLite-Datei lässt sich nicht
+öffnen.
+Die systemd-Unit startet darauf nicht neu.
 .TP
 .B 77
 .B serve
@@ -977,6 +1021,17 @@ Keine Datenbank angegeben: keine
 gefunden und kein
 .BR \-\-db .
 Die systemd-Unit startet darauf nicht neu und gilt nicht als fehlgeschlagen.
+.TP
+.B 79
+Die Datenbank oder der Port wird schon von einer anderen ElageR-Instanz
+dieses Benutzers bedient (IPC-Endpunkt, SQLite-Sperre oder Port belegt), etwa
+von einer, die
+.B elager \-\-mcp
+gestartet hat.
+Die systemd-Unit startet darauf nicht neu und gilt nicht als fehlgeschlagen.
+.PP
+.B elager \-\-mcp
+wiederholt einen Start nicht, der mit 65, 77, 78 oder 79 endete.
 .SH BEISPIELE
 Neben der
 .I EleLa.ini

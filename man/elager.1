@@ -328,6 +328,16 @@ Port 0 is only allowed together with
 Environment:
 .BR ELAGER_BIND .
 .TP
+.B \-\-ipc\-only
+.B serve
+without HTTP server: only MCP over the IPC endpoint for
+.BR "elager \-\-mcp" .
+.B elager \-\-mcp
+uses it by itself when no
+.B \-\-bind
+was given and the configured port is taken (usually by the instance of
+another database).
+.TP
 .B \-\-no\-browser
 Do not open the web browser on start.
 .TP
@@ -644,6 +654,10 @@ inode of the database file in
 (nothing is created next to the database), so other spellings of the same
 path and other runtime directories count as well.
 A second process is refused with the running instance named.
+The lock directory belongs to the OS user: two users on the same file do not
+lock each other out.
+Windows has no inode here: the key is the canonical path, so a hard link or
+another share path counts as another database.
 .TP
 .B IPC endpoint
 Every instance listens on a local endpoint per database and per port, so a
@@ -671,6 +685,12 @@ If the socket disappears (e.g. a logout clears
 the server re-creates it within ten seconds.
 Windows: named pipes
 .BI \e\e.\epipe\eelager\- user \-db\- hash\fR.\fP
+The pipes keep the default security of the process: their name is
+predictable, and neither an own access list nor a check of the process on the
+other end is implemented yet.
+On a Windows machine shared with other local users, another user could
+create the pipe first and pose as the instance; use ElageR there only for one
+user.
 If no endpoint can be created (hardened service), ElageR warns and runs
 without IPC.
 Detection works per OS user: a service running under another user is not
@@ -734,7 +754,7 @@ unless
 .B \-\-no\-browser
 is given, opens its GUI (exit status 0); with
 .B \-f
-it is an error.
+it ends with exit status 79.
 Another ElageR on the same port is refused as well.
 .B db install
 and
@@ -796,9 +816,27 @@ it keeps running afterwards.
 and
 .B \-\-ai\-readonly
 of the client only restrict its own session.
-If the instance goes away, pending requests get a JSON-RPC error, and the
-client reconnects (starting an instance if necessary) and repeats the MCP
-handshake.
+The client starts a server only at its own start, at most twice; a lasting
+failure (port or database taken, extension too new, no database; told by the
+exit status) is not repeated, and such a start never shows a desktop
+notification.
+Without
+.B \-\-bind
+and with the configured port taken (usually by the instance of another
+database), that server runs without HTTP
+.RB ( \-\-ipc\-only ).
+If the instance goes away later, the client never starts one itself: a server
+stopped on purpose stays stopped, and the systemd unit is not raced.
+On an orderly stop the server says goodbye over IPC.
+Pending requests get a JSON-RPC error; for a tool call it says that the
+result is unknown and should be checked (e.g. with
+.B recent_movements
+or
+.BR audit_trail )
+before repeating it.
+As soon as an instance of the database runs again (e.g.
+.BR "systemctl \-\-user start elager" ),
+the client reconnects and repeats the MCP handshake.
 An existing client configuration needs no change.
 Register it with Claude Code:
 .PP
@@ -934,13 +972,19 @@ the background server was started and answers, or the foreground server was
 shut down normally.
 .TP
 .B 1
-An error occurred (database not reachable, not an EleLa database, port in use, background process failed,
-\&...).
+An error occurred (database not reachable, background process failed,
+\&...); lasting causes have their own codes below.
 The message is printed to standard error, prefixed with
 .BR Fehler: .
 .TP
 .B 2
 Invalid command line (unknown option, invalid value).
+.TP
+.B 65
+The database refuses this ElageR until somebody acts: the ElageR extension
+is newer than this program, an upgrade marker was left behind, it is no
+EleLa database, or the SQLite file cannot be opened.
+The systemd unit does not restart on it.
 .TP
 .B 77
 .B serve
@@ -955,6 +999,16 @@ found and no
 .B \-\-db
 given.
 The systemd unit neither restarts nor marks itself failed on it.
+.TP
+.B 79
+The database or the port is already served by another ElageR instance of
+this user (IPC endpoint, SQLite lock or port taken), e.g. by one an
+.B elager \-\-mcp
+started.
+The systemd unit neither restarts nor marks itself failed on it.
+.PP
+.B elager \-\-mcp
+does not repeat a start that ended with 65, 77, 78 or 79.
 .SH EXAMPLES
 Start next to the
 .IR EleLa.ini ,

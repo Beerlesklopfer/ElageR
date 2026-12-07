@@ -506,6 +506,8 @@ where
             continue;
         }
         let resp = match serde_json::from_str::<J>(&line) {
+            // JSON-RPC 2.0: an empty batch is an invalid request
+            Ok(J::Array(batch)) if batch.is_empty() => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid Request: leeres Batch"}})),
             Ok(J::Array(batch)) => {
                 let mut res = Vec::new();
                 for m in &batch {

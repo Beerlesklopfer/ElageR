@@ -3,7 +3,7 @@
 
 //! Single instance per database and per port (IPC), end to end with scratch
 //! SQLite databases. Everything (run dir, state dir, logs, config) lives in a
-//! temporary directory; ports 8499–8520.
+//! temporary directory; ports 8499–8530.
 #![cfg(target_os = "linux")]
 
 use std::io::{BufRead, BufReader, Write};
@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 
 const EXE: &str = env!("CARGO_BIN_EXE_elager");
 
+/// Exit codes of `elager` (see daemon.rs and packaging/linux/elager.service).
+const EXIT_TAKEN: i32 = 79;
+const EXIT_UNUSABLE: i32 = 65;
+
 struct Env {
     dir: tempfile::TempDir,
 }
@@ -20,15 +24,23 @@ struct Env {
 impl Env {
     fn new() -> Env {
         let dir = tempfile::tempdir().unwrap();
-        for d in ["run", "state", "home"] {
+        for d in ["run", "state", "home", "bin"] {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
+        // notify-send shim: records desktop notifications instead of showing them
+        let shim = dir.path().join("bin/notify-send");
+        std::fs::write(&shim, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", dir.path().join("notify.log").display())).unwrap();
+        std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         // empty ElageR.ini: nothing from the real user configuration
         std::fs::write(dir.path().join("ElageR.ini"), "").unwrap();
         Env { dir }
     }
     fn path(&self, p: &str) -> PathBuf {
         self.dir.path().join(p)
+    }
+    /// Desktop notifications sent so far (through the notify-send shim).
+    fn notified(&self) -> String {
+        std::fs::read_to_string(self.path("notify.log")).unwrap_or_default()
     }
     fn run_dir(&self) -> PathBuf {
         self.path("run/elager")
@@ -56,12 +68,16 @@ impl Env {
                 c.env_remove(k);
             }
         }
-        c.env("XDG_RUNTIME_DIR", self.path("run"))
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![self.path("bin")];
+        dirs.extend(std::env::split_paths(&path));
+        c.env("PATH", std::env::join_paths(dirs).unwrap())
+            .env("XDG_RUNTIME_DIR", self.path("run"))
             .env("XDG_STATE_HOME", self.path("state"))
             .env("HOME", self.path("home"))
             .env_remove("RUNTIME_DIRECTORY")
-            // Keep tests off the user's desktop: without a session bus and display,
-            // notify-send (daemon::notify_failure) and the browser cannot reach it.
+            // Keep tests off the user's desktop: without a session bus and display the
+            // browser cannot reach it; notify-send is the shim above (see notified()).
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
@@ -143,12 +159,13 @@ fn text(o: &Output) -> String {
 /// MCP client session over stdin/stdout of `elager --mcp`.
 struct Mcp {
     child: Child,
-    out: BufReader<std::process::ChildStdout>,
+    /// stdout lines, read by a thread: a missing answer fails the test instead of hanging it
+    out: std::sync::mpsc::Receiver<String>,
 }
 
 impl Mcp {
     fn start(env: &Env, args: &[&str]) -> Mcp {
-        let mut child = env
+        let child = env
             .cmd()
             .arg("--mcp")
             .args(args)
@@ -157,15 +174,26 @@ impl Mcp {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let out = BufReader::new(child.stdout.take().unwrap());
+        Mcp::from_child(child)
+    }
+    fn from_child(mut child: Child) -> Mcp {
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, out) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for l in stdout.lines() {
+                let Ok(l) = l else { break };
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+        });
         Mcp { child, out }
     }
     fn call(&mut self, msg: serde_json::Value) -> serde_json::Value {
         let stdin = self.child.stdin.as_mut().unwrap();
         writeln!(stdin, "{msg}").unwrap();
         stdin.flush().unwrap();
-        let mut line = String::new();
-        self.out.read_line(&mut line).unwrap();
+        let line = self.out.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| panic!("keine Antwort von elager --mcp auf {msg}: {e}"));
         serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
     }
     /// Closes stdin, expects a clean exit, returns stderr.
@@ -204,7 +232,8 @@ fn second_serve_same_db_refused_and_db_install_too() {
 
     // foreground on another port
     let o = env.cmd().args(["serve", "-f", "--db", &db, "--bind", "127.0.0.1:8502"]).output().unwrap();
-    assert!(!o.status.success());
+    // own exit code: the systemd unit neither restarts nor fails on it
+    assert_eq!(o.status.code(), Some(EXIT_TAKEN), "{}", text(&o));
     let t = text(&o);
     assert!(t.contains("läuft bereits ElageR") && t.contains(&pid) && t.contains("127.0.0.1:8501"), "{t}");
 
@@ -249,7 +278,7 @@ fn same_port_other_db_refused() {
     let b = env.new_db("b.sq3");
     let s = env.serve(&a, 8506, "a.log");
     let o = env.cmd().args(["serve", "-f", "--db", &b, "--bind", "127.0.0.1:8506"]).output().unwrap();
-    assert!(!o.status.success());
+    assert_eq!(o.status.code(), Some(EXIT_TAKEN), "{}", text(&o));
     let t = text(&o);
     assert!(t.contains("Port 8506 ist bereits von einer ElageR-Instanz belegt") && t.contains(&s.child.id().to_string()) && t.contains("a.sq3"), "{t}");
     // other database, other port: fine – both run side by side
@@ -275,7 +304,7 @@ fn foreign_program_on_port_gives_clear_message() {
     let db = env.new_db("a.sq3");
     let _l = std::net::TcpListener::bind("127.0.0.1:8508").unwrap();
     let o = env.cmd().args(["serve", "-f", "--db", &db, "--bind", "127.0.0.1:8508"]).output().unwrap();
-    assert!(!o.status.success());
+    assert_eq!(o.status.code(), Some(EXIT_TAKEN), "{}", text(&o));
     assert!(text(&o).contains("Port 8508 ist bereits belegt"), "{}", text(&o));
 }
 
@@ -348,15 +377,14 @@ fn standalone_mcp_holds_the_database_too() {
     let mut m = {
         let mut c = env.cmd();
         c.env("ELAGER_MCP_STANDALONE", "1");
-        let mut child = c
+        let child = c
             .args(["--mcp", "--db", &db])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let out = BufReader::new(child.stdout.take().unwrap());
-        Mcp { child, out }
+        Mcp::from_child(child)
     };
     mcp_roundtrip(&mut m);
     let o = env.cmd().args(["serve", "-f", "--db", &db, "--bind", "127.0.0.1:8516"]).output().unwrap();
@@ -427,37 +455,111 @@ fn deleted_socket_is_recreated() {
     assert!(text(&o).contains(&format!("PID {}", s.child.id())), "{}", text(&o));
 }
 
-#[test]
-fn mcp_proxy_reconnects_after_instance_restart() {
-    let env = Env::new();
-    let db = env.new_db("a.sq3");
-    let log = env.path("spawned.log");
-    let mut m = Mcp::start(&env, &["--db", &db, "--bind", "127.0.0.1:8515", "--log", log.to_str().unwrap()]);
-    mcp_roundtrip(&mut m);
-    let first = listed_pid(&env, &db, log.to_str().unwrap());
-    stop_pid(first);
-    // requests during the gap get an error; afterwards a new instance answers
-    let deadline = Instant::now() + Duration::from_secs(40);
+/// Waits until a request through `m` gets a result (not an error); returns the errors seen.
+fn call_until_result(m: &mut Mcp, secs: u64) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut errors = Vec::new();
     let mut id = 100;
     loop {
         id += 1;
         let r = m.call(serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/list"}));
         assert_eq!(r["id"], id, "{r}");
         if r.get("result").is_some() {
-            break;
+            return errors;
         }
-        assert!(r["error"]["message"].as_str().is_some(), "{r}");
+        errors.push(r["error"]["message"].as_str().unwrap_or_else(|| panic!("{r}")).to_string());
         assert!(Instant::now() < deadline, "keine Neuverbindung: {r}");
         std::thread::sleep(Duration::from_millis(300));
     }
+}
+
+/// A stopped instance stays stopped: the proxy says goodbye to it, answers
+/// with an error, never starts a server itself (not even when the port is
+/// then taken by the instance of another database) and connects again once
+/// an instance of its database runs. No desktop notification on the way.
+#[test]
+fn mcp_never_restarts_a_stopped_instance() {
+    let env = Env::new();
+    let db = env.new_db("a.sq3");
+    let other = env.new_db("b.sq3");
+    let log = env.path("spawned.log");
+    let mut m = Mcp::start(&env, &["--db", &db, "--bind", "127.0.0.1:8515", "--log", log.to_str().unwrap()]);
+    mcp_roundtrip(&mut m);
+    let first = listed_pid(&env, &db, log.to_str().unwrap());
+    stop_pid(first);
+    // the port goes to the instance of another database meanwhile
+    let s_other = env.serve(&other, 8515, "other.log");
+    std::thread::sleep(Duration::from_secs(3));
+    let r = m.call(serde_json::json!({"jsonrpc":"2.0","id":"gap","method":"tools/list"}));
+    assert!(r["error"]["message"].as_str().is_some_and(|e| e.contains("Keine Verbindung zur ElageR-Instanz")), "{r}");
+    let o = env.cmd().args(["status"]).output().unwrap();
+    assert!(!text(&o).contains("a.sq3"), "Proxy hat einen Server gestartet:\n{}", text(&o));
+    drop(s_other);
+    // an instance started by somebody else is found again
+    let s = env.serve(&db, 8521, "again.log");
+    call_until_result(&mut m, 30);
     let r = m.call(serde_json::json!({"jsonrpc":"2.0","id":"x","method":"tools/call","params":{"name":"overview","arguments":{}}}));
     assert_eq!(r["id"], "x", "{r}");
     assert_eq!(r["result"]["isError"], false, "{r}");
     let err = m.finish();
+    assert!(err.contains("Die ElageR-Instanz wurde beendet"), "kein bye:\n{err}");
     assert!(err.contains("Wieder mit der ElageR-Instanz verbunden"), "{err}");
-    let second = listed_pid(&env, &db, log.to_str().unwrap());
-    assert_ne!(first, second);
-    stop_pid(second);
+    assert_eq!(err.matches("starte 'elager serve'").count(), 1, "{err}");
+    drop(s);
+    assert_eq!(env.notified(), "");
+}
+
+/// A start that would fail again (the port belongs to the instance of another
+/// database) is tried once, ends with its own exit code and never shows a
+/// desktop notification.
+#[test]
+fn mcp_lasting_start_failure_is_not_retried() {
+    let env = Env::new();
+    let a = env.new_db("a.sq3");
+    let b = env.new_db("b.sq3");
+    let s = env.serve(&a, 8522, "a.log");
+    let started = Instant::now();
+    let o = env
+        .cmd()
+        .args(["--mcp", "--db", &b, "--bind", "127.0.0.1:8522", "--log", env.path("b.log").to_str().unwrap()])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(EXIT_TAKEN), "{t}");
+    assert!(t.contains("Port 8522 ist bereits von einer ElageR-Instanz belegt"), "{t}");
+    assert_eq!(t.matches("starte 'elager serve'").count(), 1, "{t}");
+    assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+    assert_eq!(env.notified(), "");
+    drop(s);
+}
+
+/// `--mcp` for a second database without `--bind`, the configured port taken
+/// by the instance of the first one: its server runs without HTTP, MCP over
+/// IPC only.
+#[test]
+fn mcp_without_bind_next_to_other_database() {
+    let env = Env::new();
+    std::fs::write(env.path("ElageR.ini"), "[Server]\nBind=127.0.0.1:8523\n").unwrap();
+    let a = env.new_db("a.sq3");
+    let b = env.new_db("b.sq3");
+    let s = env.serve(&a, 8523, "a.log");
+    let log = env.path("b.log");
+    let mut m = Mcp::start(&env, &["--db", &b, "--log", log.to_str().unwrap()]);
+    mcp_roundtrip(&mut m);
+    let err = m.finish();
+    assert!(err.contains("Port 8523 ist belegt") && err.contains("ohne HTTP"), "{err}");
+    let o = env.cmd().args(["--db", &b, "status"]).output().unwrap();
+    assert!(text(&o).contains("ohne HTTP-Server") && text(&o).contains("b.sq3"), "{}", text(&o));
+    // the first instance is untouched; a second client reuses the IPC-only server
+    assert!(std::net::TcpStream::connect("127.0.0.1:8523").is_ok());
+    let mut m = Mcp::start(&env, &["--db", &b]);
+    mcp_roundtrip(&mut m);
+    assert!(!m.finish().contains("starte 'elager serve'"));
+    let pid = listed_pid(&env, &b, "--ipc-only");
+    stop_pid(pid);
+    drop(s);
+    assert_eq!(env.notified(), "");
 }
 
 #[test]
@@ -474,6 +576,10 @@ fn mcp_reports_the_real_start_error() {
     let t = text(&o);
     assert!(t.contains("lässt sich nicht öffnen"), "{t}");
     assert!(!t.contains("Fehler: Fehler:"), "{t}");
+    // lasting: started once, never retried, no desktop notification
+    assert_eq!(o.status.code(), Some(EXIT_UNUSABLE), "{t}");
+    assert_eq!(t.matches("starte 'elager serve'").count(), 1, "{t}");
+    assert_eq!(env.notified(), "");
 }
 
 // --- protection of the ElageR extension: version check and upgrade marker ---
@@ -695,7 +801,7 @@ fn check_long_marker_wait(env: &Env, db: &str, port: u16) {
 
     set_foreign_marker(db);
     let log = env.path("mcp-bg.log");
-    let mut child = env
+    let child = env
         .cmd()
         .env("ELAGER_START_WAIT", "2")
         .env("ELAGER_UPGRADE_WAIT", "30")
@@ -705,8 +811,7 @@ fn check_long_marker_wait(env: &Env, db: &str, port: u16) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let out = BufReader::new(child.stdout.take().unwrap());
-    let mut m = Mcp { child, out };
+    let mut m = Mcp::from_child(child);
     wait_until("MCP-Server wartet auf den Marker", 15, || {
         let o = env.cmd().args(["--db", db, "status"]).output().unwrap();
         text(&o).contains("connecting: warte auf Upgrade-Marker")

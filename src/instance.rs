@@ -22,6 +22,15 @@
 //! socket when it disappears. Windows: named pipe
 //! `\\.\pipe\elager-<user hash>-<name>`; creating the first instance is the lock.
 //!
+//! Known gap (Windows): the pipes use the default security descriptor and
+//! neither side checks the process at the other end, so another local user
+//! who creates the pipe first could pose as the instance. The fix needs an
+//! own DACL (only the user's SID) via `create_with_security_attributes_raw`
+//! and `GetNamedPipeServerProcessId`/`GetNamedPipeClientProcessId` plus a
+//! token SID comparison; `windows-sys` is already in the dependency tree
+//! (tokio). Not done yet because it cannot be built and tested here; until
+//! then ElageR on Windows is meant for one user per machine (man page, README).
+//!
 //! Protocol: newline-delimited JSON. The client's first line is the request:
 //! `{"op":"hello"}` → one line with [`Hello`];
 //! `{"op":"mcp","readonly":bool,"ai_user":"…"}` → `{"ok":true}` (or
@@ -759,6 +768,60 @@ impl Drop for Guard {
     }
 }
 
+/// Set once the instance shuts down in order (see [`announce_shutdown`]).
+fn shutdown_flag() -> &'static watch::Sender<bool> {
+    static FLAG: std::sync::OnceLock<watch::Sender<bool>> = std::sync::OnceLock::new();
+    FLAG.get_or_init(|| watch::channel(false).0)
+}
+
+/// Orderly shutdown (SIGTERM, Ctrl-C): every open MCP session over IPC gets
+/// `{"bye":"stopped"}` and is closed, so its proxy knows the stop was meant
+/// and waits for a new instance instead of reporting a crash.
+pub fn announce_shutdown() {
+    shutdown_flag().send_replace(true);
+}
+
+/// Serves one MCP session; its answers pass through here so that a
+/// shutdown notice can be put in between whole lines.
+async fn serve_mcp<R, W>(st: &Shared, session: &crate::mcp::Session, r: R, mut w: W)
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let (inner, outer) = tokio::io::duplex(64 * 1024);
+    let mut outer = BufReader::new(outer);
+    let serve = crate::mcp::serve_lines(st, session, r, inner);
+    tokio::pin!(serve);
+    let mut serving = true;
+    let mut bye = shutdown_flag().subscribe();
+    let mut buf = Vec::new();
+    loop {
+        tokio::select! {
+            // ends with the client's stream; dropping the writer ends `outer` after the last answer
+            res = &mut serve, if serving => {
+                serving = false;
+                if let Err(e) = res {
+                    tracing::warn!("MCP-Sitzung über IPC: {e:#}");
+                }
+            }
+            // cancel safe: a partly read line stays in buf
+            n = outer.read_until(b'\n', &mut buf) => match n {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if w.write_all(&buf).await.is_err() || w.flush().await.is_err() {
+                        break;
+                    }
+                    buf.clear();
+                }
+            },
+            _ = async { let _ = bye.wait_for(|b| *b).await; } => {
+                let _ = write_line(&mut w, &json!({"bye": "stopped"})).await;
+                break;
+            }
+        }
+    }
+}
+
 struct Ctx {
     hello: Hello,
     state: watch::Receiver<State>,
@@ -826,9 +889,7 @@ async fn handle_conn<S: Io + 'static>(s: S, ctx: Arc<Ctx>) {
                 return;
             }
             tracing::info!("MCP-Sitzung über IPC geöffnet");
-            if let Err(e) = crate::mcp::serve_lines(&st, &session, r, w).await {
-                tracing::warn!("MCP-Sitzung über IPC: {e:#}");
-            }
+            serve_mcp(&st, &session, r, w).await;
             tracing::info!("MCP-Sitzung über IPC beendet");
         }
         op => {
@@ -850,14 +911,23 @@ pub struct ProxyOpts {
     pub envs: Vec<(&'static str, String)>,
     /// Log file of a server started on demand (for messages).
     pub log: PathBuf,
+    /// HTTP address a server started on demand would take (configured or default).
+    pub bind: Option<std::net::SocketAddr>,
 }
 
 type Rx = tokio::io::Lines<BufReader<tokio::io::ReadHalf<Box<dyn Io>>>>;
 type Tx = tokio::io::WriteHalf<Box<dyn Io>>;
 
-/// Finds the running instance, starting one in the background if none runs.
+/// How often the first start of a session may start a server (transient failures only).
+const START_ATTEMPTS: u32 = 2;
+
+/// Finds the running instance; at the first start of a session (and only
+/// there) starts one in the background if none runs, at most
+/// [`START_ATTEMPTS`] times. A lasting failure ([`crate::daemon::Lasting`],
+/// told by the exit code of the start) is not retried.
 pub async fn find_or_start(o: &ProxyOpts) -> Result<Hello> {
     let deadline = Instant::now() + base_wait();
+    let mut attempts = 0;
     loop {
         match probe(&o.kind).await {
             Probe::Running(h) => return Ok(h),
@@ -865,8 +935,16 @@ pub async fn find_or_start(o: &ProxyOpts) -> Result<Hello> {
             Probe::Busy if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(200)).await,
             Probe::Busy => bail!("Die ElageR-Instanz dieser Datenbank antwortet nicht auf dem IPC-Kanal"),
             Probe::Absent => {
+                attempts += 1;
                 tracing::info!("Keine ElageR-Instanz für diese Datenbank – starte 'elager serve' im Hintergrund");
-                return spawn_serve(o).await.context("MCP braucht eine laufende ElageR-Instanz");
+                match spawn_serve(o).await {
+                    Ok(h) => return Ok(h),
+                    Err(e) if attempts < START_ATTEMPTS && e.downcast_ref::<crate::daemon::Lasting>().is_none() => {
+                        tracing::warn!("{e:#} – neuer Versuch");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    Err(e) => return Err(e.context("MCP braucht eine laufende ElageR-Instanz")),
+                }
             }
         }
     }
@@ -891,8 +969,15 @@ async fn open_session(endpoint: &str, o: &ProxyOpts) -> Result<(Rx, Tx)> {
 
 const REINIT_ID: &str = "elager-proxy-reinit";
 
+/// A request sent to the instance and not answered yet.
+#[derive(Debug, PartialEq)]
+struct Pending {
+    id: J,
+    method: String,
+}
+
 /// Notes requests (for error answers after a disconnect) and the handshake (for replay).
-fn track(m: &J, pending: &mut Vec<J>, init: &mut Option<J>, initialized: &mut bool) {
+fn track(m: &J, pending: &mut Vec<Pending>, init: &mut Option<J>, initialized: &mut bool) {
     if let J::Array(a) = m {
         for x in a {
             track(x, pending, init, initialized);
@@ -905,19 +990,31 @@ fn track(m: &J, pending: &mut Vec<J>, init: &mut Option<J>, initialized: &mut bo
         Some("notifications/initialized") => *initialized = true,
         _ => {}
     }
-    if let (Some(_), Some(id)) = (method, m.get("id")) {
-        pending.push(id.clone());
+    if let (Some(method), Some(id)) = (method, m.get("id")) {
+        pending.push(Pending { id: id.clone(), method: method.into() });
     }
 }
 
-fn answered(m: &J, pending: &mut Vec<J>) {
+fn answered(m: &J, pending: &mut Vec<Pending>) {
     match m {
         J::Array(a) => a.iter().for_each(|x| answered(x, pending)),
         _ => {
             if let Some(id) = m.get("id") {
-                pending.retain(|p| p != id);
+                pending.retain(|p| &p.id != id);
             }
         }
+    }
+}
+
+/// Answer to a request the instance received but did not answer before the
+/// connection broke. A tool call may already have changed the database (a
+/// booking committed just before), so the client must not simply repeat it.
+fn lost_message(method: &str) -> &'static str {
+    if method == "tools/call" {
+        "Verbindung zur ElageR-Instanz während der Ausführung verloren – Ergebnis unbekannt. Vor einer Wiederholung prüfen, \
+         ob die Änderung schon ausgeführt ist (z. B. mit recent_movements oder audit_trail)."
+    } else {
+        "Die ElageR-Instanz wurde beendet – Anfrage bitte wiederholen, sobald sie wieder läuft"
     }
 }
 
@@ -925,33 +1022,43 @@ fn rpc_error(id: &J, msg: &str) -> J {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": msg}})
 }
 
-/// Answers a client request with an error while no instance is connected.
-async fn refuse_line<W: AsyncWrite + Unpin>(out: &mut W, line: &str, msg: &str) -> std::io::Result<()> {
-    let Ok(m) = serde_json::from_str::<J>(line) else { return Ok(()) };
+/// Is this line of the instance its shutdown notice (never forwarded)?
+fn is_bye(m: &J) -> bool {
+    m.get("bye").is_some() && m.get("jsonrpc").is_none()
+}
+
+/// Error answers to a client message no instance received (never sent, so
+/// repeating it is safe). A batch gets one array, as JSON-RPC 2.0 asks.
+fn refusal(line: &str, msg: &str) -> Option<J> {
+    let m = serde_json::from_str::<J>(line).ok()?;
+    if matches!(&m, J::Array(a) if a.is_empty()) {
+        return Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid Request: leeres Batch"}}));
+    }
     let mut ids = Vec::new();
     let (mut i, mut d) = (None, false);
     track(&m, &mut ids, &mut i, &mut d);
-    for id in ids {
-        write_line(out, &rpc_error(&id, msg)).await?;
+    let errs: Vec<J> = ids.iter().map(|p| rpc_error(&p.id, msg)).collect();
+    match m {
+        J::Array(_) => (!errs.is_empty()).then_some(J::Array(errs)),
+        _ => errs.into_iter().next(),
     }
-    Ok(())
 }
 
-/// Failures a newly started server would hit again (until somebody acts).
-fn lasting_failure(msg: &str) -> Option<&'static str> {
-    [
-        ("kennt nur bis v", "schema"),
-        ("lässt sich nicht öffnen", "open"),
-        ("keine EleLa-Datenbank", "elela"),
-        ("nicht abgeschlossen (Markerspalte", "marker"),
-        ("ist bereits belegt", "port"),
-    ]
-    .into_iter()
-    .find(|(needle, _)| msg.contains(needle))
-    .map(|(_, kind)| kind)
+/// Answers a client message with an error while no instance is connected.
+async fn refuse_line<W: AsyncWrite + Unpin>(out: &mut W, line: &str, msg: &str) -> std::io::Result<()> {
+    match refusal(line, msg) {
+        Some(v) => write_line(out, &v).await,
+        None => Ok(()),
+    }
 }
 
-/// Connects again (finding or starting the instance) and replays the MCP
+/// Said to client requests while the proxy waits for an instance.
+const NO_INSTANCE: &str = "Keine Verbindung zur ElageR-Instanz dieser Datenbank – sie wurde beendet oder startet neu. MCP verbindet \
+     sich von selbst wieder, sobald sie läuft (z. B. nach 'elager serve' oder 'systemctl --user start elager'). Anfrage dann bitte wiederholen.";
+
+/// Waits for an instance of the database to come back – it never starts one
+/// itself (a server stopped on purpose stays stopped, and a systemd unit
+/// starting at the same moment is not raced) – then replays the MCP
 /// handshake. Meanwhile client requests get an error. None: stdin closed.
 async fn reconnect<R, W>(o: &ProxyOpts, stdin: &mut tokio::io::Lines<R>, out: &mut W, init: &Option<J>, initialized: bool) -> Result<Option<(Rx, Tx)>>
 where
@@ -959,13 +1066,15 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut delay = Duration::ZERO;
-    // lasting failures are logged once per kind
-    let mut logged: Vec<&'static str> = Vec::new();
+    let mut said = false;
     loop {
         let wait = delay;
         let attempt = async move {
             tokio::time::sleep(wait).await;
-            let h = find_or_start(o).await?;
+            let h = match probe(&o.kind).await {
+                Probe::Running(h) => h,
+                _ => return Ok(None),
+            };
             let (mut rx, mut tx) = open_session(&h.endpoint, o).await?;
             if let Some(i) = init {
                 let mut i = i.clone();
@@ -987,54 +1096,97 @@ where
                     write_line(&mut tx, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await?;
                 }
             }
-            Ok::<_, anyhow::Error>((h, rx, tx))
+            Ok::<_, anyhow::Error>(Some((h, rx, tx)))
         };
         tokio::pin!(attempt);
         let res = loop {
             tokio::select! {
                 r = &mut attempt => break r,
                 line = stdin.next_line() => match line {
-                    Ok(Some(l)) => refuse_line(out, &l, "Verbindung zur ElageR-Instanz wird wiederhergestellt – bitte gleich noch einmal versuchen").await?,
+                    Ok(Some(l)) => refuse_line(out, &l, NO_INSTANCE).await?,
                     _ => return Ok(None),
                 },
             }
         };
         match res {
-            Ok((h, rx, tx)) => {
+            Ok(Some((h, rx, tx))) => {
                 tracing::info!("Wieder mit der ElageR-Instanz verbunden ({})", h.describe());
                 return Ok(Some((rx, tx)));
             }
-            Err(e) => {
-                let msg = format!("{e:#}");
-                match lasting_failure(&msg) {
-                    // starting yet another server would fail the same way: retry rarely
-                    Some(kind) => {
-                        delay = (delay * 2).clamp(Duration::from_secs(10), Duration::from_secs(60));
-                        if !logged.contains(&kind) {
-                            logged.push(kind);
-                            tracing::error!("Neuverbindung fehlgeschlagen: {msg} – neue Versuche nach 10, 20 und 40 s, danach jede Minute");
-                        }
-                    }
-                    None => {
-                        delay = (delay * 2).clamp(Duration::from_millis(500), Duration::from_secs(5));
-                        tracing::warn!("Neuverbindung fehlgeschlagen: {msg} – neuer Versuch in {} ms", delay.as_millis());
-                    }
+            Ok(None) => {
+                if !said {
+                    tracing::info!("Keine ElageR-Instanz für diese Datenbank – warte, bis eine läuft (MCP startet keine selbst neu)");
+                    said = true;
                 }
             }
+            // e.g. the new instance failed to open the database; it ends by itself
+            Err(e) => tracing::warn!("Neuverbindung fehlgeschlagen: {e:#}"),
         }
+        delay = (delay * 2).clamp(Duration::from_millis(500), Duration::from_secs(5));
     }
 }
 
+/// Said to client requests that wait for the first start longer than [`base_wait`].
+const STILL_STARTING: &str =
+    "Die ElageR-Instanz startet noch (z. B. Warten auf ein Upgrade der Datenbank-Erweiterung) – bitte gleich noch einmal versuchen";
+
 /// Proxies stdin/stdout to the MCP stream of the instance until stdin closes.
 /// If the instance goes away, pending requests get a JSON-RPC error and the
-/// proxy reconnects (finding or starting an instance) and replays the handshake.
+/// proxy waits for an instance to come back (see [`reconnect`]) and replays
+/// the handshake. Only the first connect may start a server.
 pub async fn mcp_proxy(o: &ProxyOpts) -> Result<()> {
-    let h = find_or_start(o).await?;
-    tracing::info!("MCP über die laufende ElageR-Instanz ({}) · IPC {}", h.describe(), h.endpoint);
-    let mut conn = Some(open_session(&h.endpoint, o).await?);
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
     let mut out = tokio::io::stdout();
     let (mut init, mut initialized) = (None, false);
+    // the client may talk before the instance is there: its lines wait here;
+    // after waiting base_wait() each gets an error instead of running into the client's timeout
+    let mut early: Vec<(Instant, String)> = Vec::new();
+    let first = async {
+        let h = find_or_start(o).await?;
+        tracing::info!("MCP über die laufende ElageR-Instanz ({}) · IPC {}", h.describe(), h.endpoint);
+        open_session(&h.endpoint, o).await
+    };
+    tokio::pin!(first);
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut stdin_open = true;
+    let first = loop {
+        tokio::select! {
+            r = &mut first => break r,
+            line = stdin.next_line(), if stdin_open => match line {
+                Ok(Some(l)) if l.trim().is_empty() => {}
+                Ok(Some(l)) => early.push((Instant::now(), l)),
+                _ => stdin_open = false,
+            },
+            _ = tick.tick(), if !early.is_empty() => {
+                while early.first().is_some_and(|(t, _)| t.elapsed() >= base_wait()) {
+                    let (_, l) = early.remove(0);
+                    refuse_line(&mut out, &l, STILL_STARTING).await?;
+                }
+            }
+        }
+    };
+    let (rx, mut tx) = match first {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = format!("{e:#}");
+            for (_, l) in early.drain(..) {
+                refuse_line(&mut out, &l, &msg).await?;
+            }
+            return Err(e);
+        }
+    };
+    let mut pending: Vec<Pending> = Vec::new();
+    for (_, l) in early.drain(..) {
+        if let Ok(m) = serde_json::from_str::<J>(&l) {
+            track(&m, &mut pending, &mut init, &mut initialized);
+        }
+        tx.write_all(format!("{l}\n").as_bytes()).await?;
+    }
+    tx.flush().await?;
+    if !stdin_open {
+        let _ = tx.shutdown().await;
+    }
+    let mut conn = Some((rx, tx));
     loop {
         let (mut rx, mut tx) = match conn.take() {
             Some(c) => c,
@@ -1043,42 +1195,52 @@ pub async fn mcp_proxy(o: &ProxyOpts) -> Result<()> {
                 None => return Ok(()),
             },
         };
-        let mut pending: Vec<J> = Vec::new();
-        let client_done = loop {
-            tokio::select! {
-                line = stdin.next_line() => match line {
-                    Ok(Some(l)) => {
-                        if l.trim().is_empty() {
-                            continue;
+        let mut bye = false;
+        let client_done = !stdin_open
+            || loop {
+                tokio::select! {
+                    line = stdin.next_line() => match line {
+                        Ok(Some(l)) => {
+                            if l.trim().is_empty() {
+                                continue;
+                            }
+                            if let Ok(m) = serde_json::from_str::<J>(&l) {
+                                track(&m, &mut pending, &mut init, &mut initialized);
+                            }
+                            if tx.write_all(format!("{l}\n").as_bytes()).await.is_err() || tx.flush().await.is_err() {
+                                break false;
+                            }
                         }
-                        if let Ok(m) = serde_json::from_str::<J>(&l) {
-                            track(&m, &mut pending, &mut init, &mut initialized);
+                        _ => {
+                            // stdin closed: the instance answers what is pending and then closes
+                            let _ = tx.shutdown().await;
+                            break true;
                         }
-                        if tx.write_all(format!("{l}\n").as_bytes()).await.is_err() || tx.flush().await.is_err() {
-                            break false;
+                    },
+                    line = rx.next_line() => match line {
+                        Ok(Some(l)) => {
+                            let m = serde_json::from_str::<J>(&l).ok();
+                            // the instance shuts down in order
+                            if m.as_ref().is_some_and(is_bye) {
+                                bye = true;
+                                break false;
+                            }
+                            if let Some(m) = &m {
+                                answered(m, &mut pending);
+                            }
+                            out.write_all(format!("{l}\n").as_bytes()).await?;
+                            out.flush().await?;
                         }
-                    }
-                    _ => {
-                        // stdin closed: the instance answers what is pending and then closes
-                        let _ = tx.shutdown().await;
-                        break true;
-                    }
-                },
-                line = rx.next_line() => match line {
-                    Ok(Some(l)) => {
-                        if let Ok(m) = serde_json::from_str::<J>(&l) {
-                            answered(&m, &mut pending);
-                        }
-                        out.write_all(format!("{l}\n").as_bytes()).await?;
-                        out.flush().await?;
-                    }
-                    _ => break false,
-                },
-            }
-        };
+                        _ => break false,
+                    },
+                }
+            };
         if client_done {
             let _ = tokio::time::timeout(base_wait(), async {
                 while let Ok(Some(l)) = rx.next_line().await {
+                    if serde_json::from_str::<J>(&l).ok().is_some_and(|m| is_bye(&m)) {
+                        break;
+                    }
                     if out.write_all(format!("{l}\n").as_bytes()).await.is_err() {
                         break;
                     }
@@ -1088,22 +1250,36 @@ pub async fn mcp_proxy(o: &ProxyOpts) -> Result<()> {
             .await;
             return Ok(());
         }
-        tracing::warn!("Verbindung zur ElageR-Instanz verloren – verbinde neu");
-        for id in pending.drain(..) {
-            write_line(&mut out, &rpc_error(&id, "Die ElageR-Instanz wurde beendet – Anfrage bitte wiederholen")).await?;
+        if bye {
+            tracing::info!("Die ElageR-Instanz wurde beendet – warte auf eine neue (MCP startet keine selbst neu)");
+        } else {
+            tracing::warn!("Verbindung zur ElageR-Instanz verloren – warte auf eine laufende Instanz");
+        }
+        for p in pending.drain(..) {
+            write_line(&mut out, &rpc_error(&p.id, lost_message(&p.method))).await?;
         }
     }
 }
 
 /// Starts `elager serve` in the background (same executable) and waits until
-/// it answers on the database endpoint (at most [`start_wait`]).
+/// it answers on the database endpoint (at most [`start_wait`]). Without an
+/// explicit `--bind` and with the configured port taken (usually by the
+/// instance of another database), the server runs without HTTP (`--ipc-only`).
+/// A start that ends with a lasting exit code gives [`crate::daemon::Lasting`].
 pub async fn spawn_serve(o: &ProxyOpts) -> Result<Hello> {
     let exe = std::env::current_exe().context("Programmpfad nicht ermittelbar")?;
     let mut cmd = tokio::process::Command::new(&exe);
-    cmd.arg("serve")
-        .arg("--no-browser")
-        .args(&o.args)
+    cmd.arg("serve").arg("--no-browser");
+    let explicit_bind = o.args.iter().any(|a| a == "--bind");
+    if let Some(b) = o.bind.filter(|b| !explicit_bind && crate::daemon::port_in_use(*b)) {
+        tracing::info!("Port {} ist belegt – der Server für diese Datenbank läuft ohne HTTP, nur für MCP über IPC", b.port());
+        cmd.arg("--ipc-only");
+    }
+    cmd.args(&o.args)
         .envs(o.envs.iter().map(|(k, v)| (*k, v.as_str())))
+        // nobody sits in front of this start: no desktop notification, and an
+        // old ElageR on the port does not count as "already running"
+        .env(crate::daemon::MCP_SPAWN_ENV, "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -1124,7 +1300,11 @@ pub async fn spawn_serve(o: &ProxyOpts) -> Result<Hello> {
                     let out = child.wait_with_output().await?;
                     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
                     let text: Vec<&str> = text.lines().map(|l| l.strip_prefix("Fehler: ").unwrap_or(l)).collect();
-                    bail!("ElageR-Server ließ sich nicht starten ({status}): {}", text.join("\n").trim());
+                    let msg = format!("ElageR-Server ließ sich nicht starten ({status}): {}", text.join("\n").trim());
+                    return Err(match status.code() {
+                        Some(code) if crate::daemon::lasting_exit(Some(code)) => crate::daemon::Lasting { code, msg }.into(),
+                        _ => anyhow::anyhow!(msg),
+                    });
                 }
             }
         }
@@ -1283,10 +1463,36 @@ mod tests {
         let (mut p, mut i, mut d) = (Vec::new(), None, false);
         track(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"}), &mut p, &mut i, &mut d);
         track(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}), &mut p, &mut i, &mut d);
-        track(&json!([{"jsonrpc":"2.0","id":"a","method":"tools/list"},{"jsonrpc":"2.0","id":2,"method":"ping"}]), &mut p, &mut i, &mut d);
+        track(&json!([{"jsonrpc":"2.0","id":"a","method":"tools/list"},{"jsonrpc":"2.0","id":2,"method":"tools/call"}]), &mut p, &mut i, &mut d);
         assert!(i.is_some() && d);
-        assert_eq!(p, vec![json!(1), json!("a"), json!(2)]);
+        let ids: Vec<&J> = p.iter().map(|p| &p.id).collect();
+        assert_eq!(ids, vec![&json!(1), &json!("a"), &json!(2)]);
         answered(&json!([{"id":"a","result":{}},{"id":1,"result":{}}]), &mut p);
-        assert_eq!(p, vec![json!(2)]);
+        assert_eq!(p, vec![Pending { id: json!(2), method: "tools/call".into() }]);
+    }
+
+    #[test]
+    fn lost_tool_calls_are_not_simply_repeated() {
+        // a tool call may have been committed already
+        let m = lost_message("tools/call");
+        assert!(m.contains("Ergebnis unbekannt") && m.contains("Vor einer Wiederholung prüfen") && !m.contains("bitte wiederholen"), "{m}");
+        assert!(lost_message("tools/list").contains("bitte wiederholen"));
+    }
+
+    #[test]
+    fn refusals_follow_json_rpc() {
+        let one = refusal(r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#, "x").unwrap();
+        assert_eq!(one["id"], 7);
+        assert_eq!(one["error"]["message"], "x");
+        // a batch gets one array; notifications get nothing
+        let batch = refusal(
+            r#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/x"},{"jsonrpc":"2.0","id":2,"method":"ping"}]"#,
+            "x",
+        )
+        .unwrap();
+        assert_eq!(batch.as_array().map(|a| a.len()), Some(2));
+        assert!(refusal(r#"[{"jsonrpc":"2.0","method":"notifications/x"}]"#, "x").is_none());
+        assert!(refusal(r#"{"jsonrpc":"2.0","method":"notifications/x"}"#, "x").is_none());
+        assert_eq!(refusal("[]", "x").unwrap()["error"]["code"], -32600);
     }
 }

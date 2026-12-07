@@ -330,6 +330,16 @@ A porta 0 só é permitida em conjunto com
 Ambiente:
 .BR ELAGER_BIND .
 .TP
+.B \-\-ipc\-only
+.B serve
+sem servidor HTTP: só MCP pelo ponto IPC para
+.BR "elager \-\-mcp" .
+.B elager \-\-mcp
+usa-o por si quando não é dado
+.B \-\-bind
+e a porta configurada está ocupada (normalmente pela instância de outra base
+de dados).
+.TP
 .B \-\-no\-browser
 Não abre o navegador web ao arrancar.
 .TP
@@ -656,6 +666,10 @@ dispositivo e do inode do ficheiro da base em
 (nada é criado junto à base); assim contam também outras grafias do mesmo
 caminho e outras pastas de execução.
 Um segundo processo é recusado com a instância em execução indicada.
+A pasta de bloqueios pertence ao utilizador do sistema: dois utilizadores no
+mesmo ficheiro não se bloqueiam mutuamente.
+No Windows não há aqui inode: a chave é o caminho canónico, pelo que uma
+ligação física ou outro caminho de partilha conta como outra base de dados.
 .TP
 .B Ponto de ligação IPC
 Cada instância escuta num ponto local por base e por porta; assim um segundo
@@ -683,6 +697,12 @@ Se o socket desaparecer (por exemplo, terminar a sessão esvazia
 o servidor volta a criá-lo em dez segundos.
 Windows: pipes com nome
 .BI \e\e.\epipe\eelager\- utilizador \-db\- hash\fR.\fP
+Os pipes têm a segurança por omissão do processo: o nome é previsível, e
+ainda não há uma lista de acesso própria nem uma verificação do processo do
+outro lado.
+Num computador Windows partilhado com outros utilizadores locais, outro
+utilizador poderia criar o pipe primeiro e fazer-se passar pela instância;
+aí use o ElageR só para um utilizador.
 Se não for possível criar nenhum ponto (serviço reforçado), o ElageR avisa e
 funciona sem IPC.
 A deteção vale por utilizador do sistema: um serviço que corre com outro
@@ -747,7 +767,7 @@ para uma base já servida indica a instância em execução e, exceto com
 .BR \-\-no\-browser ,
 abre a sua interface (código de saída 0); com
 .B \-f
-é um erro.
+termina com o código de saída 79.
 Outra instância do ElageR na mesma porta também é recusada.
 .B db install
 e
@@ -808,9 +828,28 @@ depois continua em execução.
 e
 .B \-\-ai\-readonly
 do cliente só restringem a sua própria sessão.
-Se a instância desaparecer, os pedidos pendentes recebem um erro JSON-RPC; o
-cliente volta a ligar-se (iniciando uma instância se necessário) e repete o
-handshake MCP.
+O cliente só inicia um servidor no seu próprio arranque, no máximo duas
+vezes; uma falha duradoura (porta ou base ocupadas, extensão demasiado
+recente, sem base de dados; reconhecida pelo código de saída) não é repetida,
+e esse arranque nunca mostra uma notificação de ambiente de trabalho.
+Sem
+.B \-\-bind
+e com a porta configurada ocupada (normalmente pela instância de outra base
+de dados), esse servidor funciona sem HTTP
+.RB ( \-\-ipc\-only ).
+Se a instância desaparecer mais tarde, o cliente nunca inicia uma por si: um
+servidor parado de propósito continua parado, e a unidade systemd não é
+perturbada.
+Ao terminar de forma ordenada, o servidor despede-se por IPC.
+Os pedidos pendentes recebem um erro JSON-RPC; numa chamada de ferramenta
+indica que o resultado é desconhecido e deve ser verificado (p. ex. com
+.B recent_movements
+ou
+.BR audit_trail )
+antes de a repetir.
+Assim que voltar a correr uma instância da base (p. ex. após
+.BR "systemctl \-\-user start elager" ),
+o cliente volta a ligar-se e repete o handshake MCP.
 Uma configuração de cliente existente não precisa de alterações.
 Registe-o no Claude Code:
 .PP
@@ -950,14 +989,19 @@ o servidor em segundo plano foi iniciado e responde, ou o servidor em
 primeiro plano foi encerrado normalmente.
 .TP
 .B 1
-Ocorreu um erro (base de dados inacessível, não é uma base de dados
-EleLa, porta ocupada, falha do processo
-em segundo plano, \&...).
+Ocorreu um erro (base de dados inacessível, falha do processo
+em segundo plano, \&...); as causas duradouras têm os seus próprios códigos abaixo.
 A mensagem é escrita na saída de erro padrão, precedida de
 .BR Fehler: .
 .TP
 .B 2
 Linha de comandos inválida (opção desconhecida, valor inválido).
+.TP
+.B 65
+A base de dados recusa este ElageR até alguém intervir: a extensão do ElageR
+é mais recente do que o programa, ficou um marcador de atualização, não é uma
+base de dados EleLa, ou o ficheiro SQLite não pode ser aberto.
+A unidade systemd não reinicia.
 .TP
 .B 77
 .B serve
@@ -971,6 +1015,16 @@ Nenhuma base de dados configurada: nenhum
 encontrado e nenhum
 .BR \-\-db .
 A unidade systemd não reinicia nem fica marcada como falhada.
+.TP
+.B 79
+A base de dados ou a porta já é servida por outra instância do ElageR deste
+utilizador (ponto IPC, bloqueio SQLite ou porta ocupada), p. ex. uma iniciada
+por
+.BR "elager \-\-mcp" .
+A unidade systemd não reinicia nem fica marcada como falhada.
+.PP
+.B elager \-\-mcp
+não repete um arranque que terminou com 65, 77, 78 ou 79.
 .SH EXEMPLOS
 Iniciar junto ao
 .IR EleLa.ini ,

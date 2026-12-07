@@ -282,7 +282,7 @@ async fn markers(db: &Db) -> Result<Vec<Marker>> {
 /// Creates the marker table; another starter doing the same at this moment
 /// is fine (PostgreSQL may then report 23505/42P07 although `IF NOT EXISTS`).
 async fn create_table(db: &Db) -> Result<()> {
-    match db.execute_raw(CREATE).await {
+    match db.execute_bounded(CREATE).await {
         Ok(()) => Ok(()),
         Err(e) if table_exists(db).await.unwrap_or(false) => {
             tracing::debug!("{TABLE} gleichzeitig von einem anderen ElageR angelegt: {e:#}");
@@ -299,7 +299,7 @@ async fn drop_column(db: &Db, column: &str) -> Result<()> {
         Backend::Postgres => format!("ALTER TABLE {TABLE} DROP COLUMN IF EXISTS {column}"),
         _ => format!("ALTER TABLE {TABLE} DROP COLUMN {column}"),
     };
-    let Err(e) = db.execute_raw(&sql).await else { return Ok(()) };
+    let Err(e) = db.execute_bounded(&sql).await else { return Ok(()) };
     if !columns(db).await?.iter().any(|c| c.eq_ignore_ascii_case(column)) {
         return Ok(());
     }
@@ -374,14 +374,15 @@ async fn wait_for_markers(db: &Db, notify: Notify<'_>, deadline: Instant) -> Res
             return Ok(());
         };
         if Instant::now() >= deadline {
-            bail!(
+            // lasting: a new start would wait and fail the same way
+            return Err(crate::daemon::Lasting::unusable(format!(
                 "{} ist nach {} s Wartezeit nicht abgeschlossen (Markerspalte {TABLE}.{}). Läuft dort kein ElageR mehr, ist der \
                  Vorgang abgebrochen: die Spalte von Hand entfernen (ALTER TABLE {TABLE} DROP COLUMN {}) und ElageR neu starten.",
                 m.describe(),
                 max_wait().as_secs(),
                 m.column,
                 m.column
-            );
+            )));
         }
         if said.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
             tracing::info!("Warte auf das laufende {} …", m.describe());
@@ -402,10 +403,10 @@ pub async fn check_version(db: &Db) -> Result<()> {
     let Some(v) = db.schema().await.elager_ddl_version else { return Ok(()) };
     if v > DDL_VERSION {
         let by = last_program(db).await.map(|p| format!(" (zuletzt aktualisiert von ElageR {p})")).unwrap_or_default();
-        bail!(
+        return Err(crate::daemon::Lasting::unusable(format!(
             "Die Datenbank hat ElageR-Schema v{v}{by}, diese ElageR-Version ({}) kennt nur bis v{DDL_VERSION} – bitte ElageR aktualisieren.",
             env!("CARGO_PKG_VERSION")
-        );
+        )));
     }
     Ok(())
 }
@@ -419,7 +420,7 @@ pub async fn check(db: &Db, notify: Notify<'_>) -> Result<()> {
     #[cfg(debug_assertions)]
     if std::env::var_os("ELAGER_TEST_PRESET_OWN_MARKER").is_some() && !db.readonly {
         create_table(db).await?;
-        db.execute_raw(&format!("ALTER TABLE {TABLE} ADD COLUMN {} INTEGER", Marker::own(Op::Upgrade, DDL_VERSION).column)).await?;
+        db.execute_bounded(&format!("ALTER TABLE {TABLE} ADD COLUMN {} INTEGER", Marker::own(Op::Upgrade, DDL_VERSION).column)).await?;
     }
     wait_for_markers(db, notify, Instant::now() + max_wait()).await?;
     check_version(db).await
@@ -450,7 +451,7 @@ where
         check_version(db).await?;
         create_table(db).await?;
         // a separate, auto-committed statement: visible to everybody at once
-        if let Err(e) = db.execute_raw(&format!("ALTER TABLE {TABLE} ADD COLUMN {} INTEGER", own.column)).await {
+        if let Err(e) = db.execute_bounded(&format!("ALTER TABLE {TABLE} ADD COLUMN {} INTEGER", own.column)).await {
             if !table_exists(db).await? && Instant::now() < deadline {
                 continue; // re-created by another starter (compact) meanwhile
             }

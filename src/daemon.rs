@@ -34,24 +34,41 @@ pub fn default_log() -> PathBuf {
 
 /// Starts the background process and waits until it is ready: it accepts
 /// connections on `bind` and is verifiably our child (its IPC hello or the
-/// PID file it writes names its PID). `envs` carries secrets the parent read
-/// from the environment (removed there, see main). `open_browser`: if an older
-/// ElageR (without IPC) already runs on the port, open its page instead of
-/// failing (the desktop launcher calls `elager serve` on every click).
-pub async fn detach(bind: SocketAddr, log: &Path, open_browser: bool, envs: &[(&str, String)], kind: &crate::instance::Kind) -> Result<()> {
+/// PID file it writes names its PID). `envs` carries secrets (database URL,
+/// token): they never go into the child's argv, which every local user can
+/// read. `open_browser`: if an older ElageR (without IPC) already runs on the
+/// port, open its page instead of failing (the desktop launcher calls
+/// `elager serve` on every click). `ipc_only`: no HTTP server, ready once the
+/// IPC hello of the child says so.
+pub async fn detach(
+    bind: SocketAddr,
+    ipc_only: bool,
+    log: &Path,
+    open_browser: bool,
+    envs: &[(&str, String)],
+    kind: &crate::instance::Kind,
+) -> Result<()> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("Log-Verzeichnis {} nicht anlegbar", dir.display()))?;
     }
     let out = std::fs::OpenOptions::new().create(true).append(true).open(log).with_context(|| format!("Logdatei {}", log.display()))?;
     let start_len = out.metadata().map(|m| m.len()).unwrap_or(0);
     let probe = probe_addr(bind);
-    if bind.port() == 0 {
+    if bind.port() == 0 && !ipc_only {
         bail!("Im Hintergrund wird ein fester Port gebraucht (--bind …:8484); mit Port 0 nur zusammen mit -f");
     }
-    if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
+    if !ipc_only && TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
         // ElageR instances of this user were already asked over IPC (see instance.rs)
         // never join (or open the browser on) the server of another OS user
         check_port_owner(bind)?;
+        if is_elager(probe) && spawned_by_mcp() {
+            // an ElageR without IPC (older version): its database is unknown
+            return Err(Lasting::taken(format!(
+                "Port {} ist von einem ElageR ohne IPC-Kanal belegt (ältere Version?) – ob es dieselbe Datenbank bedient, ist \
+                 unklar. Dieses ElageR beenden oder für --mcp mit --bind einen freien Port angeben.",
+                bind.port()
+            )));
+        }
         if is_elager(probe) {
             let url = browser_url(bind);
             if open_browser {
@@ -64,15 +81,15 @@ pub async fn detach(bind: SocketAddr, log: &Path, open_browser: bool, envs: &[(&
             }
             return Ok(());
         }
-        bail!(
+        return Err(Lasting::taken(format!(
             "Port {} ist bereits belegt (ein anderes Programm oder ElageR eines anderen Benutzers). \
              Das Programm beenden oder mit --bind einen anderen Port wählen.",
             bind.port()
-        );
+        )));
     }
     let exe = std::env::current_exe().context("Programmpfad nicht ermittelbar")?;
     let mut cmd = Command::new(exe);
-    cmd.args(std::env::args_os().skip(1))
+    cmd.args(without_secrets(std::env::args_os().skip(1)))
         .arg("--foreground")
         .envs(envs.iter().map(|(k, v)| (*k, v.as_str())))
         .env(CHILD_ENV, "1")
@@ -104,9 +121,18 @@ pub async fn detach(bind: SocketAddr, log: &Path, open_browser: bool, envs: &[(&
     let deadline = Instant::now() + wait;
     loop {
         if let Some(status) = child.try_wait()? {
-            bail!("ElageR hat sich gleich wieder beendet ({status}).\n{}", log_tail(log, start_len));
+            let msg = format!("ElageR hat sich gleich wieder beendet ({status}).\n{}", log_tail(log, start_len));
+            // the child's exit code tells a lasting failure (see main)
+            return Err(match status.code() {
+                Some(code) if lasting_exit(Some(code)) => Lasting { code, msg }.into(),
+                _ => anyhow::anyhow!(msg),
+            });
         }
-        if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
+        if ipc_only {
+            if crate::instance::running(kind).await.is_some_and(|h| h.pid == pid && h.state == "ready") && child.try_wait()?.is_none() {
+                break;
+            }
+        } else if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
             // make sure it is our process that answers, not a foreign one
             let ours = crate::instance::running(kind).await.is_some_and(|h| h.pid == pid)
                 || read_pid(&pid_file(log)) == Some(pid);
@@ -129,11 +155,30 @@ pub async fn detach(bind: SocketAddr, log: &Path, open_browser: bool, envs: &[(&
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let url = browser_url(bind);
+    let url = if ipc_only { "ohne HTTP-Server, nur MCP über IPC".to_string() } else { browser_url(bind) };
     let stop = if cfg!(windows) { format!("taskkill /F /PID {pid}") } else { format!("kill {pid}") };
     println!("ElageR läuft im Hintergrund (PID {pid}): {url}");
     println!("Log: {}  ·  Beenden: {stop}  ·  Im Vordergrund starten: -f/--foreground", log.display());
     Ok(())
+}
+
+/// The command line without `--db`/`--token` and their values: the parent
+/// hands them to the child through the environment instead.
+fn without_secrets(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut out = Vec::new();
+    let mut skip_value = false;
+    for a in args {
+        if std::mem::take(&mut skip_value) {
+            continue;
+        }
+        let s = a.to_string_lossy();
+        if s == "--db" || s == "--token" {
+            skip_value = true;
+        } else if !(s.starts_with("--db=") || s.starts_with("--token=")) {
+            out.push(a);
+        }
+    }
+    out
 }
 
 fn read_pid(f: &Path) -> Option<u32> {
@@ -292,6 +337,74 @@ impl std::fmt::Display for NoDatabase {
 
 impl std::error::Error for NoDatabase {}
 
+/// Exit code when the database or the port is already held by another ElageR
+/// instance of this user (IPC claim, SQLite inode lock, port taken). Lasting: a
+/// new start would fail the same way. The systemd unit neither restarts on it
+/// nor turns failed (another start of the same database runs already).
+pub const EXIT_TAKEN: i32 = 79;
+
+/// Exit code when the database refuses this ElageR until somebody acts
+/// (sysexits EX_DATAERR): extension newer than this program, upgrade marker
+/// left behind, no EleLa database, SQLite file not openable. No restart.
+pub const EXIT_UNUSABLE: i32 = 65;
+
+/// Whether a start that ended with `code` would fail the same way again.
+pub fn lasting_exit(code: Option<i32>) -> bool {
+    matches!(code, Some(EXIT_TAKEN | EXIT_UNUSABLE | EXIT_FOREIGN_PORT | EXIT_CONFIG))
+}
+
+/// Error marker for failures a new start would hit again; `code` is the exit code.
+#[derive(Debug)]
+pub struct Lasting {
+    pub code: i32,
+    pub msg: String,
+}
+
+impl Lasting {
+    pub fn taken(msg: impl Into<String>) -> anyhow::Error {
+        Lasting { code: EXIT_TAKEN, msg: msg.into() }.into()
+    }
+    pub fn unusable(msg: impl Into<String>) -> anyhow::Error {
+        Lasting { code: EXIT_UNUSABLE, msg: msg.into() }.into()
+    }
+}
+
+impl std::fmt::Display for Lasting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+
+impl std::error::Error for Lasting {}
+
+/// Exit code for an error: the typed markers above, else 1.
+pub fn exit_code(e: &anyhow::Error) -> i32 {
+    if e.downcast_ref::<NoDatabase>().is_some() {
+        EXIT_CONFIG
+    } else if e.downcast_ref::<ForeignPort>().is_some() {
+        EXIT_FOREIGN_PORT
+    } else if let Some(l) = e.downcast_ref::<Lasting>() {
+        l.code
+    } else {
+        1
+    }
+}
+
+/// Set by `elager --mcp` for the server it starts: nobody sits in front of that
+/// start, so a failure is never shown as a desktop notification (the proxy
+/// reports it to the MCP client instead), and an ElageR without IPC on the
+/// port is no "already running" (it may serve another database).
+pub const MCP_SPAWN_ENV: &str = "ELAGER_MCP_SPAWNED";
+
+fn spawned_by_mcp() -> bool {
+    std::env::var_os(MCP_SPAWN_ENV).is_some_and(|v| v == "1")
+}
+
+/// Whether something accepts connections on the port of `bind` (locally).
+pub fn port_in_use(bind: SocketAddr) -> bool {
+    bind.port() != 0 && TcpStream::connect_timeout(&probe_addr(bind), Duration::from_millis(300)).is_ok()
+}
+
 /// Address for the browser: `localhost` for an unspecified bind address, so that
 /// every start opens the same origin (local storage, saved settings).
 pub fn browser_url(bind: SocketAddr) -> String {
@@ -306,7 +419,7 @@ pub fn browser_url(bind: SocketAddr) -> String {
 /// stderr (started from the desktop launcher). Best effort, Linux/BSD only.
 pub fn notify_failure(err: &anyhow::Error) {
     use std::io::IsTerminal;
-    if cfg!(any(windows, target_os = "macos")) || std::io::stderr().is_terminal() {
+    if cfg!(any(windows, target_os = "macos")) || std::io::stderr().is_terminal() || spawned_by_mcp() {
         return;
     }
     let first = format!("{err:#}");
@@ -388,6 +501,23 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         assert_eq!(listener_owner(port), Owner::Own);
         assert!(check_port_owner(l.local_addr().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn secrets_stay_out_of_the_child_argv() {
+        let args = ["serve", "--db", "postgres://u:pw@h/db", "--token=geheim", "--bind", "127.0.0.1:8490", "--token", "t2", "--db=x"];
+        let out = without_secrets(args.iter().map(std::ffi::OsString::from));
+        assert_eq!(out, ["serve", "--bind", "127.0.0.1:8490"].map(std::ffi::OsString::from));
+    }
+
+    #[test]
+    fn lasting_exit_codes() {
+        for c in [EXIT_TAKEN, EXIT_UNUSABLE, EXIT_FOREIGN_PORT, EXIT_CONFIG] {
+            assert!(lasting_exit(Some(c)), "{c}");
+        }
+        assert!(!lasting_exit(Some(1)) && !lasting_exit(None) && !lasting_exit(Some(0)));
+        assert_eq!(exit_code(&Lasting::taken("x").context("y")), EXIT_TAKEN);
+        assert_eq!(exit_code(&anyhow::anyhow!("x")), 1);
     }
 
     #[test]

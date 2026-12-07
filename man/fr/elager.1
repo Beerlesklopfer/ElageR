@@ -328,6 +328,16 @@ Le port 0 n'est autorisé qu'avec
 Environnement\~:
 .BR ELAGER_BIND .
 .TP
+.B \-\-ipc\-only
+.B serve
+sans serveur HTTP\~: seulement MCP par le point IPC pour
+.BR "elager \-\-mcp" .
+.B elager \-\-mcp
+l'utilise de lui-même quand aucun
+.B \-\-bind
+n'est donné et que le port configuré est occupé (en général par l'instance
+d'une autre base).
+.TP
 .B \-\-no\-browser
 N'ouvre pas le navigateur web au démarrage.
 .TP
@@ -655,6 +665,10 @@ d'après le périphérique et l'inode du fichier de base dans
 (rien n'est créé à côté de la base) ; d'autres écritures du même chemin et
 d'autres dossiers d'exécution comptent donc aussi.
 Un second processus est refusé avec l'instance en cours nommée.
+Le dossier des verrous appartient à l'utilisateur du système\~: deux
+utilisateurs sur le même fichier ne se bloquent pas mutuellement.
+Sous Windows, il n'y a pas d'inode ici\~: la clé est le chemin canonique, un
+lien physique ou un autre chemin de partage compte donc comme une autre base.
 .TP
 .B Point de terminaison IPC
 Chaque instance écoute sur un point local par base et par port ; un second
@@ -682,6 +696,12 @@ Si le socket disparaît (par exemple une déconnexion vide
 le serveur le recrée en dix secondes.
 Windows : tubes nommés
 .BI \e\e.\epipe\eelager\- utilisateur \-db\- hash\fR.\fP
+Les tubes gardent la sécurité par défaut du processus\~: leur nom est
+prévisible, et ni liste d'accès propre ni contrôle du processus à l'autre bout
+ne sont encore implémentés.
+Sur un poste Windows partagé avec d'autres utilisateurs locaux, un autre
+utilisateur pourrait créer le tube en premier et se faire passer pour
+l'instance\~; n'y utiliser ElageR que pour un seul utilisateur.
 Si aucun point ne peut être créé (service durci), ElageR avertit et tourne
 sans IPC.
 La détection vaut par utilisateur du système : un service tournant sous un
@@ -747,7 +767,7 @@ pour une base déjà servie signale l'instance en cours et, sauf avec
 .BR \-\-no\-browser ,
 ouvre son interface (code de retour 0) ; avec
 .B \-f
-c'est une erreur.
+il se termine avec le code de retour 79.
 Une autre instance ElageR sur le même port est également refusée.
 .B db install
 et
@@ -811,9 +831,29 @@ elle continue ensuite de tourner.
 et
 .B \-\-ai\-readonly
 du client ne restreignent que sa propre session.
-Si l'instance disparaît, les requêtes en attente reçoivent une erreur
-JSON-RPC ; le client se reconnecte (en démarrant une instance si besoin) et
-refait la poignée de main MCP.
+Le client ne démarre un serveur qu'à son propre démarrage, au plus deux fois\~;
+un échec durable (port ou base occupés, extension trop récente, pas de base\~;
+reconnu au code de retour) n'est pas répété, et un tel démarrage n'affiche
+jamais de notification de bureau.
+Sans
+.B \-\-bind
+et avec le port configuré occupé (en général par l'instance d'une autre
+base), ce serveur tourne sans HTTP
+.RB ( \-\-ipc\-only ).
+Si l'instance disparaît plus tard, le client n'en démarre jamais une
+lui-même\~: un serveur arrêté volontairement le reste, et l'unité systemd
+n'est pas gênée.
+Lors d'un arrêt ordonné, le serveur prend congé par IPC.
+Les requêtes en attente reçoivent une erreur JSON-RPC\~; pour un appel
+d'outil, elle indique que le résultat est inconnu et doit être vérifié (par
+exemple avec
+.B recent_movements
+ou
+.BR audit_trail )
+avant de le répéter.
+Dès qu'une instance de la base tourne de nouveau (par exemple après
+.BR "systemctl \-\-user start elager" ),
+le client se reconnecte et refait la poignée de main MCP.
 Une configuration client existante n'a pas besoin d'être modifiée.
 Enregistrement dans Claude Code\~:
 .PP
@@ -953,13 +993,19 @@ le serveur en arrière-plan a été lancé et répond, ou le serveur au premier
 plan s'est arrêté normalement.
 .TP
 .B 1
-Une erreur s'est produite (base injoignable, pas une base EleLa, port occupé, échec du processus d'arrière-plan,
-etc.).
+Une erreur s'est produite (base injoignable, échec du processus
+d'arrière-plan, etc.)\~; les causes durables ont leurs propres codes ci-dessous.
 Le message est écrit sur la sortie d'erreur standard, précédé de
 .BR Fehler: .
 .TP
 .B 2
 Ligne de commande invalide (option inconnue, valeur invalide).
+.TP
+.B 65
+La base refuse cet ElageR jusqu'à une intervention\~: l'extension ElageR est
+plus récente que le programme, un marqueur de mise à niveau est resté, ce
+n'est pas une base EleLa, ou le fichier SQLite ne peut pas être ouvert.
+L'unité systemd ne redémarre pas.
 .TP
 .B 77
 .B serve
@@ -973,6 +1019,16 @@ Aucune base configurée\~: aucun
 trouvé et pas de
 .BR \-\-db .
 L'unité systemd ne redémarre pas et ne passe pas en échec.
+.TP
+.B 79
+La base ou le port est déjà servi par une autre instance ElageR de cet
+utilisateur (point IPC, verrou SQLite ou port occupé), par exemple une
+instance démarrée par
+.BR "elager \-\-mcp" .
+L'unité systemd ne redémarre pas et ne passe pas en échec.
+.PP
+.B elager \-\-mcp
+ne répète pas un démarrage terminé par 65, 77, 78 ou 79.
 .SH EXEMPLES
 Démarrer à côté du fichier
 .IR EleLa.ini ,
