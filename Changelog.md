@@ -13,6 +13,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Doppelte Namen (je übergeordneter Adresse, wie EleLas Index) werden mit klarer Meldung abgelehnt.
 - KI-Schnittstelle: neue Werkzeuge `create_address` und `update_address` (Rollen als Wahrheitswerte, nur übergebene Felder ändern sich); bei `--ai-readonly`/`--readonly` gesperrt.
 - Dialoge mit Auswahlfeld und mehrere Dialoge auf einer Seite haben jetzt je ein eigenes Formular (vorher teilten sie sich eine ID).
+- Nach Review: Löschen prüft alle EleLa-Verweise – Adressen zusätzlich auf Lieferant 2 in Bestellungen, Unteradressen, Historie, Kostenvoranschläge, offene Punkte, Einzelgeräte (je auch als Kontakt) und eigene Fotos; Kisten auf Unterkisten, Projekte (auch Bestückungskiste) und Einzelgeräte. Fehlt eine Tabelle oder Spalte (ältere Schemata), wird sie übersprungen. Meldung mit Singular/Plural („1 Lieferantenangebot“).
+- Namen werden getrimmt gespeichert; die Prüfung auf doppelte Namen vergleicht Groß-/Kleinschreibung auch bei Umlauten (MÜLLER = müller) und greift auch, wenn nur die übergeordnete Adresse wechselt.
+- Formulare senden unveränderte Felder nicht mehr: leere Rollen-Flags (NULL) und andere EleLa-Werte bleiben, wie sie sind; neue Adressen setzen nur die gewählten Rollen. Über „+“ angelegte Adressen behalten die Rolle der Auswahl (Häkchen gesperrt). Abgelehntes Speichern erzeugt keinen Konsolenfehler mehr.
+- `create_address`/`update_address` nehmen Zahlen für Textfelder (PLZ) und 1/0 für Rollen an, lehnen falsche Typen mit deutscher Meldung ab, `null` leert Rabatt und Bewertung; nicht angegebene Rollen bleiben leer.
 
 ### 2026-12-03 – Deploy-Skripte (PR `feat/lieferanten-api`)
 

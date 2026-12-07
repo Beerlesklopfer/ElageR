@@ -110,7 +110,7 @@
   </div>
 </div>
 
-<AddressDialog bind:open={newAddress.open} defaults={newAddress.defaults} onsaved={settleAddress} />
+<AddressDialog bind:open={newAddress.open} defaults={newAddress.defaults} lockRoles onsaved={settleAddress} />
 
 <div class="toasts" role="status" aria-live="polite">
   {#each toasts as m (m.id)}

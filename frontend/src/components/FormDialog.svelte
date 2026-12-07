@@ -21,11 +21,20 @@
     const id = await f.add();
     if (id === null || id === undefined) return;
     await tick(); // let the new option appear first
-    v[f.key] = id;
+    // Only select it if it is a valid choice here (e.g. still has the supplier role).
+    const now = fields.find((x) => x.key === f.key);
+    if (now?.options?.some((o) => o.value === id)) v[f.key] = id;
   }
   $effect(() => {
     if (open) v = { ...values };
   });
+  // Unchanged fields are not sent, so EleLa's stored values (NULL flags, -1 …) stay as they are.
+  function unchanged(f, x) {
+    const old = values[f.key];
+    if (f.type === 'checkbox') return !!x === !!old;
+    if ((x === '' || x === undefined) && (old === null || old === undefined || old === '')) return true;
+    return x === old;
+  }
   async function submit(e) {
     e?.preventDefault();
     busy = true;
@@ -37,10 +46,12 @@
         if (f.type === 'int' && x !== null) x = Math.round(x);
         if (f.type === 'checkbox') x = x ? 1 : 0;
         if (f.type === 'select' && f.numeric) x = x === '' || x === undefined || x === null ? null : Number(x);
-        if (x !== values[f.key] || f.always) out[f.key] = x;
+        if (f.always || !unchanged(f, x)) out[f.key] = x;
       }
       await onsave(out);
       open = false;
+    } catch {
+      // onsave has already reported the error (toast or `error`); the dialog stays open.
     } finally { busy = false; }
   }
 </script>
@@ -49,7 +60,7 @@
   <form class="grid" onsubmit={submit} id={formId}>
     {#each fields as f}
       {#if f.type === 'checkbox'}
-        <label class="check" class:wide={f.wide}><input type="checkbox" bind:checked={v[f.key]} /> {f.label}</label>
+        <label class="check" class:wide={f.wide}><input type="checkbox" bind:checked={v[f.key]} disabled={f.disabled} /> {f.label}</label>
       {:else}
         <label class="field" class:wide={f.wide || f.type === 'textarea'}>
           {f.label}

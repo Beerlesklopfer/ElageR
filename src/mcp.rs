@@ -54,7 +54,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "list_packages", description: "Packages/footprints (gehause).", schema: || obj(json!({"query": {"type": "string"}}), &[]), read_only: true, destructive: false },
         Tool { name: "list_addresses", description: "Suppliers, manufacturers, customers (without stored passwords).", schema: || obj(json!({"query": {"type": "string"}, "role": {"type": "string", "enum": ["lieferant", "hersteller", "kunde"]}}), &[]), read_only: true, destructive: false },
         Tool { name: "create_address", description: "Create an address (supplier, manufacturer and/or customer; set the role flags). Name (Bezeichnung) is required and must be unique. Logins and bank details cannot be set here.", schema: || obj(adr_props(false), &["name"]), read_only: false, destructive: false },
-        Tool { name: "update_address", description: "Change fields of an address by id; only the given fields change (empty string clears a text field). Logins and bank details are never changed.", schema: || obj(adr_props(true), &["address_id"]), read_only: false, destructive: false },
+        Tool { name: "update_address", description: "Change fields of an address by id; only the given fields change (null or an empty string clears a field; role flags also accept 1/0). Logins and bank details are never changed.", schema: || obj(adr_props(true), &["address_id"]), read_only: false, destructive: false },
         Tool { name: "codes", description: "Meaning of numeric status codes (variant status, order status, condition, RoHS, kind).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "book_stock", description: "Book stock in (+) or out (-) in pieces. Identify the place by bauteilkiste_id, or by variant_id (+ optional box_id). Writes a movement journal entry.", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "variant_id": {"type": "integer"}, "box_id": {"type": "integer"}, "quantity": {"type": "number", "description": "pieces, negative = withdrawal"}, "reason": {"type": "string"}, "project_id": {"type": "integer"}}), &["quantity"]), read_only: false, destructive: false },
         Tool { name: "set_stock_count", description: "Stocktaking: set the counted quantity of a storage entry (books the difference).", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "quantity": {"type": "number"}, "reason": {"type": "string"}}), &["bauteilkiste_id", "quantity"]), read_only: false, destructive: false },
@@ -119,40 +119,63 @@ fn adr_props(update: bool) -> J {
     for (k, _) in ADR_FLAGS {
         p.insert((*k).into(), json!({"type": "boolean"}));
     }
-    p.insert("discount".into(), json!({"type": "number", "description": "discount in percent"}));
-    p.insert("rating".into(), json!({"type": "integer"}));
+    p.insert("discount".into(), json!({"type": ["number", "null"], "description": "discount in percent, null clears"}));
+    p.insert("rating".into(), json!({"type": ["integer", "null"]}));
     J::Object(p)
 }
 
-/// Address fields from tool arguments; only keys present in `a` are set.
-fn adr_data(a: &J) -> crate::db::crud::Data {
+/// Address fields from tool arguments; only keys present in `a` are set, `null`
+/// (or an empty text) clears a field. Wrong types are refused, not ignored.
+fn adr_data(a: &J) -> Result<crate::db::crud::Data> {
     let mut d = crate::db::crud::Data::new();
     for (k, col) in ADR_TEXT {
-        match a.get(*k) {
-            Some(J::String(s)) if s.trim().is_empty() => {
-                d.insert((*col).into(), Value::Null);
-            }
-            Some(J::String(s)) => {
-                d.insert((*col).into(), Value::Text(s.trim().to_string()));
-            }
-            Some(J::Null) => {
-                d.insert((*col).into(), Value::Null);
-            }
-            _ => {}
-        }
+        let v = match a.get(*k) {
+            None => continue,
+            Some(J::Null) => Value::Null,
+            Some(J::String(s)) if s.trim().is_empty() => Value::Null,
+            Some(J::String(s)) => Value::Text(s.trim().to_string()),
+            // e.g. a postcode or customer number given as number
+            Some(J::Number(n)) => Value::Text(n.to_string()),
+            Some(_) => return Err(domain::invalid(format!("Parameter {k} muss Text sein"))),
+        };
+        d.insert((*col).into(), v);
     }
     for (k, col) in ADR_FLAGS {
-        if let Some(b) = arg_b(a, k) {
-            d.insert((*col).into(), Value::Int(b as i64));
+        let v = match a.get(*k) {
+            None => continue,
+            Some(J::Null) => Value::Null,
+            Some(J::Bool(b)) => Value::Int(*b as i64),
+            Some(J::Number(n)) if n.as_f64() == Some(0.0) || n.as_f64() == Some(1.0) => Value::Int(n.as_f64().unwrap_or(0.0) as i64),
+            Some(J::String(s)) if matches!(s.trim(), "0" | "1" | "true" | "false") => Value::Int(matches!(s.trim(), "1" | "true") as i64),
+            Some(_) => return Err(domain::invalid(format!("Parameter {k} muss true/false (oder 1/0) sein"))),
+        };
+        d.insert((*col).into(), v);
+    }
+    match a.get("discount") {
+        None => {}
+        Some(J::Null) => {
+            d.insert("rabatt".into(), Value::Null);
+        }
+        Some(_) => {
+            let f = arg_f(a, "discount").ok_or_else(|| domain::invalid("Parameter discount muss eine Zahl sein (Prozent)"))?;
+            d.insert("rabatt".into(), Value::Float(f));
         }
     }
-    if let Some(f) = arg_f(a, "discount") {
-        d.insert("rabatt".into(), Value::Float(f));
+    match a.get("rating") {
+        None => {}
+        Some(J::Null) => {
+            d.insert("bewertung".into(), Value::Null);
+        }
+        Some(v) => {
+            let i = v
+                .as_i64()
+                .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
+                .or_else(|| v.as_str()?.trim().parse().ok())
+                .ok_or_else(|| domain::invalid("Parameter rating muss eine ganze Zahl sein"))?;
+            d.insert("bewertung".into(), Value::Int(i));
+        }
     }
-    if let Some(i) = arg_i(a, "rating") {
-        d.insert("bewertung".into(), Value::Int(i));
-    }
-    d
+    Ok(d)
 }
 
 fn arg_i(a: &J, k: &str) -> Option<i64> {
@@ -226,19 +249,17 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
         "list_packages" => rows(misc::packages(db, arg_s(a, "query").as_deref()).await?),
         "list_addresses" => rows(misc::addresses(db, arg_s(a, "query").as_deref(), arg_s(a, "role").as_deref()).await?),
         "create_address" => {
-            let mut d = adr_data(a);
+            // Role flags not given stay unset (NULL), as in EleLa.
+            let d = adr_data(a)?;
             if !matches!(d.get("bezeichnung"), Some(Value::Text(_))) {
                 return Err(domain::invalid("Parameter name fehlt"));
-            }
-            for (_, col) in ADR_FLAGS {
-                d.entry((*col).into()).or_insert(Value::Int(0));
             }
             let id = misc::generic_save(db, &actor, "adr", None, d).await?;
             json!({"id": id, "address": misc::generic_get(db, "adr", id).await?})
         }
         "update_address" => {
             let id = need_i(a, "address_id")?;
-            let d = adr_data(a);
+            let d = adr_data(a)?;
             if d.is_empty() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
             }
@@ -599,7 +620,7 @@ mod tests {
         assert!(!err, "{v}");
         let id = v["id"].as_i64().unwrap();
         assert_eq!(v["address"]["hersteller"], json!(1));
-        assert_eq!(v["address"]["lieferant"], json!(0));
+        assert_eq!(v["address"]["lieferant"], J::Null);
         assert_eq!(v["address"]["ort"], json!("Waldenburg"));
 
         st.db.execute_raw(&format!("UPDATE adr SET Passwort = 'geheim', IBAN = 'DE00' WHERE ID = {id}")).await.unwrap();
@@ -627,6 +648,28 @@ mod tests {
         assert!(err && v.as_str().unwrap().contains("existiert bereits"), "{v}");
         let (err, v) = call(&st, "update_address", json!({"address_id": 999, "city": "X"})).await;
         assert!(err && v.as_str().unwrap().contains("nicht gefunden"), "{v}");
+
+        // Numbers for text fields and 1/0 for flags are taken; null clears numbers.
+        let (err, v) = call(&st, "update_address", json!({"address_id": id, "zip": 74638, "customer": 1, "supplier": 0, "discount": null, "rating": 3})).await;
+        assert!(!err, "{v}");
+        assert_eq!(v["address"]["plz"], json!("74638"));
+        assert_eq!(v["address"]["kunde"], json!(1));
+        assert_eq!(v["address"]["lieferant"], json!(0));
+        assert_eq!(v["address"]["rabatt"], J::Null);
+        assert_eq!(v["address"]["bewertung"], json!(3));
+        // Wrong types are refused with a German message, nothing changes.
+        for (args, msg) in [
+            (json!({"address_id": id, "supplier": "ja"}), "supplier muss true/false"),
+            (json!({"address_id": id, "supplier": 2}), "supplier muss true/false"),
+            (json!({"address_id": id, "city": ["X"]}), "city muss Text sein"),
+            (json!({"address_id": id, "discount": "viel"}), "discount muss eine Zahl sein"),
+            (json!({"address_id": id, "rating": 2.5}), "rating muss eine ganze Zahl sein"),
+        ] {
+            let (err, v) = call(&st, "update_address", args).await;
+            assert!(err && v.as_str().unwrap().contains(msg), "{v}");
+        }
+        let raw = crate::db::crud::get(&st.db, "adr", id).await.unwrap().unwrap();
+        assert_eq!(raw.int("lieferant"), Some(0));
     }
 
     #[tokio::test]

@@ -167,44 +167,19 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
         // Logins and bank details stay EleLa's business: never set or cleared from here.
         data.retain(|k, _| !SECRET_COLUMNS.contains(&k.as_str()));
     }
-    let mut tx = db.begin(&actor.user).await?;
-    if let Some(v) = data.get(required) {
-        let s = v.to_text().unwrap_or_default();
-        if s.trim().is_empty() {
+    // Names are stored trimmed ("Reichelt " and "Reichelt" are the same entry).
+    if let Some(v) = data.get_mut(required) {
+        if let Some(s) = v.to_text() {
+            *v = Value::Text(s.trim().to_string());
+        }
+        if v.to_text().unwrap_or_default().is_empty() {
             return Err(invalid("Bezeichnung darf nicht leer sein"));
-        }
-        // EleLa has unique indexes on Bezeichnung for these tables (adr/tree_typ per parent).
-        if matches!(table, "kiste" | "gehause" | "bauteilverwandt") {
-            let dup = tx
-                .scalar(
-                    &format!("SELECT ID FROM {table} WHERE LOWER(Bezeichnung) = LOWER(?) AND ID <> ?"),
-                    &[Value::Text(s.clone()), Value::Int(id.unwrap_or(-1))],
-                )
-                .await?;
-            if let Some(d) = dup.as_i64() {
-                return Err(super::conflict(format!("'{s}' existiert bereits (#{d})")));
-            }
-        }
-        // adr: unique per parent address (ID_ID); a clear message beats the index error.
-        if table == "adr" {
-            let parent = match (data.get("id_id"), id) {
-                (Some(p), _) => p.as_i64(),
-                (None, Some(i)) => tx.scalar("SELECT ID_ID FROM adr WHERE ID = ?", &[Value::Int(i)]).await?.as_i64(),
-                (None, None) => None,
-            };
-            let dup = tx
-                .scalar(
-                    "SELECT ID FROM adr WHERE LOWER(Bezeichnung) = LOWER(?) AND ID <> ? AND COALESCE(ID_ID, 0) = ?",
-                    &[Value::Text(s.clone()), Value::Int(id.unwrap_or(-1)), Value::Int(parent.unwrap_or(0))],
-                )
-                .await?;
-            if let Some(d) = dup.as_i64() {
-                return Err(super::conflict(format!("Adresse '{s}' existiert bereits (#{d})")));
-            }
         }
     } else if id.is_none() {
         return Err(invalid("Bezeichnung fehlt"));
     }
+    let mut tx = db.begin(&actor.user).await?;
+    check_unique_name(&mut tx, table, required, id, &data).await?;
     let id = match id {
         Some(id) => {
             crud::update(&mut tx, table, id, &data).await?;
@@ -216,26 +191,111 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
     Ok(id)
 }
 
+/// EleLa's unique indexes on Bezeichnung (kiste, gehause, bauteilverwandt; adr per
+/// parent address `ID_ID`), checked case-insensitively with Unicode rules (SQLite's
+/// LOWER only folds ASCII) so the user gets a clear message instead of an index error.
+/// Runs whenever the name or (adr) the parent changes.
+async fn check_unique_name(tx: &mut crate::db::Tx, table: &str, required: &str, id: Option<i64>, data: &Data) -> Result<()> {
+    let is_adr = table == "adr";
+    if !matches!(table, "kiste" | "gehause" | "bauteilverwandt" | "adr") {
+        return Ok(());
+    }
+    if !data.contains_key(required) && !(is_adr && data.contains_key("id_id")) {
+        return Ok(());
+    }
+    let stored = match id {
+        Some(i) => crud::get_tx(tx, table, i).await?,
+        None => None,
+    };
+    let Some(name) = data
+        .get(required)
+        .and_then(Value::to_text)
+        .or_else(|| stored.as_ref().and_then(|r| r.text(required)))
+    else {
+        return Ok(());
+    };
+    let key = name.trim().to_lowercase();
+    let mut sql = format!("SELECT ID, Bezeichnung FROM {table} WHERE ID <> ?");
+    let mut p = vec![Value::Int(id.unwrap_or(-1))];
+    if is_adr {
+        let parent = match data.get("id_id") {
+            Some(v) => v.as_i64(),
+            None => stored.as_ref().and_then(|r| r.int("id_id")),
+        };
+        sql.push_str(" AND COALESCE(ID_ID, 0) = ?");
+        p.push(Value::Int(parent.unwrap_or(0)));
+    }
+    let dup = tx
+        .query(&sql, &p)
+        .await?
+        .into_iter()
+        .find(|r| r.text("bezeichnung").is_some_and(|b| b.trim().to_lowercase() == key));
+    if let Some(d) = dup {
+        let what = if is_adr { "Adresse " } else { "" };
+        return Err(super::conflict(format!("{what}'{name}' existiert bereits (#{})", d.int("id").unwrap_or(0))));
+    }
+    Ok(())
+}
+
+/// A reference that blocks deleting a row: table, column, extra condition,
+/// German label for one and for several rows.
+type Ref = (&'static str, &'static str, &'static str, &'static str, &'static str);
+
+/// Everything in EleLa that points at a row of `table` (by `ID`).
+fn references(table: &str) -> &'static [Ref] {
+    match table {
+        "kiste" => &[
+            ("bauteilkiste", "Kiste_ID", "", "Lagerplatz", "Lagerplätze"),
+            ("kiste", "ID_ID", "", "Unterkiste", "Unterkisten"),
+            ("projekt", "Kiste_ID", "", "Projekt", "Projekte"),
+            ("projekt", "BKiste_ID", "", "Projekt (Bestückungskiste)", "Projekte (Bestückungskiste)"),
+            ("projekteinzel", "Kiste_ID", "", "Einzelgerät", "Einzelgeräte"),
+        ],
+        "gehause" => &[("bauteilvariante", "Gehause_ID", "", "Variante", "Varianten")],
+        "adr" => &[
+            ("bauteiladr", "Adr_ID", "", "Lieferantenangebot", "Lieferantenangebote"),
+            ("bauteilvariante", "Adr_ID", "", "Variante (als Hersteller)", "Varianten (als Hersteller)"),
+            ("bestellen", "Lief1_Adr_ID", "", "Bestellung (Lieferant 1)", "Bestellungen (Lieferant 1)"),
+            ("bestellen", "Lief2_Adr_ID", "", "Bestellung (Lieferant 2)", "Bestellungen (Lieferant 2)"),
+            ("projekt", "Adr_ID", "", "Projekt (als Kunde)", "Projekte (als Kunde)"),
+            ("adr", "ID_ID", "", "Unteradresse (Ansprechpartner)", "Unteradressen (Ansprechpartner)"),
+            ("historie", "Adr_ID", "", "Historieneintrag", "Historieneinträge"),
+            ("historie", "AdrK_ID", "", "Historieneintrag (Kontakt)", "Historieneinträge (Kontakt)"),
+            ("kosten", "Adr_ID", "", "Kostenvoranschlag", "Kostenvoranschläge"),
+            ("kosten", "AdrK_ID", "", "Kostenvoranschlag (Kontakt)", "Kostenvoranschläge (Kontakt)"),
+            ("opl", "Adr_ID", "", "offener Punkt", "offene Punkte"),
+            ("opl", "AdrK_ID", "", "offener Punkt (Kontakt)", "offene Punkte (Kontakt)"),
+            ("projekteinzel", "Adr_ID", "", "Einzelgerät", "Einzelgeräte"),
+            ("projekteinzel", "AdrK_ID", "", "Einzelgerät (Kontakt)", "Einzelgeräte (Kontakt)"),
+            ("foto", "ID_ID", "LOWER(Tabelle) = 'adr'", "Foto", "Fotos"),
+        ],
+        "tree_typ" => &[
+            ("bauteil", "tree_typ_ID", "", "Bauteil", "Bauteile"),
+            ("tree_typ", "ID_ID", "", "Unterkategorie", "Unterkategorien"),
+        ],
+        "bauteilverwandt" => &[("bauteilvariante", "BauteilVerwandt_ID", "", "Variante", "Varianten")],
+        _ => &[],
+    }
+}
+
 pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Result<()> {
     check_generic(table)?;
     // Refuse deletes that would orphan references (EleLa may have FKs, we always check).
-    let refs: &[(&str, &str)] = match table {
-        "kiste" => &[("bauteilkiste", "Kiste_ID")],
-        "gehause" => &[("bauteilvariante", "Gehause_ID")],
-        "adr" => &[("bauteiladr", "Adr_ID"), ("bauteilvariante", "Adr_ID"), ("bestellen", "Lief1_Adr_ID"), ("projekt", "Adr_ID")],
-        "tree_typ" => &[("bauteil", "tree_typ_ID"), ("tree_typ", "ID_ID")],
-        "bauteilverwandt" => &[("bauteilvariante", "BauteilVerwandt_ID")],
-        _ => &[],
-    };
     let mut tx = db.begin(&actor.user).await?;
-    for (t, c) in refs {
+    for (t, c, extra, one, many) in references(table) {
+        // Older EleLa schemas lack some tables/columns.
+        if !tx.schema.has_col(t, c) || (!extra.is_empty() && !tx.schema.has_col(t, "Tabelle")) {
+            continue;
+        }
+        let cond = if extra.is_empty() { String::new() } else { format!(" AND {extra}") };
         let n = tx
-            .scalar(&format!("SELECT COUNT(*) AS n FROM {t} WHERE {c} = ?"), &[Value::Int(id)])
+            .scalar(&format!("SELECT COUNT(*) AS n FROM {t} WHERE {c} = ?{cond}"), &[Value::Int(id)])
             .await?
             .as_i64()
             .unwrap_or(0);
         if n > 0 {
-            return Err(super::conflict(format!("Wird noch verwendet: {n} {} ({t})", ref_label(t, c))));
+            let label = if n == 1 { one } else { many };
+            return Err(super::conflict(format!("Wird noch verwendet: {n} {label} ({t})")));
         }
     }
     // Project documents carry EleLa's "Geloescht" flag: mark instead of removing.
@@ -251,21 +311,6 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
     }
     tx.commit().await?;
     Ok(())
-}
-
-/// German name of a referencing table for the "still in use" message.
-fn ref_label(table: &str, col: &str) -> &'static str {
-    match (table, col) {
-        ("bauteilkiste", _) => "Lagerplätze",
-        ("bauteiladr", _) => "Lieferantenangebote",
-        ("bauteilvariante", "Adr_ID") => "Varianten (als Hersteller)",
-        ("bauteilvariante", _) => "Varianten",
-        ("bestellen", _) => "Bestellungen",
-        ("projekt", _) => "Projekte (als Kunde)",
-        ("bauteil", _) => "Bauteile",
-        ("tree_typ", _) => "Unterkategorien",
-        _ => "Einträge",
-    }
 }
 
 /// Photo bytes and MIME type.
@@ -389,7 +434,88 @@ mod adr_tests {
         let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Mouser"}).await.unwrap();
         db.execute_raw(&format!("INSERT INTO bauteiladr (ID, Bauteil_ID, Adr_ID) VALUES (1, 1, {id})")).await.unwrap();
         let e = generic_delete(&db, &actor, "adr", id).await.unwrap_err();
-        assert!(e.to_string().contains("Wird noch verwendet: 1 Lieferantenangebote"), "{e}");
+        assert!(e.to_string().contains("Wird noch verwendet: 1 Lieferantenangebot ("), "{e}");
+        db.execute_raw(&format!("INSERT INTO bauteiladr (ID, Bauteil_ID, Adr_ID) VALUES (2, 1, {id})")).await.unwrap();
+        let e = generic_delete(&db, &actor, "adr", id).await.unwrap_err();
+        assert!(e.to_string().contains("Wird noch verwendet: 2 Lieferantenangebote ("), "{e}");
         assert!(generic_get(&db, "adr", id).await.is_ok());
+    }
+
+    /// Every listed reference of adr and kiste blocks the delete, and only while it exists.
+    #[tokio::test]
+    async fn every_reference_blocks_delete() {
+        let (_dir, db, actor) = setup().await;
+        let mut n = 0;
+        for table in ["adr", "kiste"] {
+            for (t, c, extra, one, _) in references(table) {
+                n += 1;
+                assert!(db.schema().await.has_col(t, c), "{t}.{c} missing in the reference schema");
+                let target = generic_save(&db, &actor, table, None, data! {"bezeichnung" => format!("Ziel {n}")}).await.unwrap();
+                let rid = 900 + n;
+                let mut cols = vec!["ID".to_string(), c.to_string()];
+                let mut vals = vec![rid.to_string(), target.to_string()];
+                let filler: &[(&str, &str)] = &[
+                    ("Bezeichnung", "'Verweis'"),
+                    ("BildTyp", "'JPG'"),
+                    ("Bauteil_ID", "1"),
+                    ("BauteilVariante_ID", "1"),
+                ];
+                let schema = db.schema().await.clone();
+                for (fc, fv) in filler {
+                    if schema.has_col(t, fc) && !fc.eq_ignore_ascii_case(c) {
+                        cols.push(fc.to_string());
+                        // self references need their own unique name
+                        vals.push(if *fc == "Bezeichnung" { format!("'Verweis {n}'") } else { fv.to_string() });
+                    }
+                }
+                if !extra.is_empty() {
+                    cols.push("Tabelle".into());
+                    vals.push(format!("'{table}'"));
+                }
+                db.execute_raw(&format!("INSERT INTO {t} ({}) VALUES ({})", cols.join(", "), vals.join(", "))).await.unwrap();
+                let e = generic_delete(&db, &actor, table, target).await.unwrap_err();
+                assert!(e.to_string().contains(&format!("Wird noch verwendet: 1 {one} ({t})")), "{t}.{c}: {e}");
+                db.execute_raw(&format!("DELETE FROM {t} WHERE ID = {rid}")).await.unwrap();
+                generic_delete(&db, &actor, table, target).await.unwrap();
+            }
+        }
+        // A photo of another table with the same ID_ID does not count.
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Ohne Foto"}).await.unwrap();
+        db.execute_raw(&format!("INSERT INTO foto (ID, BildTyp, Tabelle, ID_ID) VALUES (5000, 'JPG', 'bauteil', {id})")).await.unwrap();
+        generic_delete(&db, &actor, "adr", id).await.unwrap();
+    }
+
+    /// Older schemas without some referencing tables still allow deleting.
+    #[tokio::test]
+    async fn delete_skips_missing_tables() {
+        let (_dir, db, actor) = setup().await;
+        db.execute_raw("DROP TABLE historie").await.unwrap();
+        db.execute_raw("DROP TABLE opl").await.unwrap();
+        db.reload_schema().await.unwrap();
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Alt"}).await.unwrap();
+        generic_delete(&db, &actor, "adr", id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unique_names_trimmed_and_unicode() {
+        let (_dir, db, actor) = setup().await;
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "  Müller Elektronik "}).await.unwrap();
+        assert_eq!(crud::get(&db, "adr", id).await.unwrap().unwrap().text("bezeichnung").as_deref(), Some("Müller Elektronik"));
+        for dup in ["MÜLLER ELEKTRONIK", "müller elektronik ", "Müller Elektronik"] {
+            let e = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => dup}).await.unwrap_err();
+            assert!(e.to_string().contains("existiert bereits"), "{dup}: {e}");
+        }
+        // Same for boxes (no parent).
+        generic_save(&db, &actor, "kiste", None, data! {"bezeichnung" => "Schublade Ä"}).await.unwrap();
+        assert!(generic_save(&db, &actor, "kiste", None, data! {"bezeichnung" => "schublade ä"}).await.is_err());
+        // Saving the own name again is fine.
+        generic_save(&db, &actor, "adr", Some(id), data! {"bezeichnung" => "Müller Elektronik"}).await.unwrap();
+
+        // Contact person "Müller Elektronik" under another company is allowed …
+        let parent = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Firma"}).await.unwrap();
+        let sub = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "müller elektronik", "id_id" => parent}).await.unwrap();
+        // … but moving it to the top level (only ID_ID changes) collides.
+        let e = generic_save(&db, &actor, "adr", Some(sub), data! {"id_id" => Value::Null}).await.unwrap_err();
+        assert!(e.to_string().contains("existiert bereits"), "{e}");
     }
 }

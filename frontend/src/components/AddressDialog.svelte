@@ -10,7 +10,11 @@
   import { loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from './FormDialog.svelte';
 
-  let { open = $bindable(false), id = null, defaults = {}, onsaved = null, ondeleted = null } = $props();
+  // lockRoles: the preset roles cannot be unticked (new address from a supplier /
+  // manufacturer / customer picker must stay selectable there).
+  let { open = $bindable(false), id = null, defaults = {}, lockRoles = false, onsaved = null, ondeleted = null } = $props();
+  const ROLES = ['lieferant', 'hersteller', 'kunde'];
+  const locked = (k) => lockRoles && !id && !!defaults[k];
   let show = $state(false);
   let values = $state({});
   let error = $state(null);
@@ -50,9 +54,9 @@
     { key: 'internet', label: t('addresses.web'), wide: true, hint: t('addresses.web_hint') },
     { key: 'rabatt', label: t('supplier.discount'), type: 'number' },
     { key: 'bewertung', label: t('addresses.rating'), type: 'int' },
-    { key: 'lieferant', label: t('addresses.is_supplier'), type: 'checkbox' },
-    { key: 'hersteller', label: t('addresses.is_manufacturer'), type: 'checkbox' },
-    { key: 'kunde', label: t('addresses.is_customer'), type: 'checkbox' },
+    { key: 'lieferant', label: t('addresses.is_supplier'), type: 'checkbox', disabled: locked('lieferant') },
+    { key: 'hersteller', label: t('addresses.is_manufacturer'), type: 'checkbox', disabled: locked('hersteller') },
+    { key: 'kunde', label: t('addresses.is_customer'), type: 'checkbox', disabled: locked('kunde') },
     { key: 'gesperrt', label: t('addresses.blocked'), type: 'checkbox' },
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
   ]);
@@ -64,10 +68,11 @@
       if (id) {
         if (Object.keys(v).length) await api.put(`/t/adr/${id}`, v);
       } else {
-        // Role presets (e.g. "supplier" from the supplier picker) count even when untouched.
-        const flags = { lieferant: 0, hersteller: 0, kunde: 0, gesperrt: 0 };
-        for (const k of Object.keys(flags)) if (defaults[k]) flags[k] = 1;
-        newId = (await api.post('/t/adr', { ...flags, ...v })).id;
+        // Role presets (e.g. "supplier" from the supplier picker) count even when untouched;
+        // flags nobody set stay unset (NULL) as in EleLa.
+        const preset = {};
+        for (const k of ROLES) if (defaults[k]) preset[k] = 1;
+        newId = (await api.post('/t/adr', { ...preset, ...v, ...(lockRoles ? preset : {}) })).id;
       }
       toast(t('common.saved'));
       await loadLookups().catch(() => {});
