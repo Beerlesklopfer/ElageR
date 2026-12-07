@@ -296,13 +296,15 @@ async fn run() -> Result<()> {
             let listener = tokio::net::TcpListener::bind(bind)
                 .await
                 .with_context(|| format!("Port {bind} belegt?"))?;
-            // Raise an installed older ElageR extension (v1 → v2: table elager_cad), only
-            // here in the GUI server once it owns the port, never with --readonly. A
-            // failure (e.g. missing rights) only disables the feature.
-            match db::ddl::upgrade(&ddl_db).await {
-                Ok(Some(old)) => tracing::info!("ElageR-Erweiterung v{old} → v{} aktualisiert (Tabelle elager_cad)", db::ddl::DDL_VERSION),
-                Ok(None) => {}
-                Err(e) => tracing::warn!("ElageR-Erweiterung ließ sich nicht aktualisieren: {e:#}"),
+            // Raise an installed older ElageR extension (v1/v2 → v3: table elager_cad,
+            // path_hash, cleanup trigger), only here in the GUI server once it owns the
+            // port, never with --readonly. A failure (e.g. missing rights, lock held
+            // elsewhere) only disables the feature; the start never waits without limit.
+            match tokio::time::timeout(std::time::Duration::from_secs(60), db::ddl::upgrade(&ddl_db)).await {
+                Ok(Ok(Some(old))) => tracing::info!("ElageR-Erweiterung v{old} → v{} aktualisiert (Tabelle elager_cad)", db::ddl::DDL_VERSION),
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => tracing::warn!("ElageR-Erweiterung ließ sich nicht aktualisieren: {e:#}"),
+                Err(_) => tracing::warn!("ElageR-Erweiterung: Aktualisierung nach 60 s abgebrochen, nächster Versuch beim nächsten Start"),
             }
             let url = daemon::browser_url(bind);
             tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");

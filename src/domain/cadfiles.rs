@@ -4,7 +4,7 @@
 //! CAD files linked directly to a variant (STEP, SolidCraft, GLB …).
 //!
 //! EleLa has no field for them, so they live in the ElageR extension table
-//! `elager_cad` (extension v2, see `db::ddl`), keyed by the variant's IDGUID.
+//! `elager_cad` (extension v2, with `path_hash` since v3, see `db::ddl`), keyed by the variant's IDGUID.
 //! Time stamp, user and audit entries are maintained by the table's triggers.
 
 use super::{conflict, invalid, not_found, Actor};
@@ -20,7 +20,7 @@ const MAX_PATH: usize = 500;
 const MAX_NOTE: usize = 255;
 
 /// Version of the ElageR extension that brings `elager_cad`.
-pub const MIN_DDL_VERSION: i64 = 2;
+pub const MIN_DDL_VERSION: i64 = 3;
 
 async fn missing_table(db: &Db) -> anyhow::Error {
     if db.schema().await.elager_ddl_version.is_none() {
@@ -72,6 +72,25 @@ pub fn kind_of(path: &str) -> &'static str {
 
 /// Normalises a path as entered: trimmed, without surrounding quotes; a `file://`
 /// URL becomes a path (percent-decoded, `file:///C:/x` → `C:/x`).
+/// Key of a path for the uniqueness per variant, the same on every database:
+/// Windows paths (drive letter, UNC, backslash, EleLa placeholder `($…)`) compare
+/// without case and with either slash, other paths exactly.
+pub fn path_key(path: &str) -> String {
+    let b = path.as_bytes();
+    let windows = (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || path.contains('\\') || path.starts_with("//") || path.starts_with("($");
+    if windows {
+        path.replace('\\', "/").to_lowercase()
+    } else {
+        path.to_string()
+    }
+}
+
+/// `elager_cad.path_hash`: SHA-256 (hex) of [`path_key`].
+pub fn path_hash(path: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(path_key(path).as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn normalize(path: &str) -> String {
     let s = path.trim().trim_matches('"').trim();
     let Some(url) = s.strip_prefix("file://") else { return s.to_string() };
@@ -123,7 +142,8 @@ pub fn local_state(fa: &FileAccess, p: &Path) -> (bool, bool) {
     }
 }
 
-/// Extension v2 is installed (version recorded and the table exists). A table
+/// Extension v3 is installed (version recorded and the table exists; v2 lacks
+/// `path_hash` and waits for the upgrade by `serve`). A table
 /// without the version may still be under construction by a concurrent upgrade.
 pub async fn available(db: &Db) -> bool {
     let s = db.schema().await;
@@ -205,15 +225,22 @@ pub async fn link(db: &Db, actor: &Actor, variant_id: i64, path: &str, bemerkung
         .text("idguid")
         .filter(|g| !g.trim().is_empty())
         .ok_or_else(|| conflict(format!("Variante #{variant_id} hat keine IDGUID – CAD-Dateien lassen sich nicht zuordnen")))?;
-    let key = [Value::Text(guid.clone()), Value::Text(path.clone())];
-    let dup = tx.scalar("SELECT ID FROM elager_cad WHERE variante_guid = ? AND path = ?", &key).await?;
+    let hash = path_hash(&path);
+    let key = [Value::Text(guid.clone()), Value::Text(hash.clone())];
+    let dup = tx.scalar("SELECT ID FROM elager_cad WHERE variante_guid = ? AND path_hash = ?", &key).await?;
     if dup.as_i64().is_some() {
         return Err(conflict(format!("Die Datei {path} ist dieser Variante bereits zugeordnet")));
     }
     let ins = tx
         .execute(
-            "INSERT INTO elager_cad (variante_guid, path, kind, bemerkung) VALUES (?, ?, ?, ?)",
-            &[Value::Text(guid), Value::Text(path.clone()), Value::Text(kind_of(&path).into()), note.map(Value::Text).unwrap_or(Value::Null)],
+            "INSERT INTO elager_cad (variante_guid, path, path_hash, kind, bemerkung) VALUES (?, ?, ?, ?, ?)",
+            &[
+                Value::Text(guid),
+                Value::Text(path.clone()),
+                Value::Text(hash),
+                Value::Text(kind_of(&path).into()),
+                note.map(Value::Text).unwrap_or(Value::Null),
+            ],
         )
         .await;
     match ins {
@@ -221,7 +248,7 @@ pub async fn link(db: &Db, actor: &Actor, variant_id: i64, path: &str, bemerkung
         r => r?,
     };
     let id = tx
-        .scalar("SELECT ID FROM elager_cad WHERE variante_guid = ? AND path = ?", &key)
+        .scalar("SELECT ID FROM elager_cad WHERE variante_guid = ? AND path_hash = ?", &key)
         .await?
         .as_i64()
         .ok_or_else(|| anyhow::anyhow!("CAD-Datei wurde nicht gespeichert"))?;
@@ -300,12 +327,14 @@ pub mod tests {
         let (db, _) = elela_db(dir.path()).await;
         install_v1(&db).await;
 
-        // v1 → v2 creates the table, twice is harmless
+        // v1 → v3 creates the table, twice is harmless (also the statements themselves)
         assert_eq!(crate::db::ddl::upgrade(&db).await.unwrap(), Some(1));
-        assert_eq!(db.schema().await.elager_ddl_version, Some(2));
+        assert_eq!(db.schema().await.elager_ddl_version, Some(crate::db::ddl::DDL_VERSION));
         assert!(db.schema().await.has_table(TABLE));
         assert_eq!(crate::db::ddl::upgrade(&db).await.unwrap(), None);
-        crate::db::ddl::run(&db, &crate::db::ddl::upgrade_statements(db.backend)).await.unwrap();
+        assert_eq!(db.locked_ddl(99, &crate::db::ddl::upgrade_statements(db.backend)).await.unwrap(), Some(3));
+        db.execute_raw("UPDATE elager_meta SET val = 3 WHERE name = 'ddl_version'").await.unwrap();
+        db.reload_schema().await.unwrap();
 
         let (part, var) = part_with_variant(&db).await;
         let docs = dir.path().join("docs");
@@ -320,6 +349,12 @@ pub mod tests {
         link(&db, &a, var, "/nirgends/fehlt.sc", None).await.unwrap();
         let e = link(&db, &a, var, &step.display().to_string(), None).await.unwrap_err();
         assert!(e.to_string().contains("bereits zugeordnet"), "{e}");
+        // Windows paths compare without case and slash direction, on every database
+        link(&db, &a, var, "C:\\X\\a.step", None).await.unwrap();
+        assert!(link(&db, &a, var, "c:/x/A.STEP", None).await.unwrap_err().to_string().contains("bereits"));
+        unlink(&db, &a, db.scalar("SELECT ID FROM elager_cad WHERE path = 'C:\\X\\a.step'", &[]).await.unwrap().as_i64().unwrap())
+            .await
+            .unwrap();
         assert!(link(&db, &a, var, "  ", None).await.is_err());
         assert!(link(&db, &a, 999, "/x.step", None).await.unwrap_err().to_string().contains("nicht gefunden"));
 
@@ -329,7 +364,7 @@ pub mod tests {
         assert!(r.get("ts").and_then(Value::to_text).is_some());
         assert_eq!(r.text("kind").as_deref(), Some("step"));
         let n = db.scalar("SELECT COUNT(*) FROM elager_audit WHERE tabelle = 'elager_cad' AND op = 'I' AND username = 'tester'", &[]).await.unwrap();
-        assert_eq!(n.as_i64(), Some(3));
+        assert_eq!(n.as_i64(), Some(4));
 
         // listing in the CAD data of the part
         let fa = FileAccess::new(std::slice::from_ref(&docs), &[]).unwrap();
@@ -348,7 +383,7 @@ pub mod tests {
         unlink(&db, &a, m.id).await.unwrap();
         assert!(unlink(&db, &a, m.id).await.is_err());
         let n = db.scalar("SELECT COUNT(*) FROM elager_audit WHERE tabelle = 'elager_cad' AND op = 'D'", &[]).await.unwrap();
-        assert_eq!(n.as_i64(), Some(1));
+        assert_eq!(n.as_i64(), Some(2));
 
         // deleting the variant removes its links
         crate::domain::parts::delete_variant(&db, &a, var).await.unwrap();
@@ -392,6 +427,60 @@ pub mod tests {
         assert!(unlink(&ro, &a, 1).await.unwrap_err().to_string().contains("schreibgeschützt"));
     }
 
+    /// A v2 database (table unique by path, no path_hash, EleLa-deleted variant left
+    /// links behind) is raised to v3: hashes filled, case duplicates of Windows paths
+    /// merged, orphans removed, and a variant deleted by another program loses its links.
+    #[tokio::test]
+    async fn upgrade_v2_to_v3_and_cleanup_trigger() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _) = elela_db(dir.path()).await;
+        install_v1(&db).await;
+        let (_, var) = part_with_variant(&db).await;
+        let guid = db.scalar("SELECT IDGUID FROM bauteilvariante WHERE ID = ?", &[Value::Int(var)]).await.unwrap().to_text().unwrap();
+        // v2 as shipped before: unique (variante_guid, path), no path_hash
+        db.execute_raw(
+            "CREATE TABLE elager_cad (ID INTEGER NOT NULL PRIMARY KEY, variante_guid VARCHAR(38) NOT NULL, \
+             path VARCHAR(500) NOT NULL, kind VARCHAR(20), bemerkung VARCHAR(255), ts DATETIME, username VARCHAR(100)); \
+             CREATE UNIQUE INDEX elager_cad_UX ON elager_cad(variante_guid, path); \
+             UPDATE elager_meta SET val = 2 WHERE name = 'ddl_version'",
+        )
+        .await
+        .unwrap();
+        for (g, p) in [(guid.as_str(), "/a/b.step"), (guid.as_str(), "C:\\X\\a.step"), (guid.as_str(), "c:/x/A.STEP"), ("{GONE}", "/x.sc")] {
+            db.execute_raw(&format!("INSERT INTO elager_cad (variante_guid, path, ts) VALUES ('{g}', '{p}', '2020-01-01 00:00:00.000')"))
+                .await
+                .unwrap();
+        }
+        db.reload_schema().await.unwrap();
+        assert_eq!(crate::db::ddl::upgrade(&db).await.unwrap(), Some(2));
+        assert_eq!(db.schema().await.elager_ddl_version, Some(3));
+        let rows = db.query("SELECT * FROM elager_cad ORDER BY ID", &[]).await.unwrap();
+        let paths: Vec<_> = rows.iter().map(|r| r.text("path").unwrap()).collect();
+        assert_eq!(paths, ["/a/b.step", "C:\\X\\a.step"], "case duplicate and orphan removed");
+        assert!(rows.iter().all(|r| r.text("path_hash") == Some(path_hash(&r.text("path").unwrap()))));
+        // the migration neither stamped nor audited the existing rows
+        assert!(rows.iter().all(|r| r.get("ts").and_then(Value::to_text).is_some_and(|t| t.starts_with("2020"))));
+        // a link far longer than 191 characters next to one with the same prefix
+        let a = Actor::new("tester");
+        let long = format!("/{}/Gehaeuse_v", "x".repeat(300));
+        link(&db, &a, var, &format!("{long}1.step"), None).await.unwrap();
+        link(&db, &a, var, &format!("{long}2.step"), None).await.unwrap();
+        // EleLa (no ElageR code involved) deletes the variant: the trigger drops its links
+        db.execute_raw(&format!("DELETE FROM bauteilvariante WHERE ID = {var}")).await.unwrap();
+        assert_eq!(db.scalar("SELECT COUNT(*) FROM elager_cad", &[]).await.unwrap().as_i64(), Some(0));
+    }
+
+    #[test]
+    fn path_keys() {
+        assert_eq!(path_key("C:\\X\\A.step"), "c:/x/a.step");
+        assert_eq!(path_key("\\\\srv\\Share\\B.STEP"), "//srv/share/b.step");
+        assert_eq!(path_key("($P)\\Teil.sc"), "($p)/teil.sc");
+        assert_eq!(path_key("/home/A.step"), "/home/A.step", "POSIX paths keep their case");
+        assert_eq!(path_hash("C:/x/a.step"), path_hash("c:\\X\\A.STEP"));
+        assert_ne!(path_hash("/a/A.step"), path_hash("/a/a.step"));
+        assert_eq!(path_hash("").len(), 64);
+    }
+
     #[test]
     fn kinds_and_normalising() {
         assert_eq!(kind_of("/a/B.STEP"), "step");
@@ -412,19 +501,26 @@ pub mod tests {
             let s = crate::db::ddl::upgrade_statements(b).join(";\n");
             assert!(s.contains("CREATE TABLE IF NOT EXISTS elager_cad"), "{b:?}");
             assert!(s.contains("variante_guid VARCHAR(38) NOT NULL"), "{b:?}");
-            assert!(s.contains("'ddl_version', 2"), "{b:?}");
+            assert!(s.contains(&format!("'ddl_version', {}", crate::db::ddl::DDL_VERSION)), "{b:?}");
+            assert!(s.contains("path_hash VARCHAR(64)") && s.contains("(variante_guid, path_hash)"), "{b:?}");
+            assert!(s.contains("elager_cad_cleanup AFTER DELETE ON bauteilvariante"), "{b:?}");
+            assert!(s.contains("rid bigint") || b != Backend::Postgres);
             assert!(s.contains("INSERT INTO elager_audit"), "{b:?}");
             let all = crate::db::ddl::install_statements(b, &["bauteil".to_string()]).join(";\n");
             assert!(all.contains("elager_cad"), "{b:?}");
             let un = crate::db::ddl::uninstall_statements(b, &["bauteil".to_string()], true).join(";\n");
             assert!(un.contains("elager_cad") && !un.contains("DROP TABLE IF EXISTS elager_cad"), "{b:?}");
+            assert!(un.contains("elager_cad_cleanup"), "{b:?}");
+            if b == Backend::Postgres {
+                assert!(!s.contains(crate::db::ddl::TRY), "no failing statement inside a PostgreSQL transaction");
+            }
             assert!(!s.contains("CREATE INDEX IF NOT EXISTS elager_cad_var"), "{b:?}: unique index suffices");
             // base (v1) ends with version 1, the upgrade sets the current one
             let base = crate::db::ddl::base_statements(b, &["bauteil".to_string()]).join(";\n");
             assert!(base.contains("'ddl_version', 1,") && !base.contains("elager_cad"), "{b:?}");
         }
         let my = crate::db::ddl::upgrade_statements(crate::db::Backend::MySql).join(";\n");
-        assert!(my.contains("path(191)"), "utf8mb4 index length on older MySQL");
+        assert!(!my.contains("path(191)") && my.contains("DEFAULT CHARSET=utf8mb4"), "unique by hash, not a path prefix");
     }
 
     /// Inserts a type and updates it through crud; returns (AendDatum, IDGUID, IDGUIDT) after
@@ -461,6 +557,39 @@ pub mod tests {
         assert!(g.is_some_and(|g| g.starts_with('{') && g.len() == 38), "IDGUID from the trigger");
         assert!(t.is_some(), "IDGUIDT from the trigger");
         assert!(u.is_some() && u != a, "UPDATE trigger renews AendDatum: {a:?} → {u:?}");
+    }
+
+    /// Stamping is decided per table: a table without the ElageR trigger (added by a
+    /// later EleLa update, or after `db uninstall`) is stamped by the application.
+    #[tokio::test]
+    async fn stamping_per_table() {
+        use crate::db::crud;
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _) = elela_db(dir.path()).await;
+        crate::db::ddl::install(&db).await.unwrap();
+        db.execute_raw(
+            "CREATE TABLE neu_tab (ID INTEGER NOT NULL PRIMARY KEY, Bezeichnung VARCHAR(50), \
+             AendDatum DATETIME, IDGUID CHAR(38), IDGUIDT DOUBLE)",
+        )
+        .await
+        .unwrap();
+        db.reload_schema().await.unwrap();
+        {
+            let s = db.schema().await;
+            assert!(s.table("tree_typ").unwrap().stamped, "installed trigger is seen");
+            assert!(!s.table("neu_tab").unwrap().stamped, "new table has none");
+        }
+        let mut tx = db.begin("tester").await.unwrap();
+        let id = crud::insert(&mut tx, "neu_tab", &crate::data! {"bezeichnung" => "x"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let r = db.query_one("SELECT * FROM neu_tab WHERE ID = ?", &[Value::Int(id)]).await.unwrap().unwrap();
+        assert!(r.text("idguid").is_some_and(|g| g.len() == 38), "application stamps IDGUID");
+        assert!(r.get("aenddatum").and_then(Value::to_text).is_some() && r.get("idguidt").and_then(Value::as_f64).is_some());
+        // after uninstall every table is stamped by the application again
+        crate::db::ddl::uninstall(&db, false).await.unwrap();
+        assert!(!db.schema().await.table("tree_typ").unwrap().stamped);
+        let (a, g, t, _) = crud_round(&db).await;
+        assert!(a.is_some() && g.is_some() && t.is_some());
     }
 
     /// Against a disposable PostgreSQL (`ELAGER_TEST_PG=postgres://…`), skipped otherwise:
@@ -500,6 +629,29 @@ pub mod tests {
         assert!(r.get("ts").is_some_and(|v| !matches!(v, Value::Null)));
         assert!(link(&db, &actor, var, "/x/pg-test.step", None).await.unwrap_err().to_string().contains("bereits"));
         unlink(&db, &actor, id).await.unwrap();
+
+        // back to v2 (unique by path, no path_hash) with a case duplicate of a Windows path
+        let guid = db.scalar("SELECT idguid FROM bauteilvariante WHERE id = ?", &[Value::Int(var)]).await.unwrap().to_text().unwrap();
+        for s in [
+            "DROP INDEX IF EXISTS elager_cad_hash_ux",
+            "ALTER TABLE elager_cad DROP COLUMN path_hash",
+            "ALTER TABLE elager_cad ADD CONSTRAINT elager_cad_ux UNIQUE (variante_guid, path)",
+            "DROP TRIGGER IF EXISTS elager_cad_cleanup ON bauteilvariante",
+            "UPDATE elager_meta SET val = 2 WHERE name = 'ddl_version'",
+        ] {
+            db.execute_raw(s).await.unwrap();
+        }
+        for p in ["C:\\PG\\a.step", "c:/pg/A.STEP"] {
+            db.execute_raw(&format!("INSERT INTO elager_cad (variante_guid, path) VALUES ('{guid}', '{p}')")).await.unwrap();
+        }
+        db.reload_schema().await.unwrap();
+        assert_eq!(crate::db::ddl::upgrade(&db).await.unwrap(), Some(2));
+        let rows = db.query("SELECT * FROM elager_cad WHERE variante_guid = ? AND path ILIKE '%pg%a.step'", &[Value::Text(guid)]).await.unwrap();
+        assert_eq!(rows.len(), 1, "case duplicate merged");
+        assert_eq!(rows[0].text("path_hash"), Some(path_hash("c:/pg/a.step")));
+        let trig = db.scalar("SELECT COUNT(*) FROM pg_trigger WHERE tgname = 'elager_cad_cleanup'", &[]).await.unwrap();
+        assert_eq!(trig.as_i64(), Some(1));
+        db.execute_raw(&format!("DELETE FROM elager_cad WHERE id = {}", rows[0].int("id").unwrap())).await.unwrap();
     }
 
     /// Runs futures concurrently (no extra dependency).

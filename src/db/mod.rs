@@ -105,6 +105,65 @@ async fn set_pg_server_timezone(conn: &mut sqlx::PgConnection) -> std::result::R
     Ok(())
 }
 
+/// How long a start waits for the ElageR DDL lock of another session (PostgreSQL).
+const PG_DDL_LOCK_WAIT: Duration = Duration::from_secs(20);
+
+/// Takes the transaction-scoped ElageR DDL lock, trying for at most
+/// [`PG_DDL_LOCK_WAIT`] instead of waiting without limit.
+async fn pg_ddl_lock(c: &mut sqlx::PgConnection) -> Result<()> {
+    let until = std::time::Instant::now() + PG_DDL_LOCK_WAIT;
+    loop {
+        // fixed key for all ElageR DDL ("ELAGER" in ASCII)
+        let got: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(76698571698082)").fetch_one(&mut *c).await?;
+        if got {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= until {
+            bail!(
+                "Sperre für die ElageR-Erweiterung nach {} s nicht erhalten – läuft gerade „elager db install“ oder hält eine andere Sitzung sie?",
+                PG_DDL_LOCK_WAIT.as_secs()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// One statement of a DDL list on connection `$c`: plain SQL, a statement that may
+/// fail ([`ddl::TRY`]) or the fill of `elager_cad.path_hash` ([`ddl::FILL_PATH_HASH`]).
+macro_rules! ddl_step {
+    ($self:ident, $c:ident, $s:expr, $decode:ident) => {{
+        let s: &str = $s;
+        if s == ddl::FILL_PATH_HASH {
+            let rows: Vec<Row> = sqlx::query("SELECT ID, variante_guid, path, path_hash FROM elager_cad ORDER BY ID")
+                .fetch_all(&mut *$c)
+                .await?
+                .iter()
+                .map($decode)
+                .collect();
+            // existing keys first; among rows without key the oldest wins
+            let mut seen: std::collections::HashSet<(String, String)> = rows
+                .iter()
+                .filter_map(|r| Some((r.text("variante_guid")?, r.text("path_hash")?)))
+                .collect();
+            for r in rows.iter().filter(|r| r.text("path_hash").is_none()) {
+                let Some(id) = r.int("id") else { continue };
+                let h = crate::domain::cadfiles::path_hash(&r.text("path").unwrap_or_default());
+                if seen.insert((r.text("variante_guid").unwrap_or_default(), h.clone())) {
+                    let sql = $self.prepare_sql("UPDATE elager_cad SET path_hash = ? WHERE ID = ?");
+                    sqlx::query(&sql).bind(h).bind(id).execute(&mut *$c).await.context("elager_cad.path_hash nicht füllbar")?;
+                } else {
+                    let sql = $self.prepare_sql("DELETE FROM elager_cad WHERE ID = ?");
+                    sqlx::query(&sql).bind(id).execute(&mut *$c).await.context("elager_cad: Doppel nicht entfernbar")?;
+                }
+            }
+        } else if let Some(sql) = s.strip_prefix(ddl::TRY) {
+            let _ = sqlx::raw_sql(sql).execute(&mut *$c).await;
+        } else {
+            sqlx::raw_sql(s).execute(&mut *$c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+        }
+    }};
+}
+
 impl Db {
     pub async fn connect(opts: ConnectOptions) -> Result<Db> {
         let url = opts.url.trim();
@@ -127,12 +186,21 @@ impl Db {
             (Pool::Sqlite(p), Backend::Sqlite)
         } else if url.starts_with("postgres:") || url.starts_with("postgresql:") {
             let o = PgConnectOptions::from_str(url)?.application_name("ElageR");
+            // a TimeZone given in the URL (options=-c TimeZone=…) wins
+            let tz_in_url = url.to_ascii_lowercase().contains("timezone");
             let p = PgPoolOptions::new()
                 .max_connections(8)
                 .acquire_timeout(Duration::from_secs(10))
                 // sqlx starts every session with TimeZone=UTC; trigger time stamps
                 // (localtimestamp) must follow the server's setting.
-                .after_connect(|conn, _| Box::pin(async move { set_pg_server_timezone(conn).await }))
+                .after_connect(move |conn, _| {
+                    Box::pin(async move {
+                        if tz_in_url {
+                            return Ok(());
+                        }
+                        set_pg_server_timezone(conn).await
+                    })
+                })
                 .connect_with(o)
                 .await
                 .with_context(|| format!("PostgreSQL {display_url} nicht erreichbar"))?;
@@ -226,28 +294,32 @@ impl Db {
                     return Ok(None);
                 }
                 for s in statements {
-                    sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                    ddl_step!(self, c, s, decode_sqlite);
                 }
                 c.commit().await?;
                 Ok(Some(v.unwrap_or(0)))
             }
             Pool::Pg(p) => {
                 let mut c = p.begin().await?;
-                // fixed key for all ElageR DDL ("ELAGER" in ASCII)
-                sqlx::raw_sql("SELECT pg_advisory_xact_lock(76698571698082)").execute(&mut *c).await?;
+                // bounded: a hanging `db install` or an open transaction elsewhere must not
+                // block the start forever; lock_timeout also covers the DDL's table locks
                 sqlx::raw_sql("SET LOCAL lock_timeout = '5s'").execute(&mut *c).await?;
+                pg_ddl_lock(&mut c).await?;
                 let v = version(sqlx::query(VERSION).fetch_optional(&mut *c).await?.as_ref().map(decode_pg));
                 if v.is_some_and(|v| v >= target) {
                     return Ok(None);
                 }
                 for s in statements {
-                    sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                    ddl_step!(self, c, s, decode_pg);
                 }
                 c.commit().await?;
                 Ok(Some(v.unwrap_or(0)))
             }
             Pool::My(p) => {
-                let mut c = p.acquire().await?;
+                // detached from the pool: if this future is dropped (shutdown), the
+                // connection closes and the server releases GET_LOCK with it
+                let mut conn = p.acquire().await?.detach();
+                let c = &mut conn;
                 let got: Option<i64> = sqlx::query_scalar("SELECT GET_LOCK('elager_ddl', 10)").fetch_one(&mut *c).await?;
                 if got != Some(1) {
                     bail!("Sperre elager_ddl nicht erhalten – läuft gerade eine andere ElageR-Installation?");
@@ -258,12 +330,13 @@ impl Db {
                         return Ok(None);
                     }
                     for s in statements {
-                        sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                        ddl_step!(self, c, s, decode_my);
                     }
                     Ok(Some(v.unwrap_or(0)))
                 }
                 .await;
                 let _ = sqlx::raw_sql("DO RELEASE_LOCK('elager_ddl')").execute(&mut *c).await;
+                let _ = sqlx::Connection::close(conn).await;
                 res
             }
         }
