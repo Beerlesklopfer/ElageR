@@ -31,8 +31,8 @@ sudo-Passwort).
   -h, --help      diese Hilfe
 
 Pakete:
-  dist/elager-<version>-linux-x86_64.tar.gz   Programm, README, LICENSE, Changelog
-  dist/elager_<version>_amd64.deb             /usr/bin/elager (nur mit dpkg-deb)
+  dist/elager-<version>-linux-x86_64.tar.gz   Programm, README, LICENSE, Changelog, man/, desktop/
+  dist/elager_<version>_amd64.deb             /usr/bin/elager, Handbuch, Starter (nur mit dpkg-deb)
   dist/SHA256SUMS
 EOF
 }
@@ -110,6 +110,14 @@ trap 'rm -rf "$work"' EXIT
 umask 022
 
 # Write the gzipped man pages that exist below $1; prints their relative paths.
+# Desktop launchers and icon below root $1 (empty = /); $2 = optional "sudo".
+install_desktop() {
+    local root=$1 sudo=${2:-}
+    $sudo install -Dm644 packaging/linux/elager.desktop "$root/usr/share/applications/elager.desktop"
+    $sudo install -Dm644 packaging/linux/elager-daemon.desktop "$root/usr/share/applications/elager-daemon.desktop"
+    $sudo install -Dm644 packaging/linux/elager.svg "$root/usr/share/icons/hicolor/scalable/apps/elager.svg"
+}
+
 gzip_man() {
     local entry src dst
     for entry in "${man_pages[@]}"; do
@@ -152,6 +160,9 @@ if [[ $build -eq 1 ]]; then
     else
         echo "Hinweis: Ordner man/ fehlt – keine Handbuchseiten im tar.gz."
     fi
+    # Desktop launchers (App and background service) plus icon.
+    install -d -m755 "$work/$tarname/desktop"
+    install -m644 packaging/linux/elager.desktop packaging/linux/elager-daemon.desktop packaging/linux/elager.svg "$work/$tarname/desktop/"
     tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$dist/$tarname.tar.gz" "$tarname"
     echo "  $dist/$tarname.tar.gz"
 
@@ -175,6 +186,7 @@ if [[ $build -eq 1 ]]; then
         install -d -m755 "$pkg/usr/share/man"
         gzip_man "$pkg/usr/share/man" >/dev/null
         rmdir "$pkg/usr/share/man" 2>/dev/null || true
+        install_desktop "$pkg"
 
         # Minimum glibc version the binary needs (highest GLIBC_x.y symbol).
         glibc=$(grep -aoE 'GLIBC_[0-9]+(\.[0-9]+)+' "$bin" | sed 's/GLIBC_//' | sort -uV | tail -n1 || true)
@@ -231,6 +243,10 @@ if [[ $install -eq 1 ]]; then
             done
             if command -v mandb >/dev/null; then sudo mandb -q || true; fi
         fi
+
+        step "Starter installieren (/usr/share/applications)"
+        install_desktop "" sudo
+        if command -v update-desktop-database >/dev/null; then sudo update-desktop-database -q /usr/share/applications || true; fi
     fi
 
     step "Installiert"

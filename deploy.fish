@@ -30,8 +30,8 @@ sudo-Passwort).
   -h, --help      diese Hilfe
 
 Pakete:
-  dist/elager-<version>-linux-x86_64.tar.gz   Programm, README, LICENSE, Changelog, man/
-  dist/elager_<version>_amd64.deb             /usr/bin/elager (nur mit dpkg-deb)
+  dist/elager-<version>-linux-x86_64.tar.gz   Programm, README, LICENSE, Changelog, man/, desktop/
+  dist/elager_<version>_amd64.deb             /usr/bin/elager, Handbuch, Starter (nur mit dpkg-deb)
   dist/SHA256SUMS'
 end
 
@@ -63,6 +63,16 @@ set -g man_pages \
     man/es/elager.ini.5:es/man5/elager.ini.5.gz \
     man/pt/elager.1:pt/man1/elager.1.gz \
     man/pt/elager.ini.5:pt/man5/elager.ini.5.gz
+
+# Desktop launchers and icon below root $argv[1] (empty = /); $argv[2] = optional "sudo".
+function install_desktop
+    set -l root $argv[1]
+    set -l cmd install -Dm644
+    test "$argv[2]" = sudo; and set cmd sudo install -Dm644
+    $cmd packaging/linux/elager.desktop $root/usr/share/applications/elager.desktop
+    and $cmd packaging/linux/elager-daemon.desktop $root/usr/share/applications/elager-daemon.desktop
+    and $cmd packaging/linux/elager.svg $root/usr/share/icons/hicolor/scalable/apps/elager.svg
+end
 
 # Write the gzipped man pages that exist below $argv[1]; prints their relative paths.
 function gzip_man
@@ -179,6 +189,10 @@ if test $build -eq 1
     else
         echo "Hinweis: Ordner man/ fehlt – keine Handbuchseiten im tar.gz."
     end
+    # Desktop launchers (App and background service) plus icon.
+    install -d -m755 $work/$tarname/desktop
+    and install -m644 packaging/linux/elager.desktop packaging/linux/elager-daemon.desktop packaging/linux/elager.svg $work/$tarname/desktop/
+    or die "Starter können nicht kopiert werden"
     tar -C $work --owner=0 --group=0 --numeric-owner -czf $dist/$tarname.tar.gz $tarname
     or die "tar fehlgeschlagen"
     echo "  $dist/$tarname.tar.gz"
@@ -203,6 +217,7 @@ if test $build -eq 1
         chmod 644 $pkg/usr/share/doc/elager/copyright
         gzip_man $pkg/usr/share/man >/dev/null; or die "Handbuchseiten können nicht gepackt werden"
         rmdir $pkg/usr/share/man 2>/dev/null
+        install_desktop $pkg; or die "Starter können nicht ins Paket"
 
         # Minimum glibc version the binary needs (highest GLIBC_x.y symbol).
         set -l glibc (grep -aoE 'GLIBC_[0-9]+(\.[0-9]+)+' $bin | sed 's/GLIBC_//' | sort -uV | tail -n1)
@@ -259,6 +274,10 @@ if test $do_install -eq 1
             end
             command -q mandb; and sudo mandb -q
         end
+
+        step "Starter installieren (/usr/share/applications)"
+        install_desktop "" sudo; or die "Starter können nicht installiert werden"
+        command -q update-desktop-database; and sudo update-desktop-database -q /usr/share/applications
     end
 
     step Installiert

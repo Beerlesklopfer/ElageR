@@ -4,6 +4,18 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-07 – Desktop-Starter: App und Hintergrunddienst (PR `feat/desktop-dateien`)
+
+- Zwei Starter für Linux-Desktops (`packaging/linux/`, Namen und Beschreibungen EN/DE/FR/ES/PT, mit `desktop-file-validate` geprüft):
+  - `elager.desktop` „ElageR“ (`elager serve`) startet den Server im Hintergrund und öffnet die Oberfläche im Browser. Die Schnellaktion „Nur im Hintergrund starten“ startet ihn ohne Browser.
+  - `elager-daemon.desktop` „ElageR (Hintergrunddienst)“ (`elager serve --no-browser`) startet nur den Server für Weboberfläche und MCP.
+  - Dazu das Programmsymbol `elager.svg` (wie das Favicon).
+- `elager serve` bei schon laufendem ElageR auf dem Port: öffnet dessen Seite im Browser (mit `--no-browser` nur der Hinweis) und endet mit 0 statt mit „Port ist schon belegt“. So startet ein Klick auf den App-Starter bei laufendem Hintergrunddienst einfach den Browser. Ob ElageR antwortet, erkennt das Programm am Titel der Startseite; läuft ein fremdes Programm auf dem Port, kommt weiterhin die Fehlermeldung.
+- `deploy.sh`/`deploy.fish` packen die Starter und das Symbol ein:
+  - `.deb`: nach `/usr/share/applications/` und `/usr/share/icons/hicolor/scalable/apps/`.
+  - `tar.gz`: in den Ordner `desktop/`.
+  - Installation ohne `--deb`: ebenfalls nach `/usr/share/applications/`, danach `update-desktop-database`.
+
 ### 2026-12-03 – Projekt-Ablauf Mikrofonverstärker (PR `feat/projekt-mikrofon`)
 
 - `deploy.sh`/`deploy.fish` brechen beim Bauen als root (`sudo ./deploy.sh`) mit klarer Meldung ab: sonst baut roots Rust-Toolchain (zu alt für `konnect-sexp`) und `frontend/` bzw. `target/` gehören danach root. `sudo` holt das Skript nur zum Installieren selbst; `--install-only` darf als root laufen.

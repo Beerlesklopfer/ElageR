@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=ElageR (background service)
+Name[de]=ElageR (Hintergrunddienst)
+Name[fr]=ElageR (service en arrière-plan)
+Name[es]=ElageR (servicio en segundo plano)
+Name[pt]=ElageR (serviço em segundo plano)
+Comment=Start the ElageR server without opening a browser (web interface and MCP on localhost:8484)
+Comment[de]=ElageR-Server ohne Browser starten (Weboberfläche und MCP auf localhost:8484)
+Comment[fr]=Démarrer le serveur ElageR sans navigateur (interface web et MCP sur localhost:8484)
+Comment[es]=Iniciar el servidor ElageR sin navegador (interfaz web y MCP en localhost:8484)
+Comment[pt]=Iniciar o servidor ElageR sem navegador (interface web e MCP em localhost:8484)
+Exec=elager serve --no-browser
+TryExec=elager
+Icon=elager
+Terminal=false
+Categories=Office;Database;Electronics;
+Keywords=EleLa;daemon;server;MCP;Dienst;
+StartupNotify=false

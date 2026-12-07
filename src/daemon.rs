@@ -33,7 +33,9 @@ pub fn default_log() -> PathBuf {
 }
 
 /// Starts the background process and waits until it accepts connections on `bind`.
-pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
+/// `open_browser`: if ElageR already runs on the port, open its page instead of
+/// failing (the desktop launcher "ElageR" calls `elager serve` on every click).
+pub fn detach(bind: SocketAddr, log: &Path, open_browser: bool) -> Result<()> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("Log-Verzeichnis {} nicht anlegbar", dir.display()))?;
     }
@@ -48,6 +50,16 @@ pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
         bail!("Im Hintergrund wird ein fester Port gebraucht (--bind …:8484); mit Port 0 nur zusammen mit -f");
     }
     if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
+        if is_elager(probe) {
+            let url = format!("http://{probe}");
+            if open_browser {
+                let _ = open::that_detached(&url);
+                println!("ElageR läuft bereits: {url} (im Browser geöffnet)");
+            } else {
+                println!("ElageR läuft bereits: {url}");
+            }
+            return Ok(());
+        }
         bail!("Port {probe} ist schon belegt – läuft ElageR bereits? (PID siehe {})", pid_file(log).display());
     }
     let exe = std::env::current_exe().context("Programmpfad nicht ermittelbar")?;
@@ -104,6 +116,20 @@ pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
     println!("ElageR läuft im Hintergrund (PID {pid}): {url}");
     println!("Log: {}  ·  Beenden: {stop}  ·  Im Vordergrund starten: -f/--foreground", log.display());
     Ok(())
+}
+
+/// Whether the server on `addr` is ElageR: its start page carries `<title>ElageR</title>`.
+fn is_elager(addr: SocketAddr) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+    if s.write_all(format!("GET / HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    let _ = s.take(256 * 1024).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).contains("<title>ElageR</title>")
 }
 
 /// What the background process wrote since it was started (last 20 lines).

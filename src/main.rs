@@ -214,7 +214,7 @@ async fn run() -> Result<()> {
     };
     if let Some(bind) = serve_bind {
         if !cli.foreground && !daemon::is_child() {
-            return daemon::detach(bind, &cli.log.clone().unwrap_or_else(daemon::default_log));
+            return daemon::detach(bind, &cli.log.clone().unwrap_or_else(daemon::default_log), !cli.no_browser);
         }
     }
     let log_file = cli.log.clone().unwrap_or_else(daemon::default_log);
