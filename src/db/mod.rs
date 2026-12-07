@@ -10,6 +10,7 @@
 
 pub mod crud;
 pub mod ddl;
+pub mod guard;
 pub mod lock;
 pub mod schema;
 pub mod value;
@@ -85,6 +86,27 @@ pub fn redact_url(url: &str) -> String {
     url.to_string()
 }
 
+/// Server-side time zone of the PostgreSQL session, as PostgreSQL itself would choose it
+/// without a client override: `ALTER ROLE/DATABASE … SET timezone` (role+database,
+/// role, database), else the server's own setting. sqlx sends `TimeZone=UTC` in the
+/// startup packet, which hides postgresql.conf's `timezone`; `log_timezone` is not
+/// overridden by clients and initdb sets both to the same zone.
+const PG_SERVER_TZ: &str = "SELECT COALESCE(\
+    (SELECT substring(c FROM 10) FROM pg_db_role_setting s, unnest(s.setconfig) AS c \
+     WHERE c ILIKE 'timezone=%' \
+       AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) \
+       AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user)) \
+     ORDER BY (s.setrole <> 0) DESC, (s.setdatabase <> 0) DESC LIMIT 1), \
+    current_setting('log_timezone'))";
+
+/// Gives a new PostgreSQL connection the server's time zone, so trigger time stamps
+/// (`localtimestamp`) follow the RDBMS setting like EleLa's sessions do.
+async fn set_pg_server_timezone(conn: &mut sqlx::PgConnection) -> std::result::Result<(), sqlx::Error> {
+    let tz: String = sqlx::query_scalar(PG_SERVER_TZ).fetch_one(&mut *conn).await?;
+    sqlx::query("SELECT set_config('TimeZone', $1, false)").bind(tz).execute(&mut *conn).await?;
+    Ok(())
+}
+
 impl Db {
     pub async fn connect(opts: ConnectOptions) -> Result<Db> {
         let url = opts.url.trim();
@@ -110,13 +132,18 @@ impl Db {
             let p = PgPoolOptions::new()
                 .max_connections(8)
                 .acquire_timeout(Duration::from_secs(10))
+                // sqlx starts every session with TimeZone=UTC; trigger time stamps
+                // (localtimestamp) must follow the server's setting.
+                .after_connect(|conn, _| Box::pin(async move { set_pg_server_timezone(conn).await }))
                 .connect_with(o)
                 .await
                 .with_context(|| format!("PostgreSQL {display_url} nicht erreichbar"))?;
             (Pool::Pg(p), Backend::Postgres)
         } else if url.starts_with("mysql:") || url.starts_with("mariadb:") {
             let url = url.replacen("mariadb:", "mysql:", 1);
-            let o = MySqlConnectOptions::from_str(&url)?.charset("utf8mb4");
+            // sqlx defaults to time_zone '+00:00'; None keeps the server's time_zone,
+            // so NOW() in triggers follows the RDBMS setting.
+            let o = MySqlConnectOptions::from_str(&url)?.charset("utf8mb4").timezone(None);
             let p = MySqlPoolOptions::new()
                 .max_connections(8)
                 .acquire_timeout(Duration::from_secs(10))
@@ -177,6 +204,71 @@ impl Db {
             .await?
             .and_then(|r| r.into_iter().next().map(|(_, v)| v))
             .unwrap_or(Value::Null))
+    }
+
+    /// Runs DDL `statements` under a database-wide lock if the stored extension
+    /// version (`elager_meta.ddl_version`), re-read under the lock, is below `target`.
+    /// Returns the previous version if it ran. Concurrent starts thus never run the
+    /// DDL twice at the same time.
+    /// - SQLite: one `BEGIN IMMEDIATE` transaction on one connection.
+    /// - PostgreSQL: one transaction with `pg_advisory_xact_lock` (DDL is transactional).
+    /// - MySQL/MariaDB: `GET_LOCK` on one connection; DDL commits implicitly there, so
+    ///   the statements must be idempotent and set the version last.
+    pub async fn locked_ddl(&self, target: i64, statements: &[String]) -> Result<Option<i64>> {
+        if self.readonly {
+            bail!("Datenbank ist schreibgeschützt geöffnet");
+        }
+        const VERSION: &str = "SELECT val FROM elager_meta WHERE name = 'ddl_version'";
+        let version = |r: Option<Row>| r.and_then(|r| r.get("val").and_then(Value::as_i64));
+        match &self.pool {
+            Pool::Sqlite(p) => {
+                let mut c = p.begin_with("BEGIN IMMEDIATE").await?;
+                let v = version(sqlx::query(VERSION).fetch_optional(&mut *c).await?.as_ref().map(decode_sqlite));
+                if v.is_some_and(|v| v >= target) {
+                    return Ok(None);
+                }
+                for s in statements {
+                    sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                }
+                c.commit().await?;
+                Ok(Some(v.unwrap_or(0)))
+            }
+            Pool::Pg(p) => {
+                let mut c = p.begin().await?;
+                // fixed key for all ElageR DDL ("ELAGER" in ASCII)
+                sqlx::raw_sql("SELECT pg_advisory_xact_lock(76698571698082)").execute(&mut *c).await?;
+                sqlx::raw_sql("SET LOCAL lock_timeout = '5s'").execute(&mut *c).await?;
+                let v = version(sqlx::query(VERSION).fetch_optional(&mut *c).await?.as_ref().map(decode_pg));
+                if v.is_some_and(|v| v >= target) {
+                    return Ok(None);
+                }
+                for s in statements {
+                    sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                }
+                c.commit().await?;
+                Ok(Some(v.unwrap_or(0)))
+            }
+            Pool::My(p) => {
+                let mut c = p.acquire().await?;
+                let got: Option<i64> = sqlx::query_scalar("SELECT GET_LOCK('elager_ddl', 10)").fetch_one(&mut *c).await?;
+                if got != Some(1) {
+                    bail!("Sperre elager_ddl nicht erhalten – läuft gerade eine andere ElageR-Installation?");
+                }
+                let res: Result<Option<i64>> = async {
+                    let v = version(sqlx::query(VERSION).fetch_optional(&mut *c).await?.as_ref().map(decode_my));
+                    if v.is_some_and(|v| v >= target) {
+                        return Ok(None);
+                    }
+                    for s in statements {
+                        sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                    }
+                    Ok(Some(v.unwrap_or(0)))
+                }
+                .await;
+                let _ = sqlx::raw_sql("DO RELEASE_LOCK('elager_ddl')").execute(&mut *c).await;
+                res
+            }
+        }
     }
 
     /// Ausführung außerhalb einer Transaktion (nur für Verwaltungsbefehle wie DDL).

@@ -283,9 +283,10 @@ Par défaut\~:
 (macOS),
 .I %LOCALAPPDATA%\(rsElageR\(rselager.log
 (Windows).
-Le fichier PID
-.I elager.pid
-est écrit à côté.
+Le fichier PID est écrit à côté, nommé d'après le fichier journal avec
+.I .pid
+(par défaut
+.IR elager.pid ).
 Environnement\~:
 .BR ELAGER_LOG .
 .TP
@@ -441,6 +442,15 @@ symboliquement.
 .B ELAGER_AI_USER
 Équivaut à
 .BR \-\-ai\-user .
+.TP
+.B ELAGER_KICAD
+Le programme KiCad que lance « Ouvrir dans KiCad » (par défaut : \fBkicad\fR dans le PATH ou dans \fI~/.local/bin\fR, une AppImage KiCad dans \fI/opt\fR ou \fI~/Applications\fR, Flatpak, sous macOS \fBopen \-a KiCad\fR, sous Windows le \fIkicad.exe\fR le plus récent sous \fIProgram Files\\KiCad\fR).
+.TP
+.B ELAGER_KICAD_CLI
+Le programme kicad-cli pour la vue 3D (recherche comme pour \fBELAGER_KICAD\fR).
+.TP
+.B ELAGER_GERBVIEW
+Le programme GerbView pour « Ouvrir dans GerbView » (recherche comme pour \fBELAGER_KICAD\fR).
 .PP
 Une option de ligne de commande a priorité sur sa variable d'environnement\~;
 toutes deux ont priorité sur
@@ -482,7 +492,13 @@ Avec la valeur
 .BR 1 ,
 .B elager \-\-mcp
 ouvre la base lui-même au lieu d'utiliser l'instance en cours.
-Pour les tests uniquement ; le verrou de base s'applique quand même.
+Pour les tests uniquement.
+.TP
+.B ELAGER_UPGRADE_WAIT
+Secondes pendant lesquelles un démarrage attend une mise à niveau de
+l'extension ElageR en cours ailleurs (marqueur dans
+.BR elager_temp ) ;
+120 par défaut.
 .PP
 .B ELAGER_DB_URL
 et
@@ -580,27 +596,18 @@ ExecStart=/usr/bin/elager \-f \-\-ini /srv/elela/EleLa.ini serve \-\-no\-browser
 .in
 .SH INSTANCE UNIQUE
 Un seul processus ElageR peut travailler sur une base, et un seul peut écouter
-sur un port.
-C'est garanti deux fois :
+sur un port \(em une instance par base et par port.
+Les autres bases sur d'autres ports ne sont jamais concernées : à côté d'une
+instance sur PostgreSQL, une seconde sur un fichier SQLite de test et un autre
+port démarre normalement.
 .TP
-.B Verrou de base
-PostgreSQL : verrou consultatif
-.RB ( pg_try_advisory_lock )
-sur une connexion dédiée dont le nom d'application est
-.RI \(dqElageR " version " "PID " "pid " "auf " hôte\(dq ;
-MySQL/MariaDB :
-.B GET_LOCK(\(aqelager_instance_\(aq + base)
-sur une connexion dédiée ; SQLite : un fichier de verrou nommé d'après le
-périphérique et l'inode du fichier de base dans
+.B Verrou SQLite
+Un fichier SQLite est en plus verrouillé par un fichier de verrou nommé
+d'après le périphérique et l'inode du fichier de base dans
 .I ~/.local/state/elager/locks
-(rien n'est créé à côté de la base).
-Le verrou est pris avant tout accès à la base et vaut aussi pour d'autres
-utilisateurs, d'autres machines et d'autres écritures de la même base.
-Un second processus est refusé ; le détenteur est nommé dans la mesure du
-visible.
-Si la connexion du verrou est rompue, ElageR se reconnecte et reverrouille ;
-si un autre processus détient alors le verrou, le serveur s'arrête avec une
-entrée de journal.
+(rien n'est créé à côté de la base) ; d'autres écritures du même chemin et
+d'autres dossiers d'exécution comptent donc aussi.
+Un second processus est refusé avec l'instance en cours nommée.
 .TP
 .B Point de terminaison IPC
 Chaque instance écoute sur un point local par base et par port ; un second
@@ -629,7 +636,36 @@ le serveur le recrée en dix secondes.
 Windows : tubes nommés
 .BI \e\e.\epipe\eelager\- utilisateur \-db\- hash\fR.\fP
 Si aucun point ne peut être créé (service durci), ElageR avertit et tourne
-sans IPC ; le verrou de base reste valable.
+sans IPC.
+.TP
+.B Contrôle de version
+Si l'extension ElageR dans la base
+.RB ( elager_meta ,
+.BR ddl_version )
+est plus récente que ce que connaît ce programme,
+.BR serve ,
+une instance MCP autonome et
+.B db install\fR/\fPuninstall
+s'arrêtent avec un message nommant les deux versions et, si elle est
+enregistrée, la version d'ElageR qui a fait la dernière mise à niveau
+.RB ( elager_meta.elager_version ).
+.B db info
+fonctionne toujours.
+.TP
+.B Marqueur de mise à niveau
+Avant d'installer, de mettre à niveau ou de retirer l'extension, ElageR ajoute
+la colonne
+.BI upgrade_v cible _ hôte _ pid
+à la table auxiliaire
+.B elager_temp
+(instruction séparée, visible aussitôt), fait le travail puis supprime la
+colonne.
+Un ElageR qui démarre entre-temps sur la même base attend (voir
+.BR ELAGER_UPGRADE_WAIT )
+puis revérifie la version ; un marqueur qui reste est signalé avec l'hôte, le
+PID et la façon de le retirer à la main.
+Un marqueur de cet hôte dont le processus n'existe plus est retiré
+automatiquement.
 .PP
 Un second
 .B elager serve

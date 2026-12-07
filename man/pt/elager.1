@@ -285,9 +285,10 @@ Predefinição:
 (macOS),
 .I %LOCALAPPDATA%\(rsElageR\(rselager.log
 (Windows).
-O ficheiro PID
-.I elager.pid
-é escrito ao lado.
+O ficheiro PID é escrito ao lado, com o nome do ficheiro de registo e
+.I .pid
+(por omissão
+.IR elager.pid ).
 Ambiente:
 .BR ELAGER_LOG .
 .TP
@@ -441,6 +442,15 @@ O mesmo que
 .B ELAGER_AI_USER
 O mesmo que
 .BR \-\-ai\-user .
+.TP
+.B ELAGER_KICAD
+O programa KiCad que «Abrir no KiCad» inicia (padrão: \fBkicad\fR no PATH ou em \fI~/.local/bin\fR, uma AppImage do KiCad em \fI/opt\fR ou \fI~/Applications\fR, Flatpak, no macOS \fBopen \-a KiCad\fR, no Windows o \fIkicad.exe\fR mais recente em \fIProgram Files\\KiCad\fR).
+.TP
+.B ELAGER_KICAD_CLI
+O programa kicad-cli para a vista 3D (procura como em \fBELAGER_KICAD\fR).
+.TP
+.B ELAGER_GERBVIEW
+O programa GerbView para «Abrir no GerbView» (procura como em \fBELAGER_KICAD\fR).
 .PP
 Uma opção de linha de comandos prevalece sobre a respetiva variável de
 ambiente; ambas prevalecem sobre
@@ -483,7 +493,13 @@ Com o valor
 .BR 1 ,
 .B elager \-\-mcp
 abre a base por si em vez de usar a instância em execução.
-Só para testes; o bloqueio da base aplica-se na mesma.
+Só para testes.
+.TP
+.B ELAGER_UPGRADE_WAIT
+Segundos que um arranque espera por uma atualização da extensão do ElageR em
+curso noutro lado (marcador em
+.BR elager_temp );
+120 por omissão.
 .PP
 .B ELAGER_DB_URL
 e
@@ -580,26 +596,18 @@ ExecStart=/usr/bin/elager \-f \-\-ini /srv/elela/EleLa.ini serve \-\-no\-browser
 .in
 .SH INSTÂNCIA ÚNICA
 Só um processo do ElageR pode trabalhar sobre uma base de dados, e só um pode
-escutar numa porta.
-Isto é garantido duas vezes:
+escutar numa porta \(em uma instância por base e por porta.
+As outras bases noutras portas nunca são afetadas: ao lado de uma instância
+sobre PostgreSQL, uma segunda sobre um ficheiro SQLite de teste e outra porta
+arranca normalmente.
 .TP
-.B Bloqueio da base de dados
-PostgreSQL: bloqueio consultivo
-.RB ( pg_try_advisory_lock )
-numa ligação própria cujo nome de aplicação é
-.RI \(dqElageR " versão " "PID " "pid " "auf " máquina\(dq ;
-MySQL/MariaDB:
-.B GET_LOCK(\(aqelager_instance_\(aq + base)
-numa ligação própria; SQLite: um ficheiro de bloqueio com o nome do
+.B Bloqueio SQLite
+Um ficheiro SQLite é ainda bloqueado por um ficheiro de bloqueio com o nome do
 dispositivo e do inode do ficheiro da base em
 .I ~/.local/state/elager/locks
-(nada é criado junto à base).
-O bloqueio é obtido antes de qualquer acesso à base e vale também para outros
-utilizadores, outras máquinas e outras grafias da mesma base.
-Um segundo processo é recusado; o titular é indicado na medida do visível.
-Se a ligação do bloqueio cair, o ElageR volta a ligar-se e a bloquear; se
-entretanto outro processo tiver o bloqueio, o servidor termina com uma
-entrada no registo.
+(nada é criado junto à base); assim contam também outras grafias do mesmo
+caminho e outras pastas de execução.
+Um segundo processo é recusado com a instância em execução indicada.
 .TP
 .B Ponto de ligação IPC
 Cada instância escuta num ponto local por base e por porta; assim um segundo
@@ -628,7 +636,35 @@ o servidor volta a criá-lo em dez segundos.
 Windows: pipes com nome
 .BI \e\e.\epipe\eelager\- utilizador \-db\- hash\fR.\fP
 Se não for possível criar nenhum ponto (serviço reforçado), o ElageR avisa e
-funciona sem IPC; o bloqueio da base mantém-se.
+funciona sem IPC.
+.TP
+.B Controlo de versão
+Se a extensão do ElageR na base
+.RB ( elager_meta ,
+.BR ddl_version )
+for mais recente do que este programa conhece,
+.BR serve ,
+uma instância MCP autónoma e
+.B db install\fR/\fPuninstall
+terminam com uma mensagem que indica ambas as versões e, se registada, a
+versão do ElageR que atualizou por último
+.RB ( elager_meta.elager_version ).
+.B db info
+continua a funcionar.
+.TP
+.B Marcador de atualização
+Antes de instalar, atualizar ou remover a extensão, o ElageR acrescenta a
+coluna
+.BI upgrade_v destino _ máquina _ pid
+à tabela auxiliar
+.B elager_temp
+(instrução própria, visível de imediato), faz o trabalho e apaga a coluna.
+Um ElageR que arranque entretanto sobre a mesma base espera (ver
+.BR ELAGER_UPGRADE_WAIT )
+e volta a verificar a versão; um marcador que fique é indicado com máquina,
+PID e como removê-lo à mão.
+Um marcador desta máquina cujo processo já não existe é removido
+automaticamente.
 .PP
 Um segundo
 .B elager serve

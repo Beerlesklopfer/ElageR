@@ -285,9 +285,10 @@ Standard:
 (macOS),
 .I %LOCALAPPDATA%\(rsElageR\(rselager.log
 (Windows).
-Die PID-Datei
-.I elager.pid
-wird daneben geschrieben.
+Die PID-Datei wird daneben geschrieben, benannt nach der Logdatei mit
+.I .pid
+(standardmäßig
+.IR elager.pid ).
 Umgebung:
 .BR ELAGER_LOG .
 .TP
@@ -444,6 +445,15 @@ Wie
 .B ELAGER_AI_USER
 Wie
 .BR \-\-ai\-user .
+.TP
+.B ELAGER_KICAD
+Das KiCad-Programm, das „In KiCad öffnen“ startet (Vorgabe: \fBkicad\fR im PATH oder in \fI~/.local/bin\fR, ein KiCad-AppImage in \fI/opt\fR oder \fI~/Applications\fR, Flatpak, unter macOS \fBopen \-a KiCad\fR, unter Windows die neueste \fIkicad.exe\fR unter \fIProgram Files\\KiCad\fR).
+.TP
+.B ELAGER_KICAD_CLI
+Das kicad-cli-Programm für die 3D-Ansicht (Suche wie bei \fBELAGER_KICAD\fR).
+.TP
+.B ELAGER_GERBVIEW
+Das GerbView-Programm für „In GerbView öffnen“ (Suche wie bei \fBELAGER_KICAD\fR).
 .PP
 Eine Kommandozeilenoption hat Vorrang vor ihrer Umgebungsvariablen; beide
 haben Vorrang vor der
@@ -487,7 +497,13 @@ Mit dem Wert
 öffnet
 .B elager \-\-mcp
 die Datenbank selbst, statt die laufende Instanz zu benutzen.
-Nur für Tests; die Datenbanksperre gilt trotzdem.
+Nur für Tests.
+.TP
+.B ELAGER_UPGRADE_WAIT
+Sekunden, die ein Start auf ein anderswo laufendes Upgrade der
+ElageR-Erweiterung wartet (Marker in
+.BR elager_temp );
+Standard 120.
 .PP
 .B ELAGER_DB_URL
 und
@@ -586,27 +602,18 @@ ExecStart=/usr/bin/elager \-f \-\-ini /srv/elela/EleLa.ini serve \-\-no\-browser
 .in
 .SH EINZELINSTANZ
 Auf einer Datenbank darf nur ein ElageR-Prozess arbeiten, und auf einem Port
-darf nur einer lauschen.
-Das wird doppelt sichergestellt:
+darf nur einer lauschen \(em eine Instanz pro Datenbank und pro Port.
+Andere Datenbanken auf anderen Ports sind nie betroffen: Neben einer Instanz
+auf PostgreSQL startet eine zweite auf einer Test-SQLite-Datei und einem
+anderen Port ganz normal.
 .TP
-.B Datenbanksperre
-PostgreSQL: Advisory Lock
-.RB ( pg_try_advisory_lock )
-auf einer eigenen Verbindung mit dem Anwendungsnamen
-.RI \(dqElageR " Version " "PID " "pid " "auf " Rechner\(dq ;
-MySQL/MariaDB:
-.B GET_LOCK(\(aqelager_instance_\(aq + Datenbank)
-auf einer eigenen Verbindung; SQLite: eine Sperrdatei, benannt nach Gerät und
-Inode der Datenbankdatei, in
+.B SQLite-Sperre
+Eine SQLite-Datei wird zusätzlich über eine Sperrdatei gesperrt, benannt nach
+Gerät und Inode der Datenbankdatei, in
 .I ~/.local/state/elager/locks
-(neben der Datenbank wird nichts angelegt).
-Die Sperre wird gesetzt, bevor irgendetwas die Datenbank berührt, und gilt
-auch für andere Benutzer, andere Rechner und andere Schreibweisen derselben
-Datenbank.
-Ein zweiter Prozess wird abgewiesen; der Halter wird genannt, soweit sichtbar.
-Reißt die Sperrverbindung ab, verbindet ElageR neu und sperrt erneut; hält
-inzwischen ein anderer Prozess die Sperre, beendet sich der Server mit einem
-Logeintrag.
+(neben der Datenbank wird nichts angelegt); so zählen auch andere
+Schreibweisen desselben Pfads und andere Laufzeitordner.
+Ein zweiter Prozess wird mit Nennung der laufenden Instanz abgewiesen.
 .TP
 .B IPC-Endpunkt
 Jede Instanz lauscht auf einem lokalen Endpunkt je Datenbank und je Port;
@@ -635,7 +642,36 @@ legt der Server ihn binnen zehn Sekunden neu an.
 Windows: Named Pipes
 .BI \e\e.\epipe\eelager\- benutzer \-db\- hash\fR.\fP
 Lässt sich kein Endpunkt anlegen (gehärteter Dienst), warnt ElageR und läuft
-ohne IPC; die Datenbanksperre gilt weiter.
+ohne IPC.
+.TP
+.B Versionsschutz
+Ist die ElageR-Erweiterung in der Datenbank
+.RB ( elager_meta ,
+.BR ddl_version )
+neuer, als dieses Programm kennt, brechen
+.BR serve ,
+eine Standalone-MCP-Instanz und
+.B db install\fR/\fPuninstall
+mit einer Meldung ab, die beide Versionen und, falls vermerkt, die
+ElageR-Version nennt, die zuletzt aktualisiert hat
+.RB ( elager_meta.elager_version ).
+.B db info
+funktioniert weiter.
+.TP
+.B Upgrade-Marker
+Vor Installation, Upgrade oder Entfernen der Erweiterung legt ElageR in der
+Hilfstabelle
+.B elager_temp
+die Spalte
+.BI upgrade_v Ziel _ Rechner _ PID
+an (eigene Anweisung, sofort sichtbar), erledigt die Arbeit und löscht die
+Spalte wieder.
+Ein ElageR, das währenddessen auf derselben Datenbank startet, wartet (siehe
+.BR ELAGER_UPGRADE_WAIT )
+und prüft danach die Version erneut; ein Marker, der stehen bleibt, wird mit
+Rechner, PID und Hinweis zum Entfernen von Hand gemeldet.
+Ein Marker dieses Rechners, dessen Prozess nicht mehr läuft, wird
+automatisch entfernt.
 .PP
 Ein zweites
 .B elager serve

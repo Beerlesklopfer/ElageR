@@ -4,10 +4,15 @@
 import { session } from './session.svelte.js';
 import { app } from './app.svelte.js';
 
-async function request(method, path, body) {
+function authHeaders() {
   const headers = { 'X-ElageR-User': encodeURIComponent(session.user || '') };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (session.token) headers['Authorization'] = `Bearer ${session.token}`;
+  return headers;
+}
+
+async function request(method, path, body) {
+  const headers = authHeaders();
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(`/api${path}`, {
     method,
     headers,
@@ -38,6 +43,18 @@ export const api = {
   post: (p, b = {}) => request('POST', p, b),
   put: (p, b = {}) => request('PUT', p, b),
   del: (p) => request('DELETE', p),
+  // GET for binary or plain-text answers: the Response itself (headers included)
+  raw: async (p) => {
+    const res = await fetch(`/api${p}`, { headers: authHeaders() });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    return res;
+  },
 };
 
 // <img>/<a> cannot send headers: the token goes into the query (accepted only for photos and files).

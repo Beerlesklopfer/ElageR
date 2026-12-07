@@ -96,7 +96,7 @@
 
 <style>
   .page { padding: var(--s5); display: grid; gap: var(--s4); max-width: 1100px; align-content: start; }
-  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line-2); overflow-x: auto; overflow-y: hidden; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line-2); }
   .tabs button { border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; font: inherit; }
   .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--copper); }
   section { padding: var(--s4); display: grid; gap: var(--s3); overflow: auto; }

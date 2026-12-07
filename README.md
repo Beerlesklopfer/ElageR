@@ -43,7 +43,21 @@ Wichtige Optionen von `elager serve`:
 
 **Hintergrundbetrieb:** `elager serve` startet sich selbst losgelöst vom Terminal neu (Linux/macOS: eigene Sitzung, Windows: ohne Konsole) und wartet, bis der Server antwortet. Schlägt der Start fehl, zeigt es das Ende der Logdatei. Beenden mit `kill <PID>` bzw. `taskkill /F /PID <PID>`. Für systemd (`Type=simple`) oder zur Fehlersuche `-f` verwenden. `elager mcp`, `db` und `new-db` laufen immer im Vordergrund.
 
-**Eine Instanz je Datenbank und je Port:** Die harte Garantie ist eine Sperre in der Datenbank selbst – PostgreSQL `pg_try_advisory_lock`, MySQL/MariaDB `GET_LOCK` (je auf einer eigenen Verbindung), SQLite eine Sperrdatei nach Gerät und Inode der Datenbankdatei in `~/.local/state/elager/locks` (neben der Datenbank wird nichts angelegt). Sie gilt auch für andere Benutzer, andere Rechner und andere Schreibweisen derselben Datenbank; die Meldung nennt den Halter, soweit sichtbar. Zusätzlich meldet sich jede Instanz über einen lokalen IPC-Kanal an (Linux/macOS: Unix-Socket `db-<hash>.sock` bzw. `port-<port>.sock` in `$RUNTIME_DIRECTORY`, sonst `$XDG_RUNTIME_DIR/elager`, sonst `/run/user/<uid>/elager`, sonst `~/.local/state/elager/run`; nur derselbe Benutzer darf sich verbinden; verschwindet der Socket, legt der Server ihn binnen 10 s neu an. Windows: Named Pipe `\\.\pipe\elager-<benutzer>-db-<hash>`). Ein zweites `elager serve` für dieselbe Datenbank meldet die laufende Instanz und öffnet deren Oberfläche (mit `-f`: Fehler); auf demselben Port wird es mit PID und Datenbank der laufenden Instanz abgewiesen. `elager db install`/`uninstall` verlangen, dass die Instanz vorher beendet wird. `elager status` listet die laufenden Instanzen. Für einen gehärteten systemd-Dienst `RuntimeDirectory=elager` setzen; lässt sich gar kein IPC-Kanal anlegen, läuft ElageR mit Warnung ohne IPC weiter, die Datenbanksperre gilt trotzdem.
+**Eine Instanz pro Datenbank und pro Port** – andere Datenbanken auf anderen Ports sind nie betroffen. Neben einer Instanz auf PostgreSQL (Port 8484) startet zum Beispiel eine zweite auf einer Test-SQLite (Port 8490) ganz normal; `--mcp` mit `--db` verbindet sich mit der Instanz genau dieser Datenbank.
+
+- **IPC-Kanal:** Jede Instanz meldet sich über einen lokalen IPC-Kanal an.
+  - Linux/macOS: Unix-Socket `db-<hash>.sock` bzw. `port-<port>.sock` in `$RUNTIME_DIRECTORY`, sonst `$XDG_RUNTIME_DIR/elager`, sonst `/run/user/<uid>/elager`, sonst `~/.local/state/elager/run`. Nur derselbe Benutzer darf sich verbinden. Verschwindet der Socket, legt der Server ihn binnen 10 s neu an.
+  - Windows: Named Pipe `\\.\pipe\elager-<benutzer>-db-<hash>`.
+  - Die besitzenden `flock`-Sperren liegen in `~/.local/state/elager/locks`.
+- **SQLite-Sperre:** Eine SQLite-Datei wird zusätzlich nach Gerät und Inode gesperrt (Sperrdatei ebenfalls in `~/.local/state/elager/locks`; neben der Datenbank wird nichts angelegt).
+- **Zweiter Start:** Ein zweites `elager serve` für dieselbe Datenbank meldet die laufende Instanz und öffnet deren Oberfläche (mit `-f`: Fehler). Auf demselben Port wird es mit PID und Datenbank der laufenden Instanz abgewiesen.
+- **Befehle:** `elager db install`/`uninstall` verlangen, dass die Instanz vorher beendet wird. `elager status` listet die laufenden Instanzen.
+- **Versionsschutz:** Ist die ElageR-Erweiterung in der Datenbank neuer, als das Programm kennt, starten `serve`, Standalone-MCP und `db install`/`uninstall` nicht. Die Meldung nennt beide Schema-Versionen und die ElageR-Version, die zuletzt aktualisiert hat, mit der Bitte, ElageR zu aktualisieren. `db info` funktioniert weiter.
+- **Upgrade-Marker:** Installation, Upgrade und Entfernen der Erweiterung laufen unter einer Markerspalte `upgrade_v<Ziel>_<Rechner>_<PID>` in der Hilfstabelle `elager_temp`. Sie wird sofort angelegt und nach getaner Arbeit wieder gelöscht.
+  - Ein gleichzeitig startendes ElageR derselben Datenbank wartet so lange, höchstens `ELAGER_UPGRADE_WAIT` Sekunden (Standard 120).
+  - Bleibt ein Marker stehen, nennt die Meldung Rechner und PID samt Befehl zum Entfernen.
+  - Verwaiste Marker dieses Rechners räumt ElageR selbst ab.
+- **systemd:** Für einen gehärteten Dienst `RuntimeDirectory=elager` setzen. Lässt sich gar kein IPC-Kanal anlegen, läuft ElageR mit Warnung ohne IPC weiter.
 
 Fremde Webseiten haben keinen Zugriff: `/api` und `/mcp` lehnen Anfragen mit fremdem `Origin` ab; bei Bindung an `127.0.0.1` werden nur Loopback-Hostnamen (`localhost`, `127.x.x.x`, `[::1]`) akzeptiert. Ein Reverse-Proxy vor einem Loopback-gebundenen ElageR muss daher den Host nicht durchreichen (bei nginx kein `proxy_set_header Host $host`).
 
@@ -93,10 +107,12 @@ Die Trigger stempeln `AendDatum`/`IDGUID`/`IDGUIDT` auch bei Änderungen durch E
 ./deploy.sh --no-install       # nur bauen und Pakete erzeugen
 ./deploy.sh --install-only     # nicht bauen, vorhandenes target/release/elager installieren
 ./deploy.sh --deb              # über das Debian-Paket installieren (sudo dpkg -i)
+./deploy.sh --rerun            # danach laufende Server neu starten (gleiche Argumente)
+./deploy.sh --run -- --ini /opt/EleLa/EleLa.ini   # danach im Hintergrund starten
 fish deploy.fish --no-install  # dasselbe mit fish
 ```
 
-In `dist/` entstehen `elager-<version>-linux-x86_64.tar.gz` (Programm, README, LICENSE, Changelog, Handbuchseiten aus `man/`), `elager_<version>_amd64.deb` (nur wenn `dpkg-deb` vorhanden ist; `/usr/bin/elager`, Handbuchseiten unter `/usr/share/man`) und `SHA256SUMS`. Ohne `--deb` werden die Handbuchseiten ebenfalls nach `/usr/share/man` installiert. Ein laufender Hintergrund-Server wird nicht angehalten: ihn danach selbst neu starten (PID mit `ss -ltnp | grep elager` oder aus `~/.local/state/elager/elager.pid`). Der in Claude Code eingetragene MCP-Server nutzt `/usr/bin/elager`.
+In `dist/` entstehen `elager-<version>-linux-x86_64.tar.gz` (Programm, README, LICENSE, Changelog, Handbuchseiten aus `man/`), `elager_<version>_amd64.deb` (nur wenn `dpkg-deb` vorhanden ist; `/usr/bin/elager`, Handbuchseiten unter `/usr/share/man`) und `SHA256SUMS`. Ohne `--deb` werden die Handbuchseiten ebenfalls nach `/usr/share/man` installiert. Ohne `--run`/`--rerun` wird ein laufender Server nicht angehalten: ihn danach selbst neu starten (PID mit `ss -ltnp | grep elager` oder aus `~/.local/state/elager/elager.pid`). `--rerun` beendet die laufenden Server aus `/usr/bin/elager` (nur solche, die auf einem Port lauschen – MCP-Instanzen über stdio bleiben unberührt) per PID und startet sie mit denselben Argumenten, im selben Arbeitsordner und mit denselben `ELAGER_*`-Variablen im Hintergrund neu; Argumente nach `--` ersetzen die bisherigen. Das Skript selbst nie mit `sudo` starten. Der in Claude Code eingetragene MCP-Server nutzt `/usr/bin/elager`.
 
 ## Entwicklung
 

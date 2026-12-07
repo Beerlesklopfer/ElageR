@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 ElageR contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Single instance: at most one ElageR process per database and per port.
+//! Single instance: at most one ElageR process per database and per port on
+//! this machine; other databases and other ports are never affected.
 //!
-//! Two layers:
-//! * the hard guarantee is the database lock (`db::lock`: advisory lock in
-//!   PostgreSQL/MySQL, a lock file keyed by the SQLite file's inode); it also
-//!   covers other OS users, other machines and other spellings of the URL;
-//! * this module adds a local IPC endpoint per database (`db-<hash>`) and per
-//!   TCP port (`port-<port>`), so a second process can name the running one,
-//!   and `elager --mcp` can talk to it instead of opening the database.
+//! * this module: a local IPC endpoint per database (`db-<hash>`) and per TCP
+//!   port (`port-<port>`), owned by a `flock`; a second process can name the
+//!   running one, and `elager --mcp` can talk to it instead of opening the
+//!   database;
+//! * `db::lock`: a SQLite file is also locked by device and inode (other
+//!   spellings of the path, other run dirs);
+//! * `db::guard`: the extension inside the database is protected by a version
+//!   check and an upgrade marker.
 //!
 //! Linux/macOS: Unix domain socket `<run dir>/<name>.sock` (dir 0700, socket
 //! 0600, peers must have the same UID). The run dir is `$RUNTIME_DIRECTORY`

@@ -11,6 +11,7 @@ mod db;
 mod domain;
 mod files;
 mod instance;
+mod kicadapp;
 mod mcp;
 mod settings;
 mod web;
@@ -135,7 +136,8 @@ async fn shutdown_signal() {
 async fn main() {
     if let Err(e) = run().await {
         eprintln!("Fehler: {e:#}");
-        std::process::exit(1);
+        let code = if e.downcast_ref::<daemon::NoDatabase>().is_some() { daemon::EXIT_CONFIG } else { 1 };
+        std::process::exit(code);
     }
 }
 
@@ -151,10 +153,7 @@ fn db_url(cli: &Cli) -> Result<(String, Option<String>)> {
             let abs = std::path::absolute(&p).unwrap_or(p);
             Ok((url, Some(abs.display().to_string())))
         }
-        None => bail!(
-            "Keine Datenbank angegeben: EleLa.ini nicht gefunden. Mit --ini <Pfad> oder --db <URL> starten \
-             (oder 'elager new-db EleLa.sq3' für eine neue Datenbank)."
-        ),
+        None => Err(daemon::NoDatabase.into()),
     }
 }
 
@@ -224,12 +223,15 @@ async fn run() -> Result<()> {
     if let Some(bind) = serve_bind {
         if !cli.foreground && !daemon::is_child() {
             // refuse in the terminal, before detaching (the background process checks again)
-            let (url, _) = db_url(&cli)?;
-            if refuse_if_running(&url, bind, cli.no_browser).await? {
-                return Ok(()); // already running: its GUI was opened
-            }
-            let log = cli.log.clone().unwrap_or_else(daemon::default_log);
-            return daemon::detach(bind, &log, &passthrough.1, &instance::Kind::db(&url)?).await;
+            let started = async {
+                let (url, _) = db_url(&cli)?;
+                if refuse_if_running(&url, bind, cli.no_browser).await? {
+                    return Ok(()); // already running: its GUI was opened
+                }
+                let log = cli.log.clone().unwrap_or_else(daemon::default_log);
+                daemon::detach(bind, &log, !cli.no_browser, &passthrough.1, &instance::Kind::db(&url)?).await
+            };
+            return started.await.inspect_err(daemon::notify_failure);
         }
     }
     let log_file = cli.log.clone().unwrap_or_else(daemon::default_log);
@@ -268,8 +270,9 @@ async fn run() -> Result<()> {
         std::process::exit(0);
     }
 
-    // One process per database (and per port): IPC endpoints name the running
-    // instance, the database lock below is the hard guarantee.
+    // One process per database and per port (other databases and ports are never
+    // affected): IPC endpoints name the running instance; SQLite files are also
+    // locked by inode, the extension in the database by version check and marker.
     let (state_tx, state_rx) = tokio::sync::watch::channel(instance::State::Connecting);
     let mut ipc = Vec::new();
     let mut locking = true;
@@ -310,7 +313,7 @@ async fn run() -> Result<()> {
     let started = async {
         // before anything touches the database (connect, extension upgrade)
         let lock = match locking {
-            true => Some(db::lock::acquire(&url, &display_url).await?),
+            true => Some(db::lock::acquire(&url, &display_url)?),
             false => None,
         };
         let db = db::Db::connect(db::ConnectOptions {
@@ -332,6 +335,10 @@ async fn run() -> Result<()> {
                 s.elager_ddl_version.map(|v| format!("v{v}")).unwrap_or_else(|| "nicht installiert".into())
             );
         }
+        if locking {
+            // a newer extension or a running upgrade in this database stops us
+            db::guard::check(&db).await?;
+        }
         Ok::<_, anyhow::Error>((lock, db))
     }
     .await;
@@ -344,15 +351,6 @@ async fn run() -> Result<()> {
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             }
             return Err(e);
-        }
-    };
-    let lock_lost = {
-        let l = lock.as_ref().map(|l| l.lost());
-        async move {
-            match l {
-                Some(l) => l.await,
-                None => std::future::pending().await,
-            }
         }
     };
 
@@ -381,6 +379,13 @@ async fn run() -> Result<()> {
             });
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
             let app = api::router(state.clone());
+            // Foreground (systemd unit, -f): another ElageR on the port is not an
+            // error, otherwise the unit would restart in a loop.
+            if daemon::elager_running(bind) {
+                tracing::info!("ElageR läuft bereits auf {} – nichts zu tun", daemon::browser_url(bind));
+                let _ = state_tx.send(instance::State::Failed(format!("ElageR läuft bereits auf {}", daemon::browser_url(bind))));
+                return Ok(());
+            }
             let listener = match tokio::net::TcpListener::bind(bind).await {
                 Ok(l) => l,
                 Err(e) => {
@@ -397,35 +402,29 @@ async fn run() -> Result<()> {
                     return Err(e);
                 }
             };
+            // Raise an installed older ElageR extension (v1 → v2: table elager_cad), only
+            // here in the GUI server once it owns the port, never with --readonly; the
+            // marker column in elager_temp keeps other starters of this database waiting.
+            // A failure (e.g. missing rights) only disables the feature.
+            match db::guard::upgrade(&state.db).await {
+                Ok(Some(old)) => tracing::info!("ElageR-Erweiterung v{old} → v{} aktualisiert", db::ddl::DDL_VERSION),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("ElageR-Erweiterung ließ sich nicht aktualisieren: {e:#}"),
+            }
             let _ = state_tx.send(instance::State::Ready(state));
             if daemon::is_child() {
                 daemon::write_pid_file(&log_file);
             }
-            let url = format!("http://{}", if bind.ip().is_unspecified() { format!("localhost:{}", bind.port()) } else { bind.to_string() });
+            let url = daemon::browser_url(bind);
             tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
             if !no_browser {
                 let _ = open::that_detached(&url);
             }
-            let lost = Arc::new(std::sync::Mutex::new(None::<String>));
-            let lost2 = lost.clone();
-            let shutdown = async move {
-                tokio::select! {
-                    _ = shutdown_signal() => {}
-                    reason = lock_lost => {
-                        tracing::error!("{reason} – ElageR wird beendet");
-                        *lost2.lock().unwrap() = Some(reason);
-                    }
-                }
-            };
-            axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+            axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
             if daemon::is_child() {
                 daemon::remove_pid_file(&log_file);
             }
             tracing::info!("ElageR beendet");
-            let reason = lost.lock().unwrap().take();
-            if let Some(reason) = reason {
-                bail!("{reason}");
-            }
         }
         Cmd::Mcp => {
             let ai_readonly = cli.ai_readonly;
@@ -444,10 +443,7 @@ async fn run() -> Result<()> {
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             let _ = state_tx.send(instance::State::Ready(state.clone()));
-            tokio::select! {
-                r = mcp::run_stdio(state) => r?,
-                reason = lock_lost => bail!("{reason}"),
-            }
+            mcp::run_stdio(state).await?;
         }
         Cmd::Db { cmd } => match cmd {
             DbCmd::Info => {
@@ -465,11 +461,16 @@ async fn run() -> Result<()> {
                 print!("{}", db::ddl::script(db.backend, &db::ddl::stamped_tables(&s)));
             }
             DbCmd::Install => {
-                let n = db::ddl::install(&db).await?;
+                let n = db::guard::with_marker(&db, db::ddl::DDL_VERSION, || async {
+                    let n = db::ddl::install(&db).await?;
+                    db::guard::record_program(&db).await?;
+                    Ok(n)
+                })
+                .await?;
                 println!("ElageR-Erweiterung v{} installiert: Trigger auf {n} Tabellen, Audit in elager_audit.", db::ddl::DDL_VERSION);
             }
             DbCmd::Uninstall { purge } => {
-                db::ddl::uninstall(&db, purge).await?;
+                db::guard::with_marker(&db, 0, || db::ddl::uninstall(&db, purge)).await?;
                 println!("ElageR-Erweiterung entfernt{}.", if purge { " (inkl. Audit-Tabelle)" } else { "" });
             }
         },
@@ -549,7 +550,7 @@ fn port_taken(port: u16, h: Option<&instance::Hello>) -> String {
 }
 
 /// Claims an IPC endpoint and starts answering on it, or fails with `refuse`'s
-/// message. None: IPC is not possible here (the database lock still holds).
+/// message. None: IPC is not possible here (SQLite files stay locked by inode).
 async fn claim(
     kind: &instance::Kind,
     hello: instance::Hello,
@@ -561,7 +562,7 @@ async fn claim(
         Ok(Ok(c)) => Ok(Some(c.serve(hello, state, mcp))),
         Ok(Err(h)) => bail!("{}", refuse(h.as_ref())),
         Err(e) => {
-            tracing::warn!("IPC aus ({e:#}); die Datenbanksperre gilt weiter");
+            tracing::warn!("IPC aus ({e:#}); eine zweite Instanz auf dieser Datenbank oder diesem Port wird nicht erkannt (SQLite-Dateien bleiben gesperrt)");
             Ok(None)
         }
     }

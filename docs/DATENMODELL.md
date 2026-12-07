@@ -215,9 +215,11 @@ Die Erweiterung wird nur auf ausdrücklichen Befehl installiert (`elager db inst
 
 | Objekt | Zweck |
 | --- | --- |
-| `elager_meta (name, val, txt)` | Version der Erweiterung (`ddl_version`) |
+| `elager_meta (name, val, txt)` | Version der Erweiterung (`ddl_version`) und ElageR-Programmversion, die zuletzt installiert/aktualisiert hat (`elager_version`, in `txt`) |
+| `elager_temp (id, upgrade_v…)` | Upgrade-Marker: Während einer Installation, eines Upgrades oder einer Entfernung trägt sie die Spalte `upgrade_v<Ziel>_<Rechner>_<PID>`; sonst ohne Marker-Spalten |
 | `elager_audit (ID, ts, username, tabelle, row_id, op, idguid)` | Änderungsprotokoll: wer hat wann welchen Datensatz angelegt (I), geändert (U), gelöscht (D) |
 | `elager_session (username)` | nur SQLite: Benutzer der laufenden ElageR-Transaktion |
+| `elager_cad (ID, variante_guid, path, kind, bemerkung, ts, username)` | ab v2: CAD-Dateien (STEP, SolidCraft, GLB …) direkt an einer Variante, verknüpft über deren `IDGUID`; eindeutig je (`variante_guid`, `path`). `ts`/`username` und Audit (`idguid` = Varianten-GUID) per Trigger. Bleibt bei `--purge` erhalten (Benutzerdaten) |
 | Trigger je EleLa-Tabelle mit `ID`, `IDGUID`, `IDGUIDT`, `AendDatum` | Zeitstempel und Benutzer |
 
 **Trigger-Verhalten**
@@ -226,6 +228,8 @@ Die Erweiterung wird nur auf ausdrücklichen Befehl installiert (`elager db inst
 - UPDATE: hat der Schreiber `AendDatum` nicht geändert, setzt der Trigger `AendDatum` und `IDGUIDT` auf jetzt; Audit-Eintrag `U`.
 - DELETE: Audit-Eintrag `D` mit der `IDGUID` des gelöschten Satzes.
 - Benutzer: von ElageR pro Transaktion gesetzt (PostgreSQL `set_config('elager.user', …, true)`, MySQL `@elager_user`, SQLite `elager_session`). Schreibt ein anderes Programm (z. B. EleLa), steht dort der Datenbankbenutzer bzw. `extern`.
+- Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`. Eine installierte v1 wird beim Start des GUI-Servers (`serve`) unter Upgrade-Marker und Datenbanksperre auf v2 gehoben (idempotent, nie mit `--readonly`, nicht in `mcp`). Ist die Erweiterung neuer, als das Programm kennt, verweigern `serve`, Standalone-MCP und `db install`/`uninstall` den Start; ein anderswo laufendes Upgrade (Marker) wird abgewartet.
+- Ist die Erweiterung installiert, setzt ElageR `AendDatum`, `IDGUID` und `IDGUIDT` nicht selbst, sondern überlässt sie den Triggern (Uhr und Zeitzone des Datenbankservers); ohne Erweiterung stempelt die Anwendung.
 - Umsetzung: PostgreSQL mit einer gemeinsamen Funktion `elager_stamp()` (BEFORE) und `elager_audit_fn()` (AFTER); MySQL/MariaDB mit BEFORE- und AFTER-Triggern; SQLite mit AFTER-Triggern (SQLite kann `NEW` nicht ändern).
 
 ---

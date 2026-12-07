@@ -4,7 +4,7 @@
   import { api, qs } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
   import { qty, money, dateTime } from '../lib/format.js';
-  import { go } from '../lib/router.svelte.js';
+  import { go, setLeaveGuard } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, opts } from '../lib/lookups.svelte.js';
   import { app } from '../lib/app.svelte.js';
@@ -13,13 +13,17 @@
   import AuditTable from '../components/AuditTable.svelte';
   import DocLink from '../components/DocLink.svelte';
   import Photo from '../components/Photo.svelte';
+  import PathField from '../components/PathField.svelte';
+  import CadVariant from '../components/CadVariant.svelte';
 
-  let { id, onchange } = $props();
+  let { id, onchange, onclose = null } = $props();
   let d = $state(null);
   let tab = $state('variants');
+  // variants whose CAD data (symbol, footprints, 3D models) is unfolded below their row
+  let cadOpen = $state({});
+  $effect(() => { id; cadOpen = {}; });
 
   // dialogs
-  let partOpen = $state(false);
   let varOpen = $state(false);
   let varValues = $state({});
   let varId = $state(null);
@@ -38,20 +42,46 @@
     try { d = await api.get(`/parts/${id}`); } catch (e) { fail(e); }
   }
   $effect(() => { load(); });
+
+  // the part's own fields are edited right in the popup; Save/Discard appear once changed
+  const PART_KEYS = ['bezeichnung', 'tree_typ_id', 'beschreibung', 'info', 'handbuch'];
+  let form = $state({});
+  let base = {};
+  $effect(() => {
+    if (!d) return;
+    base = Object.fromEntries(PART_KEYS.map((k) => [k, d.bauteil[k] ?? null]));
+    form = { ...base };
+  });
+  const norm = (v) => (v === '' || v === undefined ? null : v);
+  const dirty = $derived(!!d && PART_KEYS.some((k) => norm(form[k]) !== norm(base[k])));
+  // leaving the popup (✕, Esc, back, menu) with unsaved changes asks first
+  $effect(() => {
+    if (!dirty) return;
+    return setLeaveGuard(() => confirm(t('ini.leave')));
+  });
+  let saving = $state(false);
+  async function savePart(e) {
+    e?.preventDefault();
+    if (!dirty || saving) return;
+    const changes = {};
+    for (const k of PART_KEYS) if (norm(form[k]) !== norm(base[k])) changes[k] = k === 'tree_typ_id' ? Number(form[k]) : norm(form[k]);
+    saving = true;
+    try { await api.put(`/parts/${id}`, changes); toast(t('common.saved')); base = { ...form }; refresh(); } catch (err) { fail(err); } finally { saving = false; }
+  }
+  const discard = () => (form = { ...base });
   const refresh = () => { load(); onchange?.(); };
 
   const statusOpts = Array.from({ length: 8 }, (_, i) => ({ value: i, label: codeText('variante_status', i) }));
   const manufacturers = $derived(opts(lookups.addresses.filter((a) => a.hersteller)));
   const suppliers = $derived(opts(lookups.addresses.filter((a) => a.lieferant)));
-  const variantOpts = $derived((d?.varianten ?? []).map((v) => ({ value: v.id, label: [v.bezeichnung, v.gehause].filter(Boolean).join(' · ') || `#${v.id}` })));
+  // a variant without a name is known by its package or article number
+  const vlabel = (v) => [v.bezeichnung, v.gehause, v.artikelnr].filter(Boolean).join(' · ') || v.info || `#${v.id}`;
+  const variantOpts = $derived((d?.varianten ?? []).map((v) => ({ value: v.id, label: vlabel(v) })));
+  const variantName = (id) => { const v = d?.varianten.find((x) => x.id === id); return v ? vlabel(v) : ''; };
+  // EleLa has no URL column for a supplier entry: the first URL in its note is the product page
+  const productUrl = (s) => (s.bemerkung ?? '').match(/https?:\/\/[^\s<>"]+/)?.[0];
+  const noteText = (s) => (s.bemerkung ?? '').replace(/https?:\/\/[^\s<>"]+/, '').trim();
 
-  const partFields = $derived([
-    { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
-    { key: 'tree_typ_id', label: t('parts.type'), type: 'select', options: lookups.types, numeric: true, required: true, wide: true },
-    { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
-    { key: 'handbuch', label: t('common.datasheet'), wide: true },
-    { key: 'info', label: t('common.info'), wide: true },
-  ]);
   const variantFields = $derived([
     { key: 'bezeichnung', label: t('variant.name'), wide: true },
     { key: 'gehause_id', label: t('variant.package'), type: 'select', options: opts(lookups.packages), numeric: true },
@@ -64,7 +94,7 @@
     { key: 'epreis', label: t('variant.unit_price'), type: 'number' },
     { key: 'mengebestellen', label: t('variant.order_qty'), type: 'number' },
     { key: 'status', label: t('common.status'), type: 'select', options: statusOpts, numeric: true, required: true },
-    { key: 'handbuch', label: t('common.datasheet'), wide: true },
+    { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
     { key: 'info', label: t('common.info'), wide: true },
     ...(varId ? [] : [
       { key: 'menge', label: t('storage.quantity'), type: 'number' },
@@ -83,6 +113,7 @@
     { key: 'vpemenge', label: t('supplier.pack'), type: 'number' },
     { key: 'divmenge', label: t('supplier.lot'), type: 'number' },
     { key: 'rabatt', label: t('supplier.discount'), type: 'number' },
+    { key: 'bemerkung', label: t('supplier.note_url'), type: 'textarea', hint: t('supplier.note_url_hint') },
   ]);
   const entryFields = $derived([
     { key: 'lagernr', label: t('storage.compartment') },
@@ -95,10 +126,9 @@
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
   ]);
 
-  async function savePart(v) { try { await api.put(`/parts/${id}`, v); toast(t('common.saved')); refresh(); } catch (e) { fail(e); throw e; } }
   async function deletePart() {
     if (!confirm(t('common.confirm_delete', { name: d.bauteil.bezeichnung }))) return;
-    try { await api.del(`/parts/${id}`); toast(t('common.deleted')); onchange?.(); go('parts'); } catch (e) { fail(e); }
+    try { await api.del(`/parts/${id}`); toast(t('common.deleted')); form = { ...base }; onchange?.(); if (onclose) onclose(); else go('parts'); } catch (e) { fail(e); }
   }
 
   function newVariant() { varId = null; varValues = { status: 0, smd: 0 }; varOpen = true; }
@@ -148,13 +178,22 @@
   <article class="part">
     <header class="head">
       <Photo id={[d.bauteil.foto_id, ...d.fotos.map((f) => f.id)]} size={88} preview={380} alt={d.bauteil.bezeichnung} />
-      <div class="grow">
-        <p class="muted small">{d.typ_pfad}</p>
-        <h1>{d.bauteil.bezeichnung}</h1>
-        {#if d.bauteil.beschreibung}<p class="desc">{d.bauteil.beschreibung}</p>{/if}
-        {#if d.bauteil.info}<p class="info">{d.bauteil.info}</p>{/if}
-        <DocLink href={d.bauteil.handbuch} />
-      </div>
+      <form class="grow edit" onsubmit={savePart}>
+        <select class="typ" bind:value={form.tree_typ_id} aria-label={t('parts.type')} title={d.typ_pfad}>
+          {#each lookups.types as o}<option value={o.value}>{o.label}</option>{/each}
+        </select>
+        <input class="name" type="text" bind:value={form.bezeichnung} required aria-label={t('common.name')} placeholder={t('common.name')} />
+        <input class="info" type="text" bind:value={form.info} aria-label={t('common.info')} placeholder={t('common.info')} />
+        <label class="field descfield">
+          <span class="muted small">{t('common.description')}</span>
+          <textarea class="desc" rows="3" bind:value={form.beschreibung}></textarea>
+        </label>
+        <div class="row ds">
+          <span class="muted small">{t('common.datasheet')}</span>
+          <div class="grow"><PathField mode="file" bind:value={form.handbuch} placeholder="" /></div>
+          <DocLink href={base.handbuch} />
+        </div>
+      </form>
       <div class="total">
         <span class="muted small">{t('part.total')}</span>
         <strong>{qty(d.menge_gesamt)}</strong>
@@ -167,7 +206,11 @@
     {/if}
     <div class="row actions">
       <button class="btn primary" onclick={() => stock('in', null, d.varianten[0] ?? null)} disabled={!d.varianten.length}>{t('storage.book_in')}</button>
-      <button class="btn" onclick={() => (partOpen = true)}>{t('common.edit')}</button>
+      {#if dirty}
+        <button class="btn primary" onclick={savePart} disabled={saving || !form.bezeichnung}>{t('common.save')}</button>
+        <button class="btn" onclick={discard}>{t('common.discard')}</button>
+      {/if}
+      <span class="grow"></span>
       <button class="btn quiet danger" onclick={deletePart}>{t('common.delete')}</button>
     </div>
 
@@ -202,10 +245,14 @@
                   <td class="num rowbtns">
                     <button class="btn small" onclick={() => stock('in', null, v)}>{t('storage.book_in')}</button>
                     <button class="btn small" onclick={() => orderVariant(v)}>{t('variant.order')}</button>
+                    <button class="btn small quiet" aria-expanded={!!cadOpen[v.id]} onclick={() => (cadOpen[v.id] = !cadOpen[v.id])}>{cadOpen[v.id] ? '▾' : '▸'} {t('part.tab.cad')}</button>
                     <button class="btn small quiet" onclick={() => editVariant(v)}>{t('common.edit')}</button>
                     <button class="btn small quiet danger" onclick={() => deleteVariant(v)} aria-label={t('common.delete')}>✕</button>
                   </td>
                 </tr>
+                {#if cadOpen[v.id]}
+                  <tr class="cadrow"><td colspan="6"><CadVariant partId={id} variantId={v.id} onchange={refresh} /></td></tr>
+                {/if}
               {/each}
             </tbody>
           </table>
@@ -213,6 +260,7 @@
           <p class="empty">{t('part.no_variants')}</p>
         {/if}
         <div><button class="btn" onclick={newVariant}>{t('part.new_variant')}</button></div>
+
 
       {:else if tab === 'storage'}
         {#if d.lager.length}
@@ -250,8 +298,11 @@
               {#each d.lieferanten as s (s.id)}
                 <tr>
                   <td><strong>{s.lieferant ?? '—'}</strong></td>
-                  <td class="mono">{#if s.lieferant_internet && s.bestellnr}<a href={s.lieferant_internet} target="_blank" rel="noopener">{s.bestellnr}</a>{:else}{s.bestellnr ?? ''}{/if}</td>
-                  <td class="muted">{s.variante ?? ''}</td>
+                  <td>
+                    {#if (productUrl(s) || s.lieferant_internet) && s.bestellnr}<a class="mono" href={productUrl(s) ?? s.lieferant_internet} target="_blank" rel="noopener noreferrer">{s.bestellnr}</a>{:else}<span class="mono">{s.bestellnr ?? ''}</span>{/if}
+                    {#if noteText(s)}<div class="muted small note">{noteText(s)}</div>{/if}
+                  </td>
+                  <td class="muted">{s.variante || variantName(s.bauteilvariante_id)}</td>
                   <td class="num mono">{money(s.epreis)}</td>
                   <td class="num mono">{qty(s.vpemenge)}</td>
                   <td class="num mono">{qty(s.epmenge)}</td>
@@ -321,7 +372,6 @@
     </div>
   </article>
 
-  <FormDialog bind:open={partOpen} title={t('common.edit')} fields={partFields} values={d.bauteil} onsave={savePart} />
   <FormDialog bind:open={varOpen} title={varId ? t('common.edit') : t('part.new_variant')} fields={variantFields} values={varValues} onsave={saveVariant} />
   <FormDialog bind:open={supOpen} title={supId ? t('common.edit') : t('supplier.new')} fields={supplierFields} values={supValues} onsave={saveSupplier} />
   <FormDialog bind:open={entryOpen} title={t('storage.entry_settings')} fields={entryFields} values={entryValues} onsave={saveEntry} />
@@ -331,17 +381,27 @@
 {/if}
 
 <style>
+  .note { white-space: pre-line; max-width: 28rem; }
   .part { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }
   .head { display: flex; gap: var(--s4); align-items: flex-start; }
   .gallery { display: flex; gap: var(--s2); flex-wrap: wrap; }
   .withpic { display: flex; gap: var(--s2); align-items: flex-start; }
+  .cadrow > td { background: var(--silk); border-top: 0; }
   .photo { width: 88px; height: 88px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: var(--r-s); }
-  .info { font-weight: 700; color: var(--ink-2); margin-top: var(--s1); }
-  .desc { color: var(--ink-2); margin-top: var(--s1); white-space: pre-line; max-width: 70ch; }
+  .edit { display: grid; gap: 4px; max-width: 80ch; }
+  .edit input, .edit textarea, .edit select { border: 1px solid transparent; background: transparent; border-radius: var(--r-s); padding: 2px var(--s2); margin-left: calc(-1 * var(--s2)); font: inherit; color: inherit; }
+  .edit input:hover, .edit textarea:hover, .edit select:hover { border-color: var(--line-2); background: var(--silk); }
+  .edit input:focus, .edit textarea:focus, .edit select:focus { border-color: var(--copper); background: #fff; outline: none; }
+  .edit .typ { justify-self: start; font-size: 0.86rem; color: var(--ink-3); }
+  .edit .name { font-size: 1.6rem; font-weight: 700; }
+  .edit .info { font-weight: 700; color: var(--ink-2); }
+  .descfield { display: grid; gap: 2px; margin-top: var(--s2); }
+  .edit .descfield textarea { margin-left: 0; border-color: var(--line-2); background: var(--silk); color: var(--ink); resize: vertical; field-sizing: content; min-height: 4.5em; }
+  .ds { gap: var(--s2); }
   .total { display: grid; justify-items: end; padding: var(--s2) var(--s4); border-left: 3px solid var(--copper); }
   .total strong { font-size: 2rem; line-height: 1; font-variant-numeric: tabular-nums; }
   .actions { flex-wrap: wrap; }
-  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line-2); overflow-x: auto; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line-2); }
   .tabs button { border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; }
   .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--copper); }
   .n { margin-left: 6px; font-size: 0.8rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }

@@ -606,6 +606,17 @@ fn check_password_kept(before: &IniDoc, after: &IniDoc) -> Result<()> {
     Ok(())
 }
 
+/// Writes the default of every parameter with a non-empty default that is
+/// missing or empty in `doc`.
+fn fill_defaults(doc: &mut IniDoc, schema: &[Param]) -> Result<()> {
+    for p in schema.iter().filter(|p| !p.default.is_empty() && !matches!(p.kind, Kind::Auto)) {
+        if doc.get(p.section, p.key).is_none_or(|v| v.trim().is_empty()) {
+            doc.set(p.section, p.key, Some(p.default)).map_err(|e| crate::domain::DomainError::Invalid(format!("{e:#}")))?;
+        }
+    }
+    Ok(())
+}
+
 /// Applies the changes; returns the number of entries changed.
 pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<usize> {
     let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -651,6 +662,12 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
     }
     if find_param(schema, "DB", "Password").is_some() {
         check_password_kept(&before, &doc)?;
+    }
+    // ElageR.ini (our own file) always lists the defaults, so the effective
+    // values (e.g. [Server] Bind) are visible to whoever opens it. Not for the
+    // EleLa.ini: EleLa keeps its own defaults for keys left out.
+    if !schema.is_empty() && schema.iter().all(|p| p.elager) {
+        fill_defaults(&mut doc, schema)?;
     }
     if n > 0 {
         let out = doc.to_bytes().map_err(|e| crate::domain::DomainError::Invalid(format!("{e:#}")))?;
@@ -885,6 +902,24 @@ mod tests {
         assert!(save(&f, ELELA, &ok, false).is_err());
         let bad = Save { fingerprint: view("elela", Some(&f), ELELA, None).unwrap().fingerprint, changes: vec![Change { section: "DB".into(), key: "Port".into(), value: Some("x".into()) }] };
         assert!(save(&f, ELELA, &bad, false).is_err());
+    }
+
+    #[test]
+    fn elager_ini_save_writes_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ElageR.ini");
+        std::fs::write(&f, "[EleLa]\nIni=/x/EleLa.ini\n").unwrap();
+        let fp = fingerprint(&std::fs::read(&f).unwrap());
+        // clearing a key with a default writes the default back
+        let s = Save { fingerprint: fp, changes: vec![Change { section: "Server".into(), key: "AiUser".into(), value: Some("".into()) }] };
+        save(&f, ELAGER, &s, true).unwrap();
+        let ini = ElagerIni::load(f.clone()).unwrap();
+        assert_eq!(ini.get("EleLa", "Ini").as_deref(), Some("/x/EleLa.ini"));
+        assert_eq!(ini.get("Server", "Bind").as_deref(), Some("127.0.0.1:8484"));
+        assert_eq!(ini.get("Server", "AiUser").as_deref(), Some("KI-Agent"));
+        assert_eq!(ini.get("Farnell", "Store").as_deref(), Some("de.farnell.com"));
+        // keys without a default stay out
+        assert!(ini.get("Server", "Token").is_none());
     }
 
     #[test]

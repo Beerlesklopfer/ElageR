@@ -446,6 +446,8 @@ pub async fn delete_part(db: &Db, actor: &Actor, id: i64) -> Result<()> {
             "Bauteil hat noch {menge} Stück Bestand – erst ausbuchen"
         )));
     }
+    // ElageR's CAD file links of the variants (elager_cad, keyed by IDGUID)
+    super::cadfiles::delete_for_variants(&mut tx, "Bauteil_ID = ?", &p).await?;
     for t in ["bauteilbewegung", "bauteiladr", "bauteilkiste", "bauteilvariante"] {
         tx.execute(&format!("DELETE FROM {t} WHERE Bauteil_ID = ?"), &p).await?;
     }
@@ -531,6 +533,7 @@ pub async fn delete_variant(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     if menge > 0.0 {
         return Err(super::conflict(format!("Variante hat noch {menge} Stück Bestand – erst ausbuchen")));
     }
+    super::cadfiles::delete_for_variants(&mut tx, "ID = ?", &p).await?;
     for t in ["bauteilbewegung", "bauteiladr", "bauteilkiste"] {
         tx.execute(&format!("DELETE FROM {t} WHERE BauteilVariante_ID = ?"), &p).await?;
     }

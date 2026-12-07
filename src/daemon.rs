@@ -35,23 +35,33 @@ pub fn default_log() -> PathBuf {
 /// Starts the background process and waits until it is ready: it accepts
 /// connections on `bind` and is verifiably our child (its IPC hello or the
 /// PID file it writes names its PID). `envs` carries secrets the parent read
-/// from the environment (removed there, see main).
-pub async fn detach(bind: SocketAddr, log: &Path, envs: &[(&str, String)], kind: &crate::instance::Kind) -> Result<()> {
+/// from the environment (removed there, see main). `open_browser`: if an older
+/// ElageR (without IPC) already runs on the port, open its page instead of
+/// failing (the desktop launcher calls `elager serve` on every click).
+pub async fn detach(bind: SocketAddr, log: &Path, open_browser: bool, envs: &[(&str, String)], kind: &crate::instance::Kind) -> Result<()> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("Log-Verzeichnis {} nicht anlegbar", dir.display()))?;
     }
     let out = std::fs::OpenOptions::new().create(true).append(true).open(log).with_context(|| format!("Logdatei {}", log.display()))?;
     let start_len = out.metadata().map(|m| m.len()).unwrap_or(0);
-    let probe = match bind.ip() {
-        std::net::IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), bind.port()),
-        std::net::IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), bind.port()),
-        _ => bind,
-    };
+    let probe = probe_addr(bind);
     if bind.port() == 0 {
         bail!("Im Hintergrund wird ein fester Port gebraucht (--bind …:8484); mit Port 0 nur zusammen mit -f");
     }
     if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
         // ElageR instances of this user were already asked over IPC (see instance.rs)
+        if is_elager(probe) {
+            let url = browser_url(bind);
+            if open_browser {
+                match open::that_detached(&url) {
+                    Ok(()) => println!("ElageR läuft bereits: {url} (im Browser geöffnet)"),
+                    Err(e) => println!("ElageR läuft bereits: {url} (Browser ließ sich nicht öffnen: {e})"),
+                }
+            } else {
+                println!("ElageR läuft bereits: {url}");
+            }
+            return Ok(());
+        }
         bail!(
             "Port {} ist bereits belegt (ein anderes Programm oder ElageR eines anderen Benutzers). \
              Das Programm beenden oder mit --bind einen anderen Port wählen.",
@@ -109,7 +119,7 @@ pub async fn detach(bind: SocketAddr, log: &Path, envs: &[(&str, String)], kind:
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let url = format!("http://{probe}");
+    let url = browser_url(bind);
     let stop = if cfg!(windows) { format!("taskkill /F /PID {pid}") } else { format!("kill {pid}") };
     println!("ElageR läuft im Hintergrund (PID {pid}): {url}");
     println!("Log: {}  ·  Beenden: {stop}  ·  Im Vordergrund starten: -f/--foreground", log.display());
@@ -121,7 +131,7 @@ fn read_pid(f: &Path) -> Option<u32> {
 }
 
 /// Is a process with this PID alive? (Windows: unknown, assume not.)
-fn alive(pid: u32) -> bool {
+pub fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // SAFETY: signal 0 only checks for existence and permission.
@@ -136,7 +146,7 @@ fn alive(pid: u32) -> bool {
 }
 
 /// The background server records its PID next to the log, unless the file
-/// names another live process (another instance sharing the log folder).
+/// names another live process.
 pub fn write_pid_file(log: &Path) {
     let f = pid_file(log);
     match read_pid(&f) {
@@ -147,6 +157,81 @@ pub fn write_pid_file(log: &Path) {
             let _ = std::fs::write(&f, format!("{}\n", std::process::id()));
         }
     }
+}
+
+/// Where to reach a server bound to `bind` locally (loopback for 0.0.0.0/::).
+fn probe_addr(bind: SocketAddr) -> SocketAddr {
+    match bind.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), bind.port()),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), bind.port()),
+        _ => bind,
+    }
+}
+
+/// Whether ElageR already answers on the port of `bind`.
+pub fn elager_running(bind: SocketAddr) -> bool {
+    bind.port() != 0 && is_elager(probe_addr(bind))
+}
+
+/// Exit code for "no database configured" (sysexits EX_CONFIG); the systemd
+/// unit does not restart on it (RestartPreventExitStatus).
+pub const EXIT_CONFIG: i32 = 78;
+
+/// Error marker for a missing database configuration, mapped to [`EXIT_CONFIG`].
+#[derive(Debug)]
+pub struct NoDatabase;
+
+impl std::fmt::Display for NoDatabase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Keine Datenbank angegeben: EleLa.ini nicht gefunden. Mit --ini <Pfad> oder --db <URL> starten \
+             (oder 'elager new-db EleLa.sq3' für eine neue Datenbank).",
+        )
+    }
+}
+
+impl std::error::Error for NoDatabase {}
+
+/// Address for the browser: `localhost` for an unspecified bind address, so that
+/// every start opens the same origin (local storage, saved settings).
+pub fn browser_url(bind: SocketAddr) -> String {
+    if bind.ip().is_unspecified() {
+        format!("http://localhost:{}", bind.port())
+    } else {
+        format!("http://{bind}")
+    }
+}
+
+/// Shows a failed background start as a desktop notification when nobody sees
+/// stderr (started from the desktop launcher). Best effort, Linux/BSD only.
+pub fn notify_failure(err: &anyhow::Error) {
+    use std::io::IsTerminal;
+    if cfg!(any(windows, target_os = "macos")) || std::io::stderr().is_terminal() {
+        return;
+    }
+    let first = format!("{err:#}");
+    let body: String = first.lines().take(6).collect::<Vec<_>>().join("\n");
+    let _ = Command::new("notify-send")
+        .args(["--app-name=ElageR", "--icon=elager", "--urgency=critical", "ElageR startet nicht"])
+        .arg(body)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Whether the server on `addr` is ElageR: its start page carries `<title>ElageR</title>`.
+fn is_elager(addr: SocketAddr) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+    if s.write_all(format!("GET / HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    let _ = s.take(256 * 1024).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).contains("<title>ElageR</title>")
 }
 
 /// What the background process wrote since it was started (last 20 lines).
@@ -162,9 +247,11 @@ fn log_tail(log: &Path, from: u64) -> String {
     }
 }
 
-/// PID file of the background server (next to the log file).
+/// PID file of the background server: next to the log file, named after it
+/// (`elager.log` → `elager.pid`), so instances logging into the same folder
+/// keep separate PID files.
 pub fn pid_file(log: &Path) -> PathBuf {
-    log.with_file_name("elager.pid")
+    log.with_extension("pid")
 }
 
 /// Removes the PID file when the background server stops (only if it is still ours).
@@ -172,5 +259,26 @@ pub fn remove_pid_file(log: &Path) {
     let f = pid_file(log);
     if std::fs::read_to_string(&f).ok().and_then(|s| s.trim().parse::<u32>().ok()) == Some(std::process::id()) {
         let _ = std::fs::remove_file(f);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_url_uses_localhost_for_unspecified() {
+        assert_eq!(browser_url("0.0.0.0:8484".parse().unwrap()), "http://localhost:8484");
+        assert_eq!(browser_url("[::]:8484".parse().unwrap()), "http://localhost:8484");
+        assert_eq!(browser_url("127.0.0.1:8485".parse().unwrap()), "http://127.0.0.1:8485");
+        assert_eq!(browser_url("[::1]:8485".parse().unwrap()), "http://[::1]:8485");
+    }
+
+    #[test]
+    fn pid_file_follows_log_name() {
+        assert_eq!(pid_file(Path::new("/var/log/elager.log")), PathBuf::from("/var/log/elager.pid"));
+        assert_eq!(pid_file(Path::new("/tmp/prod-ro.log")), PathBuf::from("/tmp/prod-ro.pid"));
+        assert_eq!(pid_file(Path::new("/tmp/server")), PathBuf::from("/tmp/server.pid"));
+        assert_ne!(pid_file(Path::new("/tmp/a.log")), pid_file(Path::new("/tmp/b.log")));
     }
 }

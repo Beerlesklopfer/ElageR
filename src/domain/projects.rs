@@ -231,6 +231,144 @@ pub async fn availability(db: &Db, id: i64, quantity: f64) -> Result<Availabilit
     })
 }
 
+/// One line of the summed bill of materials (Summenstückliste).
+#[derive(Debug, Serialize)]
+pub struct SumLine {
+    pub variante_id: Option<i64>,
+    pub bauteil_id: Option<i64>,
+    pub bauteil: String,
+    pub variante: Option<String>,
+    pub gehause: Option<String>,
+    /// Distinct values of the positions (KiCad "Value"), e.g. "10 uF / 25V".
+    pub werte: Vec<String>,
+    pub designators: Vec<String>,
+    pub per_board: f64,
+    pub need: f64,
+    pub available: f64,
+    pub missing: f64,
+    /// Cheapest supplier offer for the missing pieces (none when nothing is missing).
+    pub lieferant: Option<String>,
+    pub bestellnr: Option<String>,
+    pub piece_price: Option<f64>,
+    /// Pieces to order: packs × pack size.
+    pub order_qty: f64,
+    pub cost: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    pub projekt_id: i64,
+    pub quantity: f64,
+    pub lines: Vec<SumLine>,
+    /// Sum of `cost`; lines without an offer are not included (see `without_offer`).
+    pub total_cost: f64,
+    pub without_offer: usize,
+}
+
+/// Summed bill of materials for `quantity` boards: one line per variant with
+/// designators, quantities, stock, shortfall and the cheapest offer for it;
+/// positions without a variant are grouped by value and footprint.
+pub async fn summary(db: &Db, id: i64, quantity: f64) -> Result<Summary> {
+    let avail = availability(db, id, quantity).await?;
+    // values per variant from the positions
+    let pos = db
+        .query("SELECT BauteilVariante_ID, Wert FROM projektpos WHERE Projekt_ID = ?", &[Value::Int(id)])
+        .await?;
+    let mut werte: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for p in &pos {
+        if let (Some(v), Some(w)) = (p.int("bauteilvariante_id"), p.text("wert").filter(|w| !w.trim().is_empty())) {
+            let e = werte.entry(v).or_default();
+            if !e.contains(&w) {
+                e.push(w);
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    for l in &avail.lines {
+        let Some(vid) = l.variante_id else { continue };
+        let names = db
+            .query(
+                "SELECT b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, g.Bezeichnung AS gehause FROM bauteilvariante v \
+                 LEFT JOIN bauteil b ON b.ID = v.Bauteil_ID LEFT JOIN gehause g ON g.ID = v.Gehause_ID WHERE v.ID = ?",
+                &[Value::Int(vid)],
+            )
+            .await?;
+        let n = names.first();
+        let mut line = SumLine {
+            variante_id: Some(vid),
+            bauteil_id: l.bauteil_id,
+            bauteil: n.and_then(|r| r.text("bauteil")).unwrap_or_else(|| l.bezeichnung.clone()),
+            variante: n.and_then(|r| r.text("variante")),
+            gehause: n.and_then(|r| r.text("gehause")),
+            werte: werte.remove(&vid).unwrap_or_default(),
+            designators: l.designators.clone(),
+            per_board: l.need / quantity,
+            need: l.need,
+            available: l.available,
+            missing: l.missing,
+            lieferant: None,
+            bestellnr: None,
+            piece_price: None,
+            order_qty: 0.0,
+            cost: None,
+        };
+        if l.missing > 0.0 {
+            if let Some((o, packs)) = super::parts::best_offer(db, vid, l.missing).await? {
+                let pack = super::parts::pack_size(&o);
+                let price = super::parts::piece_price(&o);
+                line.lieferant = o.text("lieferant");
+                line.bestellnr = o.text("bestellnr");
+                line.piece_price = Some(price);
+                line.order_qty = packs * pack;
+                line.cost = Some(price * packs * pack);
+            } else {
+                line.order_qty = l.missing.ceil();
+            }
+        }
+        lines.push(line);
+    }
+    // positions without a variant: grouped by value + footprint
+    let mut loose: BTreeMap<(String, String), SumLine> = BTreeMap::new();
+    for p in &avail.unlinked {
+        let wert = p.text("wert").or_else(|| p.text("bezeichnung")).unwrap_or_default();
+        let geh = p.text("gehause").unwrap_or_default();
+        let menge = p.float("menge").unwrap_or(1.0);
+        let e = loose.entry((wert.clone(), geh.clone())).or_insert_with(|| SumLine {
+            variante_id: None,
+            bauteil_id: p.int("bauteil_id"),
+            bauteil: p.text("bauteil").unwrap_or_else(|| wert.clone()),
+            variante: None,
+            gehause: Some(geh.clone()).filter(|g| !g.is_empty()),
+            werte: Some(wert.clone()).filter(|w| !w.is_empty()).into_iter().collect(),
+            designators: vec![],
+            per_board: 0.0,
+            need: 0.0,
+            available: 0.0,
+            missing: 0.0,
+            lieferant: None,
+            bestellnr: None,
+            piece_price: None,
+            order_qty: 0.0,
+            cost: None,
+        });
+        e.per_board += menge;
+        e.need += menge * quantity;
+        e.missing = e.need;
+        e.order_qty = e.need.ceil();
+        if let Some(s) = p.text("symbol") {
+            e.designators.push(s);
+        }
+    }
+    lines.extend(loose.into_values());
+    for l in &mut lines {
+        l.designators.sort_by_cached_key(|d| super::kicad::natural(d));
+    }
+    lines.sort_by_cached_key(|l| l.designators.first().map(|d| super::kicad::natural(d)));
+    let total_cost = lines.iter().filter_map(|l| l.cost).fold(0.0, |a, c| a + c); // sum() of nothing is -0.0
+    let without_offer = lines.iter().filter(|l| l.missing > 0.0 && l.cost.is_none()).count();
+    Ok(Summary { projekt_id: id, quantity, lines, total_cost, without_offer })
+}
+
 #[derive(Debug, Serialize)]
 pub struct ProductionResult {
     pub bookings: Vec<super::stock::BookingResult>,

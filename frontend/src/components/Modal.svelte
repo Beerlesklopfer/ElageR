@@ -12,7 +12,7 @@
 </script>
 
 <dialog bind:this={dlg} onclose={() => (open = false)} style:width={`min(${width}px, 94vw)`}>
-  <header><h2>{title}</h2><button class="btn quiet small" onclick={() => (open = false)} aria-label="Close">✕</button></header>
+  <header><h2>{title}</h2><button type="button" class="btn quiet small" onclick={() => (open = false)} aria-label="Close">✕</button></header>
   <div class="body">{@render children?.()}</div>
   {#if actions}<footer>{@render actions()}</footer>{/if}
 </dialog>

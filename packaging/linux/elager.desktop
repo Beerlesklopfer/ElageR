@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=ElageR
+GenericName=Electronics inventory
+GenericName[de]=Elektronik-Lager
+GenericName[fr]=Stock électronique
+GenericName[es]=Inventario de electrónica
+GenericName[pt]=Inventário de eletrônica
+Comment=Start ElageR in the background and open it in the browser
+Comment[de]=ElageR im Hintergrund starten und im Browser öffnen
+Comment[fr]=Démarrer ElageR en arrière-plan et l'ouvrir dans le navigateur
+Comment[es]=Iniciar ElageR en segundo plano y abrirlo en el navegador
+Comment[pt]=Iniciar o ElageR em segundo plano e abri-lo no navegador
+Exec=elager serve
+TryExec=elager
+Icon=elager
+Terminal=false
+Categories=Office;Database;Electronics;
+Keywords=EleLa;parts;components;stock;KiCad;Bauteile;Lager;
+StartupNotify=false
