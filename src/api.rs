@@ -228,6 +228,7 @@ pub fn router(state: Shared) -> Router {
         .route("/projects/{id}/order-missing", post(project_order_missing))
         .route("/open-kicad", post(open_kicad))
         .route("/open-gerbview", post(open_gerbview))
+        .route("/open-solidcraft", post(open_solidcraft))
         .route("/board3d", get(board3d))
         .route("/gerbers", get(gerbers))
         .route("/projects/{id}/bom", post(project_bom).layer(axum::extract::DefaultBodyLimit::max(kicad_body_limit())))
@@ -1053,6 +1054,32 @@ async fn open_kicad(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> 
     .map_err(anyhow::Error::from)?
     .map_err(|e| anyhow::anyhow!("KiCad nicht startbar: {e}"))?;
     tracing::info!("KiCad geöffnet ({how}): {}", file.display());
+    Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()) })))
+}
+
+/// Opens a SolidCraft design (`.sc`) or a STEP file in SolidCraft. Like KiCad only
+/// when ElageR and the browser are on the same computer, and only inside the released
+/// document folders.
+async fn open_solidcraft(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> {
+    if !st.loopback_only {
+        return Err(DomainError::Conflict("SolidCraft öffnen geht nur, wenn ElageR auf diesem Rechner läuft (--bind 127.0.0.1)".into()).into());
+    }
+    let file = resolve_blocking(&st, &b.path)
+        .await?
+        .filter(|p| p.is_file())
+        .ok_or_else(|| DomainError::NotFound("Datei nicht gefunden oder nicht freigegeben".into()))?;
+    let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if !matches!(ext.as_str(), "sc" | "step" | "stp") {
+        return Err(DomainError::Conflict("SolidCraft öffnet hier nur .sc- und STEP-Dateien".into()).into());
+    }
+    let how = tokio::task::spawn_blocking({
+        let file = file.clone();
+        move || crate::kicadapp::launch(crate::kicadapp::Tool::SolidCraft, std::slice::from_ref(&file))
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(|_| DomainError::NotFound("SolidCraft ist auf diesem Rechner nicht installiert (oder ELAGER_SOLIDCRAFT setzen)".into()))?;
+    tracing::info!("SolidCraft geöffnet ({how}): {}", file.display());
     Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()) })))
 }
 

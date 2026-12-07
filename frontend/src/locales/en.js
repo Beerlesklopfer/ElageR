@@ -383,6 +383,8 @@ export default {
   'cadview.components': "Components",
   'cadview.features': "Features ({n})",
   'cadview.download': "Download",
+  'cadview.open_sc': "Open in SolidCraft",
+  'cadview.sc_opened': "Opened in SolidCraft: {file}",
   'bom.source': "Source",
   'bom.from_folder': "Schematic in project folder",
   'bom.from_file': "Upload file",

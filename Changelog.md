@@ -9,6 +9,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - In der Dateiübersicht eines Projekts haben CAD-Dateien einen Knopf „3D“. Er öffnet einen eigenständigen Viewer, der kein CAD-Programm braucht: drehen, verschieben, zoomen, Ansichten Schräg/Oben/Vorne/Seite, Außenmaße in mm.
 - GLB, STL und OBJ liest der Browser direkt (three.js, wird erst beim Öffnen geladen). Für SolidCraft (`.sc`), STEP und FreeCAD zeigt der Viewer das gleichnamige Netz daneben (`Gehaeuse.sc` → `Gehaeuse.glb`). Fehlt es, sagt die Meldung, welche Datei anzulegen ist.
 - SolidCraft-Konstruktionen haben zusätzlich den Reiter „Konstruktion“: Vorschaubild, Komponenten und Features in Timeline-Reihenfolge, gelesen aus dem Container (`container.json`, `document.json`, `cache/thumbnail.png`). Die Körper selbst speichert SolidCraft als eigenes B-Rep, das nur SolidCraft liest.
+- „In SolidCraft öffnen“ (im Viewer für `.sc` und STEP, in der Dateiliste für `.sc`): startet das lokale SolidCraft mit der Datei. Wie „In KiCad öffnen“ nur, wenn ElageR auf demselben Rechner läuft; das Programm wird im `PATH` gesucht (Linux `solidcraft`), unter macOS in `/Applications/SolidCraft.app`, unter Windows in `%LOCALAPPDATA%\Programs\SolidCraft` bzw. `Programme\SolidCraft`, oder über `ELAGER_SOLIDCRAFT`. API: `POST /api/open-solidcraft`.
 - Neue Dateiendungen in der Art „3D/CAD“: `.glb`, `.obj`, `.sc`.
 - API: `GET /api/files/model`, `GET /api/files/sc`, `GET /api/files/sc/thumb` (Pfade wie bei `/api/files`, nur innerhalb der `--doc-root`-Freigaben).
 

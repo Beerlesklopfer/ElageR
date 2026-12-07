@@ -383,6 +383,8 @@ export default {
   'cadview.components': "Componentes",
   'cadview.features': "Operações ({n})",
   'cadview.download': "Transferir",
+  'cadview.open_sc': "Abrir no SolidCraft",
+  'cadview.sc_opened': "Aberto no SolidCraft: {file}",
   'bom.source': "Origem",
   'bom.from_folder': "Esquema na pasta do projeto",
   'bom.from_file': "Enviar arquivo",

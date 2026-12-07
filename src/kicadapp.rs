@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The local KiCad programs: finding and starting KiCad, GerbView and kicad-cli,
 //! the 3D export of a board (GLB, cached) and the Gerber set of a project folder.
+//! Also SolidCraft, the CAD program for enclosures and mechanical parts.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,6 +12,7 @@ pub enum Tool {
     Kicad,
     Gerbview,
     Cli,
+    SolidCraft,
 }
 
 impl Tool {
@@ -19,6 +21,7 @@ impl Tool {
             Tool::Kicad => "kicad",
             Tool::Gerbview => "gerbview",
             Tool::Cli => "kicad-cli",
+            Tool::SolidCraft => "solidcraft",
         }
     }
     /// Environment variable that names the program explicitly.
@@ -27,6 +30,7 @@ impl Tool {
             Tool::Kicad => "ELAGER_KICAD",
             Tool::Gerbview => "ELAGER_GERBVIEW",
             Tool::Cli => "ELAGER_KICAD_CLI",
+            Tool::SolidCraft => "ELAGER_SOLIDCRAFT",
         }
     }
 }
@@ -96,12 +100,28 @@ pub fn candidates(tool: Tool) -> Vec<Program> {
     if let Some(p) = std::env::var_os(tool.env()).filter(|p| !p.is_empty()) {
         out.push(Program::new(p, &[]));
     }
+    if tool == Tool::SolidCraft {
+        if cfg!(target_os = "macos") {
+            out.push(Program::new("/Applications/SolidCraft.app/Contents/MacOS/solidcraft", &[]));
+        } else if cfg!(windows) {
+            for (var, sub) in [("LOCALAPPDATA", "Programs\\SolidCraft"), ("ProgramFiles", "SolidCraft"), ("ProgramW6432", "SolidCraft")] {
+                if let Some(base) = std::env::var_os(var) {
+                    out.push(Program::new(Path::new(&base).join(sub).join("solidcraft.exe"), &[]));
+                }
+            }
+        } else {
+            out.extend(search_dirs().into_iter().map(|d| d.join("solidcraft")).find(|p| p.is_file()).map(|p| Program::new(p, &[])));
+        }
+        out.retain(|p| p.prog.is_file());
+        return out;
+    }
     if cfg!(target_os = "macos") {
         let base = Path::new("/Applications/KiCad");
         match tool {
             Tool::Kicad => out.push(Program::new("/usr/bin/open", &["-a", "KiCad"])),
             Tool::Gerbview => out.push(Program::new(base.join("GerbView.app/Contents/MacOS/gerbview"), &[])),
             Tool::Cli => out.push(Program::new(base.join("KiCad.app/Contents/MacOS/kicad-cli"), &[])),
+            Tool::SolidCraft => {} // handled above
         }
         out.retain(|p| p.prog.is_file());
     } else if cfg!(windows) {

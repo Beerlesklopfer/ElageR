@@ -383,6 +383,8 @@ export default {
   'cadview.components': "Komponenten",
   'cadview.features': "Features ({n})",
   'cadview.download': "Herunterladen",
+  'cadview.open_sc': "In SolidCraft öffnen",
+  'cadview.sc_opened': "In SolidCraft geöffnet: {file}",
   'bom.source': "Quelle",
   'bom.from_folder': "Schaltplan im Projektordner",
   'bom.from_file': "Datei hochladen",

@@ -9,6 +9,7 @@
   import { app } from '../lib/app.svelte.js';
   import DocLink from './DocLink.svelte';
   import CadViewer from './CadViewer.svelte';
+  import { fail, toast } from '../lib/toast.svelte.js';
 
   let { root } = $props();
 
@@ -21,6 +22,10 @@
   let loading = $state(false);
   let viewing = $state(null); // path of the CAD file shown in the 3D viewer
   // CAD files the viewer shows (directly, or through a mesh of the same name)
+  const isSc = (name) => /\.sc$/i.test(name);
+  async function openSolidCraft(path) {
+    try { const r = await api.post('/open-solidcraft', { path }); toast(t('cadview.sc_opened', { file: r.opened })); } catch (e) { fail(e); }
+  }
   const viewable = (name) => /\.(glb|stl|obj|sc|step|stp|fcstd|f3d)$/i.test(name);
 
   const cwd = $derived(stack.length ? stack[stack.length - 1] : root);
@@ -103,7 +108,9 @@
             <td class="muted small">{e.modified ?? ''}</td>
             <td class="num">
               {#if e.is_dir}<a class="btn small quiet" href={fileUrl(e.path, true)} download>ZIP</a>
-              {:else if viewable(e.name)}<button class="btn small quiet" onclick={() => (viewing = e.path)}>{t('files.view3d')}</button>{/if}
+              {:else if viewable(e.name)}
+                {#if isSc(e.name)}<button class="btn small quiet" onclick={() => openSolidCraft(e.path)}>SolidCraft</button>{/if}
+                <button class="btn small quiet" onclick={() => (viewing = e.path)}>{t('files.view3d')}</button>{/if}
             </td>
           </tr>
         {:else}

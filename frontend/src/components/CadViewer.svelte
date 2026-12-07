@@ -7,6 +7,7 @@
   import { t } from '../lib/i18n.svelte.js';
   import Modal from './Modal.svelte';
   import Model3D from './Model3D.svelte';
+  import { fail, toast } from '../lib/toast.svelte.js';
 
   let { path = $bindable(null) } = $props();
 
@@ -17,6 +18,12 @@
 
   const name = $derived(path ? path.split(/[\\/]/).pop() : '');
   const isSc = $derived(/\.sc$/i.test(name));
+  // SolidCraft opens its designs and STEP files (when ElageR runs on this computer)
+  const scOpens = $derived(/\.(sc|step|stp)$/i.test(name));
+
+  async function openSolidCraft() {
+    try { const r = await api.post('/open-solidcraft', { path }); toast(t('cadview.sc_opened', { file: r.opened })); } catch (e) { fail(e); }
+  }
 
   $effect(() => {
     open = !!path;
@@ -69,6 +76,7 @@
     {/if}
     <div class="row">
       <span class="grow"></span>
+      {#if scOpens}<button class="btn small primary" onclick={openSolidCraft}>{t('cadview.open_sc')}</button>{/if}
       <a class="btn small" href={fileUrl(path)} download>{t('cadview.download')}</a>
     </div>
   {/if}
