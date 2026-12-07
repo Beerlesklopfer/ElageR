@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# ElageR as a systemd user service (web interface and MCP on localhost:8484).
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now elager    # start now and at every login
+#   journalctl --user -u elager             # log
+# Database and options come from ~/.config/elager (ElageR.ini) as usual.
+# The "ElageR" launcher then only opens the browser on the running service.
+
+[Unit]
+Description=ElageR electronics inventory (web interface and MCP)
+Documentation=man:elager(1)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/elager serve --foreground --no-browser
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

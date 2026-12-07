@@ -31,8 +31,8 @@ sudo-Passwort).
   -h, --help      diese Hilfe
 
 Pakete:
-  dist/elager-<version>-linux-x86_64.tar.gz   Programm, README, LICENSE, Changelog, man/, desktop/
-  dist/elager_<version>_amd64.deb             /usr/bin/elager, Handbuch, Starter (nur mit dpkg-deb)
+  dist/elager-<version>-linux-x86_64.tar.gz   Programm, README, LICENSE, Changelog, man/, linux/
+  dist/elager_<version>_amd64.deb             /usr/bin/elager, Handbuch, Starter, systemd-Dienst (nur mit dpkg-deb)
   dist/SHA256SUMS
 EOF
 }
@@ -110,12 +110,12 @@ trap 'rm -rf "$work"' EXIT
 umask 022
 
 # Write the gzipped man pages that exist below $1; prints their relative paths.
-# Desktop launchers and icon below root $1 (empty = /); $2 = optional "sudo".
+# Desktop launcher, icon and systemd user service below root $1 (empty = /); $2 = optional "sudo".
 install_desktop() {
     local root=$1 sudo=${2:-}
     $sudo install -Dm644 packaging/linux/elager.desktop "$root/usr/share/applications/elager.desktop"
-    $sudo install -Dm644 packaging/linux/elager-daemon.desktop "$root/usr/share/applications/elager-daemon.desktop"
     $sudo install -Dm644 packaging/linux/elager.svg "$root/usr/share/icons/hicolor/scalable/apps/elager.svg"
+    $sudo install -Dm644 packaging/linux/elager.service "$root/usr/lib/systemd/user/elager.service"
 }
 
 gzip_man() {
@@ -160,9 +160,9 @@ if [[ $build -eq 1 ]]; then
     else
         echo "Hinweis: Ordner man/ fehlt – keine Handbuchseiten im tar.gz."
     fi
-    # Desktop launchers (App and background service) plus icon.
-    install -d -m755 "$work/$tarname/desktop"
-    install -m644 packaging/linux/elager.desktop packaging/linux/elager-daemon.desktop packaging/linux/elager.svg "$work/$tarname/desktop/"
+    # Desktop launcher, icon and systemd user service.
+    install -d -m755 "$work/$tarname/linux"
+    install -m644 packaging/linux/elager.desktop packaging/linux/elager.svg packaging/linux/elager.service "$work/$tarname/linux/"
     tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$dist/$tarname.tar.gz" "$tarname"
     echo "  $dist/$tarname.tar.gz"
 
@@ -244,7 +244,7 @@ if [[ $install -eq 1 ]]; then
             if command -v mandb >/dev/null; then sudo mandb -q || true; fi
         fi
 
-        step "Starter installieren (/usr/share/applications)"
+        step "Starter und Dienst installieren (/usr/share/applications, /usr/lib/systemd/user)"
         install_desktop "" sudo
         if command -v update-desktop-database >/dev/null; then sudo update-desktop-database -q /usr/share/applications || true; fi
     fi
@@ -291,6 +291,8 @@ servers() {
         exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
         [[ $exe == /usr/bin/elager || $exe == "/usr/bin/elager (deleted)" ]] || continue
         grep -q "pid=$pid," <<<"$listening" || continue
+        # the systemd user service is restarted through systemctl, not by PID
+        grep -q '/elager\.service$' "/proc/$pid/cgroup" 2>/dev/null && continue
         echo "$pid"
     done
 }
@@ -305,11 +307,18 @@ start_server() { # dir, env assignments (array name), args...
 
 if [[ $run -eq 1 || $rerun -eq 1 ]]; then
     [[ -x /usr/bin/elager ]] || die "/usr/bin/elager ist nicht installiert"
+    svc=0
+    if [[ $rerun -eq 1 ]] && systemctl --user -q is-active elager.service 2>/dev/null; then
+        step "Neustart des Dienstes: systemctl --user restart elager"
+        systemctl --user daemon-reload
+        systemctl --user restart elager.service || die "systemctl --user restart elager fehlgeschlagen"
+        svc=1
+    fi
     mapfile -t pids < <(if [[ $rerun -eq 1 ]]; then servers; fi)
     if [[ ${#run_args[@]} -gt 0 && ${#pids[@]} -gt 1 ]]; then
         die "${#pids[@]} ElageR-Server laufen (PID ${pids[*]}) – Argumente nach -- sind nur bei einem eindeutig"
     fi
-    if [[ ${#pids[@]} -eq 0 ]]; then
+    if [[ ${#pids[@]} -eq 0 && $svc -eq 0 ]]; then
         [[ $rerun -eq 1 ]] && echo "Kein laufender ElageR-Server aus /usr/bin/elager gefunden – starte neu."
         no_env=()
         start_server "$start_dir" no_env "${run_args[@]}"

@@ -4,17 +4,20 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
-### 2026-12-07 – Desktop-Starter: App und Hintergrunddienst (PR `feat/desktop-dateien`)
+### 2026-12-07 – Desktop-Starter und systemd-Dienst (PR `feat/desktop-dateien`)
 
-- Zwei Starter für Linux-Desktops (`packaging/linux/`, Namen und Beschreibungen EN/DE/FR/ES/PT, mit `desktop-file-validate` geprüft):
-  - `elager.desktop` „ElageR“ (`elager serve`) startet den Server im Hintergrund und öffnet die Oberfläche im Browser. Die Schnellaktion „Nur im Hintergrund starten“ startet ihn ohne Browser.
-  - `elager-daemon.desktop` „ElageR (Hintergrunddienst)“ (`elager serve --no-browser`) startet nur den Server für Weboberfläche und MCP.
-  - Dazu das Programmsymbol `elager.svg` (wie das Favicon).
-- `elager serve` bei schon laufendem ElageR auf dem Port: öffnet dessen Seite im Browser (mit `--no-browser` nur der Hinweis) und endet mit 0 statt mit „Port ist schon belegt“. So startet ein Klick auf den App-Starter bei laufendem Hintergrunddienst einfach den Browser. Ob ElageR antwortet, erkennt das Programm am Titel der Startseite; läuft ein fremdes Programm auf dem Port, kommt weiterhin die Fehlermeldung.
-- `deploy.sh`/`deploy.fish` packen die Starter und das Symbol ein:
-  - `.deb`: nach `/usr/share/applications/` und `/usr/share/icons/hicolor/scalable/apps/`.
-  - `tar.gz`: in den Ordner `desktop/`.
-  - Installation ohne `--deb`: ebenfalls nach `/usr/share/applications/`, danach `update-desktop-database`.
+- Desktop-Starter `packaging/linux/elager.desktop` „ElageR“ (`elager serve`, Namen und Beschreibungen EN/DE/FR/ES/PT, mit `desktop-file-validate` geprüft): startet den Server im Hintergrund und öffnet die Oberfläche im Browser. Dazu das Programmsymbol `elager.svg` (wie das Favicon).
+- systemd-User-Dienst `packaging/linux/elager.service` (`elager serve --foreground --no-browser`, `Restart=on-failure`, Log im Journal):
+  - einschalten mit `systemctl --user enable --now elager`;
+  - Datenbank und Optionen wie gewohnt aus `~/.config/elager`.
+- `elager serve` bei schon laufendem ElageR auf dem Port: öffnet dessen Seite im Browser (mit `--no-browser` nur der Hinweis) und endet mit 0 statt mit „Port ist schon belegt“.
+  - So öffnet der Starter bei laufendem Dienst einfach den Browser.
+  - Ob ElageR antwortet, erkennt das Programm am Titel der Startseite. Läuft ein fremdes Programm auf dem Port, kommt weiterhin die Fehlermeldung.
+- `deploy.sh`/`deploy.fish` packen Starter, Symbol und Dienst ein:
+  - `.deb`: nach `/usr/share/applications/`, `/usr/share/icons/hicolor/scalable/apps/` und `/usr/lib/systemd/user/`.
+  - `tar.gz`: in den Ordner `linux/`.
+  - Installation ohne `--deb`: ebenfalls an diese Orte.
+- `--rerun`: Ein laufender Dienst wird mit `systemctl --user restart elager` neu gestartet. Seine PID wird nicht mehr beendet und losgelöst neu gestartet.
 
 ### 2026-12-03 – Projekt-Ablauf Mikrofonverstärker (PR `feat/projekt-mikrofon`)
 

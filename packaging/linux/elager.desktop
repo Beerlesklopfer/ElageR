@@ -19,12 +19,3 @@ Terminal=false
 Categories=Office;Database;Electronics;
 Keywords=EleLa;parts;components;stock;KiCad;Bauteile;Lager;
 StartupNotify=false
-Actions=Daemon;
-
-[Desktop Action Daemon]
-Name=Start in the background only
-Name[de]=Nur im Hintergrund starten
-Name[fr]=Démarrer uniquement en arrière-plan
-Name[es]=Iniciar solo en segundo plano
-Name[pt]=Iniciar apenas em segundo plano
-Exec=elager serve --no-browser
