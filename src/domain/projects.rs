@@ -261,10 +261,10 @@ pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related
         )));
     }
     let mut tx = db.begin_stock(&actor.user).await?;
-    let mut bookings = Vec::new();
+    // Phase 1: variants each line may draw from.
+    let mut plan: Vec<(&NeedLine, Vec<i64>)> = Vec::new();
     for line in &avail.lines {
         let Some(vid) = line.variante_id else { continue };
-        let mut remaining = line.need;
         let mut variants = vec![vid];
         if use_related && line.related_allowed {
             let rel = tx
@@ -277,6 +277,24 @@ pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related
                 .await?;
             variants.extend(rel.iter().filter_map(|r| r.int("id")));
         }
+        plan.push((line, variants));
+    }
+    // Lock all storage entries that may be booked, up front and in ascending
+    // ID order: two productions (or a transfer) never lock in opposite order.
+    let mut locked = std::collections::HashSet::new();
+    for (_, variants) in &plan {
+        for v in variants {
+            let rows = tx
+                .query("SELECT ID FROM bauteilkiste WHERE BauteilVariante_ID = ?", &[Value::Int(*v)])
+                .await?;
+            locked.extend(rows.iter().filter_map(|r| r.int("id")));
+        }
+    }
+    crud::lock_ids(&mut tx, "bauteilkiste", &locked.iter().copied().collect::<Vec<_>>()).await?;
+    // Phase 2: book, largest entry first.
+    let mut bookings = Vec::new();
+    for (line, variants) in plan {
+        let mut remaining = line.need;
         for v in variants {
             if remaining <= 1e-9 {
                 break;
@@ -294,7 +312,8 @@ pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related
                     &[Value::Int(v)],
                 )
                 .await?;
-            for e in entries {
+            // Entries created after the up-front lock are left alone.
+            for e in entries.into_iter().filter(|e| e.int("id").is_some_and(|id| locked.contains(&id))) {
                 if remaining <= 1e-9 {
                     break;
                 }

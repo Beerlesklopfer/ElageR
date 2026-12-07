@@ -289,7 +289,9 @@ pub struct Received {
 /// Einkaufspreis der Variante als gewichteter Mittelwert.
 pub async fn receive(db: &Db, actor: &Actor, id: i64, r: &Receive) -> Result<Received> {
     let mut tx = db.begin_stock(&actor.user).await?;
-    let o = crud::get_tx(&mut tx, "bestellen", id)
+    // Locked read: a second receive of the same line waits and then sees the
+    // updated Lager_MengeVPESum (lock order: bestellen → variant → entries).
+    let o = crud::lock_row(&mut tx, "bestellen", id)
         .await?
         .ok_or_else(|| not_found(format!("Bestellposition #{id} nicht gefunden")))?;
     let vid = o
@@ -314,17 +316,16 @@ pub async fn receive(db: &Db, actor: &Actor, id: i64, r: &Receive) -> Result<Rec
     let rab = o.float(&format!("{pre}rabatt")).unwrap_or(0.0);
     let ep_stueck = ep_vpe.map(|p| p * (1.0 - rab / 100.0) / vpe);
 
-    let v = crud::get_tx(&mut tx, "bauteilvariante", vid)
+    // Weighted purchase price: variant and all its entries locked, so the
+    // stock it is weighted with cannot change until commit.
+    let v = crud::lock_row(&mut tx, "bauteilvariante", vid)
         .await?
         .ok_or_else(|| not_found(format!("Variante #{vid} nicht gefunden")))?;
-    let lager_vorher = tx
-        .scalar(
-            "SELECT COALESCE(SUM(Menge), 0) AS n FROM bauteilkiste WHERE BauteilVariante_ID = ?",
-            &[Value::Int(vid)],
-        )
+    let lager_vorher: f64 = crud::lock_where(&mut tx, "bauteilkiste", "BauteilVariante_ID = ?", &[Value::Int(vid)])
         .await?
-        .as_f64()
-        .unwrap_or(0.0);
+        .iter()
+        .filter_map(|e| e.float("menge"))
+        .sum();
 
     let booking = book_in_tx(
         &mut tx,

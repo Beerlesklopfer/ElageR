@@ -31,6 +31,12 @@ use tokio::sync::RwLock;
 pub use schema::{ColKind, Schema};
 pub use value::{Row, RowExt, Value};
 
+/// Longest wait for the process-local stock mutex.
+const STOCK_WAIT: Duration = Duration::from_secs(30);
+/// Longest wait for a row lock (PostgreSQL `lock_timeout`, MySQL
+/// `innodb_lock_wait_timeout`); same as the SQLite busy timeout.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
@@ -65,10 +71,16 @@ pub struct Db {
     /// Verbindungs-URL ohne Passwort, für Anzeige.
     pub display_url: String,
     schema: Arc<RwLock<Schema>>,
-    /// Serialises all stock bookings of this process (read → check → write →
-    /// journal). Held from before `BEGIN` until after commit/rollback, see
-    /// [`Db::begin_stock`].
+    /// Process-local mutex that queues the stock bookings of *this* process
+    /// (web requests, MCP calls) one after another, so they wait in a fair
+    /// in-memory queue instead of piling up on database locks (PostgreSQL /
+    /// MySQL row locks, SQLite busy loop). It does not protect against other
+    /// processes or computers: that is the job of the database locks taken in
+    /// the booking transaction (`BEGIN IMMEDIATE`, `SELECT … FOR UPDATE`, see
+    /// [`Db::begin_stock`] and [`crud::lock_row`]).
     stock_lock: Arc<tokio::sync::Mutex<()>>,
+    /// How long [`Db::begin_stock`] waits for `stock_lock`.
+    pub(crate) stock_wait: Duration,
 }
 
 pub struct ConnectOptions {
@@ -100,7 +112,7 @@ impl Db {
                 // ElageR parallel auf derselben Datei arbeiten können.
                 .foreign_keys(false)
                 .journal_mode(SqliteJournalMode::Delete)
-                .busy_timeout(Duration::from_secs(15))
+                .busy_timeout(LOCK_TIMEOUT)
                 .read_only(opts.readonly);
             let p = SqlitePoolOptions::new()
                 .max_connections(4)
@@ -123,6 +135,18 @@ impl Db {
             let p = MySqlPoolOptions::new()
                 .max_connections(8)
                 .acquire_timeout(Duration::from_secs(10))
+                // Bounded row-lock waits (default 50 s) for every connection of the pool.
+                .after_connect(|c, _| {
+                    Box::pin(async move {
+                        sqlx::query(&format!(
+                            "SET SESSION innodb_lock_wait_timeout = {}",
+                            LOCK_TIMEOUT.as_secs()
+                        ))
+                        .execute(c)
+                        .await
+                        .map(|_| ())
+                    })
+                })
                 .connect_with(o)
                 .await
                 .with_context(|| format!("MySQL/MariaDB {display_url} nicht erreichbar"))?;
@@ -137,6 +161,7 @@ impl Db {
             display_url,
             schema: Arc::new(RwLock::new(Schema::default())),
             stock_lock: Arc::new(tokio::sync::Mutex::new(())),
+            stock_wait: STOCK_WAIT,
         };
         db.reload_schema().await?;
         Ok(db)
@@ -248,21 +273,36 @@ impl Db {
         })
     }
 
-    /// Starts a write transaction for stock bookings: takes the process-wide
-    /// stock mutex *before* `BEGIN` and keeps it inside the [`Tx`] until commit
-    /// or rollback (drop), so the next booking only starts after this one is
-    /// finished and sees its result. Every path that reads a stock quantity and
-    /// writes it back must use this (enforced in `stock::book_in_tx`).
+    /// Starts a write transaction for stock bookings: takes the process-local
+    /// stock mutex *before* `BEGIN` and keeps it inside the [`Tx`] until the
+    /// transaction ends, so bookings of this process run one after another.
+    /// Every path that reads a stock quantity and writes it back must use this
+    /// (enforced in `stock::book_in_tx`).
     ///
-    /// Other processes (EleLa, a second ElageR) are kept out by the database:
-    /// `BEGIN IMMEDIATE` on SQLite, `SELECT … FOR UPDATE` on the storage entry
-    /// for PostgreSQL and MySQL (see `stock::lock_entry`).
+    /// Other processes and computers are kept out by the database only:
+    /// `BEGIN IMMEDIATE` on SQLite; on PostgreSQL and MySQL the booking code
+    /// reads every row it changes with [`crud::lock_row`] (`FOR UPDATE`).
+    /// That protects against a second ElageR and any program that locks the
+    /// same rows; whether EleLa does is unverified.
+    ///
+    /// Waiting is bounded: the mutex for `stock_wait`, row locks by
+    /// `lock_timeout` (PostgreSQL, per transaction) or
+    /// `innodb_lock_wait_timeout` (MySQL, per connection), SQLite by its
+    /// busy timeout – all 15 s.
     pub async fn begin_stock(&self, user: &str) -> Result<Tx> {
         if self.readonly {
             bail!("Datenbank ist schreibgeschützt geöffnet (--readonly)");
         }
-        let guard = self.stock_lock.clone().lock_owned().await;
+        let guard = tokio::time::timeout(self.stock_wait, self.stock_lock.clone().lock_owned())
+            .await
+            .map_err(|_| {
+                crate::domain::conflict("Lager ist gerade durch eine andere Buchung belegt – bitte erneut versuchen")
+            })?;
         let mut tx = self.begin(user).await?;
+        if self.backend == Backend::Postgres {
+            tx.execute(&format!("SET LOCAL lock_timeout = '{}s'", LOCK_TIMEOUT.as_secs()), &[])
+                .await?;
+        }
         tx.stock_guard = Some(guard);
         Ok(tx)
     }
@@ -310,8 +350,14 @@ pub struct Tx {
     pub schema: Schema,
     has_session: bool,
     pub user: String,
-    /// Stock mutex of [`Db::begin_stock`]. Declared after `inner`, so on drop
-    /// the transaction is rolled back before the lock is released.
+    /// Stock mutex of [`Db::begin_stock`]. On `commit()` it is released after
+    /// the commit has completed. On drop (error path) sqlx only *queues* the
+    /// rollback: the connection goes back to the pool in a spawned task that
+    /// flushes the `ROLLBACK` before the connection is reused, so the mutex can
+    /// be free a moment before the rollback has really run. That is harmless:
+    /// the rolled-back booking changed nothing visible, and its database locks
+    /// (SQLite write lock, PostgreSQL/MySQL row locks) stay until the rollback
+    /// is done, so the next booking waits for them in the database.
     stock_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
@@ -328,6 +374,17 @@ impl Tx {
     /// True if this transaction was opened with [`Db::begin_stock`].
     pub fn holds_stock_lock(&self) -> bool {
         self.stock_guard.is_some()
+    }
+
+    /// Row-lock suffix for a `SELECT`: `FOR UPDATE` on PostgreSQL and MySQL.
+    /// SQLite has no row locks; `BEGIN IMMEDIATE` already holds the database
+    /// write lock for the whole transaction.
+    pub fn for_update(&self) -> &'static str {
+        if self.backend == Backend::Sqlite {
+            ""
+        } else {
+            " FOR UPDATE"
+        }
     }
 
     pub async fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {

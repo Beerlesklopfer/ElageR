@@ -74,8 +74,24 @@ pub async fn insert(tx: &mut Tx, table: &str, data: &Data) -> Result<i64> {
     if !id_col.auto {
         // Keine automatische ID-Vergabe in dieser Datenbank: nächste freie ID
         // innerhalb der (sperrenden) Transaktion ermitteln.
+        // Concurrent writers must not compute the same MAX+1: on PostgreSQL a
+        // transaction-scoped advisory lock per table serialises them (an
+        // uncommitted row is invisible to MAX), on MySQL the locking read of
+        // the index end does; SQLite holds the write lock (`BEGIN IMMEDIATE`).
+        let mut max_sql = format!("SELECT COALESCE(MAX({}), 0) + 1 AS n FROM {}", id_col.name, ti.name);
+        match tx.backend {
+            Backend::Postgres => {
+                tx.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext('elager.id.' || ?))",
+                    &[Value::Text(ti.name.to_lowercase())],
+                )
+                .await?;
+            }
+            Backend::MySql => max_sql.push_str(" FOR UPDATE"),
+            Backend::Sqlite => {}
+        }
         let next = tx
-            .scalar(&format!("SELECT COALESCE(MAX({}), 0) + 1 AS n FROM {}", id_col.name, ti.name), &[])
+            .scalar(&max_sql, &[])
             .await?
             .as_i64()
             .unwrap_or(1);
@@ -165,6 +181,36 @@ pub async fn get_tx(tx: &mut Tx, table: &str, id: i64) -> Result<Option<Row>> {
     check_ident(table)?;
     tx.query_one(&format!("SELECT * FROM {table} WHERE ID = ?"), &[Value::Int(id)])
         .await
+}
+
+/// Reads a record for a read → check → write sequence and locks it until the
+/// end of the transaction (`FOR UPDATE` on PostgreSQL/MySQL, see
+/// [`Tx::for_update`]).
+pub async fn lock_row(tx: &mut Tx, table: &str, id: i64) -> Result<Option<Row>> {
+    check_ident(table)?;
+    let lock = tx.for_update();
+    tx.query_one(&format!("SELECT * FROM {table} WHERE ID = ?{lock}"), &[Value::Int(id)])
+        .await
+}
+
+/// Locks all records of `table` matching `cond`, in ID order (a fixed lock
+/// order avoids deadlocks between transactions locking several rows).
+pub async fn lock_where(tx: &mut Tx, table: &str, cond: &str, params: &[Value]) -> Result<Vec<Row>> {
+    check_ident(table)?;
+    let lock = tx.for_update();
+    tx.query(&format!("SELECT * FROM {table} WHERE {cond} ORDER BY ID{lock}"), params)
+        .await
+}
+
+/// Locks the given records of `table` in ascending ID order.
+pub async fn lock_ids(tx: &mut Tx, table: &str, ids: &[i64]) -> Result<()> {
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    for id in ids {
+        lock_row(tx, table, id).await?;
+    }
+    Ok(())
 }
 
 /// Hilfsmakro zum Bauen von [`Data`]: `data!{"bezeichnung" => "x", "menge" => 3}`.

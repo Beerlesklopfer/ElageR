@@ -437,6 +437,10 @@ pub async fn delete_part(db: &Db, actor: &Actor, id: i64) -> Result<()> {
             "Bauteil wird in {used} Projektposition(en) verwendet und kann nicht gelöscht werden"
         )));
     }
+    // Lock variants, then storage entries (fixed order, see stock::resolve_entry):
+    // no booking from another process can add stock between check and delete.
+    crud::lock_where(&mut tx, "bauteilvariante", "Bauteil_ID = ?", &p).await?;
+    crud::lock_where(&mut tx, "bauteilkiste", "Bauteil_ID = ?", &p).await?;
     let menge = tx
         .scalar("SELECT COALESCE(SUM(Menge), 0) AS n FROM bauteilkiste WHERE Bauteil_ID = ?", &p)
         .await?
@@ -525,6 +529,9 @@ pub async fn delete_variant(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     if used > 0 {
         return Err(super::conflict(format!("Variante wird in {used} Projektposition(en) verwendet")));
     }
+    // Lock variant, then its storage entries (fixed order, see stock::resolve_entry).
+    crud::lock_row(&mut tx, "bauteilvariante", id).await?;
+    crud::lock_where(&mut tx, "bauteilkiste", "BauteilVariante_ID = ?", &p).await?;
     let menge = tx
         .scalar("SELECT COALESCE(SUM(Menge), 0) AS n FROM bauteilkiste WHERE BauteilVariante_ID = ?", &p)
         .await?
