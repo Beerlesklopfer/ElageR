@@ -133,7 +133,8 @@ async fn shutdown_signal() {
 async fn main() {
     if let Err(e) = run().await {
         eprintln!("Fehler: {e:#}");
-        std::process::exit(1);
+        let code = if e.downcast_ref::<daemon::NoDatabase>().is_some() { daemon::EXIT_CONFIG } else { 1 };
+        std::process::exit(code);
     }
 }
 
@@ -149,10 +150,7 @@ fn db_url(cli: &Cli) -> Result<(String, Option<String>)> {
             let abs = std::path::absolute(&p).unwrap_or(p);
             Ok((url, Some(abs.display().to_string())))
         }
-        None => bail!(
-            "Keine Datenbank angegeben: EleLa.ini nicht gefunden. Mit --ini <Pfad> oder --db <URL> starten \
-             (oder 'elager new-db EleLa.sq3' für eine neue Datenbank)."
-        ),
+        None => Err(daemon::NoDatabase.into()),
     }
 }
 
@@ -278,6 +276,12 @@ async fn run() -> Result<()> {
             });
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
             let app = api::router(state);
+            // Foreground (systemd unit, -f): another ElageR on the port is not an
+            // error, otherwise the unit would restart in a loop.
+            if daemon::elager_running(bind) {
+                tracing::info!("ElageR läuft bereits auf {} – nichts zu tun", daemon::browser_url(bind));
+                return Ok(());
+            }
             let listener = tokio::net::TcpListener::bind(bind)
                 .await
                 .with_context(|| format!("Port {bind} belegt?"))?;

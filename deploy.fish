@@ -239,6 +239,9 @@ if test $build -eq 1
             " PostgreSQL, MySQL/MariaDB) und bietet eine Web-Oberfläche sowie eine" \
             " KI-Schnittstelle (MCP)." >$pkg/DEBIAN/control
         chmod 644 $pkg/DEBIAN/control
+        # maintainer scripts: enable/disable the user service for all users
+        install -m755 packaging/debian/postinst packaging/debian/prerm $pkg/DEBIAN/
+        or die "Paketskripte können nicht ins Paket"
         dpkg-deb --build --root-owner-group $pkg $debfile >/dev/null; or die "dpkg-deb fehlgeschlagen"
         echo "  $debfile"
     else

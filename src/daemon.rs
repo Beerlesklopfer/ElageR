@@ -41,11 +41,7 @@ pub fn detach(bind: SocketAddr, log: &Path, open_browser: bool) -> Result<()> {
     }
     let out = std::fs::OpenOptions::new().create(true).append(true).open(log).with_context(|| format!("Logdatei {}", log.display()))?;
     let start_len = out.metadata().map(|m| m.len()).unwrap_or(0);
-    let probe = match bind.ip() {
-        std::net::IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), bind.port()),
-        std::net::IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), bind.port()),
-        _ => bind,
-    };
+    let probe = probe_addr(bind);
     if bind.port() == 0 {
         bail!("Im Hintergrund wird ein fester Port gebraucht (--bind …:8484); mit Port 0 nur zusammen mit -f");
     }
@@ -119,6 +115,39 @@ pub fn detach(bind: SocketAddr, log: &Path, open_browser: bool) -> Result<()> {
     println!("Log: {}  ·  Beenden: {stop}  ·  Im Vordergrund starten: -f/--foreground", log.display());
     Ok(())
 }
+
+/// Where to reach a server bound to `bind` locally (loopback for 0.0.0.0/::).
+fn probe_addr(bind: SocketAddr) -> SocketAddr {
+    match bind.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), bind.port()),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), bind.port()),
+        _ => bind,
+    }
+}
+
+/// Whether ElageR already answers on the port of `bind`.
+pub fn elager_running(bind: SocketAddr) -> bool {
+    bind.port() != 0 && is_elager(probe_addr(bind))
+}
+
+/// Exit code for "no database configured" (sysexits EX_CONFIG); the systemd
+/// unit does not restart on it (RestartPreventExitStatus).
+pub const EXIT_CONFIG: i32 = 78;
+
+/// Error marker for a missing database configuration, mapped to [`EXIT_CONFIG`].
+#[derive(Debug)]
+pub struct NoDatabase;
+
+impl std::fmt::Display for NoDatabase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Keine Datenbank angegeben: EleLa.ini nicht gefunden. Mit --ini <Pfad> oder --db <URL> starten \
+             (oder 'elager new-db EleLa.sq3' für eine neue Datenbank).",
+        )
+    }
+}
+
+impl std::error::Error for NoDatabase {}
 
 /// Address for the browser: `localhost` for an unspecified bind address, so that
 /// every start opens the same origin (local storage, saved settings).

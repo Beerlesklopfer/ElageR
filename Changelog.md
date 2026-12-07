@@ -8,8 +8,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 - Desktop-Starter `packaging/linux/elager.desktop` „ElageR“ (`elager serve`, Namen und Beschreibungen EN/DE/FR/ES/PT, mit `desktop-file-validate` geprüft): startet den Server im Hintergrund und öffnet die Oberfläche im Browser. Dazu das Programmsymbol `elager.svg` (wie das Favicon).
 - systemd-User-Dienst `packaging/linux/elager.service` (`elager serve --foreground --no-browser`, `Restart=on-failure`, Log im Journal):
-  - einschalten mit `systemctl --user enable --now elager`;
   - Datenbank und Optionen wie gewohnt aus `~/.config/elager`.
+- Das `.deb` schaltet den Dienst für alle Benutzer ein (`postinst`: `systemctl --global enable elager.service`; `prerm` schaltet ihn beim Entfernen ab).
+  - Er startet bei der nächsten Anmeldung, sofort mit `systemctl --user start elager`.
+  - Für einen einzelnen Benutzer abschalten: `systemctl --user mask --now elager`.
+- Dienst ohne Neustart-Schleife:
+  - Läuft auf dem Port schon ein ElageR, endet auch `elager serve --foreground` mit 0 statt mit „Port belegt“.
+  - Ist keine Datenbank konfiguriert, endet ElageR mit Exit-Code 78 (`EX_CONFIG`), und die Unit startet dann nicht neu (`RestartPreventExitStatus=78`).
+  - Sonst höchstens 5 Starts in 5 Minuten.
 - `elager serve` bei schon laufendem ElageR auf dem Port: öffnet dessen Seite im Browser (mit `--no-browser` nur der Hinweis) und endet mit 0 statt mit „Port ist schon belegt“.
   - So öffnet der Starter bei laufendem Dienst einfach den Browser.
   - Ob ElageR antwortet, erkennt das Programm am Titel der Startseite. Läuft ein fremdes Programm auf dem Port, kommt weiterhin die Fehlermeldung.

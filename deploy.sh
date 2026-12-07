@@ -208,6 +208,8 @@ Description: Elektronik-Lagerverwaltung, drop-in kompatibel zu EleLa
  KI-Schnittstelle (MCP).
 EOF
         chmod 644 "$pkg/DEBIAN/control"
+        # maintainer scripts: enable/disable the user service for all users
+        install -m755 packaging/debian/postinst packaging/debian/prerm "$pkg/DEBIAN/"
         dpkg-deb --build --root-owner-group "$pkg" "$debfile" >/dev/null
         echo "  $debfile"
     else
