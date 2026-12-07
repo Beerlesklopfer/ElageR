@@ -1,0 +1,203 @@
+<!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script>
+  // Standalone 3D view of a CAD file from the document folders: GLB, STL and OBJ are
+  // read in the browser; for a SolidCraft design, STEP or FreeCAD file the server
+  // hands over the mesh of the same name lying next to it. three.js is loaded only
+  // when a model is opened.
+  import { api, qs } from '../lib/api.js';
+  import { t } from '../lib/i18n.svelte.js';
+
+  let { path } = $props();
+
+  let host = $state();
+  let status = $state('idle'); // idle | loading | ready | error
+  let error = $state('');
+  let meshFile = $state('');
+  let dims = $state(null); // [x, y, z] in mm
+  let view = null; // { setView, dispose }
+
+  $effect(() => {
+    const p = path;
+    if (!p || !host) return;
+    let cancelled = false;
+    status = 'loading';
+    error = '';
+    (async () => {
+      try {
+        const [res, three] = await Promise.all([api.raw(`/files/model${qs({ path: p })}`), loadThree()]);
+        const buf = await res.arrayBuffer();
+        if (cancelled) return;
+        const kind = res.headers.get('X-ElageR-Mesh') || 'glb';
+        meshFile = decodeURIComponent(res.headers.get('X-ElageR-Mesh-File') || '');
+        view = await mount(three, kind, buf);
+        if (cancelled) { view.dispose(); view = null; return; }
+        status = 'ready';
+      } catch (e) {
+        if (!cancelled) { status = 'error'; error = e.message; }
+      }
+    })();
+    return () => { cancelled = true; view?.dispose(); view = null; };
+  });
+
+  async function loadThree() {
+    const [THREE, { GLTFLoader }, { STLLoader }, { OBJLoader }, { OrbitControls }, { RoomEnvironment }] = await Promise.all([
+      import('three'),
+      import('three/addons/loaders/GLTFLoader.js'),
+      import('three/addons/loaders/STLLoader.js'),
+      import('three/addons/loaders/OBJLoader.js'),
+      import('three/addons/controls/OrbitControls.js'),
+      import('three/addons/environments/RoomEnvironment.js'),
+    ]);
+    return { THREE, GLTFLoader, STLLoader, OBJLoader, OrbitControls, RoomEnvironment };
+  }
+
+  // glTF is Y-up (SolidCraft and KiCad convert on export); STL and OBJ from CAD tools
+  // are Z-up in millimetres and are turned upright here.
+  async function load({ THREE, GLTFLoader, STLLoader, OBJLoader }, kind, buf) {
+    const material = () => new THREE.MeshStandardMaterial({ color: 0xb9c2bd, metalness: 0.05, roughness: 0.6 });
+    if (kind === 'stl') {
+      const geo = new STLLoader().parse(buf);
+      geo.computeVertexNormals();
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(geo, material()));
+      g.rotation.x = -Math.PI / 2;
+      return { model: g, scale: 1 };
+    }
+    if (kind === 'obj') {
+      const g = new OBJLoader().parse(new TextDecoder().decode(buf));
+      g.traverse((o) => { if (o.isMesh) o.material = material(); });
+      g.rotation.x = -Math.PI / 2;
+      return { model: g, scale: 1 };
+    }
+    const gltf = await new GLTFLoader().parseAsync(buf, '');
+    // glTF lengths are metres
+    return { model: gltf.scene, scale: 1000 };
+  }
+
+  async function mount(three, kind, buf) {
+    const { THREE, OrbitControls, RoomEnvironment } = three;
+    const { model, scale } = await load(three, kind, buf);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    host.replaceChildren(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#e8ece9');
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = env;
+    scene.environmentIntensity = 0.55;
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x445550, 0.4));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+    sun.position.set(1, 2, 1.5);
+    scene.add(sun);
+
+    const pivot = new THREE.Group();
+    pivot.add(model);
+    scene.add(pivot);
+    pivot.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(pivot);
+    const center = box.getCenter(new THREE.Vector3());
+    // centre the model on the origin, which the camera orbits
+    pivot.position.sub(center);
+    const size = box.getSize(new THREE.Vector3());
+    // the scene is Y-up: x, depth (z), height (y) → CAD x, y, z
+    dims = [size.x, size.z, size.y].map((v) => v * scale);
+    const radius = size.length() / 2;
+
+    const camera = new THREE.PerspectiveCamera(35, 1, radius / 100, radius * 100);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.screenSpacePanning = true;
+
+    const render = () => renderer.render(scene, camera);
+    let frame = 0;
+    const tick = () => { frame = 0; if (controls.update()) schedule(); render(); };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(tick); };
+    controls.addEventListener('change', schedule);
+
+    let current = 'iso';
+    let touched = false;
+    controls.addEventListener('start', () => (touched = true));
+    function setView(which) {
+      current = which;
+      touched = false;
+      const tan = Math.tan((camera.fov * Math.PI) / 360);
+      const dist = (radius / Math.min(tan, tan * camera.aspect)) * 1.1;
+      const dir = {
+        iso: [1, 0.8, 1.2],
+        top: [0, 1, 0.0001],
+        front: [0, 0, 1],
+        right: [1, 0, 0],
+      }[which];
+      camera.position.set(...dir).normalize().multiplyScalar(dist);
+      camera.up.set(0, 1, 0);
+      if (which === 'top') camera.up.set(0, 0, -1);
+      controls.target.set(0, 0, 0);
+      camera.lookAt(0, 0, 0);
+      controls.update();
+      schedule();
+    }
+
+    const resize = () => {
+      const w = host.clientWidth, h = host.clientHeight;
+      if (!w || !h) return;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      if (touched) schedule();
+      else setView(current);
+    };
+    const ro = new ResizeObserver(resize);
+    ro.observe(host);
+    resize();
+    setView('iso');
+
+    return {
+      setView,
+      dispose() {
+        ro.disconnect();
+        cancelAnimationFrame(frame);
+        controls.dispose();
+        model.traverse((o) => {
+          o.geometry?.dispose();
+          for (const m of [o.material].flat().filter(Boolean)) m.dispose();
+        });
+        env.dispose();
+        pmrem.dispose();
+        renderer.dispose();
+        renderer.domElement.remove();
+      },
+    };
+  }
+
+  const mm = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
+</script>
+
+<div class="row bar">
+  <span class="grow muted small">
+    {#if meshFile}{meshFile}{/if}
+    {#if dims}· {t('model3d.size', { x: mm(dims[0]), y: mm(dims[1]), z: mm(dims[2]) })}{/if}
+  </span>
+  {#each ['iso', 'top', 'front', 'right'] as v}
+    <button class="btn small" disabled={status !== 'ready'} onclick={() => view?.setView(v)}>{t(`model3d.${v}`)}</button>
+  {/each}
+</div>
+
+<div class="stage" bind:this={host} class:hidden={status !== 'ready'}></div>
+{#if status === 'loading'}
+  <p class="empty">{t('model3d.loading')}</p>
+{:else if status === 'error'}
+  <p class="empty">{error}</p>
+{:else if status === 'ready'}
+  <p class="muted small">{t('model3d.hint')}</p>
+{/if}
+
+<style>
+  .bar { margin-bottom: var(--s2); gap: var(--s2); }
+  .stage { height: min(62vh, 600px); border: 1px solid var(--line-2); border-radius: var(--r-m); overflow: hidden; }
+  .stage :global(canvas) { display: block; width: 100%; height: 100%; touch-action: none; }
+  .hidden { position: absolute; visibility: hidden; width: 100%; }
+</style>

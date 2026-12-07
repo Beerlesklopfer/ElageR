@@ -8,6 +8,7 @@
   import { t } from '../lib/i18n.svelte.js';
   import { app } from '../lib/app.svelte.js';
   import DocLink from './DocLink.svelte';
+  import CadViewer from './CadViewer.svelte';
 
   let { root } = $props();
 
@@ -18,6 +19,9 @@
   let found = $state(null);
   let error = $state('');
   let loading = $state(false);
+  let viewing = $state(null); // path of the CAD file shown in the 3D viewer
+  // CAD files the viewer shows (directly, or through a mesh of the same name)
+  const viewable = (name) => /\.(glb|stl|obj|sc|step|stp|fcstd|f3d)$/i.test(name);
 
   const cwd = $derived(stack.length ? stack[stack.length - 1] : root);
 
@@ -97,7 +101,10 @@
             <td><span class="kind k-{e.kind}">{label(e.kind)}</span></td>
             <td class="num mono">{size(e.size)}</td>
             <td class="muted small">{e.modified ?? ''}</td>
-            <td class="num">{#if e.is_dir}<a class="btn small quiet" href={fileUrl(e.path, true)} download>ZIP</a>{/if}</td>
+            <td class="num">
+              {#if e.is_dir}<a class="btn small quiet" href={fileUrl(e.path, true)} download>ZIP</a>
+              {:else if viewable(e.name)}<button class="btn small quiet" onclick={() => (viewing = e.path)}>{t('files.view3d')}</button>{/if}
+            </td>
           </tr>
         {:else}
           <tr><td colspan="5" class="empty">{t('files.empty')}</td></tr>
@@ -113,22 +120,24 @@
       </div>
     {/if}
     <table class="data">
-      <thead><tr><th>{t('files.file')}</th><th class="num">{t('files.size')}</th><th>{t('files.modified')}</th></tr></thead>
+      <thead><tr><th>{t('files.file')}</th><th class="num">{t('files.size')}</th><th>{t('files.modified')}</th><th></th></tr></thead>
       <tbody>
         {#each shown as e (e.path)}
           <tr>
             <td><a href={fileUrl(e.path)} target="_blank" rel="noopener">{e.rel}</a></td>
             <td class="num mono">{size(e.size)}</td>
             <td class="muted small">{e.modified ?? ''}</td>
+            <td class="num">{#if viewable(e.name)}<button class="btn small quiet" onclick={() => (viewing = e.path)}>{t('files.view3d')}</button>{/if}</td>
           </tr>
         {:else}
-          <tr><td colspan="3" class="empty">{t('files.none_of_kind', { kind: label(kind) })}</td></tr>
+          <tr><td colspan="4" class="empty">{t('files.none_of_kind', { kind: label(kind) })}</td></tr>
         {/each}
       </tbody>
     </table>
   {:else if loading}
     <p class="muted">…</p>
   {/if}
+  <CadViewer bind:path={viewing} />
 {/if}
 
 <style>

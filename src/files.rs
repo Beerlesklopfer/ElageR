@@ -156,7 +156,7 @@ pub fn classify(name: &str) -> &'static str {
         "gbr" | "gbrjob" | "gtl" | "gbl" | "gto" | "gbo" | "gts" | "gbs" | "gtp" | "gbp" | "gko" | "gm1"
         | "gml" | "gtd" | "gbd" | "drl" | "xln" | "exc" | "g1" | "g2" | "g3" | "g4" => "gerber",
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" => "image",
-        "step" | "stp" | "stl" | "wrl" | "3mf" | "f3d" | "fcstd" | "dxf" => "cad",
+        "step" | "stp" | "stl" | "wrl" | "3mf" | "f3d" | "fcstd" | "dxf" | "glb" | "obj" | "sc" => "cad",
         "zip" | "7z" | "rar" | "tar" | "gz" => "archive",
         "txt" | "md" | "doc" | "docx" | "odt" | "xls" | "xlsx" | "ods" | "csv" | "rtf" => "doc",
         _ => "other",
@@ -218,6 +218,101 @@ pub fn zip_dir(fa: &FileAccess, dir: &Path, max_bytes: u64) -> anyhow::Result<Ve
     Ok(zw.finish()?.into_inner())
 }
 
+/// Mesh formats the browser viewer reads itself.
+const MESH_EXTS: [&str; 3] = ["glb", "stl", "obj"];
+
+fn ext_lower(p: &Path) -> String {
+    p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// The mesh to show for a CAD file: a GLB, STL or OBJ file is its own mesh; for a
+/// model the browser cannot read (SolidCraft `.sc`, STEP, FreeCAD …) a mesh of the
+/// same name next to it (`Gehaeuse.sc` → `Gehaeuse.glb`). `p` is canonical.
+pub fn mesh_for(fa: &FileAccess, p: &Path) -> Option<(PathBuf, &'static str)> {
+    let ext = ext_lower(p);
+    if let Some(m) = MESH_EXTS.iter().find(|m| **m == ext) {
+        return Some((p.to_path_buf(), m));
+    }
+    let stem = p.file_stem()?.to_string_lossy().into_owned();
+    let dir = p.parent()?;
+    for m in MESH_EXTS {
+        for name in [format!("{stem}.{m}"), format!("{stem}.{}", m.to_ascii_uppercase())] {
+            let c = dir.join(name);
+            if let Ok(c) = c.canonicalize() {
+                if c.is_file() && fa.allowed(&c) {
+                    return Some((c, m));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Largest member of a SolidCraft file read into memory.
+const SC_MEMBER_MAX: u64 = 32 * 1024 * 1024;
+
+fn sc_member(p: &Path, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(p)?)?;
+    let Ok(f) = z.by_name(name) else { return Ok(None) };
+    if f.size() > SC_MEMBER_MAX {
+        anyhow::bail!("{name} in der SolidCraft-Datei ist zu groß");
+    }
+    let mut buf = Vec::with_capacity(f.size() as usize);
+    std::io::Read::read_to_end(&mut std::io::Read::take(f, SC_MEMBER_MAX), &mut buf)?;
+    Ok(Some(buf))
+}
+
+/// What a SolidCraft design (`.sc`, a ZIP container) holds: its features in timeline
+/// order, its components and whether it carries a thumbnail. The bodies themselves are
+/// stored as SolidCraft B-rep, which only SolidCraft reads.
+pub fn sc_info(p: &Path) -> anyhow::Result<serde_json::Value> {
+    use serde_json::{json, Value};
+    let container = sc_member(p, "container.json")?.ok_or_else(|| anyhow::anyhow!("keine SolidCraft-Datei"))?;
+    let container: Value = serde_json::from_slice(&container)?;
+    let format = container["format"].as_str().unwrap_or("").to_string();
+    if !format.starts_with("solidcraft-container/") {
+        anyhow::bail!("keine SolidCraft-Datei");
+    }
+    let doc: Value = match sc_member(p, "document.json")? {
+        Some(b) => serde_json::from_slice(&b)?,
+        None => Value::Null,
+    };
+    let features: Vec<Value> = doc["features"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|f| {
+                    json!({
+                        "name": f["name"].as_str().unwrap_or(""),
+                        "type": f["type"].as_str().unwrap_or(""),
+                        "suppressed": f["suppressed"].as_bool().unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let components: Vec<&str> = doc["components"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|c| c["name"].as_str()).collect())
+        .unwrap_or_default();
+    let app = sc_member(p, "cache/thumbnail.json")?
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["app"].as_str().map(str::to_string));
+    let thumbnail = zip::ZipArchive::new(std::fs::File::open(p)?)?.by_name("cache/thumbnail.png").is_ok();
+    Ok(json!({
+        "format": format,
+        "app": app,
+        "features": features,
+        "components": components,
+        "thumbnail": thumbnail,
+    }))
+}
+
+/// The PNG thumbnail SolidCraft stores in a design.
+pub fn sc_thumbnail(p: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    sc_member(p, "cache/thumbnail.png")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +342,43 @@ mod tests {
         // ($P) without value, but mapped
         let fb = FileAccess { roots: vec![], maps: vec![("($P)".into(), "/srv/proj".into())] };
         assert_eq!(fb.translate(r"($P)\X\a.pdf", &Placeholders::default()), Some(PathBuf::from("/srv/proj/X/a.pdf")));
+    }
+
+    #[test]
+    fn sc_file_and_mesh_lookup() {
+        use std::io::Write;
+        let base = std::env::temp_dir().join(format!("elager-sc-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let root = base.canonicalize().unwrap();
+        let sc = root.join("Gehaeuse.sc");
+        let mut zw = zip::ZipWriter::new(std::fs::File::create(&sc).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        zw.start_file("container.json", o).unwrap();
+        zw.write_all(br#"{"format":"solidcraft-container/1"}"#).unwrap();
+        zw.start_file("document.json", o).unwrap();
+        zw.write_all(br#"{"components":[{"name":"Platine"}],"features":[{"name":"Aussenkontur","type":"box","suppressed":false}]}"#).unwrap();
+        zw.start_file("cache/thumbnail.png", o).unwrap();
+        zw.write_all(b"\x89PNG").unwrap();
+        zw.finish().unwrap();
+        let info = sc_info(&sc).unwrap();
+        assert_eq!(info["features"][0]["name"], "Aussenkontur");
+        assert_eq!(info["components"][0], "Platine");
+        assert_eq!(info["thumbnail"], true);
+        assert_eq!(sc_thumbnail(&sc).unwrap().unwrap(), b"\x89PNG");
+        // a ZIP that is no SolidCraft design is refused
+        let other = root.join("x.sc");
+        let mut zw = zip::ZipWriter::new(std::fs::File::create(&other).unwrap());
+        zw.start_file("a.txt", o).unwrap();
+        zw.finish().unwrap();
+        assert!(sc_info(&other).is_err());
+        // mesh: none yet, then the GLB of the same name
+        let fa = FileAccess::new(&[root.clone()], &[]).unwrap();
+        assert!(mesh_for(&fa, &sc).is_none());
+        std::fs::write(root.join("Gehaeuse.glb"), b"glTF").unwrap();
+        let (m, kind) = mesh_for(&fa, &sc).unwrap();
+        assert_eq!((m.file_name().unwrap().to_str().unwrap(), kind), ("Gehaeuse.glb", "glb"));
+        assert_eq!(mesh_for(&fa, &root.join("Gehaeuse.glb")).unwrap().1, "glb");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

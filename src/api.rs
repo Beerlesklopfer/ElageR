@@ -125,7 +125,7 @@ fn photo_token_ok(state: &AppState, req: &axum::extract::Request) -> bool {
     }
     let t = &state.read_token;
     let path = req.uri().path();
-    if req.method() != axum::http::Method::GET || !(path.starts_with("/photos/") || path.starts_with("/api/photos/") || path == "/files" || path == "/api/files" || path == "/files/zip" || path == "/api/files/zip") {
+    if req.method() != axum::http::Method::GET || !(path.starts_with("/photos/") || path.starts_with("/api/photos/") || path == "/files" || path == "/api/files" || path == "/files/zip" || path == "/api/files/zip" || path == "/files/sc/thumb" || path == "/api/files/sc/thumb") {
         return false;
     }
     req.uri()
@@ -244,6 +244,9 @@ pub fn router(state: Shared) -> Router {
         .route("/photos/{id}", get(photo))
         .route("/files", get(files))
         .route("/files/zip", get(files_zip))
+        .route("/files/model", get(files_model))
+        .route("/files/sc", get(files_sc))
+        .route("/files/sc/thumb", get(files_sc_thumb))
         .route("/audit", get(audit))
         .route("/settings", get(settings_get))
         .route("/settings/{file}", put(settings_put))
@@ -764,6 +767,96 @@ async fn files(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Resp
         body,
     )
         .into_response())
+}
+
+/// A document path that must name an existing file (not a folder).
+async fn resolve_file(st: &AppState, raw: &str) -> Result<Result<std::path::PathBuf, Response>, ApiError> {
+    if !st.files.enabled() {
+        return Ok(Err((StatusCode::NOT_FOUND, Json(json!({"error": "Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten)"}))).into_response()));
+    }
+    match resolve_blocking(st, raw).await?.filter(|p| p.is_file()) {
+        Some(p) => Ok(Ok(p)),
+        None => Ok(Err((StatusCode::NOT_FOUND, Json(json!({"error": "Datei nicht gefunden oder nicht freigegeben"}))).into_response())),
+    }
+}
+
+/// The mesh the 3D viewer shows for a CAD file (see `files::mesh_for`); the format
+/// is in `X-ElageR-Mesh` (glb, stl, obj), the file it came from in `X-ElageR-Mesh-File`.
+async fn files_model(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
+    let p = match resolve_file(&st, &q.path).await? {
+        Ok(p) => p,
+        Err(r) => return Ok(r),
+    };
+    let fa = st.files.clone();
+    let src = p.clone();
+    let Some((mesh, kind)) = tokio::task::spawn_blocking(move || crate::files::mesh_for(&fa, &src)).await.map_err(anyhow::Error::from)? else {
+        let stem = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("Kein 3D-Netz zu dieser Datei. Lege daneben ein „{stem}.glb“ (oder .stl/.obj) ab, z. B. als Export aus SolidCraft.")})),
+        )
+            .into_response());
+    };
+    let len = tokio::fs::metadata(&mesh).await.map_err(anyhow::Error::from)?.len();
+    if len > MAX_FILE {
+        return Ok((StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error": "3D-Netz ist zu groß"}))).into_response());
+    }
+    let bytes = tokio::fs::read(&mesh).await.map_err(anyhow::Error::from)?;
+    let name = mesh.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let enc = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC).to_string();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "private, max-age=60".to_string()),
+            (header::HeaderName::from_static("x-elager-mesh"), kind.to_string()),
+            (header::HeaderName::from_static("x-elager-mesh-file"), enc),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// Features, components and thumbnail flag of a SolidCraft design (`.sc`).
+async fn files_sc(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
+    let p = match resolve_file(&st, &q.path).await? {
+        Ok(p) => p,
+        Err(r) => return Ok(r),
+    };
+    let fa = st.files.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let mut info = crate::files::sc_info(&p)?;
+        info["mesh"] = json!(crate::files::mesh_for(&fa, &p).map(|(m, _)| m.file_name().map(|n| n.to_string_lossy().into_owned())));
+        anyhow::Ok(info)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    match res {
+        Ok(info) => Ok(Json(info).into_response()),
+        Err(e) => Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": e.to_string()}))).into_response()),
+    }
+}
+
+/// The thumbnail SolidCraft keeps in a design.
+async fn files_sc_thumb(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
+    let p = match resolve_file(&st, &q.path).await? {
+        Ok(p) => p,
+        Err(r) => return Ok(r),
+    };
+    let png = tokio::task::spawn_blocking(move || crate::files::sc_thumbnail(&p)).await.map_err(anyhow::Error::from)?;
+    match png {
+        Ok(Some(b)) => Ok((
+            [
+                (header::CONTENT_TYPE, "image/png".to_string()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (header::CACHE_CONTROL, "private, max-age=60".to_string()),
+            ],
+            b,
+        )
+            .into_response()),
+        Ok(None) => Ok((StatusCode::NOT_FOUND, Json(json!({"error": "Die Datei hat kein Vorschaubild"}))).into_response()),
+        Err(e) => Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": e.to_string()}))).into_response()),
+    }
 }
 
 /// Directory as ZIP download (e.g. the Gerber folder for the board house).
