@@ -260,7 +260,7 @@ pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related
             list.join("; ")
         )));
     }
-    let mut tx = db.begin(&actor.user).await?;
+    let mut tx = db.begin_stock(&actor.user).await?;
     let mut bookings = Vec::new();
     for line in &avail.lines {
         let Some(vid) = line.variante_id else { continue };

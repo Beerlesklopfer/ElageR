@@ -424,7 +424,8 @@ pub async fn update_part(db: &Db, actor: &Actor, id: i64, data: Data) -> Result<
 /// und Bewegungen (wie EleLa). Verweigert, wenn Projekte es verwenden oder
 /// noch Bestand vorhanden ist.
 pub async fn delete_part(db: &Db, actor: &Actor, id: i64) -> Result<()> {
-    let mut tx = db.begin(&actor.user).await?;
+    // Stock lock: no booking may slip in between the stock check and the delete.
+    let mut tx = db.begin_stock(&actor.user).await?;
     let p = [Value::Int(id)];
     let used = tx
         .scalar("SELECT COUNT(*) AS n FROM projektpos WHERE Bauteil_ID = ?", &p)
@@ -468,7 +469,7 @@ pub async fn create_variant(db: &Db, actor: &Actor, mut data: Data) -> Result<i6
     let menge_min = data.shift_remove("menge_min").and_then(|v| v.as_f64());
     data.entry("smd".into()).or_insert(Value::Int(0));
     data.entry("status".into()).or_insert(Value::Int(0));
-    let mut tx = db.begin(&actor.user).await?;
+    let mut tx = db.begin_stock(&actor.user).await?;
     if crud::get_tx(&mut tx, "bauteil", bauteil_id).await?.is_none() {
         return Err(not_found(format!("Bauteil #{bauteil_id} nicht gefunden")));
     }
@@ -513,7 +514,8 @@ pub async fn update_variant(db: &Db, actor: &Actor, id: i64, data: Data) -> Resu
 }
 
 pub async fn delete_variant(db: &Db, actor: &Actor, id: i64) -> Result<()> {
-    let mut tx = db.begin(&actor.user).await?;
+    // Stock lock: no booking may slip in between the stock check and the delete.
+    let mut tx = db.begin_stock(&actor.user).await?;
     let p = [Value::Int(id)];
     let used = tx
         .scalar("SELECT COUNT(*) AS n FROM projektpos WHERE BauteilVariante_ID = ?", &p)

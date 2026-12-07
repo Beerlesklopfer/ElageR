@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-07 – Gleichzeitige Buchungen verlieren keine Menge mehr (PR `fix/buchung-mutex`)
+
+- Fehler: Zwei gleichzeitige Buchungen auf denselben Lagereintrag (zwei Browser, MCP und Web) lasen beide den alten Bestand und überschrieben sich; eine Buchung ging verloren, oder sie scheiterte an einer doppelten Journal-ID.
+- Eine Buchungssperre (Mutex) je Datenbank serialisiert jetzt alle Bestandsbuchungen einer ElageR-Instanz. Sie wird vor dem Öffnen der Transaktion genommen und erst nach Commit oder Rollback freigegeben (`Db::begin_stock`). Das gilt für Buchen, Inventur, Umlagern, Wareneingang, Produktion, Neuanlage einer Variante mit Bestand sowie das Löschen von Bauteil und Variante (Bestandsprüfung). Eine Buchung ohne diese Sperre wird mit einem internen Fehler abgewiesen.
+- Gegen andere Programme (EleLa, eine zweite ElageR-Instanz) sperrt die Datenbank: PostgreSQL und MySQL/MariaDB lesen den Lagereintrag mit `SELECT … FOR UPDATE`, SQLite öffnet Schreibtransaktionen schon bisher mit `BEGIN IMMEDIATE`.
+- Test: 40 parallele Buchungen auf einen Lagereintrag (SQLite mit einer und zwei Instanzen, optional PostgreSQL über `ELAGER_TEST_PG_URL`) prüfen Endbestand und lückenloses Journal `bauteilbewegung`.
+
 ### 2026-12-03 – Deploy-Skripte (PR `feat/lieferanten-api`)
 
 - `deploy.sh` (bash) und `deploy.fish` (fish): bauen Oberfläche und Programm, erzeugen in `dist/` ein `elager-<version>-linux-x86_64.tar.gz`, ein Debian-Paket `elager_<version>_amd64.deb` (mit `dpkg-deb`, sonst übersprungen) und `SHA256SUMS`, und installieren nach `/usr/bin/elager`.

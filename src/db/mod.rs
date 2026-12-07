@@ -65,6 +65,10 @@ pub struct Db {
     /// Verbindungs-URL ohne Passwort, für Anzeige.
     pub display_url: String,
     schema: Arc<RwLock<Schema>>,
+    /// Serialises all stock bookings of this process (read → check → write →
+    /// journal). Held from before `BEGIN` until after commit/rollback, see
+    /// [`Db::begin_stock`].
+    stock_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub struct ConnectOptions {
@@ -132,6 +136,7 @@ impl Db {
             readonly: opts.readonly,
             display_url,
             schema: Arc::new(RwLock::new(Schema::default())),
+            stock_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         db.reload_schema().await?;
         Ok(db)
@@ -239,7 +244,27 @@ impl Db {
             schema: self.schema.read().await.clone(),
             has_session,
             user: user.to_string(),
+            stock_guard: None,
         })
+    }
+
+    /// Starts a write transaction for stock bookings: takes the process-wide
+    /// stock mutex *before* `BEGIN` and keeps it inside the [`Tx`] until commit
+    /// or rollback (drop), so the next booking only starts after this one is
+    /// finished and sees its result. Every path that reads a stock quantity and
+    /// writes it back must use this (enforced in `stock::book_in_tx`).
+    ///
+    /// Other processes (EleLa, a second ElageR) are kept out by the database:
+    /// `BEGIN IMMEDIATE` on SQLite, `SELECT … FOR UPDATE` on the storage entry
+    /// for PostgreSQL and MySQL (see `stock::lock_entry`).
+    pub async fn begin_stock(&self, user: &str) -> Result<Tx> {
+        if self.readonly {
+            bail!("Datenbank ist schreibgeschützt geöffnet (--readonly)");
+        }
+        let guard = self.stock_lock.clone().lock_owned().await;
+        let mut tx = self.begin(user).await?;
+        tx.stock_guard = Some(guard);
+        Ok(tx)
     }
 
     fn prepare_sql(&self, sql: &str) -> String {
@@ -285,6 +310,9 @@ pub struct Tx {
     pub schema: Schema,
     has_session: bool,
     pub user: String,
+    /// Stock mutex of [`Db::begin_stock`]. Declared after `inner`, so on drop
+    /// the transaction is rolled back before the lock is released.
+    stock_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 pub struct ExecResult {
@@ -295,6 +323,11 @@ pub struct ExecResult {
 impl Tx {
     fn inner(&mut self) -> Result<&mut TxInner> {
         self.inner.as_mut().ok_or_else(|| anyhow!("Transaktion bereits beendet"))
+    }
+
+    /// True if this transaction was opened with [`Db::begin_stock`].
+    pub fn holds_stock_lock(&self) -> bool {
+        self.stock_guard.is_some()
     }
 
     pub async fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {

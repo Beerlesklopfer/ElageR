@@ -288,7 +288,7 @@ pub struct Received {
 /// „In Lager buchen“: Stück = Menge × VPE, Status eingelagert/Teillieferung,
 /// Einkaufspreis der Variante als gewichteter Mittelwert.
 pub async fn receive(db: &Db, actor: &Actor, id: i64, r: &Receive) -> Result<Received> {
-    let mut tx = db.begin(&actor.user).await?;
+    let mut tx = db.begin_stock(&actor.user).await?;
     let o = crud::get_tx(&mut tx, "bestellen", id)
         .await?
         .ok_or_else(|| not_found(format!("Bestellposition #{id} nicht gefunden")))?;
