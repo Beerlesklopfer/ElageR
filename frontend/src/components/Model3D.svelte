@@ -1,10 +1,11 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
-  // Standalone 3D view of a CAD file from the document folders: GLB, STL and OBJ are
-  // read in the browser; for a SolidCraft design, STEP or FreeCAD file the server
-  // hands over the mesh of the same name lying next to it. three.js is loaded only
-  // when a model is opened.
+  // Standalone 3D view of a CAD file from the document folders: GLB, STL, OBJ and
+  // STEP are read in the browser (STEP with OpenCascade compiled to WebAssembly,
+  // occt-import-js); for a SolidCraft design or FreeCAD file the server hands over
+  // the mesh of the same name lying next to it. three.js and OpenCascade are loaded
+  // only when a model is opened.
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
 
@@ -52,10 +53,38 @@
     return { THREE, GLTFLoader, STLLoader, OBJLoader, OrbitControls, RoomEnvironment };
   }
 
-  // glTF is Y-up (SolidCraft and KiCad convert on export); STL and OBJ from CAD tools
-  // are Z-up in millimetres and are turned upright here.
+  // OpenCascade (about 8 MB of WebAssembly), started once per page
+  let occtReady = null;
+  function loadOcct() {
+    occtReady ??= Promise.all([
+      import('occt-import-js'),
+      import('occt-import-js/dist/occt-import-js.wasm?url'),
+    ]).then(([m, wasm]) => (m.default ?? m)({ locateFile: () => wasm.default }))
+      .catch((e) => { occtReady = null; throw e; });
+    return occtReady;
+  }
+
+  // glTF is Y-up (SolidCraft and KiCad convert on export); STL, OBJ and STEP from CAD
+  // tools are Z-up in millimetres and are turned upright here.
   async function load({ THREE, GLTFLoader, STLLoader, OBJLoader }, kind, buf) {
-    const material = () => new THREE.MeshStandardMaterial({ color: 0xb9c2bd, metalness: 0.05, roughness: 0.6 });
+    const material = (color) => new THREE.MeshStandardMaterial({ color: color ?? 0xb9c2bd, metalness: 0.05, roughness: 0.6 });
+    if (kind === 'step') {
+      const occt = await loadOcct();
+      const res = occt.ReadStepFile(new Uint8Array(buf), { linearUnit: 'millimeter' });
+      if (!res?.success) throw new Error(t('model3d.step_failed'));
+      const g = new THREE.Group();
+      for (const m of res.meshes) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(m.attributes.position.array, 3));
+        if (m.attributes.normal) geo.setAttribute('normal', new THREE.Float32BufferAttribute(m.attributes.normal.array, 3));
+        geo.setIndex(new THREE.Uint32BufferAttribute(m.index.array, 1));
+        if (!m.attributes.normal) geo.computeVertexNormals();
+        const color = m.color ? new THREE.Color(m.color[0], m.color[1], m.color[2]) : null;
+        g.add(new THREE.Mesh(geo, material(color)));
+      }
+      g.rotation.x = -Math.PI / 2;
+      return { model: g, scale: 1 };
+    }
     if (kind === 'stl') {
       const geo = new STLLoader().parse(buf);
       geo.computeVertexNormals();

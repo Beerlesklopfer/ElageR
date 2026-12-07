@@ -226,8 +226,10 @@ fn ext_lower(p: &Path) -> String {
 }
 
 /// The mesh to show for a CAD file: a GLB, STL or OBJ file is its own mesh; for a
-/// model the browser cannot read (SolidCraft `.sc`, STEP, FreeCAD …) a mesh of the
-/// same name next to it (`Gehaeuse.sc` → `Gehaeuse.glb`). `p` is canonical.
+/// model the browser cannot read (SolidCraft `.sc`, FreeCAD …) a mesh of the same
+/// name next to it (`Gehaeuse.sc` → `Gehaeuse.glb`). A STEP file prefers such a
+/// mesh too and is otherwise triangulated in the browser (kind "step").
+/// `p` is canonical.
 pub fn mesh_for(fa: &FileAccess, p: &Path) -> Option<(PathBuf, &'static str)> {
     let ext = ext_lower(p);
     if let Some(m) = MESH_EXTS.iter().find(|m| **m == ext) {
@@ -245,7 +247,7 @@ pub fn mesh_for(fa: &FileAccess, p: &Path) -> Option<(PathBuf, &'static str)> {
             }
         }
     }
-    None
+    matches!(ext.as_str(), "step" | "stp").then(|| (p.to_path_buf(), "step"))
 }
 
 fn sc_open(p: &Path) -> anyhow::Result<zip::ZipArchive<std::fs::File>> {
@@ -384,6 +386,10 @@ mod tests {
         let (m, kind) = mesh_for(&fa, &sc).unwrap();
         assert_eq!((m.file_name().unwrap().to_str().unwrap(), kind), ("Gehaeuse.glb", "glb"));
         assert_eq!(mesh_for(&fa, &root.join("Gehaeuse.glb")).unwrap().1, "glb");
+        // a STEP file without a mesh next to it is read by the browser itself
+        let step = root.join("Buchse.step");
+        std::fs::write(&step, b"ISO-10303-21;").unwrap();
+        assert_eq!(mesh_for(&fa, &step).unwrap().1, "step");
         std::fs::remove_dir_all(&base).unwrap();
     }
 

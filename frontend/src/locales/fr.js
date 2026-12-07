@@ -375,6 +375,7 @@ export default {
   'model3d.loading': "Chargement du modèle 3D …",
   'model3d.hint': "Glisser pour tourner, clic droit pour déplacer, molette pour zoomer.",
   'model3d.empty': "Le fichier 3D ne contient aucune géométrie.",
+  'model3d.step_failed': "Le fichier STEP n’a pas pu être lu.",
   'cadview.model': "Modèle 3D",
   'cadview.design': "Conception",
   'cadview.thumbnail': "Aperçu de la conception",

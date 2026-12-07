@@ -782,7 +782,7 @@ async fn resolve_file(st: &AppState, raw: &str) -> Result<Result<std::path::Path
 }
 
 /// The mesh the 3D viewer shows for a CAD file (see `files::mesh_for`); the format
-/// is in `X-ElageR-Mesh` (glb, stl, obj), the file it came from in `X-ElageR-Mesh-File`.
+/// is in `X-ElageR-Mesh` (glb, stl, obj, step), the file it came from in `X-ElageR-Mesh-File`.
 async fn files_model(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
     let p = match resolve_file(&st, &q.path).await? {
         Ok(p) => p,

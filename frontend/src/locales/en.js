@@ -375,6 +375,7 @@ export default {
   'model3d.loading': "Loading the 3D model …",
   'model3d.hint': "Drag to rotate, right-drag to pan, wheel to zoom.",
   'model3d.empty': "The 3D file contains no geometry.",
+  'model3d.step_failed': "The STEP file could not be read.",
   'cadview.model': "3D model",
   'cadview.design': "Design",
   'cadview.thumbnail': "Thumbnail of the design",
