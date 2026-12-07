@@ -248,17 +248,23 @@ pub fn mesh_for(fa: &FileAccess, p: &Path) -> Option<(PathBuf, &'static str)> {
     None
 }
 
+fn sc_open(p: &Path) -> anyhow::Result<zip::ZipArchive<std::fs::File>> {
+    let f = std::fs::File::open(p).map_err(|e| anyhow::anyhow!("Datei nicht lesbar: {e}"))?;
+    zip::ZipArchive::new(f).map_err(|_| anyhow::anyhow!("keine gültige SolidCraft-Datei (ZIP beschädigt)"))
+}
+
 /// Largest member of a SolidCraft file read into memory.
 const SC_MEMBER_MAX: u64 = 32 * 1024 * 1024;
 
 fn sc_member(p: &Path, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
-    let mut z = zip::ZipArchive::new(std::fs::File::open(p)?)?;
+    let mut z = sc_open(p)?;
     let Ok(f) = z.by_name(name) else { return Ok(None) };
     if f.size() > SC_MEMBER_MAX {
         anyhow::bail!("{name} in der SolidCraft-Datei ist zu groß");
     }
     let mut buf = Vec::with_capacity(f.size() as usize);
-    std::io::Read::read_to_end(&mut std::io::Read::take(f, SC_MEMBER_MAX), &mut buf)?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(f, SC_MEMBER_MAX), &mut buf)
+        .map_err(|_| anyhow::anyhow!("{name} in der SolidCraft-Datei ist beschädigt"))?;
     Ok(Some(buf))
 }
 
@@ -268,13 +274,13 @@ fn sc_member(p: &Path, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
 pub fn sc_info(p: &Path) -> anyhow::Result<serde_json::Value> {
     use serde_json::{json, Value};
     let container = sc_member(p, "container.json")?.ok_or_else(|| anyhow::anyhow!("keine SolidCraft-Datei"))?;
-    let container: Value = serde_json::from_slice(&container)?;
+    let container: Value = serde_json::from_slice(&container).map_err(|_| anyhow::anyhow!("keine SolidCraft-Datei"))?;
     let format = container["format"].as_str().unwrap_or("").to_string();
     if !format.starts_with("solidcraft-container/") {
         anyhow::bail!("keine SolidCraft-Datei");
     }
     let doc: Value = match sc_member(p, "document.json")? {
-        Some(b) => serde_json::from_slice(&b)?,
+        Some(b) => serde_json::from_slice(&b).map_err(|_| anyhow::anyhow!("document.json der SolidCraft-Datei ist beschädigt"))?,
         None => Value::Null,
     };
     let features: Vec<Value> = doc["features"]
@@ -298,7 +304,7 @@ pub fn sc_info(p: &Path) -> anyhow::Result<serde_json::Value> {
     let app = sc_member(p, "cache/thumbnail.json")?
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v["app"].as_str().map(str::to_string));
-    let thumbnail = zip::ZipArchive::new(std::fs::File::open(p)?)?.by_name("cache/thumbnail.png").is_ok();
+    let thumbnail = sc_open(p)?.by_name("cache/thumbnail.png").is_ok();
     Ok(json!({
         "format": format,
         "app": app,

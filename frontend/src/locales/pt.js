@@ -374,6 +374,7 @@ export default {
   'model3d.right': "Lado",
   'model3d.loading': "A carregar o modelo 3D …",
   'model3d.hint': "Arrastar roda, arrastar com o botão direito desloca, a roda faz zoom.",
+  'model3d.empty': "O ficheiro 3D não contém geometria.",
   'cadview.model': "Modelo 3D",
   'cadview.design': "Projeto",
   'cadview.thumbnail': "Pré-visualização do projeto",

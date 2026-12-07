@@ -47,8 +47,9 @@
         <button role="tab" aria-selected={tab === 'info'} class:on={tab === 'info'} onclick={() => (tab = 'info')}>{t('cadview.design')}</button>
       </div>
     {/if}
+    <!-- the model stays loaded while the design tab is shown -->
+    <div class:gone={tab !== '3d'}><Model3D {path} /></div>
     {#if tab === '3d'}
-      <Model3D {path} />
     {:else if infoError}
       <p class="empty">{infoError}</p>
     {:else if info}
@@ -56,8 +57,8 @@
         {#if info.thumbnail}<img src={thumbUrl(path)} alt={t('cadview.thumbnail')} />{/if}
         <div>
           <p class="muted small">
-            {t('cadview.made_with', { app: info.app ?? '?' })}
-            {#if info.mesh} · {t('cadview.mesh', { file: info.mesh })}{:else} · {t('cadview.no_mesh')}{/if}
+            {#if info.app}{t('cadview.made_with', { app: info.app })} · {/if}
+            {#if info.mesh}{t('cadview.mesh', { file: info.mesh })}{:else}{t('cadview.no_mesh')}{/if}
           </p>
           {#if info.components.length}
             <h3>{t('cadview.components')}</h3>
@@ -83,6 +84,7 @@
 </Modal>
 
 <style>
+  .gone { display: none; }
   .seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: var(--r-s); overflow: hidden; justify-self: start; }
   .seg button { border: 0; background: var(--silk); padding: 4px 10px; cursor: pointer; color: var(--ink-2); }
   .seg button + button { border-left: 1px solid var(--line-2); }

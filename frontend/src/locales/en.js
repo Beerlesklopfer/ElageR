@@ -374,6 +374,7 @@ export default {
   'model3d.right': "Side",
   'model3d.loading': "Loading the 3D model …",
   'model3d.hint': "Drag to rotate, right-drag to pan, wheel to zoom.",
+  'model3d.empty': "The 3D file contains no geometry.",
   'cadview.model': "3D model",
   'cadview.design': "Design",
   'cadview.thumbnail': "Thumbnail of the design",

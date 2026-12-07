@@ -100,7 +100,11 @@
               {#if e.is_dir}
                 <button class="link dir" onclick={() => (stack = [...stack, e.path])}>📁 {e.name}</button>
               {:else}
-                <a href={fileUrl(e.path)} target="_blank" rel="noopener">{e.name}</a>
+                {#if viewable(e.name)}
+                  <button class="link" onclick={() => (viewing = e.path)}>{e.name}</button>
+                {:else}
+                  <a href={fileUrl(e.path)} target="_blank" rel="noopener">{e.name}</a>
+                {/if}
               {/if}
             </td>
             <td><span class="kind k-{e.kind}">{label(e.kind)}</span></td>
@@ -131,7 +135,13 @@
       <tbody>
         {#each shown as e (e.path)}
           <tr>
-            <td><a href={fileUrl(e.path)} target="_blank" rel="noopener">{e.rel}</a></td>
+            <td>
+              {#if viewable(e.name)}
+                <button class="link" onclick={() => (viewing = e.path)}>{e.rel}</button>
+              {:else}
+                <a href={fileUrl(e.path)} target="_blank" rel="noopener">{e.rel}</a>
+              {/if}
+            </td>
             <td class="num mono">{size(e.size)}</td>
             <td class="muted small">{e.modified ?? ''}</td>
             <td class="num">{#if viewable(e.name)}<button class="btn small quiet" onclick={() => (viewing = e.path)}>{t('files.view3d')}</button>{/if}</td>

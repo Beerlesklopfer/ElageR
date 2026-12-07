@@ -374,6 +374,7 @@ export default {
   'model3d.right': "Seite",
   'model3d.loading': "3D-Modell wird geladen …",
   'model3d.hint': "Ziehen dreht, rechts ziehen verschiebt, Mausrad zoomt.",
+  'model3d.empty': "Die 3D-Datei enthält keine Geometrie.",
   'cadview.model': "3D-Modell",
   'cadview.design': "Konstruktion",
   'cadview.thumbnail': "Vorschaubild der Konstruktion",

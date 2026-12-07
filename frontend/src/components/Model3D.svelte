@@ -30,7 +30,7 @@
         if (cancelled) return;
         const kind = res.headers.get('X-ElageR-Mesh') || 'glb';
         meshFile = decodeURIComponent(res.headers.get('X-ElageR-Mesh-File') || '');
-        view = await mount(three, kind, buf);
+        view = await mount(three, kind, buf, () => cancelled);
         if (cancelled) { view.dispose(); view = null; return; }
         status = 'ready';
       } catch (e) {
@@ -75,9 +75,12 @@
     return { model: gltf.scene, scale: 1000 };
   }
 
-  async function mount(three, kind, buf) {
+  async function mount(three, kind, buf, isCancelled) {
     const { THREE, OrbitControls, RoomEnvironment } = three;
     const { model, scale } = await load(three, kind, buf);
+    if (isCancelled()) return { setView() {}, dispose() {} };
+    const bounds = new THREE.Box3().setFromObject(model);
+    if (bounds.isEmpty() || !Number.isFinite(bounds.getSize(new THREE.Vector3()).length())) throw new Error(t('model3d.empty'));
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.toneMapping = THREE.NeutralToneMapping;
@@ -86,7 +89,9 @@
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#e8ece9');
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const room = new RoomEnvironment();
+    const env = pmrem.fromScene(room, 0.04).texture;
+    room.dispose();
     scene.environment = env;
     scene.environmentIntensity = 0.55;
     scene.add(new THREE.HemisphereLight(0xffffff, 0x445550, 0.4));
@@ -133,8 +138,7 @@
         right: [1, 0, 0],
       }[which];
       camera.position.set(...dir).normalize().multiplyScalar(dist);
-      camera.up.set(0, 1, 0);
-      if (which === 'top') camera.up.set(0, 0, -1);
+      // OrbitControls keeps the up vector of its construction: always Y up
       controls.target.set(0, 0, 0);
       camera.lookAt(0, 0, 0);
       controls.update();
@@ -163,10 +167,15 @@
         controls.dispose();
         model.traverse((o) => {
           o.geometry?.dispose();
-          for (const m of [o.material].flat().filter(Boolean)) m.dispose();
+          for (const m of [o.material].flat().filter(Boolean)) {
+            for (const v of Object.values(m)) if (v?.isTexture) v.dispose();
+            m.dispose();
+          }
         });
         env.dispose();
         pmrem.dispose();
+        // free the WebGL context too: browsers allow only a few at a time
+        renderer.forceContextLoss();
         renderer.dispose();
         renderer.domElement.remove();
       },
