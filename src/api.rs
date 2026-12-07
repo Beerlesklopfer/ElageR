@@ -287,7 +287,6 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "ai_readonly": st.ai_readonly,
         "ini_path": st.ini_path,
         "files_enabled": st.files.enabled(),
-        "open_local": st.loopback_only && st.files.enabled(),
         // ElageR runs on this machine: desktop actions (open in KiCad) make sense
         "local": st.loopback_only,
         "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
@@ -1012,9 +1011,6 @@ mod origin_tests {
 // Settings files (EleLa.ini, ElageR.ini) and the server-side path chooser
 // ---------------------------------------------------------------------------
 
-/// Settings, folder browser and connection test only for this computer, or with a
-/// token: otherwise anyone in the network could rewrite the settings, look around
-/// the server or probe hosts.
 #[derive(Deserialize)]
 struct OpenKicad {
     /// Project folder or KiCad file as stored (EleLa form, placeholders allowed).
@@ -1045,16 +1041,23 @@ async fn open_kicad(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> 
     let how = tokio::task::spawn_blocking({
         let file = file.clone();
         move || {
-            // not the desktop's default handler: `.kicad_pro` is JSON and would open in a text editor
-            crate::kicadapp::launch(crate::kicadapp::Tool::Kicad, std::slice::from_ref(&file))
-                .or_else(|_| open::that_detached(&file).map(|_| "Standardprogramm".to_string()))
+            // not the desktop's default handler: `.kicad_pro` is JSON and would open in a
+            // text editor. Only a schematic or board without project falls back to it.
+            let pro = file.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("kicad_pro"));
+            crate::kicadapp::launch(crate::kicadapp::Tool::Kicad, std::slice::from_ref(&file)).or_else(|e| {
+                if pro {
+                    Err(e.to_string())
+                } else {
+                    open::that_detached(&file).map(|_| "Standardprogramm".to_string()).map_err(|e| e.to_string())
+                }
+            })
         }
     })
     .await
     .map_err(anyhow::Error::from)?
-    .map_err(|e| anyhow::anyhow!("KiCad nicht startbar: {e}"))?;
+    .map_err(|e| DomainError::Conflict(format!("KiCad nicht startbar: {e} (Pfad mit ELAGER_KICAD setzen)")))?;
     tracing::info!("KiCad geöffnet ({how}): {}", file.display());
-    Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()) })))
+    Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()), "how": how })))
 }
 
 /// Opens a SolidCraft design (`.sc`) or a STEP file in SolidCraft. Like KiCad only
@@ -1083,6 +1086,9 @@ async fn open_solidcraft(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> 
     Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()) })))
 }
 
+/// Settings, folder browser and connection test only for this computer, or with a
+/// token: otherwise anyone in the network could rewrite the settings, look around
+/// the server or probe hosts.
 fn server_tools_allowed(st: &AppState) -> Result<(), ApiError> {
     if !st.loopback_only && st.token.is_none() {
         return Err(DomainError::Conflict("Im Netzwerk ohne --token gesperrt: Einstellungen, Ordnerauswahl und Verbindungstest nur lokal oder mit Token".into()).into());
