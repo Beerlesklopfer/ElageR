@@ -4,6 +4,21 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-07 – Bauteil: CAD-Daten je Variante (PR `feat/bauteil-cad`)
+
+- CAD-Daten im Variantenbaum des Bauteil-Dialogs: „▸ CAD“ in der Zeile einer Variante klappt darunter ihre ECAD-Daten auf, gegliedert nach CAD-Programm (zunächst KiCad), gespeichert wie in EleLa:
+  - Symbol an der Variante (`bauteilvariante.Library` + `LibraryRef`, eingegeben als `Bibliothek:Symbol`);
+  - Footprints am Gehäuse der Variante (`gehause.LibraryRef` als JSON `{"F1": "Bibliothek:Footprint", …}`), mit Hinweis, wenn mehrere Varianten dasselbe Gehäuse nutzen;
+  - 3D-Modelle aus der Footprint-Datei (`(model …)`), nur zur Ansicht.
+- ElageR prüft Symbol, Footprint und 3D-Modelle gegen die lokalen KiCad-Bibliotheken (`sym-lib-table`/`fp-lib-table` der neuesten KiCad-Version, Pfadvariablen aus `kicad_common.json`, Umgebung und Installationsstandard; Symbol-Ordner `.kicad_symdir` von KiCad 9+) und zeigt gefunden/fehlt samt Dateipfad. Im Netzwerk ohne Token werden die Bibliotheken nicht geprüft. API: `GET /api/parts/{id}/cad`.
+- Review-Befunde (Fable):
+  - Speichern der Footprints ersetzt in `gehause.LibraryRef` nur die `F<n>`-Schlüssel. Andere Schlüssel und Nicht-Text-Werte bleiben unverändert. Vorhandene Footprints behalten ihren Slot (Lücken wie `F1`/`F3` bleiben), neue bekommen den nächsten freien `F<n>`. Die Oberfläche zeigt den echten Slot statt der laufenden Nummer. Die Antwort von `GET /api/parts/{id}/cad` enthält dazu je Variante `package_ref` (das gespeicherte JSON-Objekt). Als Footprint gelten nur noch `F<n>`-Schlüssel.
+  - Symbol- und Footprint-Namen mit `/`, `\` oder `..` gelten als „nicht gefunden“. Kein Name kann aus dem Bibliotheksordner heraus zeigen.
+  - Die CAD-Daten eines Bauteils werden einmal für alle aufgeklappten Varianten geladen, jede Symbolbibliothek einmal je Anfrage gelesen. Nach dem Speichern zeigen alle offenen Varianten den neuen Stand, auch bei geteiltem Gehäuse. Ungespeicherte Eingaben einer anderen Variante bleiben dabei erhalten.
+  - Bibliothek und Symbolname werden vor dem Speichern auf die 70 Zeichen von EleLa geprüft (`VARCHAR(70)`), statt dass ein roher Datenbankfehler kommt.
+  - Ausgeblendete 3D-Modelle: `(hide yes)` und das ältere bloße `hide` blenden aus, `(hide no)` nicht mehr.
+  - Der Sprachschlüssel `part.tab.cad` heißt jetzt `cad.toggle`.
+
 ### 2026-12-07 – Desktop-Starter und systemd-Dienst (PR `feat/desktop-dateien`)
 
 - Desktop-Starter `packaging/linux/elager.desktop` „ElageR“ (`elager serve`, Namen und Beschreibungen EN/DE/FR/ES/PT, mit `desktop-file-validate` geprüft): startet den Server im Hintergrund und öffnet die Oberfläche im Browser. Dazu das Programmsymbol `elager.svg` (wie das Favicon).
