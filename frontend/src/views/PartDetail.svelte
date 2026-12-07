@@ -1,6 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  import { untrack } from 'svelte';
   import { api, qs } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
   import { qty, money, dateTime } from '../lib/format.js';
@@ -21,7 +22,19 @@
   let tab = $state('variants');
   // variants whose CAD data (symbol, footprints, 3D models) is unfolded below their row
   let cadOpen = $state({});
-  $effect(() => { id; cadOpen = {}; });
+  // CAD data of the part: loaded once for all open variant rows (GET /parts/{id}/cad
+  // reads the KiCad libraries), reloaded after a save so every row is current
+  let cad = $state(null);
+  let cadFor = null;
+  $effect(() => { id; cadOpen = {}; cad = null; cadFor = null; });
+  async function loadCad() {
+    const want = id;
+    cadFor = want;
+    try { const r = await api.get(`/parts/${want}/cad`); if (cadFor === want) cad = r; } catch (e) { fail(e); }
+  }
+  $effect(() => {
+    if (Object.values(cadOpen).some(Boolean) && untrack(() => cadFor) !== id) loadCad();
+  });
 
   // dialogs
   let varOpen = $state(false);
@@ -38,8 +51,11 @@
   let stockEntry = $state(null);
   let stockVariant = $state(null);
 
+  // the part the loaded data belongs to, so a reload can tell itself apart from a switch
+  let dFor = null;
   async function load() {
-    try { d = await api.get(`/parts/${id}`); } catch (e) { fail(e); }
+    const want = id;
+    try { const r = await api.get(`/parts/${want}`); dFor = want; d = r; } catch (e) { fail(e); }
   }
   $effect(() => { load(); });
 
@@ -47,12 +63,21 @@
   const PART_KEYS = ['bezeichnung', 'tree_typ_id', 'beschreibung', 'info', 'handbuch'];
   let form = $state({});
   let base = {};
+  let formFor = null;
+  const norm = (v) => (v === '' || v === undefined ? null : v);
   $effect(() => {
     if (!d) return;
-    base = Object.fromEntries(PART_KEYS.map((k) => [k, d.bauteil[k] ?? null]));
-    form = { ...base };
+    const fresh = Object.fromEntries(PART_KEYS.map((k) => [k, d.bauteil[k] ?? null]));
+    untrack(() => {
+      // a reload of the same part (after saving a variant, supplier or storage entry)
+      // keeps the fields the user has changed but not saved yet; only a new part resets the form
+      const next = { ...fresh };
+      if (formFor === dFor) for (const k of PART_KEYS) if (norm(form[k]) !== norm(base[k])) next[k] = form[k];
+      base = fresh;
+      form = next;
+      formFor = dFor;
+    });
   });
-  const norm = (v) => (v === '' || v === undefined ? null : v);
   const dirty = $derived(!!d && PART_KEYS.some((k) => norm(form[k]) !== norm(base[k])));
   // leaving the popup (✕, Esc, back, menu) with unsaved changes asks first
   $effect(() => {
@@ -69,7 +94,8 @@
     try { await api.put(`/parts/${id}`, changes); toast(t('common.saved')); base = { ...form }; refresh(); } catch (err) { fail(err); } finally { saving = false; }
   }
   const discard = () => (form = { ...base });
-  const refresh = () => { load(); onchange?.(); };
+  // a changed variant (e.g. its package) changes its CAD data too
+  const refresh = () => { load(); onchange?.(); if (cadFor !== null) loadCad(); };
 
   const statusOpts = Array.from({ length: 8 }, (_, i) => ({ value: i, label: codeText('variante_status', i) }));
   const manufacturers = $derived(opts(lookups.addresses.filter((a) => a.hersteller)));
@@ -245,13 +271,13 @@
                   <td class="num rowbtns">
                     <button class="btn small" onclick={() => stock('in', null, v)}>{t('storage.book_in')}</button>
                     <button class="btn small" onclick={() => orderVariant(v)}>{t('variant.order')}</button>
-                    <button class="btn small quiet" aria-expanded={!!cadOpen[v.id]} onclick={() => (cadOpen[v.id] = !cadOpen[v.id])}>{cadOpen[v.id] ? '▾' : '▸'} {t('part.tab.cad')}</button>
+                    <button class="btn small quiet" aria-expanded={!!cadOpen[v.id]} onclick={() => (cadOpen[v.id] = !cadOpen[v.id])}>{cadOpen[v.id] ? '▾' : '▸'} {t('cad.toggle')}</button>
                     <button class="btn small quiet" onclick={() => editVariant(v)}>{t('common.edit')}</button>
                     <button class="btn small quiet danger" onclick={() => deleteVariant(v)} aria-label={t('common.delete')}>✕</button>
                   </td>
                 </tr>
                 {#if cadOpen[v.id]}
-                  <tr class="cadrow"><td colspan="6"><CadVariant partId={id} variantId={v.id} onchange={refresh} /></td></tr>
+                  <tr class="cadrow"><td colspan="6"><CadVariant {cad} variantId={v.id} onsaved={() => { load(); onchange?.(); return loadCad(); }} /></td></tr>
                 {/if}
               {/each}
             </tbody>
@@ -260,7 +286,6 @@
           <p class="empty">{t('part.no_variants')}</p>
         {/if}
         <div><button class="btn" onclick={newVariant}>{t('part.new_variant')}</button></div>
-
 
       {:else if tab === 'storage'}
         {#if d.lager.length}

@@ -289,7 +289,6 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "ai_readonly": st.ai_readonly,
         "ini_path": st.ini_path,
         "files_enabled": st.files.enabled(),
-        "open_local": st.loopback_only && st.files.enabled(),
         // ElageR runs on this machine: desktop actions (open in KiCad) make sense
         "local": st.loopback_only,
         "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
@@ -690,6 +689,8 @@ pub async fn resolve_blocking(st: &AppState, raw: &str) -> anyhow::Result<Option
 
 /// Largest file delivered in one piece.
 const MAX_FILE: u64 = 256 * 1024 * 1024;
+/// Largest STEP file the 3D viewer triangulates in the browser (also in Model3D.svelte).
+const MAX_STEP: u64 = 50 * 1024 * 1024;
 
 /// Types a browser may show inline; everything else (HTML, SVG, …) is a download,
 /// so files from the document folders can never run script on the API's origin.
@@ -821,6 +822,19 @@ async fn files_model(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Resul
     let len = tokio::fs::metadata(&mesh).await.map_err(anyhow::Error::from)?.len();
     if len > MAX_FILE {
         return Ok((StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error": "3D-Netz ist zu groß"}))).into_response());
+    }
+    // STEP is triangulated in the browser: its memory need is a multiple of the file size
+    if kind == "step" && len > MAX_STEP {
+        let stem = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Ok((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"error": format!(
+                "STEP-Datei ist mit {} MB zu groß für die Anzeige im Browser (höchstens {} MB). Lege daneben ein „{stem}.glb“ ab (Export aus dem CAD-Programm), dann zeigt ElageR dieses.",
+                len.div_ceil(1024 * 1024),
+                MAX_STEP / (1024 * 1024)
+            )})),
+        )
+            .into_response());
     }
     let bytes = tokio::fs::read(&mesh).await.map_err(anyhow::Error::from)?;
     let name = mesh.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1032,9 +1046,6 @@ mod origin_tests {
 // Settings files (EleLa.ini, ElageR.ini) and the server-side path chooser
 // ---------------------------------------------------------------------------
 
-/// Settings, folder browser and connection test only for this computer, or with a
-/// token: otherwise anyone in the network could rewrite the settings, look around
-/// the server or probe hosts.
 #[derive(Deserialize)]
 struct OpenKicad {
     /// Project folder or KiCad file as stored (EleLa form, placeholders allowed).
@@ -1065,16 +1076,23 @@ async fn open_kicad(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> 
     let how = tokio::task::spawn_blocking({
         let file = file.clone();
         move || {
-            // not the desktop's default handler: `.kicad_pro` is JSON and would open in a text editor
-            crate::kicadapp::launch(crate::kicadapp::Tool::Kicad, std::slice::from_ref(&file))
-                .or_else(|_| open::that_detached(&file).map(|_| "Standardprogramm".to_string()))
+            // not the desktop's default handler: `.kicad_pro` is JSON and would open in a
+            // text editor. Only a schematic or board without project falls back to it.
+            let pro = file.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("kicad_pro"));
+            crate::kicadapp::launch(crate::kicadapp::Tool::Kicad, std::slice::from_ref(&file)).or_else(|e| {
+                if pro {
+                    Err(e.to_string())
+                } else {
+                    open::that_detached(&file).map(|_| "Standardprogramm".to_string()).map_err(|e| e.to_string())
+                }
+            })
         }
     })
     .await
     .map_err(anyhow::Error::from)?
-    .map_err(|e| anyhow::anyhow!("KiCad nicht startbar: {e}"))?;
+    .map_err(|e| DomainError::Conflict(format!("KiCad nicht startbar: {e} (Pfad mit ELAGER_KICAD setzen)")))?;
     tracing::info!("KiCad geöffnet ({how}): {}", file.display());
-    Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()) })))
+    Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()), "how": how })))
 }
 
 /// Opens a SolidCraft design (`.sc`) or a STEP file in SolidCraft. Like KiCad only
@@ -1103,6 +1121,9 @@ async fn open_solidcraft(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> 
     Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()) })))
 }
 
+/// Settings, folder browser and connection test only for this computer, or with a
+/// token: otherwise anyone in the network could rewrite the settings, look around
+/// the server or probe hosts.
 fn server_tools_allowed(st: &AppState) -> Result<(), ApiError> {
     if !st.loopback_only && st.token.is_none() {
         return Err(DomainError::Conflict("Im Netzwerk ohne --token gesperrt: Einstellungen, Ordnerauswahl und Verbindungstest nur lokal oder mit Token".into()).into());

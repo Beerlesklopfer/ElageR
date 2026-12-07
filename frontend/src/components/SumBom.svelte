@@ -68,7 +68,7 @@
       </tr>
     </thead>
     <tbody>
-      {#each sum.lines as l (l.variante_id ?? `x${l.designators[0]}`)}
+      {#each sum.lines as l, i (l.variante_id != null ? `v${l.variante_id}` : `x${i}`)}
         <tr class:unlinked={!l.variante_id}>
           <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`} onclick={partClick(l.bauteil_id, reload)}>{l.bauteil}</a>{:else}{l.bauteil}{/if}</td>
           <td class="muted">{pkg(l)}</td>

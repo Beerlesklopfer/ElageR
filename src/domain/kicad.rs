@@ -332,7 +332,6 @@ pub fn schematic_text(text: &str) -> Result<Schematic> {
     walk(&parse(text)?, None, None)
 }
 
-/// Sort key for designators: C2 before C10.
 /// The KiCad project to open for a project folder or file: a `.kicad_pro` is taken as
 /// it is; a schematic or board opens its sibling `.kicad_pro` if there is one, else
 /// itself; in a folder the `.kicad_pro` named like the folder wins, otherwise the
@@ -364,6 +363,7 @@ pub fn project_file(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Sort key for designators: C2 before C10.
 pub fn natural(r: &str) -> (String, u64, String) {
     let prefix: String = r.chars().take_while(|c| !c.is_ascii_digit()).collect();
     let rest = &r[prefix.len()..];

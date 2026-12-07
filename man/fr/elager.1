@@ -526,8 +526,24 @@ code 0.
 Si le processus d'arrière-plan se termine aussitôt ou ne répond pas à temps,
 les dernières lignes qu'il a écrites dans le journal sont affichées et le
 code de retour est 1.
-Si le port est déjà occupé (une autre instance d'ElageR tourne-t-elle
-déjà\~?), rien n'est lancé.
+Si ElageR du même utilisateur répond déjà sur le port, rien n'est lancé\~:
+sa page s'ouvre dans le navigateur (sauf avec
+.BR \-\-no\-browser )
+et le code de retour est 0 \(em le lanceur de bureau
+.B ElageR
+appelle
+.B elager serve
+à chaque clic.
+Avec
+.BR \-f ,
+ce cas se termine aussi avec 0, avant l'ouverture de la base.
+ElageR ne rejoint jamais l'instance d'un programme d'un autre utilisateur\~:
+code de retour 77 (voir
+.BR "CODE DE RETOUR" ).
+Tout autre programme sur le port est une erreur.
+Si le démarrage échoue et que la sortie d'erreur n'est pas un terminal
+(lanceur de bureau), le message s'affiche aussi en notification de bureau
+.RB ( notify\-send ).
 .PP
 Arrêtez le serveur en arrière-plan avec
 .BI "kill " pid
@@ -540,7 +556,31 @@ Pour systemd
 .RB ( Type=simple ),
 les conteneurs et le débogage, utilisez
 .BR \-f .
-Une unité minimale\~:
+Les paquets fournissent l'unité utilisateur
+.I /usr/lib/systemd/user/elager.service
+.RB ( "elager serve \-\-foreground \-\-no\-browser" ,
+.BR Restart=on\-failure ,
+.B RestartPreventExitStatus
+et
+.B SuccessExitStatus
+pour 77 et 78) et le lanceur
+.IR /usr/share/applications/elager.desktop .
+Le paquet Debian active l'unité pour tous les utilisateurs lors de la
+première installation
+.RB ( "systemctl \-\-global enable" \~;
+une mise à jour ne touche pas à ce réglage)\~; elle démarre à la prochaine
+connexion.
+Par utilisateur\~:
+.B systemctl \-\-user start elager
+la démarre tout de suite,
+.B systemctl \-\-user mask \-\-now elager
+la désactive.
+Sur une machine à plusieurs utilisateurs, donnez à chacun son propre port
+.RB ( "[Server] Bind"
+dans
+.IR ElageR.ini )\~;
+sinon le service du deuxième utilisateur se termine avec le code 77.
+Une unité système minimale\~:
 .PP
 .in +4n
 .EX
@@ -716,15 +756,26 @@ le serveur en arrière-plan a été lancé et répond, ou le serveur au premier
 plan s'est arrêté normalement.
 .TP
 .B 1
-Une erreur s'est produite (base injoignable, aucun
-.I EleLa.ini
-trouvé, pas une base EleLa, port occupé, échec du processus d'arrière-plan,
+Une erreur s'est produite (base injoignable, pas une base EleLa, port occupé, échec du processus d'arrière-plan,
 etc.).
 Le message est écrit sur la sortie d'erreur standard, précédé de
 .BR Fehler: .
 .TP
 .B 2
 Ligne de commande invalide (option inconnue, valeur invalide).
+.TP
+.B 77
+.B serve
+a été refusé parce qu'un programme d'un autre utilisateur écoute sur le
+port\~; ElageR ne rejoint jamais l'instance d'un autre utilisateur.
+L'unité systemd ne redémarre pas et ne passe pas en échec.
+.TP
+.B 78
+Aucune base configurée\~: aucun
+.I EleLa.ini
+trouvé et pas de
+.BR \-\-db .
+L'unité systemd ne redémarre pas et ne passe pas en échec.
 .SH EXEMPLES
 Démarrer à côté du fichier
 .IR EleLa.ini ,

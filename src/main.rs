@@ -133,7 +133,13 @@ async fn shutdown_signal() {
 async fn main() {
     if let Err(e) = run().await {
         eprintln!("Fehler: {e:#}");
-        let code = if e.downcast_ref::<daemon::NoDatabase>().is_some() { daemon::EXIT_CONFIG } else { 1 };
+        let code = if e.downcast_ref::<daemon::NoDatabase>().is_some() {
+            daemon::EXIT_CONFIG
+        } else if e.downcast_ref::<daemon::ForeignPort>().is_some() {
+            daemon::EXIT_FOREIGN_PORT
+        } else {
+            1
+        };
         std::process::exit(code);
     }
 }
@@ -231,6 +237,16 @@ async fn run() -> Result<()> {
     }
 
     let (url, ini_path) = db_url(&cli)?;
+    if let (Some(Cmd::Serve), Some(bind)) = (&cli.cmd, cli.bind) {
+        // before the database is opened: the server of another OS user is never
+        // joined (exit 77), our own one means there is nothing to do. Foreground
+        // (systemd unit, -f): otherwise the unit would restart in a loop.
+        daemon::check_port_owner(bind)?;
+        if daemon::elager_running(bind) {
+            tracing::info!("ElageR läuft bereits auf {} – nichts zu tun", daemon::browser_url(bind));
+            return Ok(());
+        }
+    }
     let files = files::FileAccess::new(&cli.doc_root, &cli.path_map)?;
     let db = db::Db::connect(db::ConnectOptions {
         url,
@@ -277,12 +293,6 @@ async fn run() -> Result<()> {
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
             let ddl_db = state.db.clone();
             let app = api::router(state);
-            // Foreground (systemd unit, -f): another ElageR on the port is not an
-            // error, otherwise the unit would restart in a loop.
-            if daemon::elager_running(bind) {
-                tracing::info!("ElageR läuft bereits auf {} – nichts zu tun", daemon::browser_url(bind));
-                return Ok(());
-            }
             let listener = tokio::net::TcpListener::bind(bind)
                 .await
                 .with_context(|| format!("Port {bind} belegt?"))?;

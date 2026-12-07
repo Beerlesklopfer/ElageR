@@ -258,8 +258,7 @@ fn sc_open(p: &Path) -> anyhow::Result<zip::ZipArchive<std::fs::File>> {
 /// Largest member of a SolidCraft file read into memory.
 const SC_MEMBER_MAX: u64 = 32 * 1024 * 1024;
 
-fn sc_member(p: &Path, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
-    let mut z = sc_open(p)?;
+fn sc_member(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
     let Ok(f) = z.by_name(name) else { return Ok(None) };
     if f.size() > SC_MEMBER_MAX {
         anyhow::bail!("{name} in der SolidCraft-Datei ist zu groß");
@@ -275,13 +274,15 @@ fn sc_member(p: &Path, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
 /// stored as SolidCraft B-rep, which only SolidCraft reads.
 pub fn sc_info(p: &Path) -> anyhow::Result<serde_json::Value> {
     use serde_json::{json, Value};
-    let container = sc_member(p, "container.json")?.ok_or_else(|| anyhow::anyhow!("keine SolidCraft-Datei"))?;
+    // one open archive for all members
+    let mut z = sc_open(p)?;
+    let container = sc_member(&mut z, "container.json")?.ok_or_else(|| anyhow::anyhow!("keine SolidCraft-Datei"))?;
     let container: Value = serde_json::from_slice(&container).map_err(|_| anyhow::anyhow!("keine SolidCraft-Datei"))?;
     let format = container["format"].as_str().unwrap_or("").to_string();
     if !format.starts_with("solidcraft-container/") {
         anyhow::bail!("keine SolidCraft-Datei");
     }
-    let doc: Value = match sc_member(p, "document.json")? {
+    let doc: Value = match sc_member(&mut z, "document.json")? {
         Some(b) => serde_json::from_slice(&b).map_err(|_| anyhow::anyhow!("document.json der SolidCraft-Datei ist beschädigt"))?,
         None => Value::Null,
     };
@@ -303,10 +304,10 @@ pub fn sc_info(p: &Path) -> anyhow::Result<serde_json::Value> {
         .as_array()
         .map(|a| a.iter().filter_map(|c| c["name"].as_str()).collect())
         .unwrap_or_default();
-    let app = sc_member(p, "cache/thumbnail.json")?
+    let app = sc_member(&mut z, "cache/thumbnail.json")?
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v["app"].as_str().map(str::to_string));
-    let thumbnail = sc_open(p)?.by_name("cache/thumbnail.png").is_ok();
+    let thumbnail = z.by_name("cache/thumbnail.png").is_ok();
     Ok(json!({
         "format": format,
         "app": app,
@@ -318,7 +319,7 @@ pub fn sc_info(p: &Path) -> anyhow::Result<serde_json::Value> {
 
 /// The PNG thumbnail SolidCraft stores in a design.
 pub fn sc_thumbnail(p: &Path) -> anyhow::Result<Option<Vec<u8>>> {
-    sc_member(p, "cache/thumbnail.png")
+    sc_member(&mut sc_open(p)?, "cache/thumbnail.png")
 }
 
 #[cfg(test)]
@@ -380,7 +381,7 @@ mod tests {
         zw.finish().unwrap();
         assert!(sc_info(&other).is_err());
         // mesh: none yet, then the GLB of the same name
-        let fa = FileAccess::new(&[root.clone()], &[]).unwrap();
+        let fa = FileAccess::new(std::slice::from_ref(&root), &[]).unwrap();
         assert!(mesh_for(&fa, &sc).is_none());
         std::fs::write(root.join("Gehaeuse.glb"), b"glTF").unwrap();
         let (m, kind) = mesh_for(&fa, &sc).unwrap();
@@ -409,7 +410,7 @@ mod tests {
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join("sub/a.pdf"), b"%PDF").unwrap();
         std::fs::write(base.join("geheim.txt"), b"x").unwrap();
-        let fa = FileAccess::new(&[root.clone()], &[]).unwrap();
+        let fa = FileAccess::new(std::slice::from_ref(&root), &[]).unwrap();
         let ph = Placeholders::default();
         assert!(fa.resolve(root.join("sub/a.pdf").to_str().unwrap(), &ph).is_some());
         // .. out of the root, and a symlink pointing outside, are refused

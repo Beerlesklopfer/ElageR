@@ -164,6 +164,25 @@ pub fn launch(tool: Tool, files: &[PathBuf]) -> std::io::Result<String> {
     for p in candidates(tool) {
         match Command::new(&p.prog).args(&p.pre).args(files).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
             Ok(mut child) => {
+                // a program that dies right away (no display when ElageR runs as a service,
+                // broken install) has not opened anything: try the next one, report the error
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
+                let mut failed = None;
+                while std::time::Instant::now() < until {
+                    match child.try_wait() {
+                        Ok(Some(st)) if !st.success() => {
+                            failed = Some(st);
+                            break;
+                        }
+                        Ok(Some(_)) => break,
+                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                        Err(_) => break,
+                    }
+                }
+                if let Some(st) = failed {
+                    last = std::io::Error::other(format!("{} endete sofort ({st}) – fehlt die grafische Sitzung (DISPLAY/WAYLAND_DISPLAY)?", p.display()));
+                    continue;
+                }
                 // reap the child when it exits, so no zombie is left behind
                 std::thread::spawn(move || {
                     let _ = child.wait();
@@ -262,7 +281,15 @@ pub async fn board_glb(pcb: &Path) -> anyhow::Result<Board3d> {
     let dir = cache_dir().join("board3d");
     let glb = dir.join(format!("{path_key:016x}-{ver_key:016x}.glb"));
     let side = glb.with_extension("missing");
-    let _permit = EXPORTS.acquire().await?;
+    // a cached board does not wait; a new export waits a bounded time for the running one
+    if glb.is_file() {
+        let missing = tokio::fs::read_to_string(&side).await.unwrap_or_default();
+        return Ok(Board3d { glb, missing: missing.split(',').filter(|s| !s.is_empty()).map(String::from).collect() });
+    }
+    let _permit = match tokio::time::timeout(std::time::Duration::from_secs(20), EXPORTS.acquire()).await {
+        Ok(p) => p?,
+        Err(_) => anyhow::bail!("Ein anderer 3D-Export läuft noch – bitte später erneut versuchen"),
+    };
     if glb.is_file() {
         let missing = tokio::fs::read_to_string(&side).await.unwrap_or_default();
         return Ok(Board3d { glb, missing: missing.split(',').filter(|s| !s.is_empty()).map(String::from).collect() });
@@ -285,6 +312,7 @@ pub async fn board_glb(pcb: &Path) -> anyhow::Result<Board3d> {
         let out = match tokio::time::timeout(std::time::Duration::from_secs(300), cmd.output()).await {
             Err(_) => {
                 err = "kicad-cli hat nach 5 Minuten nicht geantwortet".into();
+                let _ = tokio::fs::remove_file(&tmp).await;
                 break;
             }
             Ok(Err(e)) => {
