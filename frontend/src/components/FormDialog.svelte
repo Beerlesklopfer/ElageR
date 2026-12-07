@@ -2,18 +2,42 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Generic edit dialog driven by a field list.
+  // A select field may carry `add: async () => id | null` (e.g. "new address"):
+  // a "+" next to it creates the entry and selects it.
+  import { tick } from 'svelte';
   import Modal from './Modal.svelte';
   import PathField from './PathField.svelte';
   import { t } from '../lib/i18n.svelte.js';
-  let { open = $bindable(false), title, fields, values = {}, onsave, saveLabel, ondelete = null } = $props();
+  // `error`: message shown inside the dialog (toasts sit behind the modal backdrop).
+  // A text field may carry `max` (column length, e.g. VARCHAR(50)): the input takes no more.
+  let { open = $bindable(false), title, fields, values = {}, onsave, saveLabel, ondelete = null, error = null } = $props();
   // several dialogs live on one page: the save button must name its own form
   const uid = $props.id();
   const formId = `form-dialog-${uid}`;
   let v = $state({});
   let busy = $state(false);
+  let errorEl = $state(null);
+  $effect(() => {
+    if (error && errorEl) errorEl.scrollIntoView({ block: 'nearest' });
+  });
+  async function addEntry(f) {
+    const id = await f.add();
+    if (id === null || id === undefined) return;
+    await tick(); // let the new option appear first
+    // Only select it if it is a valid choice here (e.g. still has the supplier role).
+    const now = fields.find((x) => x.key === f.key);
+    if (now?.options?.some((o) => o.value === id)) v[f.key] = id;
+  }
   $effect(() => {
     if (open) v = { ...values };
   });
+  // Unchanged fields are not sent, so EleLa's stored values (NULL flags, -1 …) stay as they are.
+  function unchanged(f, x) {
+    const old = values[f.key];
+    if (f.type === 'checkbox') return !!x === !!old;
+    if ((x === '' || x === undefined) && (old === null || old === undefined || old === '')) return true;
+    return x === old;
+  }
   async function submit(e) {
     e?.preventDefault();
     busy = true;
@@ -25,12 +49,15 @@
         if (f.type === 'int' && x !== null) x = Math.round(x);
         if (f.type === 'checkbox') x = x ? 1 : 0;
         if (f.type === 'select' && f.numeric) x = x === '' || x === undefined || x === null ? null : Number(x);
-        // edits send only what changed; a new record (no id) also sends its preset values
-        const preset = !('id' in values) && x !== undefined && x !== null && x !== '';
-        if (x !== values[f.key] || f.always || preset) out[f.key] = x;
+        // A new record (no id) also sends the values it was preset with (e.g. quantity 1);
+        // a checkbox nobody preset or ticked is not sent and stays NULL as in EleLa.
+        const preset = !('id' in values) && values[f.key] !== undefined && values[f.key] !== null && values[f.key] !== '';
+        if (f.always || preset || !unchanged(f, x)) out[f.key] = x;
       }
       await onsave(out);
       open = false;
+    } catch {
+      // onsave has already reported the error (toast or `error`); the dialog stays open.
     } finally { busy = false; }
   }
 </script>
@@ -39,7 +66,7 @@
   <form class="grid" onsubmit={submit} id={formId}>
     {#each fields as f}
       {#if f.type === 'checkbox'}
-        <label class="check" class:wide={f.wide}><input type="checkbox" bind:checked={v[f.key]} /> {f.label}</label>
+        <label class="check" class:wide={f.wide}><input type="checkbox" bind:checked={v[f.key]} disabled={f.disabled} /> {f.label}</label>
       {:else if f.type === 'dir' || f.type === 'file'}
         <!-- no <label> around it: the chooser dialog inside would forward clicks to the input -->
         <div class="field" class:wide={f.wide}>
@@ -51,24 +78,28 @@
         <label class="field" class:wide={f.wide || f.type === 'textarea'}>
           {f.label}
           {#if f.type === 'textarea'}
-            <textarea rows="4" bind:value={v[f.key]}></textarea>
+            <textarea rows="4" bind:value={v[f.key]} maxlength={f.max}></textarea>
           {:else if f.type === 'select'}
-            <select bind:value={v[f.key]}>
-              {#if !f.required}<option value={null}>—</option>{/if}
-              {#each f.options as o}<option value={o.value}>{o.label}</option>{/each}
-            </select>
+            <span class="pick">
+              <select bind:value={v[f.key]}>
+                {#if !f.required}<option value={null}>—</option>{/if}
+                {#each f.options as o}<option value={o.value}>{o.label}</option>{/each}
+              </select>
+              {#if f.add}<button class="btn small" type="button" title={f.addLabel} aria-label={f.addLabel} onclick={() => addEntry(f)}>+</button>{/if}
+            </span>
           {:else if f.type === 'number'}
             <input type="number" step="any" bind:value={v[f.key]} />
           {:else if f.type === 'int'}
             <input type="number" step="1" bind:value={v[f.key]} />
           {:else}
-            <input type="text" bind:value={v[f.key]} required={f.required} />
+            <input type="text" bind:value={v[f.key]} required={f.required} maxlength={f.max} />
           {/if}
           {#if f.hint}<small class="hint">{f.hint}</small>{/if}
         </label>
       {/if}
     {/each}
   </form>
+  {#if error}<p class="error" role="alert" bind:this={errorEl}>{error}</p>{/if}
   {#snippet actions()}
     {#if ondelete}<button class="btn quiet danger" type="button" style="margin-right: auto" onclick={ondelete}>{t('common.delete')}</button>{/if}
     <button class="btn" type="button" onclick={() => (open = false)}>{t('common.cancel')}</button>
@@ -80,6 +111,9 @@
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
   .wide { grid-column: 1 / -1; }
   .hint { color: var(--ink-3); font-size: 0.8rem; }
+  .error { margin: 0; padding: var(--s2) var(--s3); border-left: 3px solid var(--red); color: var(--red); background: rgba(23, 32, 30, 0.04); border-radius: var(--r-s); }
+  .pick { display: flex; gap: var(--s2); align-items: center; }
+  .pick select { flex: 1; min-width: 0; font-size: 0.95rem; color: var(--ink); }
   div.field { display: grid; gap: 2px; font-size: 0.86rem; color: var(--ink-2); }
   div.field :global(input) { font-size: 0.95rem; color: var(--ink); }
   .check { display: flex; align-items: center; gap: var(--s2); align-self: end; height: 34px; }

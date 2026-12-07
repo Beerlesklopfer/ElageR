@@ -1029,6 +1029,17 @@ fn decode_my(row: &MySqlRow) -> Row {
     out
 }
 
+/// New, empty EleLa database (reference schema + ElageR triggers) in `dir`, for tests.
+#[cfg(test)]
+pub async fn test_db(dir: &std::path::Path) -> Db {
+    let url = format!("sqlite://{}", dir.join("test.sq3").display());
+    let db = Db::connect(ConnectOptions { url, readonly: false, create: true }).await.unwrap();
+    db.execute_raw(include_str!("../../reference/elela_v4_schema_sqlite.sql")).await.unwrap();
+    db.reload_schema().await.unwrap();
+    ddl::install(&db).await.unwrap();
+    db
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

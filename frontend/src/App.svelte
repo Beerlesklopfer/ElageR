@@ -21,6 +21,13 @@
   import Directory from './views/Directory.svelte';
   import AiInterface from './views/AiInterface.svelte';
   import Settings from './views/Settings.svelte';
+  import AddressDialog from './components/AddressDialog.svelte';
+  import { newAddress, settleAddress } from './lib/addressDialog.svelte.js';
+
+  // "New address" shortcut of the pickers: closing without saving settles with null.
+  $effect(() => {
+    if (!newAddress.open && newAddress.resolve) settleAddress(null);
+  });
 
   const nav = [
     { view: 'overview', icon: 'M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z' },
@@ -110,6 +117,7 @@
 
 <!-- a part opened from a link on another page (in Parts the address drives its own popup) -->
 <PartPopup id={route.view === 'parts' ? null : partPopup.id} onclose={closePart} onchange={() => partPopup.onchange?.()} />
+<AddressDialog bind:open={newAddress.open} defaults={newAddress.defaults} lockRoles onsaved={settleAddress} />
 
 <div class="toasts" role="status" aria-live="polite">
   {#each toasts as m (m.id)}

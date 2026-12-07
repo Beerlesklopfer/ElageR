@@ -22,8 +22,9 @@ pub const GENERIC_TABLES: &[(&str, &str)] = &[
     ("projektdoku", "bezeichnung"),
 ];
 
-/// Columns never handed out to the AI interface (plain-text secrets in EleLa).
-pub const SECRET_COLUMNS: &[&str] = &["passwort", "wlanpasswort", "login"];
+/// Columns of `adr` never handed out to the AI interface or the generic GET and
+/// never written through ElageR (plain-text logins and bank details in EleLa).
+pub const SECRET_COLUMNS: &[&str] = &["passwort", "wlanpasswort", "login", "bank", "blz", "konto", "swift", "iban"];
 
 pub fn strip_secrets(mut r: Row) -> Row {
     for c in SECRET_COLUMNS {
@@ -154,65 +155,201 @@ fn check_generic(table: &str) -> Result<&'static str> {
 
 pub async fn generic_get(db: &Db, table: &str, id: i64) -> Result<Row> {
     check_generic(table)?;
-    crud::get(db, table, id)
+    let r = crud::get(db, table, id)
         .await?
-        .ok_or_else(|| not_found(format!("{table} #{id} nicht gefunden")))
+        .ok_or_else(|| not_found(format!("{table} #{id} nicht gefunden")))?;
+    Ok(if table == "adr" { strip_secrets(r) } else { r })
 }
 
-pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, data: Data) -> Result<i64> {
+pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, mut data: Data) -> Result<i64> {
     let required = check_generic(table)?;
-    let mut tx = db.begin(&actor.user).await?;
-    if let Some(v) = data.get(required) {
-        let s = v.to_text().unwrap_or_default();
-        if s.trim().is_empty() {
-            return Err(invalid("Bezeichnung darf nicht leer sein"));
+    if table == "adr" {
+        // Logins and bank details stay EleLa's business: never set or cleared from here.
+        data.retain(|k, _| !SECRET_COLUMNS.contains(&k.as_str()));
+    }
+    // Names are stored trimmed ("Reichelt " and "Reichelt" are the same entry).
+    if let Some(v) = data.get_mut(required) {
+        if let Some(s) = v.to_text() {
+            *v = Value::Text(s.trim().to_string());
         }
-        // EleLa has unique indexes on Bezeichnung for these tables (adr/tree_typ per parent).
-        if matches!(table, "kiste" | "gehause" | "bauteilverwandt") {
-            let dup = tx
-                .scalar(
-                    &format!("SELECT ID FROM {table} WHERE LOWER(Bezeichnung) = LOWER(?) AND ID <> ?"),
-                    &[Value::Text(s.clone()), Value::Int(id.unwrap_or(-1))],
-                )
-                .await?;
-            if let Some(d) = dup.as_i64() {
-                return Err(super::conflict(format!("'{s}' existiert bereits (#{d})")));
-            }
+        if v.to_text().unwrap_or_default().is_empty() {
+            return Err(invalid("Bezeichnung darf nicht leer sein"));
         }
     } else if id.is_none() {
         return Err(invalid("Bezeichnung fehlt"));
     }
-    let id = match id {
-        Some(id) => {
-            crud::update(&mut tx, table, id, &data).await?;
-            id
+    let mut tx = db.begin(&actor.user).await?;
+    if let Some(col) = data.iter().find_map(|(k, v)| too_long(&tx.schema, table, k, v)) {
+        return Err(invalid(format!("Feld {}: höchstens {} Zeichen", col.0, col.1)));
+    }
+    check_unique_name(&mut tx, table, required, id, &data).await?;
+    let saved = async {
+        let id = match id {
+            Some(id) => {
+                crud::update(&mut tx, table, id, &data).await?;
+                id
+            }
+            None => crud::insert(&mut tx, table, &data).await?,
+        };
+        tx.commit().await?;
+        Ok(id)
+    }
+    .await;
+    // Safety net under check_unique_name: a concurrent save of the same name, or
+    // a collation that compares differently (MySQL: "Muller" = "Müller").
+    saved.map_err(|e| match is_unique_violation(&e) {
+        true => {
+            let name = data.get(required).and_then(Value::to_text);
+            let what = if table == "adr" { "Adresse " } else { "" };
+            match name {
+                Some(n) => super::conflict(format!("{what}'{n}' existiert bereits (von der Datenbank abgelehnt)")),
+                None => super::conflict("Doppelter Eintrag – von der Datenbank abgelehnt"),
+            }
         }
-        None => crud::insert(&mut tx, table, &data).await?,
+        false => e,
+    })
+}
+
+/// Column name and limit if text `v` is longer than column `col` of `table`
+/// allows (`VARCHAR(n)` in the connected schema, counted in characters).
+pub fn too_long(schema: &crate::db::Schema, table: &str, col: &str, v: &Value) -> Option<(String, usize)> {
+    let Value::Text(s) = v else { return None };
+    let c = schema.table(table)?.col(col)?;
+    let max = c.max_len?;
+    (s.chars().count() > max).then(|| (c.name.clone(), max))
+}
+
+/// Unique index / primary key violation (PostgreSQL 23505, MySQL 1062,
+/// SQLite SQLITE_CONSTRAINT_UNIQUE/PRIMARYKEY) anywhere in the error chain.
+fn is_unique_violation(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| match c.downcast_ref::<sqlx::Error>() {
+        Some(sqlx::Error::Database(d)) => d.kind() == sqlx::error::ErrorKind::UniqueViolation,
+        _ => false,
+    })
+}
+
+/// EleLa's unique indexes on Bezeichnung (kiste, gehause, bauteilverwandt; adr and
+/// tree_typ per parent `ID_ID`), checked case-insensitively with Unicode rules
+/// (SQLite's LOWER only folds ASCII) so the user gets a clear message instead of
+/// an index error. Runs whenever the name or (adr, tree_typ) the parent changes.
+async fn check_unique_name(tx: &mut crate::db::Tx, table: &str, required: &str, id: Option<i64>, data: &Data) -> Result<()> {
+    let is_adr = table == "adr";
+    let per_parent = matches!(table, "adr" | "tree_typ");
+    if !matches!(table, "kiste" | "gehause" | "bauteilverwandt" | "adr" | "tree_typ") {
+        return Ok(());
+    }
+    if !data.contains_key(required) && !(per_parent && data.contains_key("id_id")) {
+        return Ok(());
+    }
+    let stored = match id {
+        Some(i) => crud::get_tx(tx, table, i).await?,
+        None => None,
     };
-    tx.commit().await?;
-    Ok(id)
+    let Some(name) = data
+        .get(required)
+        .and_then(Value::to_text)
+        .or_else(|| stored.as_ref().and_then(|r| r.text(required)))
+    else {
+        return Ok(());
+    };
+    let key = name.trim().to_lowercase();
+    let mut sql = format!("SELECT ID, Bezeichnung FROM {table} WHERE ID <> ?");
+    let mut p = vec![Value::Int(id.unwrap_or(-1))];
+    if per_parent {
+        let parent = match data.get("id_id") {
+            Some(v) => v.as_i64(),
+            None => stored.as_ref().and_then(|r| r.int("id_id")),
+        };
+        sql.push_str(" AND COALESCE(ID_ID, 0) = ?");
+        p.push(Value::Int(parent.unwrap_or(0)));
+    }
+    let dup = tx
+        .query(&sql, &p)
+        .await?
+        .into_iter()
+        .find(|r| r.text("bezeichnung").is_some_and(|b| b.trim().to_lowercase() == key));
+    if let Some(d) = dup {
+        let what = if is_adr { "Adresse " } else { "" };
+        return Err(super::conflict(format!("{what}'{name}' existiert bereits (#{})", d.int("id").unwrap_or(0))));
+    }
+    Ok(())
+}
+
+/// A reference that blocks deleting a row: table, column, extra condition,
+/// German label for one and for several rows.
+type Ref = (&'static str, &'static str, &'static str, &'static str, &'static str);
+
+/// Everything in EleLa that points at a row of `table` (by `ID`).
+fn references(table: &str) -> &'static [Ref] {
+    match table {
+        "kiste" => &[
+            ("bauteilkiste", "Kiste_ID", "", "Lagerplatz", "Lagerplätze"),
+            ("kiste", "ID_ID", "", "Unterkiste", "Unterkisten"),
+            ("projekt", "Kiste_ID", "", "Projekt", "Projekte"),
+            ("projekt", "BKiste_ID", "", "Projekt (Bestückungskiste)", "Projekte (Bestückungskiste)"),
+            ("projekteinzel", "Kiste_ID", "", "Einzelgerät", "Einzelgeräte"),
+        ],
+        "gehause" => &[("bauteilvariante", "Gehause_ID", "", "Variante", "Varianten")],
+        "adr" => &[
+            ("bauteiladr", "Adr_ID", "", "Lieferantenangebot", "Lieferantenangebote"),
+            ("bauteilvariante", "Adr_ID", "", "Variante (als Hersteller)", "Varianten (als Hersteller)"),
+            ("bestellen", "Lief1_Adr_ID", "", "Bestellung (Lieferant 1)", "Bestellungen (Lieferant 1)"),
+            ("bestellen", "Lief2_Adr_ID", "", "Bestellung (Lieferant 2)", "Bestellungen (Lieferant 2)"),
+            ("projekt", "Adr_ID", "", "Projekt (als Kunde)", "Projekte (als Kunde)"),
+            ("adr", "ID_ID", "", "Unteradresse (Ansprechpartner)", "Unteradressen (Ansprechpartner)"),
+            ("historie", "Adr_ID", "", "Historieneintrag", "Historieneinträge"),
+            ("historie", "AdrK_ID", "", "Historieneintrag (Kontakt)", "Historieneinträge (Kontakt)"),
+            ("kosten", "Adr_ID", "", "Kostenvoranschlag", "Kostenvoranschläge"),
+            ("kosten", "AdrK_ID", "", "Kostenvoranschlag (Kontakt)", "Kostenvoranschläge (Kontakt)"),
+            ("opl", "Adr_ID", "", "offener Punkt", "offene Punkte"),
+            ("opl", "AdrK_ID", "", "offener Punkt (Kontakt)", "offene Punkte (Kontakt)"),
+            ("projekteinzel", "Adr_ID", "", "Einzelgerät", "Einzelgeräte"),
+            ("projekteinzel", "AdrK_ID", "", "Einzelgerät (Kontakt)", "Einzelgeräte (Kontakt)"),
+            ("foto", "ID_ID", "LOWER(Tabelle) = 'adr'", "Foto", "Fotos"),
+        ],
+        "tree_typ" => &[
+            ("bauteil", "tree_typ_ID", "", "Bauteil", "Bauteile"),
+            ("tree_typ", "ID_ID", "", "Unterkategorie", "Unterkategorien"),
+        ],
+        "bauteilverwandt" => &[("bauteilvariante", "BauteilVerwandt_ID", "", "Variante", "Varianten")],
+        _ => &[],
+    }
 }
 
 pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Result<()> {
     check_generic(table)?;
     // Refuse deletes that would orphan references (EleLa may have FKs, we always check).
-    let refs: &[(&str, &str)] = match table {
-        "kiste" => &[("bauteilkiste", "Kiste_ID")],
-        "gehause" => &[("bauteilvariante", "Gehause_ID")],
-        "adr" => &[("bauteiladr", "Adr_ID"), ("bauteilvariante", "Adr_ID"), ("bestellen", "Lief1_Adr_ID"), ("projekt", "Adr_ID")],
-        "tree_typ" => &[("bauteil", "tree_typ_ID"), ("tree_typ", "ID_ID")],
-        "bauteilverwandt" => &[("bauteilvariante", "BauteilVerwandt_ID")],
-        _ => &[],
-    };
     let mut tx = db.begin(&actor.user).await?;
-    for (t, c) in refs {
+    // Lock the row first (PostgreSQL/MySQL `FOR UPDATE`; SQLite holds the write
+    // lock anyway): writers that reference it and take a share lock on it (new
+    // storage entries in a box) wait, so no reference can appear between the
+    // check and the delete. Writers without such a lock (e.g. new supplier
+    // offers for an address) are not covered yet.
+    let lock = match tx.backend {
+        crate::db::Backend::Sqlite => "",
+        _ => " FOR UPDATE",
+    };
+    if tx
+        .query(&format!("SELECT ID FROM {table} WHERE ID = ?{lock}"), &[Value::Int(id)])
+        .await?
+        .is_empty()
+    {
+        return Err(not_found(format!("{table} #{id} nicht gefunden")));
+    }
+    for (t, c, extra, one, many) in references(table) {
+        // Older EleLa schemas lack some tables/columns.
+        if !tx.schema.has_col(t, c) || (!extra.is_empty() && !tx.schema.has_col(t, "Tabelle")) {
+            continue;
+        }
+        let cond = if extra.is_empty() { String::new() } else { format!(" AND {extra}") };
         let n = tx
-            .scalar(&format!("SELECT COUNT(*) AS n FROM {t} WHERE {c} = ?"), &[Value::Int(id)])
+            .scalar(&format!("SELECT COUNT(*) AS n FROM {t} WHERE {c} = ?{cond}"), &[Value::Int(id)])
             .await?
             .as_i64()
             .unwrap_or(0);
         if n > 0 {
-            return Err(super::conflict(format!("Wird noch verwendet: {n} Einträge in {t}")));
+            let label = if n == 1 { one } else { many };
+            return Err(super::conflict(format!("Wird noch verwendet: {n} {label} ({t})")));
         }
     }
     // Project documents carry EleLa's "Geloescht" flag: mark instead of removing.
@@ -273,4 +410,236 @@ pub async fn audit(db: &Db, table: Option<&str>, row_id: Option<i64>, limit: i64
         &p,
     )
     .await
+}
+
+#[cfg(test)]
+mod adr_tests {
+    use super::*;
+    use crate::data;
+
+    async fn setup() -> (tempfile::TempDir, Db, Actor) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        (dir, db, Actor::new("tester"))
+    }
+
+    #[tokio::test]
+    async fn create_update_delete_address() {
+        let (_dir, db, actor) = setup().await;
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Reichelt", "ort" => "Sande", "lieferant" => 1})
+            .await
+            .unwrap();
+        let r = generic_get(&db, "adr", id).await.unwrap();
+        assert_eq!(r.text("bezeichnung").as_deref(), Some("Reichelt"));
+        assert!(r.text("idguid").is_some_and(|g| g.starts_with('{')), "IDGUID set");
+        assert!(addresses(&db, None, Some("lieferant")).await.unwrap().iter().any(|a| a.int("id") == Some(id)));
+        assert!(addresses(&db, None, Some("hersteller")).await.unwrap().is_empty());
+
+        generic_save(&db, &actor, "adr", Some(id), data! {"telefon" => "04422 955-333", "hersteller" => 1}).await.unwrap();
+        let r = generic_get(&db, "adr", id).await.unwrap();
+        assert_eq!(r.text("telefon").as_deref(), Some("04422 955-333"));
+        assert_eq!(r.text("ort").as_deref(), Some("Sande"), "untouched field kept");
+        assert_eq!(r.int("lieferant"), Some(1));
+
+        // Empty name and duplicates are refused.
+        assert!(generic_save(&db, &actor, "adr", Some(id), data! {"bezeichnung" => " "}).await.is_err());
+        let e = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "reichelt"}).await.unwrap_err();
+        assert!(e.to_string().contains("existiert bereits"), "{e}");
+
+        generic_delete(&db, &actor, "adr", id).await.unwrap();
+        assert!(generic_get(&db, "adr", id).await.is_err());
+        let audit = audit(&db, Some("adr"), Some(id), 10).await.unwrap();
+        assert!(audit.iter().any(|a| a.text("op").as_deref() == Some("D")), "delete journaled by trigger");
+    }
+
+    #[tokio::test]
+    async fn secrets_are_neither_returned_nor_cleared() {
+        let (_dir, db, actor) = setup().await;
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Shop"}).await.unwrap();
+        db.execute_raw(&format!(
+            "UPDATE adr SET Login = 'me', Passwort = 'geheim', WLanPasswort = 'wlan', Bank = 'B', BLZ = '1', \
+             Konto = '2', SWIFT = 'S', IBAN = 'DE00' WHERE ID = {id}"
+        ))
+        .await
+        .unwrap();
+        let r = generic_get(&db, "adr", id).await.unwrap();
+        for c in SECRET_COLUMNS {
+            assert!(!r.contains_key(*c), "{c} must not be returned");
+        }
+        // An edit that sends the secret columns (empty) must not clear them.
+        let mut d = data! {"firma" => "Shop GmbH"};
+        for c in SECRET_COLUMNS {
+            d.insert((*c).to_string(), Value::Null);
+        }
+        generic_save(&db, &actor, "adr", Some(id), d).await.unwrap();
+        let raw = crud::get(&db, "adr", id).await.unwrap().unwrap();
+        assert_eq!(raw.text("firma").as_deref(), Some("Shop GmbH"));
+        for (c, v) in [("login", "me"), ("passwort", "geheim"), ("wlanpasswort", "wlan"), ("bank", "B"), ("blz", "1"), ("konto", "2"), ("swift", "S"), ("iban", "DE00")] {
+            assert_eq!(raw.text(c).as_deref(), Some(v), "{c} kept");
+        }
+        // Not settable on create either.
+        let id2 = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "X", "passwort" => "neu"}).await.unwrap();
+        assert!(crud::get(&db, "adr", id2).await.unwrap().unwrap().text("passwort").is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_refused_when_referenced() {
+        let (_dir, db, actor) = setup().await;
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Mouser"}).await.unwrap();
+        db.execute_raw(&format!("INSERT INTO bauteiladr (ID, Bauteil_ID, Adr_ID) VALUES (1, 1, {id})")).await.unwrap();
+        let e = generic_delete(&db, &actor, "adr", id).await.unwrap_err();
+        assert!(e.to_string().contains("Wird noch verwendet: 1 Lieferantenangebot ("), "{e}");
+        db.execute_raw(&format!("INSERT INTO bauteiladr (ID, Bauteil_ID, Adr_ID) VALUES (2, 1, {id})")).await.unwrap();
+        let e = generic_delete(&db, &actor, "adr", id).await.unwrap_err();
+        assert!(e.to_string().contains("Wird noch verwendet: 2 Lieferantenangebote ("), "{e}");
+        assert!(generic_get(&db, "adr", id).await.is_ok());
+    }
+
+    /// Every listed reference of adr and kiste blocks the delete, and only while it exists.
+    #[tokio::test]
+    async fn every_reference_blocks_delete() {
+        let (_dir, db, actor) = setup().await;
+        let mut n = 0;
+        for table in ["adr", "kiste"] {
+            for (t, c, extra, one, _) in references(table) {
+                n += 1;
+                assert!(db.schema().await.has_col(t, c), "{t}.{c} missing in the reference schema");
+                let target = generic_save(&db, &actor, table, None, data! {"bezeichnung" => format!("Ziel {n}")}).await.unwrap();
+                let rid = 900 + n;
+                let mut cols = vec!["ID".to_string(), c.to_string()];
+                let mut vals = vec![rid.to_string(), target.to_string()];
+                let filler: &[(&str, &str)] = &[
+                    ("Bezeichnung", "'Verweis'"),
+                    ("BildTyp", "'JPG'"),
+                    ("Bauteil_ID", "1"),
+                    ("BauteilVariante_ID", "1"),
+                ];
+                let schema = db.schema().await.clone();
+                for (fc, fv) in filler {
+                    if schema.has_col(t, fc) && !fc.eq_ignore_ascii_case(c) {
+                        cols.push(fc.to_string());
+                        // self references need their own unique name
+                        vals.push(if *fc == "Bezeichnung" { format!("'Verweis {n}'") } else { fv.to_string() });
+                    }
+                }
+                if !extra.is_empty() {
+                    cols.push("Tabelle".into());
+                    vals.push(format!("'{table}'"));
+                }
+                db.execute_raw(&format!("INSERT INTO {t} ({}) VALUES ({})", cols.join(", "), vals.join(", "))).await.unwrap();
+                let e = generic_delete(&db, &actor, table, target).await.unwrap_err();
+                assert!(e.to_string().contains(&format!("Wird noch verwendet: 1 {one} ({t})")), "{t}.{c}: {e}");
+                db.execute_raw(&format!("DELETE FROM {t} WHERE ID = {rid}")).await.unwrap();
+                generic_delete(&db, &actor, table, target).await.unwrap();
+            }
+        }
+        // A photo of another table with the same ID_ID does not count.
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Ohne Foto"}).await.unwrap();
+        db.execute_raw(&format!("INSERT INTO foto (ID, BildTyp, Tabelle, ID_ID) VALUES (5000, 'JPG', 'bauteil', {id})")).await.unwrap();
+        generic_delete(&db, &actor, "adr", id).await.unwrap();
+    }
+
+    /// Older schemas without some referencing tables still allow deleting.
+    #[tokio::test]
+    async fn delete_skips_missing_tables() {
+        let (_dir, db, actor) = setup().await;
+        db.execute_raw("DROP TABLE historie").await.unwrap();
+        db.execute_raw("DROP TABLE opl").await.unwrap();
+        db.reload_schema().await.unwrap();
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Alt"}).await.unwrap();
+        generic_delete(&db, &actor, "adr", id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unique_names_trimmed_and_unicode() {
+        let (_dir, db, actor) = setup().await;
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "  Müller Elektronik "}).await.unwrap();
+        assert_eq!(crud::get(&db, "adr", id).await.unwrap().unwrap().text("bezeichnung").as_deref(), Some("Müller Elektronik"));
+        for dup in ["MÜLLER ELEKTRONIK", "müller elektronik ", "Müller Elektronik"] {
+            let e = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => dup}).await.unwrap_err();
+            assert!(e.to_string().contains("existiert bereits"), "{dup}: {e}");
+        }
+        // Same for boxes (no parent).
+        generic_save(&db, &actor, "kiste", None, data! {"bezeichnung" => "Schublade Ä"}).await.unwrap();
+        assert!(generic_save(&db, &actor, "kiste", None, data! {"bezeichnung" => "schublade ä"}).await.is_err());
+        // Saving the own name again is fine.
+        generic_save(&db, &actor, "adr", Some(id), data! {"bezeichnung" => "Müller Elektronik"}).await.unwrap();
+
+        // Contact person "Müller Elektronik" under another company is allowed …
+        let parent = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Firma"}).await.unwrap();
+        let sub = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "müller elektronik", "id_id" => parent}).await.unwrap();
+        // … but moving it to the top level (only ID_ID changes) collides.
+        let e = generic_save(&db, &actor, "adr", Some(sub), data! {"id_id" => Value::Null}).await.unwrap_err();
+        assert!(e.to_string().contains("existiert bereits"), "{e}");
+    }
+
+    /// Categories (tree_typ) are unique per parent, like addresses.
+    #[tokio::test]
+    async fn unique_categories_per_parent() {
+        let (_dir, db, actor) = setup().await;
+        let top = generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "Widerstände"}).await.unwrap();
+        let e = generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "widerstände "}).await.unwrap_err();
+        assert!(e.downcast_ref::<super::super::DomainError>().is_some_and(|d| matches!(d, super::super::DomainError::Conflict(_))), "{e}");
+        let sub = generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "SMD", "id_id" => top}).await.unwrap();
+        generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "SMD"}).await.unwrap();
+        generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "THT", "id_id" => top}).await.unwrap();
+        let e = generic_save(&db, &actor, "tree_typ", Some(sub), data! {"bezeichnung" => "tht"}).await.unwrap_err();
+        assert!(e.to_string().contains("existiert bereits"), "{e}");
+    }
+
+    /// A unique index the name check does not know about (or a concurrent save)
+    /// is reported as German 409, not as raw database error.
+    #[tokio::test]
+    async fn unique_index_violation_is_a_conflict() {
+        let (_dir, db, actor) = setup().await;
+        db.execute_raw("CREATE UNIQUE INDEX elager_test_wissen_ix ON wissen(Bezeichnung)").await.unwrap();
+        generic_save(&db, &actor, "wissen", None, data! {"bezeichnung" => "Löten"}).await.unwrap();
+        let e = generic_save(&db, &actor, "wissen", None, data! {"bezeichnung" => "Löten"}).await.unwrap_err();
+        assert!(e.downcast_ref::<super::super::DomainError>().is_some_and(|d| matches!(d, super::super::DomainError::Conflict(_))), "{e:#}");
+        assert_eq!(e.to_string(), "'Löten' existiert bereits (von der Datenbank abgelehnt)");
+    }
+
+    /// Texts longer than the VARCHAR column are refused with a German message
+    /// (SQLite would store them, EleLa might cut them off).
+    #[tokio::test]
+    async fn text_length_checked_against_schema() {
+        let (_dir, db, actor) = setup().await;
+        assert_eq!(db.schema().await.table("adr").unwrap().col("email").unwrap().max_len, Some(50));
+        let long = "x".repeat(51);
+        let e = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Lang", "email" => long.clone()}).await.unwrap_err();
+        assert_eq!(e.to_string(), "Feld EMail: höchstens 50 Zeichen");
+        // 50 characters (umlauts count once) are fine.
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Lang", "email" => "ä".repeat(50)}).await.unwrap();
+        let e = generic_save(&db, &actor, "adr", Some(id), data! {"bezeichnung" => "y".repeat(101)}).await.unwrap_err();
+        assert!(e.to_string().contains("höchstens 100 Zeichen"), "{e}");
+    }
+
+    /// Optional (`ELAGER_TEST_PG_URL`, EleLa schema): save, length check,
+    /// duplicate and locked delete on PostgreSQL; removes what it created.
+    #[tokio::test]
+    async fn generic_save_and_delete_pg() {
+        let Some(url) = std::env::var("ELAGER_TEST_PG_URL").ok().filter(|u| !u.is_empty()) else { return };
+        let db = Db::connect(crate::db::ConnectOptions { url, readonly: false, create: false }).await.unwrap();
+        let actor = Actor::new("adr-pg-test");
+        let name = format!("adr-pg-test-{}", std::process::id());
+        let id = generic_save(&db, &actor, "kiste", None, data! {"bezeichnung" => name.clone()}).await.unwrap();
+        let dup = generic_save(&db, &actor, "kiste", None, data! {"bezeichnung" => name.to_uppercase()}).await;
+        let long = generic_save(&db, &actor, "kiste", Some(id), data! {"bezeichnung" => "z".repeat(101)}).await;
+        let del = generic_delete(&db, &actor, "kiste", id).await;
+        let left = crud::get(&db, "kiste", id).await.unwrap();
+        if left.is_some() {
+            db.execute_raw(&format!("DELETE FROM kiste WHERE ID = {id}")).await.unwrap();
+        }
+        assert!(dup.unwrap_err().to_string().contains("existiert bereits"));
+        assert!(long.unwrap_err().to_string().contains("höchstens"));
+        del.unwrap();
+        assert!(left.is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_unknown_row_is_not_found() {
+        let (_dir, db, actor) = setup().await;
+        let e = generic_delete(&db, &actor, "kiste", 4711).await.unwrap_err();
+        assert_eq!(e.to_string(), "kiste #4711 nicht gefunden");
+    }
 }

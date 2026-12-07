@@ -4,6 +4,26 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
+
+- Seite **Adressen**: Liste mit Suche und Rollenfilter (Lieferanten, Hersteller, Kunden, alle), Spalten Name, Firma, Ort, Land, Rollen, Telefon, E-Mail, Website. Eigener Dialog zum Anlegen und Bearbeiten mit allen Feldern (u. a. Telefon 2, Mobil, Fax, E-Mail 2, USt-IdNr., Rabatt, Bewertung, Gesperrt). Gesendet werden nur geänderte Felder. Neue Adressen übernehmen die Rolle des gewählten Filters.
+- Löschen mit Rückfrage; wird die Adresse noch verwendet, zeigt der Dialog den Grund (z. B. „Wird noch verwendet: 3 Lieferantenangebote“). Treffer der globalen Suche öffnen die Adresse direkt.
+- „+“ neben der Auswahl von Lieferant (Angebot), Hersteller (Variante) und Kunde (Projekt) legt eine neue Adresse an und wählt sie gleich aus.
+- Zugangsdaten und Bankverbindung (`Login`, `Passwort`, `WLanPasswort`, `Bank`, `BLZ`, `Konto`, `SWIFT`, `IBAN`) liefert ElageR nicht mehr aus (auch nicht über `/api/t/adr/{id}`) und ändert sie nie; sie bleiben Sache von EleLa.
+- Doppelte Namen (je übergeordneter Adresse, wie EleLas Index) werden mit klarer Meldung abgelehnt.
+- KI-Schnittstelle: neue Werkzeuge `create_address` und `update_address` (Rollen als Wahrheitswerte, nur übergebene Felder ändern sich); bei `--ai-readonly`/`--readonly` gesperrt.
+- Dialoge mit Auswahlfeld und mehrere Dialoge auf einer Seite haben jetzt je ein eigenes Formular (vorher teilten sie sich eine ID).
+- Nach Review: Löschen prüft alle EleLa-Verweise – Adressen zusätzlich auf Lieferant 2 in Bestellungen, Unteradressen, Historie, Kostenvoranschläge, offene Punkte, Einzelgeräte (je auch als Kontakt) und eigene Fotos; Kisten auf Unterkisten, Projekte (auch Bestückungskiste) und Einzelgeräte. Fehlt eine Tabelle oder Spalte (ältere Schemata), wird sie übersprungen. Meldung mit Singular/Plural („1 Lieferantenangebot“).
+- Namen werden getrimmt gespeichert; die Prüfung auf doppelte Namen vergleicht Groß-/Kleinschreibung auch bei Umlauten (MÜLLER = müller) und greift auch, wenn nur die übergeordnete Adresse wechselt.
+- Formulare senden unveränderte Felder nicht mehr: leere Rollen-Flags (NULL) und andere EleLa-Werte bleiben, wie sie sind; neue Adressen setzen nur die gewählten Rollen. Über „+“ angelegte Adressen behalten die Rolle der Auswahl (Häkchen gesperrt). Abgelehntes Speichern erzeugt keinen Konsolenfehler mehr.
+- `create_address`/`update_address` nehmen Zahlen für Textfelder (PLZ) und 1/0 für Rollen an, lehnen falsche Typen mit deutscher Meldung ab, `null` leert Rabatt und Bewertung; nicht angegebene Rollen bleiben leer.
+- Nach zweitem Review: Lehnt die Datenbank einen Namen an einem eindeutigen Index ab (gleichzeitiges Speichern, MySQL-Kollation mit „Muller“ = „Müller“; PostgreSQL 23505, MySQL 1062, SQLite), meldet ElageR „'…' existiert bereits“ (HTTP 409) statt des rohen Datenbankfehlers.
+- Textlängen werden gegen die Spaltenlängen des angebundenen Schemas geprüft (`VARCHAR(n)`, z. B. E-Mail 50, Bezeichnung 100): REST meldet „Feld EMail: höchstens 50 Zeichen“, die KI-Werkzeuge „Parameter email: höchstens 50 Zeichen“, der Adressdialog nimmt nicht mehr Zeichen an. Vorher lieferten PostgreSQL/MySQL einen englischen Fehler, SQLite speicherte die überlangen Werte.
+- Kategorien (`tree_typ`) werden wie Adressen je übergeordneter Kategorie auf doppelte Namen geprüft (EleLa-Index `(ID_ID, Bezeichnung)`).
+- Löschen über die Stammdaten-Endpunkte sperrt die Zeile vor der Verweisprüfung (`FOR UPDATE`); eine unbekannte ID meldet „… nicht gefunden“. Schreibpfade, die die Zeile ebenfalls sperren (neue Lagereinträge in einer Kiste, PR `fix/buchung-mutex`), können so keinen Verweis mehr zwischen Prüfung und Löschen anlegen. Neue Lieferantenangebote oder Bestellungen sperren die Adresse noch nicht. Test nach dem Merge auf `fix/buchung-mutex`: Löschen einer Kiste gegen Umlagern und Buchung per Variante in diese Kiste (SQLite und PostgreSQL, je mit einer und zwei Verbindungen); ohne `FOR UPDATE` bleiben auf PostgreSQL Lagereinträge mit gelöschter Kiste zurück (Mutationsprobe).
+- Bestellnummer im Lieferantenangebot verlinkt wie in EleLa: `<BESTELLNR>` in der Web-Adresse des Lieferanten wird durch die (URL-kodierte) Bestellnummer ersetzt; Adressen ohne Schema bekommen `https://`, andere Schemata (`javascript:` …) werden nicht verlinkt.
+- Formulare: Eine Neuanlage sendet auch ihre Vorbelegungen (z. B. Menge 1), nicht aber Häkchen, die niemand vorbelegt oder gesetzt hat; jedes Formular bekommt seine ID über `$props.id()`.
+
 ### 2026-12-07 – Gleichzeitige Buchungen verlieren keine Menge mehr (PR `fix/buchung-mutex`)
 
 - Fehler (PostgreSQL, MySQL/MariaDB): Zwei gleichzeitige Buchungen auf denselben Lagereintrag (zwei Browser, MCP und Web) lasen beide den alten Bestand und überschrieben sich; eine Buchung ging verloren, oder sie scheiterte an einer doppelten Journal-ID. Ein Wareneingang derselben Bestellposition konnte doppelt gebucht werden, eine Buchung per Variante zwei Lagereinträge anlegen. Unter SQLite war der Fehler nicht nachweisbar, weil Schreibtransaktionen schon mit `BEGIN IMMEDIATE` laufen.
