@@ -68,6 +68,9 @@ pub struct VariantCad {
     pub library_ref: Option<String>,
     pub symbol: Option<LibRef>,
     pub footprints: Vec<Footprint>,
+    /// gehause.LibraryRef as stored if it is a JSON object: saving replaces only
+    /// the footprint slots shown and keeps every other key
+    pub package_ref: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +89,8 @@ pub struct KicadLibs {
     vars: HashMap<String, String>,
     sym: HashMap<String, String>,
     fp: HashMap<String, String>,
+    /// symbol library files read during this request (one read per file, not per variant)
+    sym_files: std::cell::RefCell<HashMap<PathBuf, Option<std::rc::Rc<String>>>>,
 }
 
 /// KiCad's config root (holds one folder per version, e.g. `10.0`).
@@ -209,7 +214,7 @@ impl KicadLibs {
         let (mut sym, mut fp) = (HashMap::new(), HashMap::new());
         read_table(&dir.join("sym-lib-table"), &vars, &mut sym, 0);
         read_table(&dir.join("fp-lib-table"), &vars, &mut fp, 0);
-        KicadLibs { config_dir: Some(dir), vars, sym, fp }
+        KicadLibs { config_dir: Some(dir), vars, sym, fp, ..Default::default() }
     }
 
     fn lib_path(&self, table: &HashMap<String, String>, lib: &str) -> Option<Option<PathBuf>> {
@@ -222,9 +227,12 @@ impl KicadLibs {
         let Some(path) = self.lib_path(&self.sym, &library) else { return r };
         r.library_known = true;
         let Some(path) = path else { return r };
+        if !safe_name(&name) {
+            return r;
+        }
         // KiCad 9+: a symbol library may be a folder with one file per symbol
         let file = if path.is_dir() { path.join(format!("{name}.kicad_sym")) } else { path };
-        r.found = !name.is_empty() && file_has_symbol(&file, &name);
+        r.found = !name.is_empty() && self.file_has_symbol(&file, &name);
         r.file = Some(file.display().to_string());
         r
     }
@@ -235,7 +243,7 @@ impl KicadLibs {
         let mut models = Vec::new();
         if let Some(path) = self.lib_path(&self.fp, &library) {
             lib.library_known = true;
-            if let Some(dir) = path {
+            if let Some(dir) = path.filter(|_| safe_name(&name)) {
                 let file = dir.join(format!("{name}.kicad_mod"));
                 lib.found = !name.is_empty() && file.is_file();
                 if lib.found {
@@ -262,14 +270,31 @@ pub fn split_ref(r: &str) -> (String, String) {
     }
 }
 
-/// Whether a `.kicad_sym` file defines the top-level symbol `name`.
-fn file_has_symbol(file: &Path, name: &str) -> bool {
-    if std::fs::metadata(file).map(|m| m.len() > MAX_LIB_FILE).unwrap_or(true) {
-        return false;
+impl KicadLibs {
+    /// Whether a `.kicad_sym` file defines the top-level symbol `name`; each file is
+    /// read once per request.
+    fn file_has_symbol(&self, file: &Path, name: &str) -> bool {
+        let text = self
+            .sym_files
+            .borrow_mut()
+            .entry(file.to_path_buf())
+            .or_insert_with(|| {
+                if std::fs::metadata(file).map(|m| m.len() > MAX_LIB_FILE).unwrap_or(true) {
+                    return None;
+                }
+                std::fs::read_to_string(file).ok().map(std::rc::Rc::new)
+            })
+            .clone();
+        let Some(text) = text else { return false };
+        let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+        text.contains(&format!("(symbol \"{quoted}\""))
     }
-    let Ok(text) = std::fs::read_to_string(file) else { return false };
-    let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
-    text.contains(&format!("(symbol \"{quoted}\""))
+}
+
+/// A symbol or footprint name is a file name in its library: no path separators
+/// and no `..`, so a reference can never point outside the library.
+fn safe_name(name: &str) -> bool {
+    !name.contains(['/', '\\']) && !name.contains("..")
 }
 
 /// The `(model "<path>" …)` entries of a footprint file.
@@ -281,9 +306,29 @@ pub fn footprint_models(file: &Path) -> Vec<String> {
     let Ok(tree) = parse_sexp(&text) else { return vec![] };
     tree.find_all("model")
         .into_iter()
-        .filter(|m| m.find("hide").is_none() && m.find_str("hide") != Some("yes"))
+        .filter(|m| !model_hidden(m))
         .filter_map(|m| m.get(1).and_then(SexpNode::as_str).map(str::to_string))
         .collect()
+}
+
+/// A footprint's 3D model is hidden by `(hide yes)` (KiCad 8+) or by the bare atom
+/// `hide` (older format); `(hide no)` is visible.
+fn model_hidden(m: &SexpNode) -> bool {
+    m.find_str("hide") == Some("yes") || m.children().is_some_and(|c| c.iter().skip(2).any(|n| matches!(n, SexpNode::Atom(a) if a == "hide")))
+}
+
+/// A footprint slot key of gehause.LibraryRef: `F<n>`. Other keys are kept as they are.
+pub fn is_slot(k: &str) -> bool {
+    k.len() > 1 && k.starts_with('F') && k[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// gehause.LibraryRef as JSON object, if it is one.
+pub fn package_ref_object(v: Option<&Value>) -> Option<serde_json::Value> {
+    let j = match v? {
+        Value::Json(j) => j.clone(),
+        other => serde_json::from_str::<serde_json::Value>(other.to_text()?.trim()).ok()?,
+    };
+    j.is_object().then_some(j)
 }
 
 /// Footprint slots of a package: `{"F1": "Lib:Fp", …}` in key order (F1, F2, …, F10);
@@ -304,6 +349,7 @@ pub fn footprint_slots(v: Option<&Value>) -> Vec<(String, String)> {
     let mut slots: Vec<(String, String)> = match json {
         serde_json::Value::Object(m) => m
             .into_iter()
+            .filter(|(k, _)| is_slot(k))
             .filter_map(|(k, v)| v.as_str().map(|s| (k, s.trim().to_string())))
             .filter(|(_, s)| !s.is_empty())
             .collect(),
@@ -349,6 +395,7 @@ pub async fn part_cad(db: &Db, id: i64, resolve: bool) -> Result<PartCad> {
                 let gehause_id = r.int("gehause_id");
                 let slots = gehause_id.and_then(|g| packages_owned.get(&g).cloned().flatten());
                 let footprints = footprint_slots(slots.as_ref()).iter().map(|(k, v)| libs.footprint(k, v)).collect();
+                let package_ref = package_ref_object(slots.as_ref());
                 VariantCad {
                     variant_id: r.int("id").unwrap_or_default(),
                     gehause_id,
@@ -357,6 +404,7 @@ pub async fn part_cad(db: &Db, id: i64, resolve: bool) -> Result<PartCad> {
                     library_ref,
                     symbol,
                     footprints,
+                    package_ref,
                 }
             })
             .collect();
@@ -399,6 +447,9 @@ mod tests {
         assert_eq!(footprint_slots(Some(&Value::Text(r#"{"F1":"A:One"}"#.into()))), vec![("F1".into(), "A:One".into())]);
         assert_eq!(footprint_slots(Some(&Value::Text("A:One".into()))), vec![("F1".into(), "A:One".into())]);
         assert!(footprint_slots(Some(&Value::Null)).is_empty());
+        // only F<n> keys are footprints
+        let j = Value::Json(serde_json::json!({"F1": "A:One", "Note": "x", "F2": 5}));
+        assert_eq!(footprint_slots(Some(&j)), vec![("F1".into(), "A:One".into())]);
     }
 
     #[test]
@@ -419,6 +470,7 @@ mod tests {
             vars: [("M".to_string(), d.join("3d").display().to_string())].into(),
             sym: [("My".to_string(), d.join("My.kicad_sym").display().to_string())].into(),
             fp: [("My".to_string(), d.join("My.pretty").display().to_string())].into(),
+            ..Default::default()
         };
         let s = libs.symbol("My:NCJ5FI");
         assert!(s.library_known && s.found);
@@ -429,5 +481,35 @@ mod tests {
         assert_eq!(f.models.iter().map(|m| m.found).collect::<Vec<_>>(), vec![true, false, false]);
         assert!(f.models[2].file.is_none());
         assert!(!libs.footprint("F2", "My:Nope").lib.found);
+        // names never leave the library folder
+        std::fs::write(d.join("Out.kicad_mod"), "(footprint \"Out\")").unwrap();
+        for bad in ["My:../Out", "My:..\\Out", "My:sub/Jack", "My:sub\\Jack"] {
+            let f = libs.footprint("F1", bad);
+            assert!(!f.lib.found && f.lib.file.is_none(), "{bad}");
+        }
+        assert!(!libs.symbol("My:../My").found);
+    }
+
+    #[test]
+    fn hidden_models() {
+        let fp = |m: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join("x.kicad_mod");
+            std::fs::write(&f, format!("(footprint \"x\" {m})")).unwrap();
+            footprint_models(&f)
+        };
+        assert!(fp("(model \"a.step\" (hide yes))").is_empty());
+        assert_eq!(fp("(model \"a.step\" (hide no))"), vec!["a.step"]);
+        assert!(fp("(model \"a.wrl\" hide (offset (xyz 0 0 0)))").is_empty());
+        assert_eq!(fp("(model \"a.wrl\" (offset (xyz 0 0 0)))"), vec!["a.wrl"]);
+    }
+
+    #[test]
+    fn package_ref_keeps_object() {
+        let j = Value::Text(r#"{"F1":"A:B","Note":"x","F3":"C:D"}"#.into());
+        let o = package_ref_object(Some(&j)).unwrap();
+        assert_eq!(o["Note"], "x");
+        assert!(package_ref_object(Some(&Value::Text("A:B".into()))).is_none());
+        assert!(package_ref_object(None).is_none());
     }
 }

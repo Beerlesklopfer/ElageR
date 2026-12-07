@@ -22,7 +22,19 @@
   let tab = $state('variants');
   // variants whose CAD data (symbol, footprints, 3D models) is unfolded below their row
   let cadOpen = $state({});
-  $effect(() => { id; cadOpen = {}; });
+  // CAD data of the part: loaded once for all open variant rows (GET /parts/{id}/cad
+  // reads the KiCad libraries), reloaded after a save so every row is current
+  let cad = $state(null);
+  let cadFor = null;
+  $effect(() => { id; cadOpen = {}; cad = null; cadFor = null; });
+  async function loadCad() {
+    const want = id;
+    cadFor = want;
+    try { const r = await api.get(`/parts/${want}/cad`); if (cadFor === want) cad = r; } catch (e) { fail(e); }
+  }
+  $effect(() => {
+    if (Object.values(cadOpen).some(Boolean) && untrack(() => cadFor) !== id) loadCad();
+  });
 
   // dialogs
   let varOpen = $state(false);
@@ -82,7 +94,8 @@
     try { await api.put(`/parts/${id}`, changes); toast(t('common.saved')); base = { ...form }; refresh(); } catch (err) { fail(err); } finally { saving = false; }
   }
   const discard = () => (form = { ...base });
-  const refresh = () => { load(); onchange?.(); };
+  // a changed variant (e.g. its package) changes its CAD data too
+  const refresh = () => { load(); onchange?.(); if (cadFor !== null) loadCad(); };
 
   const statusOpts = Array.from({ length: 8 }, (_, i) => ({ value: i, label: codeText('variante_status', i) }));
   const manufacturers = $derived(opts(lookups.addresses.filter((a) => a.hersteller)));
@@ -258,13 +271,13 @@
                   <td class="num rowbtns">
                     <button class="btn small" onclick={() => stock('in', null, v)}>{t('storage.book_in')}</button>
                     <button class="btn small" onclick={() => orderVariant(v)}>{t('variant.order')}</button>
-                    <button class="btn small quiet" aria-expanded={!!cadOpen[v.id]} onclick={() => (cadOpen[v.id] = !cadOpen[v.id])}>{cadOpen[v.id] ? '▾' : '▸'} {t('part.tab.cad')}</button>
+                    <button class="btn small quiet" aria-expanded={!!cadOpen[v.id]} onclick={() => (cadOpen[v.id] = !cadOpen[v.id])}>{cadOpen[v.id] ? '▾' : '▸'} {t('cad.toggle')}</button>
                     <button class="btn small quiet" onclick={() => editVariant(v)}>{t('common.edit')}</button>
                     <button class="btn small quiet danger" onclick={() => deleteVariant(v)} aria-label={t('common.delete')}>✕</button>
                   </td>
                 </tr>
                 {#if cadOpen[v.id]}
-                  <tr class="cadrow"><td colspan="6"><CadVariant partId={id} variantId={v.id} onchange={refresh} /></td></tr>
+                  <tr class="cadrow"><td colspan="6"><CadVariant {cad} variantId={v.id} onsaved={() => { load(); onchange?.(); return loadCad(); }} /></td></tr>
                 {/if}
               {/each}
             </tbody>
@@ -273,7 +286,6 @@
           <p class="empty">{t('part.no_variants')}</p>
         {/if}
         <div><button class="btn" onclick={newVariant}>{t('part.new_variant')}</button></div>
-
 
       {:else if tab === 'storage'}
         {#if d.lager.length}
