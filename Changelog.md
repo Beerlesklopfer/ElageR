@@ -13,10 +13,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - `elager serve` bei schon laufendem ElageR auf dem Port: öffnet dessen Seite im Browser (mit `--no-browser` nur der Hinweis) und endet mit 0 statt mit „Port ist schon belegt“.
   - So öffnet der Starter bei laufendem Dienst einfach den Browser.
   - Ob ElageR antwortet, erkennt das Programm am Titel der Startseite. Läuft ein fremdes Programm auf dem Port, kommt weiterhin die Fehlermeldung.
+- Scheitert der Start im Hintergrund ohne Terminal (z. B. per Starter: keine Datenbank konfiguriert, Port von fremdem Programm belegt), zeigt ElageR den Fehler als Desktop-Benachrichtigung (`notify-send`, Linux).
+- Browser-Adresse: Bei Bindung an `0.0.0.0`/`::` öffnet ElageR immer `http://localhost:PORT`. So landen Erststart und erneuter Klick auf dem Starter im selben Origin (gespeicherte Einstellungen). Ließ sich der Browser nicht öffnen, steht das in der Ausgabe.
+- Starter und Dienst rufen `elager` aus dem PATH bzw. `/usr/bin/elager` auf. Wer das `tar.gz` an einen anderen Ort entpackt, passt `Exec`/`ExecStart` an.
 - `deploy.sh`/`deploy.fish` packen Starter, Symbol und Dienst ein:
   - `.deb`: nach `/usr/share/applications/`, `/usr/share/icons/hicolor/scalable/apps/` und `/usr/lib/systemd/user/`.
   - `tar.gz`: in den Ordner `linux/`.
-  - Installation ohne `--deb`: ebenfalls an diese Orte.
+  - Installation ohne `--deb`: ebenfalls an diese Orte, danach `update-desktop-database` und `gtk-update-icon-cache`.
 - `--rerun`: Ein laufender Dienst wird mit `systemctl --user restart elager` neu gestartet. Seine PID wird nicht mehr beendet und losgelöst neu gestartet.
 
 ### 2026-12-03 – Projekt-Ablauf Mikrofonverstärker (PR `feat/projekt-mikrofon`)

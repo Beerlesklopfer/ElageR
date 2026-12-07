@@ -51,10 +51,12 @@ pub fn detach(bind: SocketAddr, log: &Path, open_browser: bool) -> Result<()> {
     }
     if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
         if is_elager(probe) {
-            let url = format!("http://{probe}");
+            let url = browser_url(bind);
             if open_browser {
-                let _ = open::that_detached(&url);
-                println!("ElageR läuft bereits: {url} (im Browser geöffnet)");
+                match open::that_detached(&url) {
+                    Ok(()) => println!("ElageR läuft bereits: {url} (im Browser geöffnet)"),
+                    Err(e) => println!("ElageR läuft bereits: {url} (Browser ließ sich nicht öffnen: {e})"),
+                }
             } else {
                 println!("ElageR läuft bereits: {url}");
             }
@@ -118,6 +120,34 @@ pub fn detach(bind: SocketAddr, log: &Path, open_browser: bool) -> Result<()> {
     Ok(())
 }
 
+/// Address for the browser: `localhost` for an unspecified bind address, so that
+/// every start opens the same origin (local storage, saved settings).
+pub fn browser_url(bind: SocketAddr) -> String {
+    if bind.ip().is_unspecified() {
+        format!("http://localhost:{}", bind.port())
+    } else {
+        format!("http://{bind}")
+    }
+}
+
+/// Shows a failed background start as a desktop notification when nobody sees
+/// stderr (started from the desktop launcher). Best effort, Linux/BSD only.
+pub fn notify_failure(err: &anyhow::Error) {
+    use std::io::IsTerminal;
+    if cfg!(any(windows, target_os = "macos")) || std::io::stderr().is_terminal() {
+        return;
+    }
+    let first = format!("{err:#}");
+    let body: String = first.lines().take(6).collect::<Vec<_>>().join("\n");
+    let _ = Command::new("notify-send")
+        .args(["--app-name=ElageR", "--icon=elager", "--urgency=critical", "ElageR startet nicht"])
+        .arg(body)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// Whether the server on `addr` is ElageR: its start page carries `<title>ElageR</title>`.
 fn is_elager(addr: SocketAddr) -> bool {
     use std::io::{Read, Write};
@@ -163,6 +193,14 @@ pub fn remove_pid_file(log: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_url_uses_localhost_for_unspecified() {
+        assert_eq!(browser_url("0.0.0.0:8484".parse().unwrap()), "http://localhost:8484");
+        assert_eq!(browser_url("[::]:8484".parse().unwrap()), "http://localhost:8484");
+        assert_eq!(browser_url("127.0.0.1:8485".parse().unwrap()), "http://127.0.0.1:8485");
+        assert_eq!(browser_url("[::1]:8485".parse().unwrap()), "http://[::1]:8485");
+    }
 
     #[test]
     fn pid_file_follows_log_name() {

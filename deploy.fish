@@ -278,6 +278,7 @@ if test $do_install -eq 1
         step "Starter und Dienst installieren (/usr/share/applications, /usr/lib/systemd/user)"
         install_desktop "" sudo; or die "Starter können nicht installiert werden"
         command -q update-desktop-database; and sudo update-desktop-database -q /usr/share/applications
+        command -q gtk-update-icon-cache; and sudo gtk-update-icon-cache -q -t /usr/share/icons/hicolor
     end
 
     step Installiert

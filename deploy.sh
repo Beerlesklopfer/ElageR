@@ -109,7 +109,6 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/elager-deploy.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 umask 022
 
-# Write the gzipped man pages that exist below $1; prints their relative paths.
 # Desktop launcher, icon and systemd user service below root $1 (empty = /); $2 = optional "sudo".
 install_desktop() {
     local root=$1 sudo=${2:-}
@@ -118,6 +117,7 @@ install_desktop() {
     $sudo install -Dm644 packaging/linux/elager.service "$root/usr/lib/systemd/user/elager.service"
 }
 
+# Write the gzipped man pages that exist below $1; prints their relative paths.
 gzip_man() {
     local entry src dst
     for entry in "${man_pages[@]}"; do
@@ -247,6 +247,7 @@ if [[ $install -eq 1 ]]; then
         step "Starter und Dienst installieren (/usr/share/applications, /usr/lib/systemd/user)"
         install_desktop "" sudo
         if command -v update-desktop-database >/dev/null; then sudo update-desktop-database -q /usr/share/applications || true; fi
+        if command -v gtk-update-icon-cache >/dev/null; then sudo gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true; fi
     fi
 
     step "Installiert"

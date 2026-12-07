@@ -214,7 +214,8 @@ async fn run() -> Result<()> {
     };
     if let Some(bind) = serve_bind {
         if !cli.foreground && !daemon::is_child() {
-            return daemon::detach(bind, &cli.log.clone().unwrap_or_else(daemon::default_log), !cli.no_browser);
+            return daemon::detach(bind, &cli.log.clone().unwrap_or_else(daemon::default_log), !cli.no_browser)
+                .inspect_err(daemon::notify_failure);
         }
     }
     let log_file = cli.log.clone().unwrap_or_else(daemon::default_log);
@@ -280,7 +281,7 @@ async fn run() -> Result<()> {
             let listener = tokio::net::TcpListener::bind(bind)
                 .await
                 .with_context(|| format!("Port {bind} belegt?"))?;
-            let url = format!("http://{}", if bind.ip().is_unspecified() { format!("localhost:{}", bind.port()) } else { bind.to_string() });
+            let url = daemon::browser_url(bind);
             tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
             if !no_browser {
                 let _ = open::that_detached(&url);
