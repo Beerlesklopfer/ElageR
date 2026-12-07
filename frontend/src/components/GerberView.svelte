@@ -185,7 +185,7 @@
               <label title={l.name}>
                 <input type="checkbox" bind:checked={l.on} />
                 <span class="lname">{l.name.replace(/^.*?-(?=[^-]+$)/, '')}</span>
-                <span class="muted small">{t(`gerber.side.${l.side}`)} · {t(`gerber.type.${l.type}`)}</span>
+                <span class="muted small">{[l.side && t(`gerber.side.${l.side}`), l.type && t(`gerber.type.${l.type}`)].filter(Boolean).join(' · ') || '?'}</span>
               </label>
             </li>
           {/each}

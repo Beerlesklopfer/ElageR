@@ -72,6 +72,9 @@ start_dir=$PWD
 if [[ $build -eq 0 && $install -eq 0 ]]; then
     die "--no-install und --install-only schließen sich aus"
 fi
+if [[ $install -eq 0 && ($run -eq 1 || $rerun -eq 1) ]]; then
+    die "--no-install mit --run/--rerun würde das alte /usr/bin/elager starten"
+fi
 # Building as root (sudo ./deploy.sh) uses root's Rust toolchain and leaves
 # root-owned files in frontend/ and target/; sudo is only needed for installing.
 if [[ $build -eq 1 && $EUID -eq 0 ]]; then
@@ -305,7 +308,7 @@ start_server() { # dir, env assignments (array name), args...
     shift 2
     local -n _envs=$envname
     step "Starten: elager $(shown "$@")"
-    (cd "$dir" && env "${_envs[@]}" /usr/bin/elager "$@")
+    (cd "$dir" && env "${_envs[@]}" /usr/bin/elager "$@") || die "Start fehlgeschlagen"
 }
 
 if [[ $run -eq 1 || $rerun -eq 1 ]]; then
