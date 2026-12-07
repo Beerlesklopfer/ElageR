@@ -16,6 +16,13 @@
   import Directory from './views/Directory.svelte';
   import AiInterface from './views/AiInterface.svelte';
   import Settings from './views/Settings.svelte';
+  import AddressDialog from './components/AddressDialog.svelte';
+  import { newAddress, settleAddress } from './lib/addressDialog.svelte.js';
+
+  // "New address" shortcut of the pickers: closing without saving settles with null.
+  $effect(() => {
+    if (!newAddress.open && newAddress.resolve) settleAddress(null);
+  });
 
   const nav = [
     { view: 'overview', icon: 'M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z' },
@@ -102,6 +109,8 @@
     </main>
   </div>
 </div>
+
+<AddressDialog bind:open={newAddress.open} defaults={newAddress.defaults} onsaved={settleAddress} />
 
 <div class="toasts" role="status" aria-live="polite">
   {#each toasts as m (m.id)}

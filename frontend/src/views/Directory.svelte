@@ -6,7 +6,9 @@
   import { t } from '../lib/i18n.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { loadLookups } from '../lib/lookups.svelte.js';
+  import { route } from '../lib/router.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
+  import AddressDialog from '../components/AddressDialog.svelte';
   import Photo from '../components/Photo.svelte';
 
   let { kind } = $props();
@@ -26,29 +28,13 @@
         { key: 'bezeichnung', label: t('common.name'), strong: true },
         { key: 'firma', label: t('addresses.company') },
         { key: 'ort', label: t('addresses.city') },
+        { key: 'land', label: t('addresses.country') },
+        { key: 'roles', label: t('addresses.roles'), roles: true },
         { key: 'telefon', label: t('addresses.phone') },
         { key: 'email', label: t('addresses.email'), link: (v) => `mailto:${v}` },
         { key: 'internet', label: t('addresses.web'), link: (v) => (/^https?:/.test(v) ? v : `https://${v}`) },
       ],
-      fields: [
-        { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
-        { key: 'firma', label: t('addresses.company'), wide: true },
-        { key: 'name', label: t('addresses.contact') },
-        { key: 'kundnr', label: t('addresses.customer_no') },
-        { key: 'strasse', label: t('addresses.street'), wide: true },
-        { key: 'plz', label: t('addresses.zip') },
-        { key: 'ort', label: t('addresses.city') },
-        { key: 'land', label: t('addresses.country') },
-        { key: 'telefon', label: t('addresses.phone') },
-        { key: 'email', label: t('addresses.email') },
-        { key: 'internet', label: t('addresses.web') },
-        { key: 'rabatt', label: t('supplier.discount'), type: 'number' },
-        { key: 'lieferant', label: t('addresses.is_supplier'), type: 'checkbox' },
-        { key: 'hersteller', label: t('addresses.is_manufacturer'), type: 'checkbox' },
-        { key: 'kunde', label: t('addresses.is_customer'), type: 'checkbox' },
-        { key: 'gesperrt', label: t('addresses.blocked'), type: 'checkbox' },
-        { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
-      ],
+      fields: [],
     },
     packages: {
       cols: [
@@ -97,10 +83,28 @@
   $effect(() => { kind; q = ''; role = ''; });
   function onQ() { clearTimeout(timer); timer = setTimeout(load, 200); }
 
-  function create() { editId = null; values = {}; open = true; }
+  // Addresses have their own dialog (AddressDialog) with all fields.
+  let adrOpen = $state(false);
+  const presets = { lieferant: { lieferant: 1 }, hersteller: { hersteller: 1 }, kunde: { kunde: 1 } };
+
+  function create() {
+    editId = null;
+    if (kind === 'addresses') { adrOpen = true; return; }
+    values = {}; open = true;
+  }
   async function edit(r) {
+    if (kind === 'addresses') { editId = r.id; adrOpen = true; return; }
     try { values = await api.get(`/t/${table}/${r.id}`); editId = r.id; open = true; } catch (e) { fail(e); }
   }
+  // #/addresses/<id> (e.g. from the global search) opens that address.
+  $effect(() => {
+    if (kind === 'addresses' && route.id && /^\d+$/.test(route.id)) {
+      edit({ id: Number(route.id) });
+      // back to the plain list address, so the same hit can be opened again
+      history.replaceState(null, '', '#/addresses');
+    }
+  });
+  const adrDone = () => load();
   async function save(v) {
     try {
       if (editId) await api.put(`/t/${table}/${editId}`, v);
@@ -139,10 +143,11 @@
                 <td class:num={c.num} class:clip={c.clip}>
                   {#if c.link && r[c.key]}<a href={c.link(r[c.key])} target="_blank" rel="noopener" onclick={(e) => e.stopPropagation()}>{r[c.key]}</a>
                   {:else if c.strong}<span class="withpic"><Photo id={r.foto_id} alt={r[c.key]} /><strong>{r[c.key] ?? ''}</strong></span>
-                    {#if kind === 'addresses'}
-                      {#if r.lieferant}<span class="chip copper">{t('addresses.is_supplier')}</span>{/if}
-                      {#if r.hersteller}<span class="chip">{t('addresses.is_manufacturer')}</span>{/if}
-                    {/if}
+                  {:else if c.roles}
+                    {#if r.lieferant}<span class="chip copper">{t('addresses.is_supplier')}</span>{/if}
+                    {#if r.hersteller}<span class="chip">{t('addresses.is_manufacturer')}</span>{/if}
+                    {#if r.kunde}<span class="chip">{t('addresses.is_customer')}</span>{/if}
+                    {#if r.gesperrt}<span class="chip warn">{t('addresses.blocked')}</span>{/if}
                   {:else}{r[c.key] ?? ''}{/if}
                 </td>
               {/each}
@@ -156,7 +161,11 @@
   {/if}
 </div>
 
-<FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} />
+{#if kind === 'addresses'}
+  <AddressDialog bind:open={adrOpen} id={editId} defaults={presets[role] ?? {}} onsaved={adrDone} ondeleted={adrDone} />
+{:else}
+  <FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} />
+{/if}
 
 <style>
   .page { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; max-width: 1400px; }

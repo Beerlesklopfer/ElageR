@@ -23,7 +23,9 @@ const SERVER_INSTRUCTIONS: &str = "ElageR manages an electronics parts inventory
 Model: a part (bauteil) has variants (bauteilvariante: package, manufacturer, article number). Stock is kept per variant \
 and storage place (bauteilkiste = entry in a box/kiste, with compartment Lagernr). Every stock change is journaled \
 (bauteilbewegung). Typical flow: search → get_part → book_stock / create_order. Quantities in book_stock are pieces; \
-negative = withdrawal. Order quantities are packs (VPE). Messages from the server are German. \
+negative = withdrawal. Order quantities are packs (VPE). Addresses (suppliers, manufacturers, customers): \
+list_addresses, create_address, update_address; logins and bank details are never shown or changed. \
+Messages from the server are German. \
 Always confirm with the user before changing stock or orders unless they asked for it explicitly.";
 
 struct Tool {
@@ -51,6 +53,8 @@ fn tools() -> Vec<Tool> {
         Tool { name: "recent_movements", description: "Latest stock movements of all parts.", schema: || obj(json!({"limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
         Tool { name: "list_packages", description: "Packages/footprints (gehause).", schema: || obj(json!({"query": {"type": "string"}}), &[]), read_only: true, destructive: false },
         Tool { name: "list_addresses", description: "Suppliers, manufacturers, customers (without stored passwords).", schema: || obj(json!({"query": {"type": "string"}, "role": {"type": "string", "enum": ["lieferant", "hersteller", "kunde"]}}), &[]), read_only: true, destructive: false },
+        Tool { name: "create_address", description: "Create an address (supplier, manufacturer and/or customer; set the role flags). Name (Bezeichnung) is required and must be unique. Logins and bank details cannot be set here.", schema: || obj(adr_props(false), &["name"]), read_only: false, destructive: false },
+        Tool { name: "update_address", description: "Change fields of an address by id; only the given fields change (empty string clears a text field). Logins and bank details are never changed.", schema: || obj(adr_props(true), &["address_id"]), read_only: false, destructive: false },
         Tool { name: "codes", description: "Meaning of numeric status codes (variant status, order status, condition, RoHS, kind).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "book_stock", description: "Book stock in (+) or out (-) in pieces. Identify the place by bauteilkiste_id, or by variant_id (+ optional box_id). Writes a movement journal entry.", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "variant_id": {"type": "integer"}, "box_id": {"type": "integer"}, "quantity": {"type": "number", "description": "pieces, negative = withdrawal"}, "reason": {"type": "string"}, "project_id": {"type": "integer"}}), &["quantity"]), read_only: false, destructive: false },
         Tool { name: "set_stock_count", description: "Stocktaking: set the counted quantity of a storage entry (books the difference).", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "quantity": {"type": "number"}, "reason": {"type": "string"}}), &["bauteilkiste_id", "quantity"]), read_only: false, destructive: false },
@@ -72,6 +76,83 @@ fn tools() -> Vec<Tool> {
         Tool { name: "import_bom", description: "Import a bill of materials into a project: either csv (KiCad BOM export, CSV/TSV) or schematic (path of a .kicad_sch, e.g. from project_files; sub-sheets are read too). Matches parts by MPN, by electrical value (33k = 'R 33 KOhm', 3p3, 10 uF) or part number, plus package. Lines with match_by '… (Gehäuse fehlt)' are assigned to the part only (bauteil_id, no variante_id): the package is not in stock. Ambiguous or unknown parts stay unassigned. Use dry_run first and check the matches.", schema: || obj(json!({"project_id": {"type": "integer"}, "csv": {"type": "string"}, "schematic": {"type": "string"}, "replace": {"type": "boolean"}, "dry_run": {"type": "boolean", "default": true}}), &["project_id"]), read_only: false, destructive: true },
         Tool { name: "audit_trail", description: "Who changed what and when (requires the ElageR DDL extension).", schema: || obj(json!({"table": {"type": "string"}, "row_id": {"type": "integer"}, "limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
     ]
+}
+
+/// Text arguments of create_address/update_address and their `adr` columns.
+const ADR_TEXT: &[(&str, &str)] = &[
+    ("name", "bezeichnung"),
+    ("company", "firma"),
+    ("contact", "name"),
+    ("street", "strasse"),
+    ("zip", "plz"),
+    ("city", "ort"),
+    ("country", "land"),
+    ("phone", "telefon"),
+    ("phone2", "telefon2"),
+    ("mobile", "mobil"),
+    ("fax", "fax"),
+    ("email", "email"),
+    ("email2", "email2"),
+    ("website", "internet"),
+    ("customer_no", "kundnr"),
+    ("vat_id", "usstid"),
+    ("note", "bemerkung"),
+];
+/// Role flags (booleans) of an address.
+const ADR_FLAGS: &[(&str, &str)] = &[("supplier", "lieferant"), ("manufacturer", "hersteller"), ("customer", "kunde"), ("blocked", "gesperrt")];
+
+fn adr_props(update: bool) -> J {
+    let mut p = serde_json::Map::new();
+    if update {
+        p.insert("address_id".into(), json!({"type": "integer"}));
+    }
+    for (k, _) in ADR_TEXT {
+        let d = match *k {
+            "name" => "short name (Bezeichnung), unique",
+            "contact" => "contact person",
+            "customer_no" => "our customer number at this company",
+            "vat_id" => "VAT ID (USt-IdNr.)",
+            _ => "",
+        };
+        p.insert((*k).into(), if d.is_empty() { json!({"type": "string"}) } else { json!({"type": "string", "description": d}) });
+    }
+    for (k, _) in ADR_FLAGS {
+        p.insert((*k).into(), json!({"type": "boolean"}));
+    }
+    p.insert("discount".into(), json!({"type": "number", "description": "discount in percent"}));
+    p.insert("rating".into(), json!({"type": "integer"}));
+    J::Object(p)
+}
+
+/// Address fields from tool arguments; only keys present in `a` are set.
+fn adr_data(a: &J) -> crate::db::crud::Data {
+    let mut d = crate::db::crud::Data::new();
+    for (k, col) in ADR_TEXT {
+        match a.get(*k) {
+            Some(J::String(s)) if s.trim().is_empty() => {
+                d.insert((*col).into(), Value::Null);
+            }
+            Some(J::String(s)) => {
+                d.insert((*col).into(), Value::Text(s.trim().to_string()));
+            }
+            Some(J::Null) => {
+                d.insert((*col).into(), Value::Null);
+            }
+            _ => {}
+        }
+    }
+    for (k, col) in ADR_FLAGS {
+        if let Some(b) = arg_b(a, k) {
+            d.insert((*col).into(), Value::Int(b as i64));
+        }
+    }
+    if let Some(f) = arg_f(a, "discount") {
+        d.insert("rabatt".into(), Value::Float(f));
+    }
+    if let Some(i) = arg_i(a, "rating") {
+        d.insert("bewertung".into(), Value::Int(i));
+    }
+    d
 }
 
 fn arg_i(a: &J, k: &str) -> Option<i64> {
@@ -144,6 +225,29 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
         "recent_movements" => rows(stock::recent_movements(db, arg_i(a, "limit").unwrap_or(50)).await?),
         "list_packages" => rows(misc::packages(db, arg_s(a, "query").as_deref()).await?),
         "list_addresses" => rows(misc::addresses(db, arg_s(a, "query").as_deref(), arg_s(a, "role").as_deref()).await?),
+        "create_address" => {
+            let mut d = adr_data(a);
+            if !matches!(d.get("bezeichnung"), Some(Value::Text(_))) {
+                return Err(domain::invalid("Parameter name fehlt"));
+            }
+            for (_, col) in ADR_FLAGS {
+                d.entry((*col).into()).or_insert(Value::Int(0));
+            }
+            let id = misc::generic_save(db, &actor, "adr", None, d).await?;
+            json!({"id": id, "address": misc::generic_get(db, "adr", id).await?})
+        }
+        "update_address" => {
+            let id = need_i(a, "address_id")?;
+            let d = adr_data(a);
+            if d.is_empty() {
+                return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
+            }
+            if crate::db::crud::get(db, "adr", id).await?.is_none() {
+                return Err(domain::not_found(format!("Adresse #{id} nicht gefunden")));
+            }
+            misc::generic_save(db, &actor, "adr", Some(id), d).await?;
+            json!({"id": id, "address": misc::generic_get(db, "adr", id).await?})
+        }
         "codes" => codes::all(),
         "book_stock" => serde_json::to_value(
             stock::book(
@@ -452,4 +556,87 @@ pub async fn run_stdio(st: Shared) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::AppState;
+    use std::sync::Arc;
+
+    fn state(db: crate::db::Db, ai_readonly: bool) -> Shared {
+        Arc::new(AppState {
+            db,
+            loopback_only: true,
+            ini_path: None,
+            files: Default::default(),
+            default_user: "tester".into(),
+            ai_user: "KI-Test".into(),
+            ai_readonly,
+            token: None,
+            read_token: "x".into(),
+            elager_ini: std::path::PathBuf::from("/nonexistent/ElageR.ini"),
+            settings_locked: None,
+        })
+    }
+
+    /// Calls a tool through JSON-RPC; returns (isError, parsed or raw text).
+    async fn call(st: &Shared, name: &str, args: J) -> (bool, J) {
+        let r = handle(st, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}))
+            .await
+            .unwrap();
+        let res = &r["result"];
+        let text = res["content"][0]["text"].as_str().unwrap().to_string();
+        (res["isError"].as_bool().unwrap(), serde_json::from_str(&text).unwrap_or(J::String(text)))
+    }
+
+    #[tokio::test]
+    async fn create_and_update_address_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(crate::db::test_db(dir.path()).await, false);
+
+        let (err, v) = call(&st, "create_address", json!({"name": "Würth Elektronik", "city": "Waldenburg", "manufacturer": true, "discount": 5})).await;
+        assert!(!err, "{v}");
+        let id = v["id"].as_i64().unwrap();
+        assert_eq!(v["address"]["hersteller"], json!(1));
+        assert_eq!(v["address"]["lieferant"], json!(0));
+        assert_eq!(v["address"]["ort"], json!("Waldenburg"));
+
+        st.db.execute_raw(&format!("UPDATE adr SET Passwort = 'geheim', IBAN = 'DE00' WHERE ID = {id}")).await.unwrap();
+        let (err, v) = call(&st, "update_address", json!({"address_id": id, "phone": "+49 7942 945-0", "city": "", "supplier": true})).await;
+        assert!(!err, "{v}");
+        assert_eq!(v["address"]["telefon"], json!("+49 7942 945-0"));
+        assert_eq!(v["address"]["ort"], J::Null);
+        assert_eq!(v["address"]["lieferant"], json!(1));
+        assert!(v["address"].get("passwort").is_none() && v["address"].get("iban").is_none());
+        let raw = crate::db::crud::get(&st.db, "adr", id).await.unwrap().unwrap();
+        assert_eq!(raw.text("passwort").as_deref(), Some("geheim"));
+
+        // Listed, journaled under the AI user.
+        let (_, l) = call(&st, "list_addresses", json!({"role": "hersteller"})).await;
+        assert_eq!(l.as_array().unwrap().len(), 1);
+        let a = misc::audit(&st.db, Some("adr"), Some(id), 10).await.unwrap();
+        // (the raw test UPDATE above shows up as "extern")
+        let ai: Vec<_> = a.iter().filter(|r| r.text("username").as_deref() == Some("KI-Test")).collect();
+        assert_eq!(ai.len(), 2, "insert + update by the AI user: {a:?}");
+
+        // German errors: missing name, duplicate, unknown id.
+        let (err, v) = call(&st, "create_address", json!({"city": "X"})).await;
+        assert!(err && v.as_str().unwrap().contains("name fehlt"), "{v}");
+        let (err, v) = call(&st, "create_address", json!({"name": "würth elektronik"})).await;
+        assert!(err && v.as_str().unwrap().contains("existiert bereits"), "{v}");
+        let (err, v) = call(&st, "update_address", json!({"address_id": 999, "city": "X"})).await;
+        assert!(err && v.as_str().unwrap().contains("nicht gefunden"), "{v}");
+    }
+
+    #[tokio::test]
+    async fn address_tools_refused_when_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(crate::db::test_db(dir.path()).await, true);
+        let (err, v) = call(&st, "create_address", json!({"name": "X"})).await;
+        assert!(err && v.as_str().unwrap().contains("schreibgeschützt"), "{v}");
+        let r = handle(&st, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await.unwrap();
+        let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"list_addresses") && !names.contains(&"create_address") && !names.contains(&"update_address"));
+    }
 }

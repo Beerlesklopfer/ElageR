@@ -4,6 +4,16 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
+
+- Seite **Adressen**: Liste mit Suche und Rollenfilter (Lieferanten, Hersteller, Kunden, alle), Spalten Name, Firma, Ort, Land, Rollen, Telefon, E-Mail, Website. Eigener Dialog zum Anlegen und Bearbeiten mit allen Feldern (u. a. Telefon 2, Mobil, Fax, E-Mail 2, USt-IdNr., Rabatt, Bewertung, Gesperrt). Gesendet werden nur geänderte Felder. Neue Adressen übernehmen die Rolle des gewählten Filters.
+- Löschen mit Rückfrage; wird die Adresse noch verwendet, zeigt der Dialog den Grund (z. B. „Wird noch verwendet: 3 Lieferantenangebote“). Treffer der globalen Suche öffnen die Adresse direkt.
+- „+“ neben der Auswahl von Lieferant (Angebot), Hersteller (Variante) und Kunde (Projekt) legt eine neue Adresse an und wählt sie gleich aus.
+- Zugangsdaten und Bankverbindung (`Login`, `Passwort`, `WLanPasswort`, `Bank`, `BLZ`, `Konto`, `SWIFT`, `IBAN`) liefert ElageR nicht mehr aus (auch nicht über `/api/t/adr/{id}`) und ändert sie nie; sie bleiben Sache von EleLa.
+- Doppelte Namen (je übergeordneter Adresse, wie EleLas Index) werden mit klarer Meldung abgelehnt.
+- KI-Schnittstelle: neue Werkzeuge `create_address` und `update_address` (Rollen als Wahrheitswerte, nur übergebene Felder ändern sich); bei `--ai-readonly`/`--readonly` gesperrt.
+- Dialoge mit Auswahlfeld und mehrere Dialoge auf einer Seite haben jetzt je ein eigenes Formular (vorher teilten sie sich eine ID).
+
 ### 2026-12-03 – Deploy-Skripte (PR `feat/lieferanten-api`)
 
 - `deploy.sh` (bash) und `deploy.fish` (fish): bauen Oberfläche und Programm, erzeugen in `dist/` ein `elager-<version>-linux-x86_64.tar.gz`, ein Debian-Paket `elager_<version>_amd64.deb` (mit `dpkg-deb`, sonst übersprungen) und `SHA256SUMS`, und installieren nach `/usr/bin/elager`.

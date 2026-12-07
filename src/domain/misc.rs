@@ -22,8 +22,9 @@ pub const GENERIC_TABLES: &[(&str, &str)] = &[
     ("projektdoku", "bezeichnung"),
 ];
 
-/// Columns never handed out to the AI interface (plain-text secrets in EleLa).
-pub const SECRET_COLUMNS: &[&str] = &["passwort", "wlanpasswort", "login"];
+/// Columns of `adr` never handed out to the AI interface or the generic GET and
+/// never written through ElageR (plain-text logins and bank details in EleLa).
+pub const SECRET_COLUMNS: &[&str] = &["passwort", "wlanpasswort", "login", "bank", "blz", "konto", "swift", "iban"];
 
 pub fn strip_secrets(mut r: Row) -> Row {
     for c in SECRET_COLUMNS {
@@ -154,13 +155,18 @@ fn check_generic(table: &str) -> Result<&'static str> {
 
 pub async fn generic_get(db: &Db, table: &str, id: i64) -> Result<Row> {
     check_generic(table)?;
-    crud::get(db, table, id)
+    let r = crud::get(db, table, id)
         .await?
-        .ok_or_else(|| not_found(format!("{table} #{id} nicht gefunden")))
+        .ok_or_else(|| not_found(format!("{table} #{id} nicht gefunden")))?;
+    Ok(if table == "adr" { strip_secrets(r) } else { r })
 }
 
-pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, data: Data) -> Result<i64> {
+pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, mut data: Data) -> Result<i64> {
     let required = check_generic(table)?;
+    if table == "adr" {
+        // Logins and bank details stay EleLa's business: never set or cleared from here.
+        data.retain(|k, _| !SECRET_COLUMNS.contains(&k.as_str()));
+    }
     let mut tx = db.begin(&actor.user).await?;
     if let Some(v) = data.get(required) {
         let s = v.to_text().unwrap_or_default();
@@ -177,6 +183,23 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
                 .await?;
             if let Some(d) = dup.as_i64() {
                 return Err(super::conflict(format!("'{s}' existiert bereits (#{d})")));
+            }
+        }
+        // adr: unique per parent address (ID_ID); a clear message beats the index error.
+        if table == "adr" {
+            let parent = match (data.get("id_id"), id) {
+                (Some(p), _) => p.as_i64(),
+                (None, Some(i)) => tx.scalar("SELECT ID_ID FROM adr WHERE ID = ?", &[Value::Int(i)]).await?.as_i64(),
+                (None, None) => None,
+            };
+            let dup = tx
+                .scalar(
+                    "SELECT ID FROM adr WHERE LOWER(Bezeichnung) = LOWER(?) AND ID <> ? AND COALESCE(ID_ID, 0) = ?",
+                    &[Value::Text(s.clone()), Value::Int(id.unwrap_or(-1)), Value::Int(parent.unwrap_or(0))],
+                )
+                .await?;
+            if let Some(d) = dup.as_i64() {
+                return Err(super::conflict(format!("Adresse '{s}' existiert bereits (#{d})")));
             }
         }
     } else if id.is_none() {
@@ -212,7 +235,7 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
             .as_i64()
             .unwrap_or(0);
         if n > 0 {
-            return Err(super::conflict(format!("Wird noch verwendet: {n} Einträge in {t}")));
+            return Err(super::conflict(format!("Wird noch verwendet: {n} {} ({t})", ref_label(t, c))));
         }
     }
     // Project documents carry EleLa's "Geloescht" flag: mark instead of removing.
@@ -228,6 +251,21 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// German name of a referencing table for the "still in use" message.
+fn ref_label(table: &str, col: &str) -> &'static str {
+    match (table, col) {
+        ("bauteilkiste", _) => "Lagerplätze",
+        ("bauteiladr", _) => "Lieferantenangebote",
+        ("bauteilvariante", "Adr_ID") => "Varianten (als Hersteller)",
+        ("bauteilvariante", _) => "Varianten",
+        ("bestellen", _) => "Bestellungen",
+        ("projekt", _) => "Projekte (als Kunde)",
+        ("bauteil", _) => "Bauteile",
+        ("tree_typ", _) => "Unterkategorien",
+        _ => "Einträge",
+    }
 }
 
 /// Photo bytes and MIME type.
@@ -273,4 +311,85 @@ pub async fn audit(db: &Db, table: Option<&str>, row_id: Option<i64>, limit: i64
         &p,
     )
     .await
+}
+
+#[cfg(test)]
+mod adr_tests {
+    use super::*;
+    use crate::data;
+
+    async fn setup() -> (tempfile::TempDir, Db, Actor) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        (dir, db, Actor::new("tester"))
+    }
+
+    #[tokio::test]
+    async fn create_update_delete_address() {
+        let (_dir, db, actor) = setup().await;
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Reichelt", "ort" => "Sande", "lieferant" => 1})
+            .await
+            .unwrap();
+        let r = generic_get(&db, "adr", id).await.unwrap();
+        assert_eq!(r.text("bezeichnung").as_deref(), Some("Reichelt"));
+        assert!(r.text("idguid").is_some_and(|g| g.starts_with('{')), "IDGUID set");
+        assert!(addresses(&db, None, Some("lieferant")).await.unwrap().iter().any(|a| a.int("id") == Some(id)));
+        assert!(addresses(&db, None, Some("hersteller")).await.unwrap().is_empty());
+
+        generic_save(&db, &actor, "adr", Some(id), data! {"telefon" => "04422 955-333", "hersteller" => 1}).await.unwrap();
+        let r = generic_get(&db, "adr", id).await.unwrap();
+        assert_eq!(r.text("telefon").as_deref(), Some("04422 955-333"));
+        assert_eq!(r.text("ort").as_deref(), Some("Sande"), "untouched field kept");
+        assert_eq!(r.int("lieferant"), Some(1));
+
+        // Empty name and duplicates are refused.
+        assert!(generic_save(&db, &actor, "adr", Some(id), data! {"bezeichnung" => " "}).await.is_err());
+        let e = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "reichelt"}).await.unwrap_err();
+        assert!(e.to_string().contains("existiert bereits"), "{e}");
+
+        generic_delete(&db, &actor, "adr", id).await.unwrap();
+        assert!(generic_get(&db, "adr", id).await.is_err());
+        let audit = audit(&db, Some("adr"), Some(id), 10).await.unwrap();
+        assert!(audit.iter().any(|a| a.text("op").as_deref() == Some("D")), "delete journaled by trigger");
+    }
+
+    #[tokio::test]
+    async fn secrets_are_neither_returned_nor_cleared() {
+        let (_dir, db, actor) = setup().await;
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Shop"}).await.unwrap();
+        db.execute_raw(&format!(
+            "UPDATE adr SET Login = 'me', Passwort = 'geheim', WLanPasswort = 'wlan', Bank = 'B', BLZ = '1', \
+             Konto = '2', SWIFT = 'S', IBAN = 'DE00' WHERE ID = {id}"
+        ))
+        .await
+        .unwrap();
+        let r = generic_get(&db, "adr", id).await.unwrap();
+        for c in SECRET_COLUMNS {
+            assert!(!r.contains_key(*c), "{c} must not be returned");
+        }
+        // An edit that sends the secret columns (empty) must not clear them.
+        let mut d = data! {"firma" => "Shop GmbH"};
+        for c in SECRET_COLUMNS {
+            d.insert((*c).to_string(), Value::Null);
+        }
+        generic_save(&db, &actor, "adr", Some(id), d).await.unwrap();
+        let raw = crud::get(&db, "adr", id).await.unwrap().unwrap();
+        assert_eq!(raw.text("firma").as_deref(), Some("Shop GmbH"));
+        for (c, v) in [("login", "me"), ("passwort", "geheim"), ("wlanpasswort", "wlan"), ("bank", "B"), ("blz", "1"), ("konto", "2"), ("swift", "S"), ("iban", "DE00")] {
+            assert_eq!(raw.text(c).as_deref(), Some(v), "{c} kept");
+        }
+        // Not settable on create either.
+        let id2 = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "X", "passwort" => "neu"}).await.unwrap();
+        assert!(crud::get(&db, "adr", id2).await.unwrap().unwrap().text("passwort").is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_refused_when_referenced() {
+        let (_dir, db, actor) = setup().await;
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Mouser"}).await.unwrap();
+        db.execute_raw(&format!("INSERT INTO bauteiladr (ID, Bauteil_ID, Adr_ID) VALUES (1, 1, {id})")).await.unwrap();
+        let e = generic_delete(&db, &actor, "adr", id).await.unwrap_err();
+        assert!(e.to_string().contains("Wird noch verwendet: 1 Lieferantenangebote"), "{e}");
+        assert!(generic_get(&db, "adr", id).await.is_ok());
+    }
 }

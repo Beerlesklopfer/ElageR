@@ -7,6 +7,7 @@
   import { go } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, opts } from '../lib/lookups.svelte.js';
+  import { createAddress } from '../lib/addressDialog.svelte.js';
   import { app } from '../lib/app.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
   import StockDialog from '../components/StockDialog.svelte';
@@ -55,7 +56,7 @@
   const variantFields = $derived([
     { key: 'bezeichnung', label: t('variant.name'), wide: true },
     { key: 'gehause_id', label: t('variant.package'), type: 'select', options: opts(lookups.packages), numeric: true },
-    { key: 'adr_id', label: t('variant.manufacturer'), type: 'select', options: manufacturers, numeric: true },
+    { key: 'adr_id', label: t('variant.manufacturer'), type: 'select', options: manufacturers, numeric: true, add: () => createAddress({ hersteller: 1 }), addLabel: t('addresses.new') },
     { key: 'artikelnr', label: t('variant.article_no') },
     { key: 'artikelnr2', label: t('variant.article_no2') },
     { key: 'barcode', label: t('variant.barcode') },
@@ -73,7 +74,7 @@
     ]),
   ]);
   const supplierFields = $derived([
-    { key: 'adr_id', label: t('supplier.supplier'), type: 'select', options: suppliers, numeric: true, required: true, always: true },
+    { key: 'adr_id', label: t('supplier.supplier'), type: 'select', options: suppliers, numeric: true, required: true, always: true, add: () => createAddress({ lieferant: 1 }), addLabel: t('addresses.new') },
     { key: 'bauteilvariante_id', label: t('variant.name'), type: 'select', options: variantOpts, numeric: true },
     { key: 'bestellnr', label: t('supplier.order_no'), wide: true },
     { key: 'epreism', label: t('supplier.price_per_qty'), type: 'number' },
