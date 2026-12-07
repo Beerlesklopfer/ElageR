@@ -62,6 +62,19 @@ pub struct ColumnInfo {
     pub kind: ColKind,
     /// ID wird von der Datenbank vergeben (AutoInc/Serial/Identity).
     pub auto: bool,
+    /// Longest text in characters (`VARCHAR(n)`/`CHAR(n)`); `None` for other
+    /// types and unlimited text.
+    pub max_len: Option<usize>,
+}
+
+/// Length limit of a `VARCHAR(n)`/`CHAR(n)` type name (SQLite declared type).
+fn declared_len(ty: &str) -> Option<usize> {
+    let t = ty.trim().to_lowercase();
+    if !(t.starts_with("varchar") || t.starts_with("char") || t.starts_with("character") || t.starts_with("nvarchar")) {
+        return None;
+    }
+    let (_, rest) = t.split_once('(')?;
+    rest.split(')').next()?.trim().parse().ok()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,6 +209,7 @@ pub async fn load(db: &Db) -> Result<Schema> {
                             kind: ColKind::from_sql_type(&ty),
                             auto: pk && ty.eq_ignore_ascii_case("integer"),
                             name,
+                            max_len: declared_len(&ty),
                             sql_type: ty,
                         },
                     );
@@ -205,11 +219,13 @@ pub async fn load(db: &Db) -> Result<Schema> {
         }
         Backend::Postgres | Backend::MySql => {
             let sql = if db.backend == Backend::Postgres {
-                "SELECT table_name, column_name, data_type, column_default, is_identity AS extra \
+                "SELECT table_name, column_name, data_type, column_default, is_identity AS extra, \
+                 CAST(character_maximum_length AS INTEGER) AS max_len \
                  FROM information_schema.columns WHERE table_schema = current_schema() \
                  ORDER BY table_name, ordinal_position"
             } else {
-                "SELECT table_name, column_name, data_type, column_default, extra \
+                "SELECT table_name, column_name, data_type, column_default, extra, \
+                 CAST(character_maximum_length AS SIGNED) AS max_len \
                  FROM information_schema.columns WHERE table_schema = database() \
                  ORDER BY table_name, ordinal_position"
             };
@@ -222,6 +238,11 @@ pub async fn load(db: &Db) -> Result<Schema> {
                 let auto = def.contains("nextval")
                     || extra.eq_ignore_ascii_case("yes")
                     || extra.to_lowercase().contains("auto_increment");
+                // Only VARCHAR/CHAR: MySQL also reports a length for TEXT types.
+                let max_len = matches!(ty.to_lowercase().as_str(), "varchar" | "char" | "character varying" | "character")
+                    .then(|| c.get("max_len").and_then(Value::as_i64))
+                    .flatten()
+                    .and_then(|n| usize::try_from(n).ok());
                 let ti = s.tables.entry(tname.to_lowercase()).or_insert_with(|| TableInfo {
                     name: tname.clone(),
                     columns: IndexMap::new(),
@@ -232,6 +253,7 @@ pub async fn load(db: &Db) -> Result<Schema> {
                         kind: ColKind::from_sql_type(&ty),
                         auto,
                         name,
+                        max_len,
                         sql_type: ty,
                     },
                 );
@@ -277,6 +299,33 @@ mod tests {
 #[cfg(test)]
 mod coerce_tests {
     use super::*;
+
+    #[test]
+    fn declared_lengths() {
+        assert_eq!(declared_len("VARCHAR(50)"), Some(50));
+        assert_eq!(declared_len("varchar (100)"), Some(100));
+        assert_eq!(declared_len("CHAR(38)"), Some(38));
+        assert_eq!(declared_len("character varying(20)"), Some(20));
+        assert_eq!(declared_len("TEXT"), None);
+        assert_eq!(declared_len("VARCHAR"), None);
+        assert_eq!(declared_len("DECIMAL(10,2)"), None);
+    }
+
+    /// Optional (`ELAGER_TEST_PG_URL`, EleLa schema): lengths from
+    /// information_schema; reads only.
+    #[tokio::test]
+    async fn lengths_from_postgres() {
+        let Some(url) = std::env::var("ELAGER_TEST_PG_URL").ok().filter(|u| !u.is_empty()) else { return };
+        let db = crate::db::Db::connect(crate::db::ConnectOptions { url, readonly: true, create: false })
+            .await
+            .unwrap();
+        let s = db.schema().await;
+        let adr = s.table("adr").unwrap();
+        assert_eq!(adr.col("email").unwrap().max_len, Some(50));
+        assert_eq!(adr.col("bezeichnung").unwrap().max_len, Some(100));
+        assert_eq!(adr.col("bemerkung").unwrap().max_len, None);
+        assert_eq!(adr.col("id").unwrap().max_len, None);
+    }
 
     #[test]
     fn nulls_keep_the_column_type() {

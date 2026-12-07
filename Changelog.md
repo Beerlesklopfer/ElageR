@@ -17,6 +17,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Namen werden getrimmt gespeichert; die Prüfung auf doppelte Namen vergleicht Groß-/Kleinschreibung auch bei Umlauten (MÜLLER = müller) und greift auch, wenn nur die übergeordnete Adresse wechselt.
 - Formulare senden unveränderte Felder nicht mehr: leere Rollen-Flags (NULL) und andere EleLa-Werte bleiben, wie sie sind; neue Adressen setzen nur die gewählten Rollen. Über „+“ angelegte Adressen behalten die Rolle der Auswahl (Häkchen gesperrt). Abgelehntes Speichern erzeugt keinen Konsolenfehler mehr.
 - `create_address`/`update_address` nehmen Zahlen für Textfelder (PLZ) und 1/0 für Rollen an, lehnen falsche Typen mit deutscher Meldung ab, `null` leert Rabatt und Bewertung; nicht angegebene Rollen bleiben leer.
+- Nach zweitem Review: Lehnt die Datenbank einen Namen an einem eindeutigen Index ab (gleichzeitiges Speichern, MySQL-Kollation mit „Muller“ = „Müller“; PostgreSQL 23505, MySQL 1062, SQLite), meldet ElageR „'…' existiert bereits“ (HTTP 409) statt des rohen Datenbankfehlers.
+- Textlängen werden gegen die Spaltenlängen des angebundenen Schemas geprüft (`VARCHAR(n)`, z. B. E-Mail 50, Bezeichnung 100): REST meldet „Feld EMail: höchstens 50 Zeichen“, die KI-Werkzeuge „Parameter email: höchstens 50 Zeichen“, der Adressdialog nimmt nicht mehr Zeichen an. Vorher lieferten PostgreSQL/MySQL einen englischen Fehler, SQLite speicherte die überlangen Werte.
+- Kategorien (`tree_typ`) werden wie Adressen je übergeordneter Kategorie auf doppelte Namen geprüft (EleLa-Index `(ID_ID, Bezeichnung)`).
+- Löschen über die Stammdaten-Endpunkte sperrt die Zeile vor der Verweisprüfung (`FOR UPDATE`); eine unbekannte ID meldet „… nicht gefunden“. Schreibpfade, die die Zeile ebenfalls sperren (neue Lagereinträge in einer Kiste, PR `fix/buchung-mutex`), können so keinen Verweis mehr zwischen Prüfung und Löschen anlegen. Neue Lieferantenangebote oder Bestellungen sperren die Adresse noch nicht.
+- Bestellnummer im Lieferantenangebot verlinkt wie in EleLa: `<BESTELLNR>` in der Web-Adresse des Lieferanten wird durch die (URL-kodierte) Bestellnummer ersetzt; Adressen ohne Schema bekommen `https://`, andere Schemata (`javascript:` …) werden nicht verlinkt.
+- Formulare: Eine Neuanlage sendet auch ihre Vorbelegungen (z. B. Menge 1), nicht aber Häkchen, die niemand vorbelegt oder gesetzt hat; jedes Formular bekommt seine ID über `$props.id()`.
 
 ### 2026-12-03 – Deploy-Skripte (PR `feat/lieferanten-api`)
 

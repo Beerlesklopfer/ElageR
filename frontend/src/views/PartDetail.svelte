@@ -14,6 +14,7 @@
   import AuditTable from '../components/AuditTable.svelte';
   import DocLink from '../components/DocLink.svelte';
   import Photo from '../components/Photo.svelte';
+  import { shopUrl } from '../lib/shop.js';
 
   let { id, onchange } = $props();
   let d = $state(null);
@@ -251,7 +252,7 @@
               {#each d.lieferanten as s (s.id)}
                 <tr>
                   <td><strong>{s.lieferant ?? '—'}</strong></td>
-                  <td class="mono">{#if s.lieferant_internet && s.bestellnr}<a href={s.lieferant_internet} target="_blank" rel="noopener">{s.bestellnr}</a>{:else}{s.bestellnr ?? ''}{/if}</td>
+                  <td class="mono">{#if shopUrl(s.lieferant_internet, s.bestellnr)}<a href={shopUrl(s.lieferant_internet, s.bestellnr)} target="_blank" rel="noopener">{s.bestellnr}</a>{:else}{s.bestellnr ?? ''}{/if}</td>
                   <td class="muted">{s.variante ?? ''}</td>
                   <td class="num mono">{money(s.epreis)}</td>
                   <td class="num mono">{qty(s.vpemenge)}</td>

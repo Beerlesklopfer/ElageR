@@ -179,28 +179,66 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
         return Err(invalid("Bezeichnung fehlt"));
     }
     let mut tx = db.begin(&actor.user).await?;
+    if let Some(col) = data.iter().find_map(|(k, v)| too_long(&tx.schema, table, k, v)) {
+        return Err(invalid(format!("Feld {}: höchstens {} Zeichen", col.0, col.1)));
+    }
     check_unique_name(&mut tx, table, required, id, &data).await?;
-    let id = match id {
-        Some(id) => {
-            crud::update(&mut tx, table, id, &data).await?;
-            id
+    let saved = async {
+        let id = match id {
+            Some(id) => {
+                crud::update(&mut tx, table, id, &data).await?;
+                id
+            }
+            None => crud::insert(&mut tx, table, &data).await?,
+        };
+        tx.commit().await?;
+        Ok(id)
+    }
+    .await;
+    // Safety net under check_unique_name: a concurrent save of the same name, or
+    // a collation that compares differently (MySQL: "Muller" = "Müller").
+    saved.map_err(|e| match is_unique_violation(&e) {
+        true => {
+            let name = data.get(required).and_then(Value::to_text);
+            let what = if table == "adr" { "Adresse " } else { "" };
+            match name {
+                Some(n) => super::conflict(format!("{what}'{n}' existiert bereits (von der Datenbank abgelehnt)")),
+                None => super::conflict("Doppelter Eintrag – von der Datenbank abgelehnt"),
+            }
         }
-        None => crud::insert(&mut tx, table, &data).await?,
-    };
-    tx.commit().await?;
-    Ok(id)
+        false => e,
+    })
 }
 
-/// EleLa's unique indexes on Bezeichnung (kiste, gehause, bauteilverwandt; adr per
-/// parent address `ID_ID`), checked case-insensitively with Unicode rules (SQLite's
-/// LOWER only folds ASCII) so the user gets a clear message instead of an index error.
-/// Runs whenever the name or (adr) the parent changes.
+/// Column name and limit if text `v` is longer than column `col` of `table`
+/// allows (`VARCHAR(n)` in the connected schema, counted in characters).
+pub fn too_long(schema: &crate::db::Schema, table: &str, col: &str, v: &Value) -> Option<(String, usize)> {
+    let Value::Text(s) = v else { return None };
+    let c = schema.table(table)?.col(col)?;
+    let max = c.max_len?;
+    (s.chars().count() > max).then(|| (c.name.clone(), max))
+}
+
+/// Unique index / primary key violation (PostgreSQL 23505, MySQL 1062,
+/// SQLite SQLITE_CONSTRAINT_UNIQUE/PRIMARYKEY) anywhere in the error chain.
+fn is_unique_violation(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| match c.downcast_ref::<sqlx::Error>() {
+        Some(sqlx::Error::Database(d)) => d.kind() == sqlx::error::ErrorKind::UniqueViolation,
+        _ => false,
+    })
+}
+
+/// EleLa's unique indexes on Bezeichnung (kiste, gehause, bauteilverwandt; adr and
+/// tree_typ per parent `ID_ID`), checked case-insensitively with Unicode rules
+/// (SQLite's LOWER only folds ASCII) so the user gets a clear message instead of
+/// an index error. Runs whenever the name or (adr, tree_typ) the parent changes.
 async fn check_unique_name(tx: &mut crate::db::Tx, table: &str, required: &str, id: Option<i64>, data: &Data) -> Result<()> {
     let is_adr = table == "adr";
-    if !matches!(table, "kiste" | "gehause" | "bauteilverwandt" | "adr") {
+    let per_parent = matches!(table, "adr" | "tree_typ");
+    if !matches!(table, "kiste" | "gehause" | "bauteilverwandt" | "adr" | "tree_typ") {
         return Ok(());
     }
-    if !data.contains_key(required) && !(is_adr && data.contains_key("id_id")) {
+    if !data.contains_key(required) && !(per_parent && data.contains_key("id_id")) {
         return Ok(());
     }
     let stored = match id {
@@ -217,7 +255,7 @@ async fn check_unique_name(tx: &mut crate::db::Tx, table: &str, required: &str, 
     let key = name.trim().to_lowercase();
     let mut sql = format!("SELECT ID, Bezeichnung FROM {table} WHERE ID <> ?");
     let mut p = vec![Value::Int(id.unwrap_or(-1))];
-    if is_adr {
+    if per_parent {
         let parent = match data.get("id_id") {
             Some(v) => v.as_i64(),
             None => stored.as_ref().and_then(|r| r.int("id_id")),
@@ -282,6 +320,22 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
     check_generic(table)?;
     // Refuse deletes that would orphan references (EleLa may have FKs, we always check).
     let mut tx = db.begin(&actor.user).await?;
+    // Lock the row first (PostgreSQL/MySQL `FOR UPDATE`; SQLite holds the write
+    // lock anyway): writers that reference it and take a share lock on it (new
+    // storage entries in a box) wait, so no reference can appear between the
+    // check and the delete. Writers without such a lock (e.g. new supplier
+    // offers for an address) are not covered yet.
+    let lock = match tx.backend {
+        crate::db::Backend::Sqlite => "",
+        _ => " FOR UPDATE",
+    };
+    if tx
+        .query(&format!("SELECT ID FROM {table} WHERE ID = ?{lock}"), &[Value::Int(id)])
+        .await?
+        .is_empty()
+    {
+        return Err(not_found(format!("{table} #{id} nicht gefunden")));
+    }
     for (t, c, extra, one, many) in references(table) {
         // Older EleLa schemas lack some tables/columns.
         if !tx.schema.has_col(t, c) || (!extra.is_empty() && !tx.schema.has_col(t, "Tabelle")) {
@@ -517,5 +571,75 @@ mod adr_tests {
         // … but moving it to the top level (only ID_ID changes) collides.
         let e = generic_save(&db, &actor, "adr", Some(sub), data! {"id_id" => Value::Null}).await.unwrap_err();
         assert!(e.to_string().contains("existiert bereits"), "{e}");
+    }
+
+    /// Categories (tree_typ) are unique per parent, like addresses.
+    #[tokio::test]
+    async fn unique_categories_per_parent() {
+        let (_dir, db, actor) = setup().await;
+        let top = generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "Widerstände"}).await.unwrap();
+        let e = generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "widerstände "}).await.unwrap_err();
+        assert!(e.downcast_ref::<super::super::DomainError>().is_some_and(|d| matches!(d, super::super::DomainError::Conflict(_))), "{e}");
+        let sub = generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "SMD", "id_id" => top}).await.unwrap();
+        generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "SMD"}).await.unwrap();
+        generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "THT", "id_id" => top}).await.unwrap();
+        let e = generic_save(&db, &actor, "tree_typ", Some(sub), data! {"bezeichnung" => "tht"}).await.unwrap_err();
+        assert!(e.to_string().contains("existiert bereits"), "{e}");
+    }
+
+    /// A unique index the name check does not know about (or a concurrent save)
+    /// is reported as German 409, not as raw database error.
+    #[tokio::test]
+    async fn unique_index_violation_is_a_conflict() {
+        let (_dir, db, actor) = setup().await;
+        db.execute_raw("CREATE UNIQUE INDEX elager_test_wissen_ix ON wissen(Bezeichnung)").await.unwrap();
+        generic_save(&db, &actor, "wissen", None, data! {"bezeichnung" => "Löten"}).await.unwrap();
+        let e = generic_save(&db, &actor, "wissen", None, data! {"bezeichnung" => "Löten"}).await.unwrap_err();
+        assert!(e.downcast_ref::<super::super::DomainError>().is_some_and(|d| matches!(d, super::super::DomainError::Conflict(_))), "{e:#}");
+        assert_eq!(e.to_string(), "'Löten' existiert bereits (von der Datenbank abgelehnt)");
+    }
+
+    /// Texts longer than the VARCHAR column are refused with a German message
+    /// (SQLite would store them, EleLa might cut them off).
+    #[tokio::test]
+    async fn text_length_checked_against_schema() {
+        let (_dir, db, actor) = setup().await;
+        assert_eq!(db.schema().await.table("adr").unwrap().col("email").unwrap().max_len, Some(50));
+        let long = "x".repeat(51);
+        let e = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Lang", "email" => long.clone()}).await.unwrap_err();
+        assert_eq!(e.to_string(), "Feld EMail: höchstens 50 Zeichen");
+        // 50 characters (umlauts count once) are fine.
+        let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Lang", "email" => "ä".repeat(50)}).await.unwrap();
+        let e = generic_save(&db, &actor, "adr", Some(id), data! {"bezeichnung" => "y".repeat(101)}).await.unwrap_err();
+        assert!(e.to_string().contains("höchstens 100 Zeichen"), "{e}");
+    }
+
+    /// Optional (`ELAGER_TEST_PG_URL`, EleLa schema): save, length check,
+    /// duplicate and locked delete on PostgreSQL; removes what it created.
+    #[tokio::test]
+    async fn generic_save_and_delete_pg() {
+        let Some(url) = std::env::var("ELAGER_TEST_PG_URL").ok().filter(|u| !u.is_empty()) else { return };
+        let db = Db::connect(crate::db::ConnectOptions { url, readonly: false, create: false }).await.unwrap();
+        let actor = Actor::new("adr-pg-test");
+        let name = format!("adr-pg-test-{}", std::process::id());
+        let id = generic_save(&db, &actor, "kiste", None, data! {"bezeichnung" => name.clone()}).await.unwrap();
+        let dup = generic_save(&db, &actor, "kiste", None, data! {"bezeichnung" => name.to_uppercase()}).await;
+        let long = generic_save(&db, &actor, "kiste", Some(id), data! {"bezeichnung" => "z".repeat(101)}).await;
+        let del = generic_delete(&db, &actor, "kiste", id).await;
+        let left = crud::get(&db, "kiste", id).await.unwrap();
+        if left.is_some() {
+            db.execute_raw(&format!("DELETE FROM kiste WHERE ID = {id}")).await.unwrap();
+        }
+        assert!(dup.unwrap_err().to_string().contains("existiert bereits"));
+        assert!(long.unwrap_err().to_string().contains("höchstens"));
+        del.unwrap();
+        assert!(left.is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_unknown_row_is_not_found() {
+        let (_dir, db, actor) = setup().await;
+        let e = generic_delete(&db, &actor, "kiste", 4711).await.unwrap_err();
+        assert_eq!(e.to_string(), "kiste #4711 nicht gefunden");
     }
 }

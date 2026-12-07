@@ -178,6 +178,18 @@ fn adr_data(a: &J) -> Result<crate::db::crud::Data> {
     Ok(d)
 }
 
+/// Text arguments longer than their `adr` column allows, named as parameters
+/// (generic_save would name the column instead).
+async fn check_adr_lengths(db: &crate::db::Db, d: &crate::db::crud::Data) -> Result<()> {
+    let schema = db.schema().await;
+    for (k, col) in ADR_TEXT {
+        if let Some((_, max)) = d.get(*col).and_then(|v| misc::too_long(&schema, "adr", col, v)) {
+            return Err(domain::invalid(format!("Parameter {k}: höchstens {max} Zeichen")));
+        }
+    }
+    Ok(())
+}
+
 fn arg_i(a: &J, k: &str) -> Option<i64> {
     a.get(k).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str()?.parse().ok()))
 }
@@ -254,6 +266,7 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
             if !matches!(d.get("bezeichnung"), Some(Value::Text(_))) {
                 return Err(domain::invalid("Parameter name fehlt"));
             }
+            check_adr_lengths(db, &d).await?;
             let id = misc::generic_save(db, &actor, "adr", None, d).await?;
             json!({"id": id, "address": misc::generic_get(db, "adr", id).await?})
         }
@@ -263,6 +276,7 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
             if d.is_empty() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
             }
+            check_adr_lengths(db, &d).await?;
             if crate::db::crud::get(db, "adr", id).await?.is_none() {
                 return Err(domain::not_found(format!("Adresse #{id} nicht gefunden")));
             }
@@ -670,6 +684,24 @@ mod tests {
         }
         let raw = crate::db::crud::get(&st.db, "adr", id).await.unwrap().unwrap();
         assert_eq!(raw.int("lieferant"), Some(0));
+    }
+
+    /// Too long texts are refused per parameter name, before anything is written.
+    #[tokio::test]
+    async fn address_text_lengths() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(crate::db::test_db(dir.path()).await, false);
+        let (err, v) = call(&st, "create_address", json!({"name": "Lang", "email": "x".repeat(51)})).await;
+        assert!(err && v.as_str().unwrap().contains("Parameter email: höchstens 50 Zeichen"), "{v}");
+        let (err, v) = call(&st, "create_address", json!({"name": "Lang", "zip": "1".repeat(16)})).await;
+        assert!(err && v.as_str().unwrap().contains("Parameter zip: höchstens 15 Zeichen"), "{v}");
+        let (_, l) = call(&st, "list_addresses", json!({})).await;
+        assert!(l.as_array().unwrap().is_empty(), "{l}");
+        let (err, v) = call(&st, "create_address", json!({"name": "Lang", "website": "https://example.com/?q=<BESTELLNR>"})).await;
+        assert!(!err, "{v}");
+        let id = v["id"].as_i64().unwrap();
+        let (err, v) = call(&st, "update_address", json!({"address_id": id, "name": "y".repeat(101)})).await;
+        assert!(err && v.as_str().unwrap().contains("Parameter name: höchstens 100 Zeichen"), "{v}");
     }
 
     #[tokio::test]

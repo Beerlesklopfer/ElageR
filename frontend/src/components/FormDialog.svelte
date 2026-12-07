@@ -8,11 +8,13 @@
   import Modal from './Modal.svelte';
   import { t } from '../lib/i18n.svelte.js';
   // `error`: message shown inside the dialog (toasts sit behind the modal backdrop).
+  // A text field may carry `max` (column length, e.g. VARCHAR(50)): the input takes no more.
   let { open = $bindable(false), title, fields, values = {}, onsave, saveLabel, ondelete = null, error = null } = $props();
+  // several dialogs live on one page: the save button must name its own form
+  const uid = $props.id();
+  const formId = `form-dialog-${uid}`;
   let v = $state({});
   let busy = $state(false);
-  // Several dialogs live on one page (and may be stacked): the submit button needs its own form.
-  const formId = `form-dialog-${Math.random().toString(36).slice(2, 10)}`;
   let errorEl = $state(null);
   $effect(() => {
     if (error && errorEl) errorEl.scrollIntoView({ block: 'nearest' });
@@ -46,7 +48,10 @@
         if (f.type === 'int' && x !== null) x = Math.round(x);
         if (f.type === 'checkbox') x = x ? 1 : 0;
         if (f.type === 'select' && f.numeric) x = x === '' || x === undefined || x === null ? null : Number(x);
-        if (f.always || !unchanged(f, x)) out[f.key] = x;
+        // A new record (no id) also sends the values it was preset with (e.g. quantity 1);
+        // a checkbox nobody preset or ticked is not sent and stays NULL as in EleLa.
+        const preset = !('id' in values) && values[f.key] !== undefined && values[f.key] !== null && values[f.key] !== '';
+        if (f.always || preset || !unchanged(f, x)) out[f.key] = x;
       }
       await onsave(out);
       open = false;
@@ -65,7 +70,7 @@
         <label class="field" class:wide={f.wide || f.type === 'textarea'}>
           {f.label}
           {#if f.type === 'textarea'}
-            <textarea rows="4" bind:value={v[f.key]}></textarea>
+            <textarea rows="4" bind:value={v[f.key]} maxlength={f.max}></textarea>
           {:else if f.type === 'select'}
             <span class="pick">
               <select bind:value={v[f.key]}>
@@ -79,7 +84,7 @@
           {:else if f.type === 'int'}
             <input type="number" step="1" bind:value={v[f.key]} />
           {:else}
-            <input type="text" bind:value={v[f.key]} required={f.required} />
+            <input type="text" bind:value={v[f.key]} required={f.required} maxlength={f.max} />
           {/if}
           {#if f.hint}<small class="hint">{f.hint}</small>{/if}
         </label>
