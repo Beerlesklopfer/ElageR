@@ -252,6 +252,16 @@ async fn run() -> Result<()> {
         );
     }
 
+    // Raise an installed older ElageR extension (v1 → v2: table elager_cad). Never
+    // in read-only mode; a failure (e.g. missing rights) only disables the feature.
+    if matches!(cli.cmd, Some(Cmd::Serve) | Some(Cmd::Mcp)) {
+        match db::ddl::upgrade(&db).await {
+            Ok(Some(old)) => tracing::info!("ElageR-Erweiterung v{old} → v{} aktualisiert (Tabelle elager_cad)", db::ddl::DDL_VERSION),
+            Ok(None) => {}
+            Err(e) => tracing::warn!("ElageR-Erweiterung ließ sich nicht aktualisieren: {e:#}"),
+        }
+    }
+
     let settings_locked = cli_readonly.then(|| "Schreibgeschützter Betrieb (--readonly): Einstellungen nicht änderbar".to_string());
     match cli.cmd.expect("set by apply_elager_ini") {
         Cmd::Serve => {

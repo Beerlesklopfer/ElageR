@@ -207,6 +207,8 @@ pub fn router(state: Shared) -> Router {
         .route("/parts/{id}/cad", get(get_part_cad))
         .route("/variants", post(create_variant))
         .route("/variants/{id}", put(update_variant).delete(delete_variant))
+        .route("/variants/{id}/cad-files", post(link_cad_file))
+        .route("/cad-files/{id}", axum::routing::delete(unlink_cad_file))
         .route("/suppliers", post(create_supplier))
         .route("/suppliers/{id}", put(update_supplier).delete(delete_supplier))
         .route("/stock/book", post(book))
@@ -315,7 +317,25 @@ async fn get_part(State(st): State<Shared>, Path(id): Path<i64>) -> R<parts::Par
 /// local KiCad libraries are only consulted where server tools are allowed.
 async fn get_part_cad(State(st): State<Shared>, Path(id): Path<i64>) -> R<crate::domain::ecad::PartCad> {
     let resolve = server_tools_allowed(&st).is_ok();
-    Ok(Json(crate::domain::ecad::part_cad(&st.db, id, resolve).await?))
+    Ok(Json(crate::domain::ecad::part_cad(&st.db, &st.files, id, resolve).await?))
+}
+
+#[derive(Deserialize)]
+struct LinkCad {
+    path: String,
+    #[serde(default)]
+    bemerkung: Option<String>,
+}
+
+/// Links a CAD file (STEP, SolidCraft, GLB …) directly to a variant (`elager_cad`).
+async fn link_cad_file(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<LinkCad>) -> R<J> {
+    let id = crate::domain::cadfiles::link(&st.db, &a, id, &b.path, b.bemerkung.as_deref()).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn unlink_cad_file(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    crate::domain::cadfiles::unlink(&st.db, &a, id).await?;
+    Ok(ok())
 }
 
 async fn create_part(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {

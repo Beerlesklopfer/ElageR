@@ -44,7 +44,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "search", description: "Global search over parts, variants (article no., SMD marking, barcode/EAN), supplier order numbers, boxes, projects, addresses, packages and knowledge base.", schema: || obj(json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 30}}), &["query"]), read_only: true, destructive: false },
         Tool { name: "list_types", description: "Category tree of parts (tree_typ) with part counts.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "list_parts", description: "List parts with total stock. Filters: type (incl. subtypes), free text, only in stock, only below minimum.", schema: || obj(json!({"type_id": {"type": "integer"}, "query": {"type": "string"}, "in_stock_only": {"type": "boolean"}, "below_minimum": {"type": "boolean"}, "limit": {"type": "integer", "default": 50}, "offset": {"type": "integer"}}), &[]), read_only: true, destructive: false },
-        Tool { name: "get_part", description: "Full detail of a part: variants with stock, storage places (bauteilkiste entries), supplier offers and prices, recent movements, projects using it, open orders.", schema: || obj(json!({"part_id": {"type": "integer"}}), &["part_id"]), read_only: true, destructive: false },
+        Tool { name: "get_part", description: "Full detail of a part: variants with stock and their CAD files (cad_files: STEP, SolidCraft … linked to the variant, with id, kind, exists), storage places (bauteilkiste entries), supplier offers and prices, recent movements, projects using it, open orders.", schema: || obj(json!({"part_id": {"type": "integer"}}), &["part_id"]), read_only: true, destructive: false },
         Tool { name: "list_boxes", description: "Storage boxes/places (kiste) with number of entries and pieces.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "box_contents", description: "What lies in a box (0 = entries without box).", schema: || obj(json!({"box_id": {"type": "integer"}}), &["box_id"]), read_only: true, destructive: false },
         Tool { name: "below_minimum", description: "Storage entries whose quantity is at or below their minimum quantity, with quantity already on order.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
@@ -71,6 +71,8 @@ fn tools() -> Vec<Tool> {
         Tool { name: "produce_project", description: "Book all parts for N boards out of stock (fails without change if anything is missing).", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number"}, "use_related": {"type": "boolean"}}), &["project_id", "quantity"]), read_only: false, destructive: true },
         Tool { name: "order_missing", description: "Create order lines for all parts missing to build N boards.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number"}}), &["project_id", "quantity"]), read_only: false, destructive: false },
         Tool { name: "import_bom", description: "Import a bill of materials into a project: either csv (KiCad BOM export, CSV/TSV) or schematic (path of a .kicad_sch, e.g. from project_files; sub-sheets are read too). Matches parts by MPN, by electrical value (33k = 'R 33 KOhm', 3p3, 10 uF) or part number, plus package. Lines with match_by '… (Gehäuse fehlt)' are assigned to the part only (bauteil_id, no variante_id): the package is not in stock. Ambiguous or unknown parts stay unassigned. Use dry_run first and check the matches.", schema: || obj(json!({"project_id": {"type": "integer"}, "csv": {"type": "string"}, "schematic": {"type": "string"}, "replace": {"type": "boolean"}, "dry_run": {"type": "boolean", "default": true}}), &["project_id"]), read_only: false, destructive: true },
+        Tool { name: "link_cad_file", description: "Link a CAD file (STEP, SolidCraft .sc, GLB, STL, OBJ, WRL, FreeCAD, Fusion …) directly to a variant, independent of its package. Path as on the server or in EleLa form. Needs the ElageR extension v2 (table elager_cad).", schema: || obj(json!({"variant_id": {"type": "integer"}, "path": {"type": "string"}, "bemerkung": {"type": "string", "description": "note"}}), &["variant_id", "path"]), read_only: false, destructive: false },
+        Tool { name: "unlink_cad_file", description: "Remove the link of a CAD file from its variant (id from get_part cad_files); the file itself stays.", schema: || obj(json!({"id": {"type": "integer"}}), &["id"]), read_only: false, destructive: true },
         Tool { name: "audit_trail", description: "Who changed what and when (requires the ElageR DDL extension).", schema: || obj(json!({"table": {"type": "string"}, "row_id": {"type": "integer"}, "limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
     ]
 }
@@ -131,6 +133,16 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
                         for c in misc::SECRET_COLUMNS {
                             o.remove(*c);
                         }
+                    }
+                }
+            }
+            if let Some(vs) = d.get_mut("varianten").and_then(|v| v.as_array_mut()) {
+                let guids: Vec<String> = vs.iter().filter_map(|v| v.get("idguid")?.as_str().map(str::to_string)).collect();
+                let mut files = domain::cadfiles::files_by_guid(db, &st.files, &guids).await?;
+                for v in vs.iter_mut() {
+                    let list = v.get("idguid").and_then(|g| g.as_str()).and_then(|g| files.remove(g)).unwrap_or_default();
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("cad_files".into(), serde_json::to_value(list)?);
                     }
                 }
             }
@@ -343,6 +355,14 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
             let mut r = projects::import_bom(db, &actor, need_i(a, "project_id")?, &b).await?;
             r.warnings = warnings;
             serde_json::to_value(r)?
+        }
+        "link_cad_file" => {
+            let path = arg_s(a, "path").ok_or_else(|| domain::invalid("Parameter path fehlt"))?;
+            json!({"id": domain::cadfiles::link(db, &actor, need_i(a, "variant_id")?, &path, arg_s(a, "bemerkung").as_deref()).await?})
+        }
+        "unlink_cad_file" => {
+            domain::cadfiles::unlink(db, &actor, need_i(a, "id")?).await?;
+            json!({"ok": true})
         }
         "audit_trail" => rows(misc::audit(db, arg_s(a, "table").as_deref(), arg_i(a, "row_id"), arg_i(a, "limit").unwrap_or(50)).await?),
         _ => return Err(anyhow!("Unbekanntes Werkzeug: {name}")),

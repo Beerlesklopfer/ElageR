@@ -6,14 +6,17 @@
 //!   (KiCad: `<Library>:<Symbol>`),
 //! - footprints at the variant's package: `gehause.LibraryRef`, a JSON object
 //!   `{"F1": "<Library>:<Footprint>", "F2": …}` (one entry per footprint),
-//! - 3D models are not in the database: they are read from the footprint files.
+//! - 3D models are not in the database: they are read from the footprint files,
+//! - CAD files linked directly to the variant (ElageR table `elager_cad`, see
+//!   `cadfiles`), independent of a package.
 //!
 //! Symbols and footprints are resolved against the local KiCad library tables
 //! (`sym-lib-table`, `fp-lib-table` of the newest KiCad version in the user's
 //! config folder) with KiCad's path variables (`kicad_common.json`, process
 //! environment, install defaults).
 
-use super::{not_found, parts};
+use super::{cadfiles, not_found, parts};
+use crate::files::FileAccess;
 use crate::db::{Db, RowExt, Value};
 use anyhow::Result;
 use konnect_sexp::{parse_sexp, SexpNode};
@@ -47,6 +50,10 @@ pub struct Model {
     /// resolved path; None if a variable is unknown (e.g. ${KIPRJMOD})
     pub file: Option<String>,
     pub found: bool,
+    /// inside the released document folders (`--doc-root`), so it can be served
+    pub allowed: bool,
+    /// the 3D viewer can show it (mesh or STEP)
+    pub viewable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -68,6 +75,8 @@ pub struct VariantCad {
     pub library_ref: Option<String>,
     pub symbol: Option<LibRef>,
     pub footprints: Vec<Footprint>,
+    /// CAD files linked directly to the variant (`elager_cad`)
+    pub files: Vec<cadfiles::CadFile>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,6 +85,8 @@ pub struct PartCad {
     /// or resolution is off (server in the network without token)
     pub kicad_config: Option<String>,
     pub resolved: bool,
+    /// table `elager_cad` exists (ElageR extension v2), files can be linked
+    pub files_available: bool,
     pub variants: Vec<VariantCad>,
 }
 
@@ -250,7 +261,7 @@ impl KicadLibs {
     fn model(&self, path: &str, fp_dir: &Path) -> Model {
         let file = expand(path, &self.vars).map(PathBuf::from).map(|p| if p.is_relative() { fp_dir.join(p) } else { p });
         let found = file.as_ref().is_some_and(|p| p.is_file());
-        Model { path: path.to_string(), file: file.map(|p| p.display().to_string()), found }
+        Model { path: path.to_string(), file: file.map(|p| p.display().to_string()), found, allowed: false, viewable: false }
     }
 }
 
@@ -316,7 +327,7 @@ pub fn footprint_slots(v: Option<&Value>) -> Vec<(String, String)> {
 
 /// ECAD data of all variants of part `id`. Without `resolve` (server in the
 /// network without token) only the database values are returned.
-pub async fn part_cad(db: &Db, id: i64, resolve: bool) -> Result<PartCad> {
+pub async fn part_cad(db: &Db, fa: &FileAccess, id: i64, resolve: bool) -> Result<PartCad> {
     let exists = db.scalar("SELECT ID FROM bauteil WHERE ID = ?", &[Value::Int(id)]).await?;
     if exists.as_i64().is_none() {
         return Err(not_found(format!("Bauteil #{id} nicht gefunden")));
@@ -330,6 +341,11 @@ pub async fn part_cad(db: &Db, id: i64, resolve: bool) -> Result<PartCad> {
             e.insert(r.and_then(|r| r.get("libraryref").cloned()));
         }
     }
+    let guids: Vec<String> = rows.iter().filter_map(|r| r.text("idguid")).collect();
+    let files_available = cadfiles::available(db).await;
+    let linked = cadfiles::rows_by_guid(db, &guids).await?;
+    let ph = super::projects::placeholders(db).await?;
+    let fa = fa.clone();
     let rows_owned = rows;
     let packages_owned = packages;
     tokio::task::spawn_blocking(move || {
@@ -348,7 +364,17 @@ pub async fn part_cad(db: &Db, id: i64, resolve: bool) -> Result<PartCad> {
                 });
                 let gehause_id = r.int("gehause_id");
                 let slots = gehause_id.and_then(|g| packages_owned.get(&g).cloned().flatten());
-                let footprints = footprint_slots(slots.as_ref()).iter().map(|(k, v)| libs.footprint(k, v)).collect();
+                let mut footprints: Vec<Footprint> = footprint_slots(slots.as_ref()).iter().map(|(k, v)| libs.footprint(k, v)).collect();
+                for m in footprints.iter_mut().flat_map(|f| f.models.iter_mut()).filter(|m| m.found) {
+                    if let Some(f) = &m.file {
+                        (m.allowed, m.viewable) = cadfiles::local_state(&fa, Path::new(f));
+                    }
+                }
+                let files = r
+                    .text("idguid")
+                    .and_then(|g| linked.get(&g))
+                    .map(|l| cadfiles::with_state(&fa, &ph, l))
+                    .unwrap_or_default();
                 VariantCad {
                     variant_id: r.int("id").unwrap_or_default(),
                     gehause_id,
@@ -357,12 +383,14 @@ pub async fn part_cad(db: &Db, id: i64, resolve: bool) -> Result<PartCad> {
                     library_ref,
                     symbol,
                     footprints,
+                    files,
                 }
             })
             .collect();
         PartCad {
             kicad_config: libs.config_dir.as_ref().map(|d| d.display().to_string()),
             resolved: resolve && libs.config_dir.is_some(),
+            files_available,
             variants,
         }
     })

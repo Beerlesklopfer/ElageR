@@ -4,6 +4,16 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-07 – Bauteil: CAD-Dateien (STEP, SolidCraft, GLB …) direkt an der Variante (PR `feat/variante-cad-dateien`)
+
+- Unter „▾ CAD“ einer Variante gibt es den neuen Block „3D / CAD-Dateien“, für jede Variante, auch ohne Gehäuse: zugeordnete Dateien mit Art (step, sc, glb, stl, obj, wrl, fcstd, f3d, other) und Zustand (gefunden / fehlt / außerhalb der Dokumentordner), Knöpfe „3D“ (öffnet den 3D-Viewer), „SolidCraft“ (für `.sc` und STEP) und ✕ (Zuordnung entfernen, die Datei bleibt). Neue Dateien über ein Pfadfeld mit Dateiauswahl und optionaler Bemerkung.
+- 3D-Modelle, die über die Footprints gefunden werden, haben ebenfalls einen Knopf „3D“, wenn sie in den freigegebenen Dokumentordnern liegen.
+- Eine Variante ohne Gehäuse kann ihr Gehäuse direkt im CAD-Bereich zugewiesen bekommen.
+- Neue Erweiterungstabelle `elager_cad` (ElageR-Erweiterung v2; EleLa hat dafür kein Feld): `ID`, `variante_guid` (IDGUID der Variante), `path`, `kind`, `bemerkung`, `ts`, `username`; Index auf `variante_guid`, eindeutig je (`variante_guid`, `path`). `ts`/`username` und das Protokoll in `elager_audit` pflegen Trigger wie bei den EleLa-Tabellen (SQLite, PostgreSQL, MySQL/MariaDB). Eine Datenbank mit Erweiterung v1 wird beim Start (`serve`, `mcp`) automatisch auf v2 gehoben, nie mit `--readonly`; ohne Tabelle zeigt ElageR keine Dateien und lehnt Zuordnungen mit Hinweis ab. `elager db uninstall --purge` lässt die Tabelle (Benutzerdaten) stehen.
+- Beim Löschen einer Variante oder eines Bauteils werden die Zuordnungen mit gelöscht.
+- API: `GET /api/parts/{id}/cad` liefert je Variante `files` (`id`, `path`, `kind`, `exists`, `allowed`, `viewable`), bei 3D-Modellen zusätzlich `allowed`/`viewable`; `POST /api/variants/{id}/cad-files` `{path, bemerkung?}`, `DELETE /api/cad-files/{id}`.
+- MCP: `get_part` zeigt je Variante `cad_files`; neue Werkzeuge `link_cad_file` und `unlink_cad_file` (gesperrt mit `--ai-readonly`).
+
 ### 2026-12-07 – 3D-Viewer für CAD-Dateien im Projektordner (PR `feat/cad-viewer`)
 
 - In der Dateiübersicht eines Projekts haben CAD-Dateien einen Knopf „3D“. Er öffnet einen eigenständigen Viewer, der kein CAD-Programm braucht: drehen, verschieben, zoomen, Ansichten Schräg/Oben/Vorne/Seite, Außenmaße in mm.
