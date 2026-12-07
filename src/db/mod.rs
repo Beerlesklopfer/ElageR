@@ -31,6 +31,48 @@ use tokio::sync::RwLock;
 pub use schema::{ColKind, Schema};
 pub use value::{Row, RowExt, Value};
 
+/// Message for every "stock is locked" situation (mutex wait, lock timeout,
+/// deadlock, SQLite busy).
+pub const BUSY_MSG: &str = "Lager ist gerade durch eine andere Buchung belegt – bitte erneut versuchen";
+
+/// Kind of a database lock failure, see [`lock_failure`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockFailure {
+    /// The database aborted the transaction to resolve a deadlock (worth a retry).
+    Deadlock,
+    /// Lock wait timed out / database busy.
+    Busy,
+}
+
+/// Recognises lock timeouts and deadlocks of all three backends in an error
+/// chain: PostgreSQL 40P01 (deadlock), 40001 (serialisation), 55P03 (lock
+/// timeout); MySQL 1213 (deadlock), 1205 (lock wait timeout); SQLite
+/// SQLITE_BUSY / SQLITE_LOCKED ("database is locked").
+pub fn lock_failure(e: &anyhow::Error) -> Option<LockFailure> {
+    for cause in e.chain() {
+        let Some(sqlx::Error::Database(d)) = cause.downcast_ref::<sqlx::Error>() else {
+            continue;
+        };
+        if let Some(my) = d.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+            return match my.number() {
+                1213 => Some(LockFailure::Deadlock),
+                1205 => Some(LockFailure::Busy),
+                _ => None,
+            };
+        }
+        if d.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
+            let code: i64 = d.code().and_then(|c| c.parse().ok()).unwrap_or(0);
+            return matches!(code & 0xff, 5 | 6).then_some(LockFailure::Busy);
+        }
+        return match d.code().as_deref() {
+            Some("40P01") | Some("40001") => Some(LockFailure::Deadlock),
+            Some("55P03") => Some(LockFailure::Busy),
+            _ => None,
+        };
+    }
+    None
+}
+
 /// Longest wait for the process-local stock mutex.
 const STOCK_WAIT: Duration = Duration::from_secs(30);
 /// Longest wait for a row lock (PostgreSQL `lock_timeout`, MySQL
@@ -230,6 +272,14 @@ impl Db {
     /// Startet eine Schreib-Transaktion. Der Benutzername wird für die
     /// Audit-Trigger (siehe `ddl`) an die Sitzung übergeben.
     pub async fn begin(&self, user: &str) -> Result<Tx> {
+        self.begin_tx(user, false).await
+    }
+
+    /// `read_committed`: MySQL only – start the transaction with READ
+    /// COMMITTED instead of InnoDB's default REPEATABLE READ, so plain
+    /// `SELECT`s after a locking read see the latest committed data (as on
+    /// PostgreSQL) instead of the snapshot of the first read.
+    async fn begin_tx(&self, user: &str, read_committed: bool) -> Result<Tx> {
         if self.readonly {
             bail!("Datenbank ist schreibgeschützt geöffnet (--readonly)");
         }
@@ -255,7 +305,16 @@ impl Db {
                 TxInner::Pg(c)
             }
             Pool::My(p) => {
-                let mut c = p.begin().await?;
+                let mut c = if read_committed {
+                    // SET TRANSACTION (without SESSION) applies to the next transaction only.
+                    let mut conn = p.acquire().await?;
+                    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                        .execute(&mut *conn)
+                        .await?;
+                    Transaction::begin(conn, None).await?
+                } else {
+                    p.begin().await?
+                };
                 sqlx::query("SET @elager_user = ?")
                     .bind(user.to_string())
                     .execute(&mut *c)
@@ -281,24 +340,32 @@ impl Db {
     ///
     /// Other processes and computers are kept out by the database only:
     /// `BEGIN IMMEDIATE` on SQLite; on PostgreSQL and MySQL the booking code
-    /// reads every row it changes with [`crud::lock_row`] (`FOR UPDATE`).
+    /// reads every row it changes with a locking read ([`crud::lock_row`]).
     /// That protects against a second ElageR and any program that locks the
-    /// same rows; whether EleLa does is unverified.
+    /// same rows; whether EleLa does is unverified. On MySQL the transaction
+    /// runs with READ COMMITTED (see `begin_tx`).
+    ///
+    /// Lock order of every booking transaction (deadlock-free by order):
+    /// 1. order line (`bestellen`),
+    /// 2. variants (`bauteilvariante`, ascending ID),
+    /// 3. storage entries (`bauteilkiste`, ascending ID),
+    /// 4. ID locks of `MAX(ID)+1` inserts ([`crud::insert`]), in table order
+    ///    `bauteilvariante` → `bauteilkiste` → `bauteilbewegung`.
     ///
     /// Waiting is bounded: the mutex for `stock_wait`, row locks by
     /// `lock_timeout` (PostgreSQL, per transaction) or
     /// `innodb_lock_wait_timeout` (MySQL, per connection), SQLite by its
-    /// busy timeout – all 15 s.
+    /// busy timeout – all 15 s. Run the whole transaction through
+    /// `stock::retrying`, which maps lock timeouts and deadlocks to
+    /// [`BUSY_MSG`] and retries deadlocks.
     pub async fn begin_stock(&self, user: &str) -> Result<Tx> {
         if self.readonly {
             bail!("Datenbank ist schreibgeschützt geöffnet (--readonly)");
         }
         let guard = tokio::time::timeout(self.stock_wait, self.stock_lock.clone().lock_owned())
             .await
-            .map_err(|_| {
-                crate::domain::conflict("Lager ist gerade durch eine andere Buchung belegt – bitte erneut versuchen")
-            })?;
-        let mut tx = self.begin(user).await?;
+            .map_err(|_| crate::domain::conflict(BUSY_MSG))?;
+        let mut tx = self.begin_tx(user, true).await?;
         if self.backend == Backend::Postgres {
             tx.execute(&format!("SET LOCAL lock_timeout = '{}s'", LOCK_TIMEOUT.as_secs()), &[])
                 .await?;
@@ -376,14 +443,17 @@ impl Tx {
         self.stock_guard.is_some()
     }
 
-    /// Row-lock suffix for a `SELECT`: `FOR UPDATE` on PostgreSQL and MySQL.
-    /// SQLite has no row locks; `BEGIN IMMEDIATE` already holds the database
-    /// write lock for the whole transaction.
+    /// Row-lock suffix for a `SELECT`. PostgreSQL: `FOR NO KEY UPDATE` – it
+    /// blocks other writers but not the `KEY SHARE` locks of foreign-key
+    /// checks (EleLa can create foreign keys), so inserting a journal row that
+    /// references a locked variant does not wait. MySQL: `FOR UPDATE`. SQLite
+    /// has no row locks; `BEGIN IMMEDIATE` already holds the database write
+    /// lock for the whole transaction.
     pub fn for_update(&self) -> &'static str {
-        if self.backend == Backend::Sqlite {
-            ""
-        } else {
-            " FOR UPDATE"
+        match self.backend {
+            Backend::Sqlite => "",
+            Backend::Postgres => " FOR NO KEY UPDATE",
+            Backend::MySql => " FOR UPDATE",
         }
     }
 

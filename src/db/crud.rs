@@ -10,7 +10,7 @@
 //! sie dasselbe zusätzlich auf Datenbankebene ab (auch für Fremdprogramme).
 
 use super::value::{delphi_datetime, new_guid, now};
-use super::{Backend, Db, Row, Tx, Value};
+use super::{Backend, Db, Row, RowExt, Tx, Value};
 use anyhow::{anyhow, bail, Result};
 use indexmap::IndexMap;
 
@@ -74,11 +74,19 @@ pub async fn insert(tx: &mut Tx, table: &str, data: &Data) -> Result<i64> {
     if !id_col.auto {
         // Keine automatische ID-Vergabe in dieser Datenbank: nächste freie ID
         // innerhalb der (sperrenden) Transaktion ermitteln.
-        // Concurrent writers must not compute the same MAX+1: on PostgreSQL a
-        // transaction-scoped advisory lock per table serialises them (an
-        // uncommitted row is invisible to MAX), on MySQL the locking read of
-        // the index end does; SQLite holds the write lock (`BEGIN IMMEDIATE`).
-        let mut max_sql = format!("SELECT COALESCE(MAX({}), 0) + 1 AS n FROM {}", id_col.name, ti.name);
+        // Concurrent writers must not compute the same MAX+1 (an uncommitted
+        // row is invisible to MAX). This only serialises ElageR instances among
+        // themselves; other programs writing without such a lock can still
+        // collide (the insert then fails on the primary key).
+        // - PostgreSQL: transaction-scoped advisory lock per table. Callers
+        //   holding several of them take them in a fixed table order (see
+        //   `Db::begin_stock`), otherwise two transactions could deadlock.
+        // - MySQL: a transactional row lock on EleLa's `param` row 1
+        //   (DB-Version): one lock for all tables, released by commit or
+        //   rollback. `MAX … FOR UPDATE` alone is not enough under READ
+        //   COMMITTED (no gap locks), and a `GET_LOCK` session lock would
+        //   outlive a rollback-on-drop on the pooled connection.
+        // - SQLite: the write lock of `BEGIN IMMEDIATE` already serialises.
         match tx.backend {
             Backend::Postgres => {
                 tx.execute(
@@ -87,9 +95,12 @@ pub async fn insert(tx: &mut Tx, table: &str, data: &Data) -> Result<i64> {
                 )
                 .await?;
             }
-            Backend::MySql => max_sql.push_str(" FOR UPDATE"),
+            Backend::MySql => {
+                tx.query("SELECT ParNr FROM param WHERE ParNr = 1 FOR UPDATE", &[]).await?;
+            }
             Backend::Sqlite => {}
         }
+        let max_sql = format!("SELECT COALESCE(MAX({}), 0) + 1 AS n FROM {}", id_col.name, ti.name);
         let next = tx
             .scalar(&max_sql, &[])
             .await?
@@ -184,8 +195,7 @@ pub async fn get_tx(tx: &mut Tx, table: &str, id: i64) -> Result<Option<Row>> {
 }
 
 /// Reads a record for a read → check → write sequence and locks it until the
-/// end of the transaction (`FOR UPDATE` on PostgreSQL/MySQL, see
-/// [`Tx::for_update`]).
+/// end of the transaction (locking read, see [`Tx::for_update`]).
 pub async fn lock_row(tx: &mut Tx, table: &str, id: i64) -> Result<Option<Row>> {
     check_ident(table)?;
     let lock = tx.for_update();
@@ -193,24 +203,33 @@ pub async fn lock_row(tx: &mut Tx, table: &str, id: i64) -> Result<Option<Row>> 
         .await
 }
 
-/// Locks all records of `table` matching `cond`, in ID order (a fixed lock
-/// order avoids deadlocks between transactions locking several rows).
+/// Locks all records of `table` matching `cond` one by one in ascending ID
+/// order (a fixed lock order avoids deadlocks; a single `… ORDER BY ID FOR
+/// UPDATE` does not guarantee the order on MySQL) and returns the locked rows.
+/// Rows inserted after the ID lookup are not included: callers lock the parent
+/// variant first, under whose lock ElageR creates new entries.
 pub async fn lock_where(tx: &mut Tx, table: &str, cond: &str, params: &[Value]) -> Result<Vec<Row>> {
     check_ident(table)?;
-    let lock = tx.for_update();
-    tx.query(&format!("SELECT * FROM {table} WHERE {cond} ORDER BY ID{lock}"), params)
-        .await
+    let ids: Vec<i64> = tx
+        .query(&format!("SELECT ID FROM {table} WHERE {cond}"), params)
+        .await?
+        .iter()
+        .filter_map(|r| r.int("id"))
+        .collect();
+    lock_ids(tx, table, &ids).await
 }
 
-/// Locks the given records of `table` in ascending ID order.
-pub async fn lock_ids(tx: &mut Tx, table: &str, ids: &[i64]) -> Result<()> {
+/// Locks the given records of `table` in ascending ID order and returns the
+/// locked rows (missing ones are skipped).
+pub async fn lock_ids(tx: &mut Tx, table: &str, ids: &[i64]) -> Result<Vec<Row>> {
     let mut ids = ids.to_vec();
     ids.sort_unstable();
     ids.dedup();
+    let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
-        lock_row(tx, table, id).await?;
+        rows.extend(lock_row(tx, table, id).await?);
     }
-    Ok(())
+    Ok(rows)
 }
 
 /// Hilfsmakro zum Bauen von [`Data`]: `data!{"bezeichnung" => "x", "menge" => 3}`.
