@@ -22,6 +22,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Scheitert der Start im Hintergrund ohne Terminal (z. B. per Starter: keine Datenbank konfiguriert, Port von fremdem Programm belegt), zeigt ElageR den Fehler als Desktop-Benachrichtigung (`notify-send`, Linux).
 - Browser-Adresse: Bei Bindung an `0.0.0.0`/`::` öffnet ElageR immer `http://localhost:PORT`. So landen Erststart und erneuter Klick auf dem Starter im selben Origin (gespeicherte Einstellungen). Ließ sich der Browser nicht öffnen, steht das in der Ausgabe.
 - Starter und Dienst rufen `elager` aus dem PATH bzw. `/usr/bin/elager` auf. Wer das `tar.gz` an einen anderen Ort entpackt, passt `Exec`/`ExecStart` an.
+- `ElageR.ini`: Beim Speichern der Einstellungen schreibt ElageR jetzt auch die Standardwerte aller Einträge mit Standard in die Datei, z. B. `[Server] Bind=127.0.0.1:8484`, `AiUser=KI-Agent` und `[Farnell] Store`. Geleerte Einträge bekommen wieder ihren Standard. So sieht man in der Datei, welche Adresse und welcher Port gelten. Einträge ohne Standard (Schlüssel, Token) bleiben draußen; die `EleLa.ini` bleibt unverändert, dort gelten weiter EleLas eigene Standards.
 - `deploy.sh`/`deploy.fish` packen Starter, Symbol und Dienst ein:
   - `.deb`: nach `/usr/share/applications/`, `/usr/share/icons/hicolor/scalable/apps/` und `/usr/lib/systemd/user/`.
   - `tar.gz`: in den Ordner `linux/`.
