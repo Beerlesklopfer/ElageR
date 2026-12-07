@@ -133,7 +133,14 @@ async fn shutdown_signal() {
 async fn main() {
     if let Err(e) = run().await {
         eprintln!("Fehler: {e:#}");
-        std::process::exit(1);
+        let code = if e.downcast_ref::<daemon::NoDatabase>().is_some() {
+            daemon::EXIT_CONFIG
+        } else if e.downcast_ref::<daemon::ForeignPort>().is_some() {
+            daemon::EXIT_FOREIGN_PORT
+        } else {
+            1
+        };
+        std::process::exit(code);
     }
 }
 
@@ -149,10 +156,7 @@ fn db_url(cli: &Cli) -> Result<(String, Option<String>)> {
             let abs = std::path::absolute(&p).unwrap_or(p);
             Ok((url, Some(abs.display().to_string())))
         }
-        None => bail!(
-            "Keine Datenbank angegeben: EleLa.ini nicht gefunden. Mit --ini <Pfad> oder --db <URL> starten \
-             (oder 'elager new-db EleLa.sq3' für eine neue Datenbank)."
-        ),
+        None => Err(daemon::NoDatabase.into()),
     }
 }
 
@@ -214,7 +218,8 @@ async fn run() -> Result<()> {
     };
     if let Some(bind) = serve_bind {
         if !cli.foreground && !daemon::is_child() {
-            return daemon::detach(bind, &cli.log.clone().unwrap_or_else(daemon::default_log));
+            return daemon::detach(bind, &cli.log.clone().unwrap_or_else(daemon::default_log), !cli.no_browser)
+                .inspect_err(daemon::notify_failure);
         }
     }
     let log_file = cli.log.clone().unwrap_or_else(daemon::default_log);
@@ -232,6 +237,16 @@ async fn run() -> Result<()> {
     }
 
     let (url, ini_path) = db_url(&cli)?;
+    if let (Some(Cmd::Serve), Some(bind)) = (&cli.cmd, cli.bind) {
+        // before the database is opened: the server of another OS user is never
+        // joined (exit 77), our own one means there is nothing to do. Foreground
+        // (systemd unit, -f): otherwise the unit would restart in a loop.
+        daemon::check_port_owner(bind)?;
+        if daemon::elager_running(bind) {
+            tracing::info!("ElageR läuft bereits auf {} – nichts zu tun", daemon::browser_url(bind));
+            return Ok(());
+        }
+    }
     let files = files::FileAccess::new(&cli.doc_root, &cli.path_map)?;
     let db = db::Db::connect(db::ConnectOptions {
         url,
@@ -280,7 +295,7 @@ async fn run() -> Result<()> {
             let listener = tokio::net::TcpListener::bind(bind)
                 .await
                 .with_context(|| format!("Port {bind} belegt?"))?;
-            let url = format!("http://{}", if bind.ip().is_unspecified() { format!("localhost:{}", bind.port()) } else { bind.to_string() });
+            let url = daemon::browser_url(bind);
             tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
             if !no_browser {
                 let _ = open::that_detached(&url);

@@ -4,6 +4,40 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-07 – Desktop-Starter und systemd-Dienst (PR `feat/desktop-dateien`)
+
+- Desktop-Starter `packaging/linux/elager.desktop` „ElageR“ (`elager serve`, Namen und Beschreibungen EN/DE/FR/ES/PT, mit `desktop-file-validate` geprüft): startet den Server im Hintergrund und öffnet die Oberfläche im Browser. Dazu das Programmsymbol `elager.svg` (wie das Favicon).
+- systemd-User-Dienst `packaging/linux/elager.service` (`elager serve --foreground --no-browser`, `Restart=on-failure`, Log im Journal):
+  - Datenbank und Optionen wie gewohnt aus `~/.config/elager`.
+- Das `.deb` schaltet den Dienst für alle Benutzer ein (`postinst`: `systemctl --global enable elager.service`; `prerm` schaltet ihn beim Entfernen ab).
+  - Er startet bei der nächsten Anmeldung, sofort mit `systemctl --user start elager`.
+  - Für einen einzelnen Benutzer abschalten: `systemctl --user mask --now elager`.
+- Dienst ohne Neustart-Schleife:
+  - Läuft auf dem Port schon ein ElageR, endet auch `elager serve --foreground` mit 0 statt mit „Port belegt“.
+  - Ist keine Datenbank konfiguriert, endet ElageR mit Exit-Code 78 (`EX_CONFIG`), und die Unit startet dann nicht neu (`RestartPreventExitStatus=78`).
+  - Sonst höchstens 5 Starts in 5 Minuten.
+- `elager serve` bei schon laufendem ElageR auf dem Port: öffnet dessen Seite im Browser (mit `--no-browser` nur der Hinweis) und endet mit 0 statt mit „Port ist schon belegt“.
+  - So öffnet der Starter bei laufendem Dienst einfach den Browser.
+  - Ob ElageR antwortet, erkennt das Programm am Titel der Startseite. Läuft ein fremdes Programm auf dem Port, kommt weiterhin die Fehlermeldung.
+- Scheitert der Start im Hintergrund ohne Terminal (z. B. per Starter: keine Datenbank konfiguriert, Port von fremdem Programm belegt), zeigt ElageR den Fehler als Desktop-Benachrichtigung (`notify-send`, Linux).
+- Browser-Adresse: Bei Bindung an `0.0.0.0`/`::` öffnet ElageR immer `http://localhost:PORT`. So landen Erststart und erneuter Klick auf dem Starter im selben Origin (gespeicherte Einstellungen). Ließ sich der Browser nicht öffnen, steht das in der Ausgabe.
+- Starter und Dienst rufen `elager` aus dem PATH bzw. `/usr/bin/elager` auf. Wer das `tar.gz` an einen anderen Ort entpackt, passt `Exec`/`ExecStart` an.
+- `ElageR.ini`: Beim Speichern der Einstellungen schreibt ElageR jetzt auch die Standardwerte aller Einträge mit Standard in die Datei, z. B. `[Server] Bind=127.0.0.1:8484`, `AiUser=KI-Agent` und `[Farnell] Store`. Geleerte Einträge bekommen wieder ihren Standard. So sieht man in der Datei, welche Adresse und welcher Port gelten. Einträge ohne Standard (Schlüssel, Token) bleiben draußen; die `EleLa.ini` bleibt unverändert, dort gelten weiter EleLas eigene Standards.
+- `deploy.sh`/`deploy.fish` packen Starter, Symbol und Dienst ein:
+  - `.deb`: nach `/usr/share/applications/`, `/usr/share/icons/hicolor/scalable/apps/` und `/usr/lib/systemd/user/`.
+  - `tar.gz`: in den Ordner `linux/`.
+  - Installation ohne `--deb`: ebenfalls an diese Orte, danach `update-desktop-database` und `gtk-update-icon-cache`.
+- `--rerun`: Ein laufender Dienst wird mit `systemctl --user restart elager` neu gestartet. Seine PID wird nicht mehr beendet und losgelöst neu gestartet.
+- Review-Befunde (Fable):
+  - Mehrere Benutzer: ElageR steigt nie in die Instanz eines anderen OS-Benutzers auf dem Port ein. Unter Linux liest es die UID des lauschenden Sockets aus `/proc/net/tcp` und `/proc/net/tcp6`. Gehört der Port einem anderen Benutzer, endet `serve` (Starter wie Dienst) mit einer klaren Meldung und Exit 77. Der global eingeschaltete Dienst des zweiten Benutzers läuft so nicht in eine Neustart-Schleife und öffnet nicht die Instanz des ersten.
+  - Unit: `RestartPreventExitStatus=77 78` und `SuccessExitStatus=77 78`. Ohne Datenbank oder bei fremdem Port bleibt nach der Anmeldung keine *failed*-Unit stehen. `After=graphical-session.target`, damit KiCad aus dem Dienst die Anzeige findet.
+  - `postinst` schaltet den Dienst nur bei der Erstinstallation ein. Ein Upgrade lässt ein `systemctl --global disable` des Admins stehen.
+  - `serve -f` prüft vor dem Öffnen der Datenbank, ob dort schon ElageR läuft. Vorher wurde bei jedem Dienststart erst die Datenbank verbunden.
+  - Handbuch (5 Sprachen) und README beschreiben Exit 0 bei laufender Instanz, Exit 77 und 78, die Desktop-Benachrichtigung, die mitgelieferte Unit und den Starter.
+  - `deploy.sh`/`deploy.fish`: Ein Fehler bei `systemctl --user daemon-reload` wird gemeldet. Argumente nach `--` beim Dienst-Neustart ergeben einen Hinweis, dass sie nicht gelten.
+  - SPDX-Kopfzeilen in `postinst`, `prerm` und `elager.desktop`.
+  - Nebeneffekt der Standardwerte in der `ElageR.ini`: Weil sie fest in der Datei stehen, erreicht eine spätere Änderung eines Standards bestehende Installationen nicht. Wer den neuen Standard will, leert den Eintrag in den Einstellungen.
+
 ### 2026-12-03 – Projekt-Ablauf Mikrofonverstärker (PR `feat/projekt-mikrofon`)
 
 - `deploy.sh`/`deploy.fish` brechen beim Bauen als root (`sudo ./deploy.sh`) mit klarer Meldung ab: sonst baut roots Rust-Toolchain (zu alt für `konnect-sexp`) und `frontend/` bzw. `target/` gehören danach root. `sudo` holt das Skript nur zum Installieren selbst; `--install-only` darf als root laufen.

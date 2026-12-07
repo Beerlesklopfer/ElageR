@@ -30,8 +30,8 @@ sudo-Passwort).
   -h, --help      diese Hilfe
 
 Pakete:
-  dist/elager-<version>-linux-x86_64.tar.gz   Programm, README, LICENSE, Changelog, man/
-  dist/elager_<version>_amd64.deb             /usr/bin/elager (nur mit dpkg-deb)
+  dist/elager-<version>-linux-x86_64.tar.gz   Programm, README, LICENSE, Changelog, man/, linux/
+  dist/elager_<version>_amd64.deb             /usr/bin/elager, Handbuch, Starter, systemd-Dienst (nur mit dpkg-deb)
   dist/SHA256SUMS'
 end
 
@@ -63,6 +63,16 @@ set -g man_pages \
     man/es/elager.ini.5:es/man5/elager.ini.5.gz \
     man/pt/elager.1:pt/man1/elager.1.gz \
     man/pt/elager.ini.5:pt/man5/elager.ini.5.gz
+
+# Desktop launcher, icon and systemd user service below root $argv[1] (empty = /); $argv[2] = optional "sudo".
+function install_desktop
+    set -l root $argv[1]
+    set -l cmd install -Dm644
+    test "$argv[2]" = sudo; and set cmd sudo install -Dm644
+    $cmd packaging/linux/elager.desktop $root/usr/share/applications/elager.desktop
+    and $cmd packaging/linux/elager.svg $root/usr/share/icons/hicolor/scalable/apps/elager.svg
+    and $cmd packaging/linux/elager.service $root/usr/lib/systemd/user/elager.service
+end
 
 # Write the gzipped man pages that exist below $argv[1]; prints their relative paths.
 function gzip_man
@@ -182,6 +192,10 @@ if test $build -eq 1
     else
         echo "Hinweis: Ordner man/ fehlt – keine Handbuchseiten im tar.gz."
     end
+    # Desktop launcher, icon and systemd user service.
+    install -d -m755 $work/$tarname/linux
+    and install -m644 packaging/linux/elager.desktop packaging/linux/elager.svg packaging/linux/elager.service $work/$tarname/linux/
+    or die "Starter können nicht kopiert werden"
     tar -C $work --owner=0 --group=0 --numeric-owner -czf $dist/$tarname.tar.gz $tarname
     or die "tar fehlgeschlagen"
     echo "  $dist/$tarname.tar.gz"
@@ -206,6 +220,7 @@ if test $build -eq 1
         chmod 644 $pkg/usr/share/doc/elager/copyright
         gzip_man $pkg/usr/share/man >/dev/null; or die "Handbuchseiten können nicht gepackt werden"
         rmdir $pkg/usr/share/man 2>/dev/null
+        install_desktop $pkg; or die "Starter können nicht ins Paket"
 
         # Minimum glibc version the binary needs (highest GLIBC_x.y symbol).
         set -l glibc (grep -aoE 'GLIBC_[0-9]+(\.[0-9]+)+' $bin | sed 's/GLIBC_//' | sort -uV | tail -n1)
@@ -227,6 +242,9 @@ if test $build -eq 1
             " PostgreSQL, MySQL/MariaDB) und bietet eine Web-Oberfläche sowie eine" \
             " KI-Schnittstelle (MCP)." >$pkg/DEBIAN/control
         chmod 644 $pkg/DEBIAN/control
+        # maintainer scripts: enable/disable the user service for all users
+        install -m755 packaging/debian/postinst packaging/debian/prerm $pkg/DEBIAN/
+        or die "Paketskripte können nicht ins Paket"
         dpkg-deb --build --root-owner-group $pkg $debfile >/dev/null; or die "dpkg-deb fehlgeschlagen"
         echo "  $debfile"
     else
@@ -262,6 +280,11 @@ if test $do_install -eq 1
             end
             command -q mandb; and sudo mandb -q
         end
+
+        step "Starter und Dienst installieren (/usr/share/applications, /usr/lib/systemd/user)"
+        install_desktop "" sudo; or die "Starter können nicht installiert werden"
+        command -q update-desktop-database; and sudo update-desktop-database -q /usr/share/applications
+        command -q gtk-update-icon-cache; and sudo gtk-update-icon-cache -q -t /usr/share/icons/hicolor
     end
 
     step Installiert
@@ -313,6 +336,8 @@ function servers
         set -l exe (readlink /proc/$pid/exe 2>/dev/null)
         contains -- "$exe" /usr/bin/elager '/usr/bin/elager (deleted)'; or continue
         string match -q -- "*pid=$pid,*" $listening; or continue
+        # the systemd user service is restarted through systemctl, not by PID
+        grep -q '/elager\.service$' /proc/$pid/cgroup 2>/dev/null; and continue
         echo $pid
     end
 end
@@ -332,12 +357,22 @@ end
 
 if test $run -eq 1 -o $rerun -eq 1
     test -x /usr/bin/elager; or die "/usr/bin/elager ist nicht installiert"
+    set -l svc 0
+    if test $rerun -eq 1; and systemctl --user -q is-active elager.service 2>/dev/null
+        step "Neustart des Dienstes: systemctl --user restart elager"
+        systemctl --user daemon-reload; or die "systemctl --user daemon-reload fehlgeschlagen"
+        systemctl --user restart elager.service; or die "systemctl --user restart elager fehlgeschlagen"
+        set svc 1
+        if test (count $run_args) -gt 0
+            echo "Hinweis: Argumente nach -- gelten nicht für den Dienst – dessen Optionen in der Unit bzw. ElageR.ini ändern." >&2
+        end
+    end
     set -l pids
     test $rerun -eq 1; and set pids (servers)
     if test (count $run_args) -gt 0 -a (count $pids) -gt 1
         die (count $pids)" ElageR-Server laufen (PID $pids) – Argumente nach -- sind nur bei einem eindeutig"
     end
-    if test (count $pids) -eq 0
+    if test (count $pids) -eq 0 -a $svc -eq 0
         test $rerun -eq 1; and echo "Kein laufender ElageR-Server aus /usr/bin/elager gefunden – starte neu."
         start_server $start_dir 0 $run_args
     end

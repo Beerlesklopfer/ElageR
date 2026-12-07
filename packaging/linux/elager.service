@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# ElageR as a systemd user service (web interface and MCP on localhost:8484).
+# The Debian package enables it for all users (systemctl --global enable);
+# it then starts at the next login. Per user:
+#   systemctl --user start elager           # start now
+#   systemctl --user mask --now elager      # switch off for this user
+#   journalctl --user -u elager             # log
+# Database and options come from ~/.config/elager (ElageR.ini) as usual.
+# The "ElageR" launcher then only opens the browser on the running service.
+# Several users on one machine: the service never joins the instance of another
+# user on the port. It ends with exit 77 and a message in the journal; give
+# each user an own port ([Server] Bind in ~/.config/elager/ElageR.ini).
+
+[Unit]
+Description=ElageR electronics inventory (web interface and MCP)
+Documentation=man:elager(1)
+# KiCad and GerbView started from ElageR need the display of the desktop session
+After=graphical-session.target
+# give up after 5 failed starts in 5 minutes instead of retrying forever
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/elager serve --foreground --no-browser
+Restart=on-failure
+RestartSec=5
+# 78 = no database configured, 77 = port belongs to another user: restarting
+# does not help, and the unit is not left "failed" after every login
+RestartPreventExitStatus=77 78
+SuccessExitStatus=77 78
+
+[Install]
+WantedBy=default.target

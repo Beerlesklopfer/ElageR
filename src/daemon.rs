@@ -33,21 +33,33 @@ pub fn default_log() -> PathBuf {
 }
 
 /// Starts the background process and waits until it accepts connections on `bind`.
-pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
+/// `open_browser`: if ElageR already runs on the port, open its page instead of
+/// failing (the desktop launcher "ElageR" calls `elager serve` on every click).
+pub fn detach(bind: SocketAddr, log: &Path, open_browser: bool) -> Result<()> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("Log-Verzeichnis {} nicht anlegbar", dir.display()))?;
     }
     let out = std::fs::OpenOptions::new().create(true).append(true).open(log).with_context(|| format!("Logdatei {}", log.display()))?;
     let start_len = out.metadata().map(|m| m.len()).unwrap_or(0);
-    let probe = match bind.ip() {
-        std::net::IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), bind.port()),
-        std::net::IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), bind.port()),
-        _ => bind,
-    };
+    let probe = probe_addr(bind);
     if bind.port() == 0 {
         bail!("Im Hintergrund wird ein fester Port gebraucht (--bind …:8484); mit Port 0 nur zusammen mit -f");
     }
     if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
+        // never join (or open the browser on) the server of another OS user
+        check_port_owner(bind)?;
+        if is_elager(probe) {
+            let url = browser_url(bind);
+            if open_browser {
+                match open::that_detached(&url) {
+                    Ok(()) => println!("ElageR läuft bereits: {url} (im Browser geöffnet)"),
+                    Err(e) => println!("ElageR läuft bereits: {url} (Browser ließ sich nicht öffnen: {e})"),
+                }
+            } else {
+                println!("ElageR läuft bereits: {url}");
+            }
+            return Ok(());
+        }
         bail!("Port {probe} ist schon belegt – läuft ElageR bereits? (PID siehe {})", pid_file(log).display());
     }
     let exe = std::env::current_exe().context("Programmpfad nicht ermittelbar")?;
@@ -106,6 +118,171 @@ pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where to reach a server bound to `bind` locally (loopback for 0.0.0.0/::).
+fn probe_addr(bind: SocketAddr) -> SocketAddr {
+    match bind.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), bind.port()),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), bind.port()),
+        _ => bind,
+    }
+}
+
+/// Whether ElageR of this OS user already answers on the port of `bind`.
+pub fn elager_running(bind: SocketAddr) -> bool {
+    bind.port() != 0 && !matches!(listener_owner(bind.port()), Owner::Foreign(_)) && is_elager(probe_addr(bind))
+}
+
+/// Exit code when the port is held by a program of another OS user (sysexits
+/// EX_NOPERM): the systemd unit neither restarts nor fails on it
+/// (RestartPreventExitStatus/SuccessExitStatus), and nothing joins that instance.
+pub const EXIT_FOREIGN_PORT: i32 = 77;
+
+/// Error marker: the port belongs to another OS user, mapped to [`EXIT_FOREIGN_PORT`].
+#[derive(Debug)]
+pub struct ForeignPort {
+    pub port: u16,
+    pub uid: u32,
+}
+
+impl std::fmt::Display for ForeignPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Port {} gehört einem Programm eines anderen Benutzers (UID {}). ElageR verbindet sich nie mit der Instanz \
+             eines anderen Benutzers – mit --bind bzw. [Server] Bind in der ElageR.ini einen eigenen Port wählen.",
+            self.port, self.uid
+        )
+    }
+}
+
+impl std::error::Error for ForeignPort {}
+
+/// Who listens on a TCP port of this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// At least one listening socket belongs to this user.
+    Own,
+    /// Only other users listen (first foreign UID).
+    Foreign(u32),
+    /// Nobody listens, or it cannot be told (not Linux, /proc unreadable).
+    Unknown,
+}
+
+/// Owner of the listening sockets on `port` (Linux: UID column of /proc/net/tcp and tcp6).
+pub fn listener_owner(port: u16) -> Owner {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        let mut uids = Vec::new();
+        for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            if let Ok(text) = std::fs::read_to_string(f) {
+                uids.extend(listening_uids(&text, port));
+            }
+        }
+        owner_of(&uids, me)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = port;
+        Owner::Unknown
+    }
+}
+
+fn owner_of(uids: &[u32], me: u32) -> Owner {
+    if uids.contains(&me) {
+        Owner::Own
+    } else {
+        uids.first().map_or(Owner::Unknown, |u| Owner::Foreign(*u))
+    }
+}
+
+/// UIDs of the sockets in LISTEN state on `port` in a /proc/net/tcp{,6} table.
+fn listening_uids(text: &str, port: u16) -> Vec<u32> {
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            // sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid ...
+            let (local, st, uid) = (f.get(1)?, f.get(3)?, f.get(7)?);
+            let p = u16::from_str_radix(local.rsplit(':').next()?, 16).ok()?;
+            (p == port && *st == "0A").then(|| uid.parse().ok()).flatten()
+        })
+        .collect()
+}
+
+/// Fails with [`ForeignPort`] when only another OS user listens on the port of `bind`.
+pub fn check_port_owner(bind: SocketAddr) -> Result<()> {
+    if bind.port() == 0 {
+        return Ok(());
+    }
+    match listener_owner(bind.port()) {
+        Owner::Foreign(uid) => Err(ForeignPort { port: bind.port(), uid }.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Exit code for "no database configured" (sysexits EX_CONFIG); the systemd
+/// unit does not restart on it (RestartPreventExitStatus).
+pub const EXIT_CONFIG: i32 = 78;
+
+/// Error marker for a missing database configuration, mapped to [`EXIT_CONFIG`].
+#[derive(Debug)]
+pub struct NoDatabase;
+
+impl std::fmt::Display for NoDatabase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Keine Datenbank angegeben: EleLa.ini nicht gefunden. Mit --ini <Pfad> oder --db <URL> starten \
+             (oder 'elager new-db EleLa.sq3' für eine neue Datenbank).",
+        )
+    }
+}
+
+impl std::error::Error for NoDatabase {}
+
+/// Address for the browser: `localhost` for an unspecified bind address, so that
+/// every start opens the same origin (local storage, saved settings).
+pub fn browser_url(bind: SocketAddr) -> String {
+    if bind.ip().is_unspecified() {
+        format!("http://localhost:{}", bind.port())
+    } else {
+        format!("http://{bind}")
+    }
+}
+
+/// Shows a failed background start as a desktop notification when nobody sees
+/// stderr (started from the desktop launcher). Best effort, Linux/BSD only.
+pub fn notify_failure(err: &anyhow::Error) {
+    use std::io::IsTerminal;
+    if cfg!(any(windows, target_os = "macos")) || std::io::stderr().is_terminal() {
+        return;
+    }
+    let first = format!("{err:#}");
+    let body: String = first.lines().take(6).collect::<Vec<_>>().join("\n");
+    let _ = Command::new("notify-send")
+        .args(["--app-name=ElageR", "--icon=elager", "--urgency=critical", "ElageR startet nicht"])
+        .arg(body)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Whether the server on `addr` is ElageR: its start page carries `<title>ElageR</title>`.
+fn is_elager(addr: SocketAddr) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+    if s.write_all(format!("GET / HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    let _ = s.take(256 * 1024).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).contains("<title>ElageR</title>")
+}
+
 /// What the background process wrote since it was started (last 20 lines).
 fn log_tail(log: &Path, from: u64) -> String {
     let text = std::fs::read(log).unwrap_or_default();
@@ -137,6 +314,38 @@ pub fn remove_pid_file(log: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listening_uids_from_proc_table() {
+        let t = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+   0: 0100007F:2124 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 1 1 0000000000000000 100 0 0 10 0\n\
+   1: 0100007F:2124 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1002        0 2 1 0000000000000000 20 4 30 10 -1\n\
+   2: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 3 1 0000000000000000 100 0 0 10 0\n";
+        assert_eq!(listening_uids(t, 8484), vec![1001]);
+        assert_eq!(listening_uids(t, 8080), vec![0]);
+        assert!(listening_uids(t, 9999).is_empty());
+        assert_eq!(owner_of(&[1001], 1001), Owner::Own);
+        assert_eq!(owner_of(&[1001, 1002], 1002), Owner::Own);
+        assert_eq!(owner_of(&[1001], 1002), Owner::Foreign(1001));
+        assert_eq!(owner_of(&[], 1002), Owner::Unknown);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn own_listener_is_recognised() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert_eq!(listener_owner(port), Owner::Own);
+        assert!(check_port_owner(l.local_addr().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn browser_url_uses_localhost_for_unspecified() {
+        assert_eq!(browser_url("0.0.0.0:8484".parse().unwrap()), "http://localhost:8484");
+        assert_eq!(browser_url("[::]:8484".parse().unwrap()), "http://localhost:8484");
+        assert_eq!(browser_url("127.0.0.1:8485".parse().unwrap()), "http://127.0.0.1:8485");
+        assert_eq!(browser_url("[::1]:8485".parse().unwrap()), "http://[::1]:8485");
+    }
 
     #[test]
     fn pid_file_follows_log_name() {
