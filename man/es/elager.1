@@ -499,7 +499,7 @@ abre la base por sí mismo en lugar de usar la instancia en ejecución.
 Solo para pruebas.
 .TP
 .B ELAGER_UPGRADE_WAIT
-Segundos que un arranque espera a una actualización de la extensión de ElageR
+Segundos que un arranque espera en total a una actualización de la extensión de ElageR
 en curso en otro lugar (marcador en
 .BR elager_temp );
 120 por defecto.
@@ -681,11 +681,18 @@ Un marcador de este equipo cuyo proceso ya no existe se quita
 automáticamente (con
 .B \-\-readonly
 solo se notifica).
+También es huérfano un marcador con el nombre de este proceso que él no
+puso (PID reasignado tras un fallo, p. ej. PID 1 en un contenedor
+reiniciado).
 .I id
-es el identificador del equipo: 8 caracteres hexadecimales de
-.IR /etc/machine\-id ,
-si no un identificador aleatorio guardado en la carpeta de estado; solo un
-marcador con el identificador de este equipo cuenta como huérfano.
+nombra el espacio de PID: un hash del identificador de máquina (los 8 primeros
+caracteres de
+.I /etc/machine\-id
+si son hexadecimales, si no un identificador sustituto en la carpeta de
+estado, por usuario) y del espacio de nombres PID.
+Solo se juzgan huérfanos en Linux cuando se conocen ambos; si no (macOS,
+Windows, carpeta de estado no escribible) el identificador es aleatorio y los
+marcadores solo se esperan, nunca se quitan.
 Quitar la extensión usa
 .BR uninstall_v0_ \&…;
 .B db uninstall \-\-purge

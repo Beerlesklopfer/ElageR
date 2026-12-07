@@ -500,7 +500,7 @@ die Datenbank selbst, statt die laufende Instanz zu benutzen.
 Nur für Tests.
 .TP
 .B ELAGER_UPGRADE_WAIT
-Sekunden, die ein Start auf ein anderswo laufendes Upgrade der
+Sekunden, die ein Start insgesamt auf ein anderswo laufendes Upgrade der
 ElageR-Erweiterung wartet (Marker in
 .BR elager_temp );
 Standard 120.
@@ -688,11 +688,17 @@ Ein Marker dieses Rechners, dessen Prozess nicht mehr läuft, wird
 automatisch entfernt (mit
 .B \-\-readonly
 nur gemeldet).
+Verwaist ist auch ein Marker mit dem Namen dieses Prozesses, den er nicht
+gesetzt hat (PID nach einem Absturz neu vergeben, etwa PID 1 in einem neu
+gestarteten Container).
 .I ID
-ist die Rechner-ID: 8 Hex-Zeichen aus
+benennt den PID-Raum: ein Hash aus Maschinen-ID (die ersten 8 Zeichen von
 .IR /etc/machine\-id ,
-sonst eine Zufalls-ID im Zustandsordner; nur ein Marker mit der ID dieses
-Rechners gilt als verwaist.
+wenn sie Hex sind, sonst eine Ersatz-ID im Zustandsordner, je OS-Benutzer) und
+PID-Namensraum.
+Über Waisen wird nur unter Linux entschieden, wenn beides bekannt ist; sonst
+(macOS, Windows, Zustandsordner nicht beschreibbar) ist die ID zufällig, und
+Marker werden nur abgewartet, nie entfernt.
 Das Entfernen der Erweiterung nutzt
 .BR uninstall_v0_ \&…;
 .B db uninstall \-\-purge

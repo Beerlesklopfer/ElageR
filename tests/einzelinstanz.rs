@@ -41,7 +41,16 @@ impl Env {
         url
     }
     fn cmd(&self) -> Command {
-        let mut c = Command::new(EXE);
+        self.setup(Command::new(EXE))
+    }
+    /// ElageR in a new PID namespace (`unshare -rpf`, it is PID 1 there);
+    /// stopping `unshare` stops it too.
+    fn cmd_in_pid_ns(&self) -> Command {
+        let mut c = Command::new("unshare");
+        c.args(["-rpf", "--mount-proc", "--kill-child=SIGTERM", EXE]);
+        self.setup(c)
+    }
+    fn setup(&self, mut c: Command) -> Command {
         for (k, _) in std::env::vars_os() {
             if k.to_string_lossy().starts_with("ELAGER_") {
                 c.env_remove(k);
@@ -521,26 +530,45 @@ fn host_tag() -> String {
     h.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(20).collect()
 }
 
-/// The machine id as ElageR puts it into marker columns (first 8 hex chars of
-/// `/etc/machine-id`; else the random id in the state dir of `env`).
-fn machine_id(env: &Env) -> String {
+/// The id ElageR started by `env` puts into marker columns: machine id
+/// (first 8 chars of `/etc/machine-id` if hex, else the random id in the state
+/// dir of `env`) and PID namespace of this test (the same for its children),
+/// hashed like `db::guard::compose_identity`.
+fn space_id(env: &Env) -> String {
     let from = |f: PathBuf| {
         let s = std::fs::read_to_string(f).ok()?;
-        let h: String = s.trim().chars().filter(|c| c.is_ascii_hexdigit()).take(8).collect::<String>().to_ascii_lowercase();
-        (h.len() == 8).then_some(h)
+        let h = s.trim().get(..8)?.to_ascii_lowercase();
+        h.chars().all(|c| c.is_ascii_hexdigit()).then_some(h)
     };
-    from("/etc/machine-id".into())
+    let machine = from("/etc/machine-id".into())
         .or_else(|| from("/var/lib/dbus/machine-id".into()))
         .or_else(|| from(env.path("state/elager/machine-id")))
-        .expect("Rechner-ID")
+        .expect("Rechner-ID");
+    let link = std::fs::read_link("/proc/self/ns/pid").unwrap();
+    let ns: u64 = link.to_str().unwrap().strip_prefix("pid:[").unwrap().strip_suffix(']').unwrap().parse().unwrap();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{machine}:{ns}").bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:08x}", (h ^ (h >> 32)) as u32)
 }
 
-/// PID of a process that has just ended.
+/// A PID no process can have: above the kernel's `pid_max`.
 fn dead_pid() -> u32 {
-    let mut c = Command::new("true").spawn().unwrap();
-    let pid = c.id();
-    c.wait().unwrap();
-    pid
+    let max: u32 = std::fs::read_to_string("/proc/sys/kernel/pid_max").unwrap().trim().parse().unwrap();
+    max + 1
+}
+
+/// Can this user create a PID namespace (`unshare -rpf`, no root)?
+fn pid_ns_available() -> bool {
+    Command::new("unshare")
+        .args(["-rpf", "--mount-proc", "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn install(env: &Env, db: &str) {
@@ -631,7 +659,7 @@ fn check_marker_wait_and_fail(env: &Env, db: &str, port: u16) {
     drop(s);
 
     // orphan of this machine (process gone): reported with --readonly, removed otherwise
-    let orphan = format!("upgrade_v2_{}_{}_{}", host_tag(), machine_id(env), dead_pid());
+    let orphan = format!("upgrade_v2_{}_{}_{}", host_tag(), space_id(env), dead_pid());
     sql(db, &[&format!("ALTER TABLE elager_temp ADD COLUMN {orphan} INTEGER")]);
     let mut c = env.cmd();
     c.env("ELAGER_UPGRADE_WAIT", "60").arg("--readonly");
@@ -756,7 +784,7 @@ fn check_concurrent_starts(db: &str, ports: [u16; 2]) {
     drop(sb);
 
     // the same orphan, removed by two starters at once
-    let orphan = format!("upgrade_v2_{}_{}_{}", host_tag(), machine_id(&a), dead_pid());
+    let orphan = format!("upgrade_v2_{}_{}_{}", host_tag(), space_id(&a), dead_pid());
     sql(db, &[&format!("ALTER TABLE elager_temp ADD COLUMN {orphan} INTEGER")]);
     let sa = a.spawn_serve(a.cmd(), db, ports[0], "a2.log");
     let sb = b.spawn_serve(b.cmd(), db, ports[1], "b2.log");
@@ -768,6 +796,51 @@ fn check_concurrent_starts(db: &str, ports: [u16; 2]) {
     drop(sb);
 }
 
+/// A marker bearing this process's own name that it did not set (left by a
+/// crashed predecessor with the same PID, e.g. PID 1 in a restarted container)
+/// is an orphan: removed, the start goes on and upgrades. Needs the debug-only
+/// hook `ELAGER_TEST_PRESET_OWN_MARKER`.
+fn check_reused_pid_marker(env: &Env, db: &str, port: u16) {
+    install(env, db);
+    sql(db, &["UPDATE elager_meta SET val = 1 WHERE name = 'ddl_version'"]);
+    let mut c = env.cmd();
+    c.env("ELAGER_TEST_PRESET_OWN_MARKER", "1").env("ELAGER_UPGRADE_WAIT", "60");
+    let started = Instant::now();
+    let s = env.serve_with(c, db, port, "reused-pid.log");
+    assert!(started.elapsed() < Duration::from_secs(15), "auf den eigenen Namen gewartet:\n{}", s.log());
+    assert!(s.log().contains("PID inzwischen neu vergeben"), "{}", s.log());
+    s.wait_log("v1 → v2 aktualisiert");
+    assert!(markers(db).is_empty(), "{:?}", markers(db));
+    drop(s);
+}
+
+/// PID namespaces: a marker set by a live ElageR outside looks dead from
+/// inside a new PID namespace (its PID is not visible there). The id of the
+/// PID space differs, so the ElageR inside waits instead of removing it.
+fn check_pid_namespace(env: &Env, db: &str, port: u16) {
+    if !pid_ns_available() {
+        eprintln!("unshare -rpf nicht verfügbar – PID-Namensraum-Test übersprungen");
+        return;
+    }
+    install(env, db);
+    let mut c = env.cmd();
+    c.env("ELAGER_TEST_MARKER_HOLD_MS", "4000").args(["db", "install", "--db", db]);
+    let inst = std::thread::spawn(move || c.output().unwrap());
+    wait_until("Marker der Installation gesetzt", 10, || !markers(db).is_empty());
+    // another "machine user" (own dirs): the admin command holds this env's endpoint
+    let other = Env::new();
+    let mut c = other.cmd_in_pid_ns();
+    c.env("ELAGER_UPGRADE_WAIT", "60");
+    let s = other.spawn_serve(c, db, port, "pidns.log");
+    s.wait_log("Warte auf das laufende Upgrade der ElageR-Erweiterung auf v2");
+    let o = inst.join().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    s.wait_log("ElageR läuft");
+    assert!(!s.log().contains("Verwaisten Upgrade-Marker"), "{}", s.log());
+    drop(s);
+    assert!(markers(db).is_empty(), "{:?}", markers(db));
+}
+
 #[test]
 fn newer_extension_refused() {
     let env = Env::new();
@@ -775,16 +848,22 @@ fn newer_extension_refused() {
     check_newer_extension_refused(&env, &db, 8499);
 }
 
+/// Uses the debug-only test hooks (`ELAGER_TEST_MARKER_HOLD_MS`,
+/// `ELAGER_TEST_PRESET_OWN_MARKER`).
 #[test]
+#[cfg_attr(not(debug_assertions), ignore)]
 fn upgrade_marker_makes_starts_wait() {
     let env = Env::new();
     let db = env.new_db("a.sq3");
     check_marker_wait_and_fail(&env, &db, 8500);
     check_long_marker_wait(&env, &db, 8500);
     check_uninstall_marker(&env, &db, 8500);
+    check_reused_pid_marker(&env, &db, 8500);
+    check_pid_namespace(&env, &db, 8500);
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore)]
 fn concurrent_starts_upgrade_once() {
     let env = Env::new();
     let db = env.new_db("a.sq3");
@@ -796,8 +875,9 @@ fn concurrent_starts_upgrade_once() {
 /// `ELAGER_TEST_PG_URL='postgres://pgt@localhost:55432/elela?host=/tmp/pgt/sock' cargo test`.
 /// Skipped without it. The database is changed (extension installed, marker
 /// table dropped) – never point it at a real database. One test function: the
-/// steps share the database.
+/// steps share the database. Uses the debug-only test hooks.
 #[test]
+#[cfg_attr(not(debug_assertions), ignore)]
 fn postgres_version_guard_marker_and_side_by_side() {
     let Ok(url) = std::env::var("ELAGER_TEST_PG_URL") else {
         eprintln!("ELAGER_TEST_PG_URL nicht gesetzt – übersprungen");
@@ -810,6 +890,7 @@ fn postgres_version_guard_marker_and_side_by_side() {
     check_marker_wait_and_fail(&env, &url, 8519);
     check_long_marker_wait(&env, &url, 8519);
     check_uninstall_marker(&env, &url, 8519);
+    check_reused_pid_marker(&env, &url, 8519);
     check_concurrent_starts(&url, [8519, 8520]);
 
     // PostgreSQL keeps dropped columns (limit 1600): after many markers the

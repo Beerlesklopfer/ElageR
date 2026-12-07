@@ -495,7 +495,7 @@ ouvre la base lui-même au lieu d'utiliser l'instance en cours.
 Pour les tests uniquement.
 .TP
 .B ELAGER_UPGRADE_WAIT
-Secondes pendant lesquelles un démarrage attend une mise à niveau de
+Secondes pendant lesquelles un démarrage attend au total une mise à niveau de
 l'extension ElageR en cours ailleurs (marqueur dans
 .BR elager_temp ) ;
 120 par défaut.
@@ -682,11 +682,18 @@ Un marqueur de cet hôte dont le processus n'existe plus est retiré
 automatiquement (avec
 .B \-\-readonly
 seulement signalé).
+Est aussi orphelin un marqueur portant le nom de ce processus qu'il n'a pas
+posé (PID réattribué après un plantage, par exemple PID 1 dans un conteneur
+redémarré).
 .I id
-est l'identifiant de la machine : 8 caractères hexadécimaux de
-.IR /etc/machine\-id ,
-sinon un identifiant aléatoire conservé dans le dossier d'état ; seul un
-marqueur portant l'identifiant de cette machine compte comme orphelin.
+désigne l'espace de PID : un hachage de l'identifiant de machine (les 8
+premiers caractères de
+.I /etc/machine\-id
+s'ils sont hexadécimaux, sinon un identifiant de remplacement dans le dossier
+d'état, par utilisateur) et de l'espace de noms PID.
+Les orphelins ne sont jugés que sous Linux quand les deux sont connus ;
+sinon (macOS, Windows, dossier d'état non inscriptible) l'identifiant est
+aléatoire et les marqueurs sont seulement attendus, jamais retirés.
 Le retrait de l'extension utilise
 .BR uninstall_v0_ \&… ;
 .B db uninstall \-\-purge

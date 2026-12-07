@@ -50,9 +50,11 @@ pub fn base_wait() -> Duration {
 }
 
 /// Whole wait for a start: the base wait plus the time a start may wait for an
-/// upgrade of the ElageR extension running elsewhere (`db::guard::max_wait`).
+/// upgrade of the ElageR extension running elsewhere (`db::guard::max_wait`,
+/// which bounds the server's whole marker wait), plus a margin – so a
+/// background start never kills a server that is still within its marker wait.
 pub fn start_wait() -> Duration {
-    base_wait() + crate::db::guard::max_wait()
+    base_wait() + crate::db::guard::max_wait() + Duration::from_secs(10)
 }
 
 /// How often a server checks that its socket still exists.
@@ -1010,7 +1012,7 @@ where
                         delay = (delay * 2).clamp(Duration::from_secs(10), Duration::from_secs(60));
                         if !logged.contains(&kind) {
                             logged.push(kind);
-                            tracing::error!("Neuverbindung fehlgeschlagen: {msg} – neue Versuche höchstens jede Minute");
+                            tracing::error!("Neuverbindung fehlgeschlagen: {msg} – neue Versuche nach 10, 20 und 40 s, danach jede Minute");
                         }
                     }
                     None => {

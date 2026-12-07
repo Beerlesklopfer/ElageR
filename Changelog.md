@@ -13,14 +13,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - Die Programmversion, die zuletzt installiert oder aktualisiert hat, steht in `elager_meta` (`name = 'elager_version'`).
   - Geprüft wird nur beim Start. Ein schon laufendes älteres ElageR merkt ein späteres Upgrade durch ein neueres nicht.
 - **Upgrade-Marker** in der Hilfstabelle `elager_temp`:
-  - Vor Installation oder Upgrade legt ElageR dort die Spalte `upgrade_v<Ziel>_<Rechner>_<Rechner-ID>_<PID>` an, vor dem Entfernen `uninstall_v0_…`. Die Anweisung läuft für sich und ist sofort für alle sichtbar. Der Rechnername ist auf 20 Zeichen gekürzt. Die Rechner-ID sind 8 Hex-Zeichen aus `/etc/machine-id`; fehlt sie (macOS, Windows), nimmt ElageR eine Zufalls-ID aus `machine-id` im Zustandsordner. Damit bleibt der Name unter 63 Zeichen.
-  - Danach folgt die eigentliche Änderung (die Upgrade-Logik der CAD-Erweiterung, weiterhin zusätzlich unter `BEGIN IMMEDIATE` bzw. `pg_advisory_xact_lock`/`GET_LOCK`). Anschließend wird die Spalte wieder gelöscht (`DROP COLUMN`; PostgreSQL `DROP COLUMN IF EXISTS`; nur bei SQLite vor 3.35 wird die Tabelle mit den übrigen Spalten neu angelegt). Hat PostgreSQL viele gelöschte Spalten angesammelt (über 1000 von höchstens 1600), legt ElageR `elager_temp` ohne gesetzte Marker unter der DDL-Sperre neu an.
-  - Legen zwei Starter `elager_temp` gleichzeitig an, ist das kein Fehler (PostgreSQL meldet dann trotz `IF NOT EXISTS` 23505/42P07). Unter MySQL/MariaDB hat die Tabelle einen Primärschlüssel `id`.
+  - Vor Installation oder Upgrade legt ElageR dort die Spalte `upgrade_v<Ziel>_<Rechner>_<ID>_<PID>` an, vor dem Entfernen `uninstall_v0_…`. Die Anweisung läuft für sich und ist sofort für alle sichtbar. Der Rechnername ist auf 20 Zeichen gekürzt. Die ID (8 Hex-Zeichen) benennt den PID-Raum, in dem die PID gilt. Sie ist ein Hash aus Maschinen-ID und PID-Namensraum (Inode von `/proc/self/ns/pid`). Die Maschinen-ID sind die ersten 8 Zeichen von `/etc/machine-id`, wenn sie Hex sind. Sonst nimmt ElageR eine Ersatz-ID aus `machine-id` im Zustandsordner; sie gilt je OS-Benutzer. Damit bleibt der Name unter 63 Zeichen.
+  - Danach folgt die eigentliche Änderung (die Upgrade-Logik der CAD-Erweiterung, weiterhin zusätzlich unter `BEGIN IMMEDIATE` bzw. `pg_advisory_xact_lock`/`GET_LOCK`). Anschließend wird die Spalte wieder gelöscht (`DROP COLUMN`; PostgreSQL `DROP COLUMN IF EXISTS`). Das mitgelieferte SQLite kann `DROP COLUMN`; einem SQLite vor 3.35 nennt ElageR klar, was von Hand zu tun ist. Hat PostgreSQL viele gelöschte Spalten angesammelt (über 1000 von höchstens 1600), legt ElageR `elager_temp` neu an. Geprüft wird unter der DDL-Sperre und einer Tabellensperre, dass kein Marker steht.
+  - Legen zwei Starter `elager_temp` gleichzeitig an, ist das kein Fehler (PostgreSQL meldet dann trotz `IF NOT EXISTS` 23505/42P07). Die Tabelle hat in allen Datenbanken den Primärschlüssel `id`.
   - Ein ElageR, das währenddessen auf derselben Datenbank startet, wartet mit Meldung („Warte auf das laufende Upgrade der ElageR-Erweiterung auf v2 (Rechner X, PID n) …“), bis der Marker weg ist. Danach prüft es die Version erneut. Über IPC meldet es solange den Zustand `connecting: warte auf Upgrade-Marker …`.
-  - Die Wartezeit ist `ELAGER_UPGRADE_WAIT` Sekunden, Standard 120. Bleibt der Marker länger stehen, nennt der Fehler Rechner, PID und Wartezeit und sagt, wie die Spalte von Hand zu entfernen ist.
-  - Einen verwaisten Marker dieses Rechners räumt ElageR selbst ab. Verwaist heißt: gleiche Rechner-ID und gleicher Rechnername, und die PID läuft nicht mehr (nur unter Linux/macOS prüfbar). Räumen zwei Starter denselben Marker gleichzeitig, gilt eine schon verschwundene Spalte als erledigt. Mit `--readonly` wird ein solcher Marker nur gemeldet, nicht abgewartet.
+  - Die Wartezeit ist `ELAGER_UPGRADE_WAIT` Sekunden, Standard 120. Sie begrenzt Warten und Zurückziehen zusammen. Bleibt der Marker länger stehen, nennt der Fehler Rechner, PID und Wartezeit und sagt, wie die Spalte von Hand zu entfernen ist.
+  - Einen verwaisten Marker räumt ElageR selbst ab. Verwaist heißt: gleiche ID und gleicher Rechnername, und die PID läuft nicht mehr – oder der Marker trägt genau den Namen dieses Prozesses, wurde aber nicht von ihm gesetzt (PID nach Absturz neu vergeben, etwa PID 1 in einem neu gestarteten Container).
+  - Entschieden wird das nur unter Linux, wenn Maschinen-ID und PID-Namensraum bekannt sind. Sonst (macOS, Windows, nicht beschreibbarer Zustandsordner) ist die ID zufällig, und Marker werden nie automatisch entfernt, nur abgewartet. Das ist sicher. Räumen zwei Starter denselben Marker gleichzeitig, gilt eine schon verschwundene Spalte als erledigt. Mit `--readonly` wird ein solcher Marker nur gemeldet, nicht abgewartet.
   - Setzen zwei Prozesse gleichzeitig einen Marker, zieht einer zurück und wartet eine zufällige Zeit; insgesamt höchstens `ELAGER_UPGRADE_WAIT`. Das Upgrade läuft damit genau einmal.
-  - `elager db uninstall --purge` entfernt `elager_temp` mit, außer ein anderes ElageR hat gerade einen Marker gesetzt.
+  - `elager db uninstall --purge` entfernt `elager_temp` mit, außer ein anderes ElageR hat gerade einen Marker gesetzt. Geprüft wird in derselben Transaktion unter der DDL-Sperre: PostgreSQL mit Tabellensperre, SQLite mit `BEGIN IMMEDIATE`. MySQL/MariaDB serialisiert nur über `GET_LOCK`.
 - **IPC-Kanal** je Datenbank und je Port, damit ein zweiter Prozess die laufende Instanz benennen und `--mcp` mit ihr sprechen kann.
   - Linux/macOS: Unix-Socket `db-<hash>.sock`/`port-<port>.sock`. Der Ordner ist `$RUNTIME_DIRECTORY` (systemd `RuntimeDirectory=`), sonst `$XDG_RUNTIME_DIR/elager`, sonst `/run/user/<uid>/elager`, sonst `~/.local/state/elager/run`.
   - Rechte: Ordner 0700, Socket 0600. Verbindungen werden nur vom selben Benutzer angenommen (`SO_PEERCRED`); Clients ignorieren fremde oder für andere beschreibbare Ordner.
@@ -42,11 +43,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - `elager db install`/`uninstall` verweigern, solange eine Instanz für die Datenbank läuft („zuerst beenden“). `db info`/`db ddl` laufen weiter.
 - Neuer Befehl `elager status`: listet die laufenden Instanzen mit PID, Adresse, Datenbank, Zustand und IPC-Pfad. Der Start meldet den IPC-Pfad im Log.
 - **Hintergrundstart:**
-  - Hintergrundstart (`serve` ohne `-f`), `--mcp` und der Aufbau der MCP-Sitzung warten 30 s (`ELAGER_START_WAIT`) plus die Marker-Wartezeit `ELAGER_UPGRADE_WAIT`. Ein Start, der auf ein Upgrade anderswo wartet, bricht also nicht nach 30 s ab. Läuft die Zeit doch ab, nennt die Meldung den Grund (etwa den wartenden Marker) und die Logdatei.
+  - Hintergrundstart (`serve` ohne `-f`), `--mcp` und der Aufbau der MCP-Sitzung warten 30 s (`ELAGER_START_WAIT`) plus die Marker-Wartezeit `ELAGER_UPGRADE_WAIT` plus 10 s Puffer. Damit beendet ein Hintergrundstart nie einen Server, der noch auf einen Marker wartet. Ein Start, der auf ein Upgrade anderswo wartet, bricht also nicht nach 30 s ab. Läuft die Zeit doch ab, nennt die Meldung den Grund (etwa den wartenden Marker) und die Logdatei.
   - Der Elternprozess meldet nur die PID seines eigenen Kindes (geprüft über IPC oder die PID-Datei).
   - Die PID-Datei schreibt der Server selbst. Er überschreibt sie nicht, solange sie einen anderen laufenden Prozess nennt.
 - `ELAGER_DB_URL` und `ELAGER_TOKEN` werden nach dem Einlesen aus der eigenen Umgebung entfernt (vor dem Start der Laufzeitumgebung), damit Browser, KiCad, SolidCraft & Co. sie nicht erben.
-- `--mcp`-Neuverbindung: Dauerhafte Fehler (Schema zu neu, Datenbank lässt sich nicht öffnen, keine EleLa-Datenbank, Marker bleibt stehen, Port belegt) starten nicht endlos neue Server. Der Abstand steigt bis 60 s, und jede Fehlerart wird nur einmal geloggt.
+- `--mcp`-Neuverbindung: Dauerhafte Fehler (Schema zu neu, Datenbank lässt sich nicht öffnen, keine EleLa-Datenbank, Marker bleibt stehen, Port belegt) starten nicht endlos neue Server. Der Abstand steigt bis 60 s, und jede Fehlerart wird nur einmal geloggt (Abstände 10, 20, 40 s, danach 60 s).
 - Die Einzelinstanz-Erkennung über IPC gilt je OS-Benutzer. Ein Dienst unter einem anderen Benutzer wird von einem `--mcp` auf dem Desktop nicht gefunden. Mehrbenutzerbetrieb ist ausdrücklich nicht Ziel.
 - Handbuchseiten `elager(1)` in allen fünf Sprachen und README nachgezogen: `--mcp` als Weiterreichung, `status`, Abschnitt Einzelinstanz mit Versionsschutz und Upgrade-Marker, `RUNTIME_DIRECTORY`, `ELAGER_UPGRADE_WAIT`, `ELAGER_START_WAIT`.
 - **Integrationstests** (`tests/einzelinstanz.rs`) mit Wegwerf-SQLite-Datenbanken, optional mit PostgreSQL (`ELAGER_TEST_PG_URL`). Sie decken ab:
@@ -55,11 +56,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - zu neue Erweiterung wird abgewiesen;
   - Hintergrundstart und `--mcp` warten auf einen Marker länger als die Basis-Wartezeit;
   - `db uninstall` unter eigenem Marker, `--purge` entfernt `elager_temp`;
+  - ein Marker mit dem eigenen Namen, den der Prozess nicht gesetzt hat (wiederverwendete PID);
+  - ein Marker von außerhalb eines PID-Namensraums (`unshare -rpf`) wird von innen nicht abgeräumt;
   - PostgreSQL ohne `elager_temp` mit gleichzeitigen Starts, gleichzeitiges Abräumen desselben verwaisten Markers, Neuanlage nach über 1000 gelöschten Spalten;
   - Warten auf einen Marker, Abbruch mit Hinweis, Abräumen verwaister Marker;
   - nach dem Upgrade bleibt kein Marker zurück;
   - gleichzeitige Starts aktualisieren genau einmal.
 
+  Tests, die Testhaken brauchen (`ELAGER_TEST_MARKER_HOLD_MS`, `ELAGER_TEST_PRESET_OWN_MARKER`, nur in Debug-Builds), sind im Release-Build ausgelassen.
   MySQL/MariaDB ist nicht getestet. Der Windows-Teil (Named Pipes) ist nur kompiliert, nicht ausgeführt.
 
 ### 2026-12-07 – Bauteil: CAD-Dateien (STEP, SolidCraft, GLB …) direkt an der Variante (PR `feat/variante-cad-dateien`)

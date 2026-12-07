@@ -489,7 +489,7 @@ opens the database itself instead of using the running instance.
 For tests only.
 .TP
 .B ELAGER_UPGRADE_WAIT
-Seconds a start waits for an upgrade of the ElageR extension running
+Seconds a start waits in all for an upgrade of the ElageR extension running
 elsewhere (marker in
 .BR elager_temp );
 default 120.
@@ -672,11 +672,16 @@ A marker of this machine whose process is gone is removed automatically
 (with
 .B \-\-readonly
 only reported).
+Orphaned is also a marker bearing this process's own name that it did not
+set (a PID reused after a crash, e.g. PID 1 in a restarted container).
 .I id
-is the machine id: 8 hex characters of
-.IR /etc/machine\-id ,
-else a random id kept in the state directory; only a marker with this
-machine's id counts as orphaned.
+names the PID space: a hash of the machine id (the first 8 characters of
+.I /etc/machine\-id
+if they are hex, else a substitute id kept in the state directory, per OS
+user) and the PID namespace.
+Orphans are only judged on Linux with both known; otherwise (macOS, Windows,
+state directory not writable) the id is random and markers are only waited
+for, never removed.
 Removing the extension uses
 .BR uninstall_v0_ \&…;
 .B db uninstall \-\-purge
