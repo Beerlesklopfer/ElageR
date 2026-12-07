@@ -27,6 +27,8 @@
     try { const r = await api.post('/open-solidcraft', { path }); toast(t('cadview.sc_opened', { file: r.opened })); } catch (e) { fail(e); }
   }
   const viewable = (name) => /\.(glb|stl|obj|sc|step|stp|fcstd|f3d)$/i.test(name);
+  // `.obj` may as well be a compiler object file: its name stays a link, the 3D button views it
+  const viewByName = (name) => viewable(name) && !/\.obj$/i.test(name);
 
   const cwd = $derived(stack.length ? stack[stack.length - 1] : root);
 
@@ -100,7 +102,7 @@
               {#if e.is_dir}
                 <button class="link dir" onclick={() => (stack = [...stack, e.path])}>📁 {e.name}</button>
               {:else}
-                {#if viewable(e.name)}
+                {#if viewByName(e.name)}
                   <button class="link" onclick={() => (viewing = e.path)}>{e.name}</button>
                 {:else}
                   <a href={fileUrl(e.path)} target="_blank" rel="noopener">{e.name}</a>
@@ -113,7 +115,7 @@
             <td class="num">
               {#if e.is_dir}<a class="btn small quiet" href={fileUrl(e.path, true)} download>ZIP</a>
               {:else if viewable(e.name)}
-                {#if isSc(e.name)}<button class="btn small quiet" onclick={() => openSolidCraft(e.path)}>SolidCraft</button>{/if}
+                {#if isSc(e.name) && app.info?.local}<button class="btn small quiet" onclick={() => openSolidCraft(e.path)}>SolidCraft</button>{/if}
                 <button class="btn small quiet" onclick={() => (viewing = e.path)}>{t('files.view3d')}</button>{/if}
             </td>
           </tr>

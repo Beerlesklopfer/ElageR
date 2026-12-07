@@ -669,6 +669,8 @@ pub async fn resolve_blocking(st: &AppState, raw: &str) -> anyhow::Result<Option
 
 /// Largest file delivered in one piece.
 const MAX_FILE: u64 = 256 * 1024 * 1024;
+/// Largest STEP file the 3D viewer triangulates in the browser (also in Model3D.svelte).
+const MAX_STEP: u64 = 50 * 1024 * 1024;
 
 /// Types a browser may show inline; everything else (HTML, SVG, …) is a download,
 /// so files from the document folders can never run script on the API's origin.
@@ -800,6 +802,19 @@ async fn files_model(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Resul
     let len = tokio::fs::metadata(&mesh).await.map_err(anyhow::Error::from)?.len();
     if len > MAX_FILE {
         return Ok((StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error": "3D-Netz ist zu groß"}))).into_response());
+    }
+    // STEP is triangulated in the browser: its memory need is a multiple of the file size
+    if kind == "step" && len > MAX_STEP {
+        let stem = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Ok((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"error": format!(
+                "STEP-Datei ist mit {} MB zu groß für die Anzeige im Browser (höchstens {} MB). Lege daneben ein „{stem}.glb“ ab (Export aus dem CAD-Programm), dann zeigt ElageR dieses.",
+                len.div_ceil(1024 * 1024),
+                MAX_STEP / (1024 * 1024)
+            )})),
+        )
+            .into_response());
     }
     let bytes = tokio::fs::read(&mesh).await.map_err(anyhow::Error::from)?;
     let name = mesh.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

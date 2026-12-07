@@ -376,6 +376,8 @@ export default {
   'model3d.loading': "Chargement du modèle 3D …",
   'model3d.hint': "Glisser pour tourner, clic droit pour déplacer, molette pour zoomer.",
   'model3d.empty': "Le fichier 3D ne contient aucune géométrie.",
+  'model3d.step_too_big': "Le fichier STEP est trop volumineux pour l’affichage dans le navigateur (au plus {mb} Mo). Placez à côté un export GLB du même nom.",
+  'model3d.obj_binary': "Ce fichier .obj est binaire (un fichier objet de compilateur ?), pas un modèle 3D Wavefront.",
   'model3d.step_failed': "Le fichier STEP n’a pas pu être lu.",
   'cadview.model': "Modèle 3D",
   'cadview.design': "Conception",

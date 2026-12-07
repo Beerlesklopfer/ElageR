@@ -3,6 +3,7 @@
 <script>
   // Dialog for a CAD file in the file overview: the 3D model and, for a SolidCraft
   // design, its thumbnail, features and components. Needs no CAD program.
+  import { app } from '../lib/app.svelte.js';
   import { api, qs, fileUrl } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import Modal from './Modal.svelte';
@@ -19,7 +20,7 @@
   const name = $derived(path ? path.split(/[\\/]/).pop() : '');
   const isSc = $derived(/\.sc$/i.test(name));
   // SolidCraft opens its designs and STEP files (when ElageR runs on this computer)
-  const scOpens = $derived(/\.(sc|step|stp)$/i.test(name));
+  const scOpens = $derived(!!app.info?.local && /\.(sc|step|stp)$/i.test(name));
 
   async function openSolidCraft() {
     try { const r = await api.post('/open-solidcraft', { path }); toast(t('cadview.sc_opened', { file: r.opened })); } catch (e) { fail(e); }
@@ -49,10 +50,9 @@
     {/if}
     <!-- the model stays loaded while the design tab is shown -->
     <div class:gone={tab !== '3d'}><Model3D {path} /></div>
-    {#if tab === '3d'}
-    {:else if infoError}
+    {#if tab !== '3d' && infoError}
       <p class="empty">{infoError}</p>
-    {:else if info}
+    {:else if tab !== '3d' && info}
       <div class="design">
         {#if info.thumbnail}<img src={thumbUrl(path)} alt={t('cadview.thumbnail')} />{/if}
         <div>
