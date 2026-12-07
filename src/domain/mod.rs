@@ -6,6 +6,7 @@
 
 pub mod bommatch;
 pub mod codes;
+pub mod ecad;
 pub mod kicad;
 pub mod misc;
 pub mod orders;

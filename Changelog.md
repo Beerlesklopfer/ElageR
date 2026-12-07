@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-07 – Bauteil: Reiter CAD (PR `feat/bauteil-cad`)
+
+- Neuer Reiter „CAD“ im Bauteil-Dialog: je Variante ihre ECAD-Daten, gegliedert nach CAD-Programm (zunächst KiCad), gespeichert wie in EleLa:
+  - Symbol an der Variante (`bauteilvariante.Library` + `LibraryRef`, eingegeben als `Bibliothek:Symbol`);
+  - Footprints am Gehäuse der Variante (`gehause.LibraryRef` als JSON `{"F1": "Bibliothek:Footprint", …}`), mit Hinweis, wenn mehrere Varianten dasselbe Gehäuse nutzen;
+  - 3D-Modelle aus der Footprint-Datei (`(model …)`), nur zur Ansicht.
+- ElageR prüft Symbol, Footprint und 3D-Modelle gegen die lokalen KiCad-Bibliotheken (`sym-lib-table`/`fp-lib-table` der neuesten KiCad-Version, Pfadvariablen aus `kicad_common.json`, Umgebung und Installationsstandard; Symbol-Ordner `.kicad_symdir` von KiCad 9+) und zeigt gefunden/fehlt samt Dateipfad. Im Netzwerk ohne Token werden die Bibliotheken nicht geprüft. API: `GET /api/parts/{id}/cad`.
+
 ### 2026-12-07 – Desktop-Starter und systemd-Dienst (PR `feat/desktop-dateien`)
 
 - Desktop-Starter `packaging/linux/elager.desktop` „ElageR“ (`elager serve`, Namen und Beschreibungen EN/DE/FR/ES/PT, mit `desktop-file-validate` geprüft): startet den Server im Hintergrund und öffnet die Oberfläche im Browser. Dazu das Programmsymbol `elager.svg` (wie das Favicon).

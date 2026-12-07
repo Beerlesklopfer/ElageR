@@ -204,6 +204,7 @@ pub fn router(state: Shared) -> Router {
         .route("/types", get(types))
         .route("/parts", get(list_parts).post(create_part))
         .route("/parts/{id}", get(get_part).put(update_part).delete(delete_part))
+        .route("/parts/{id}/cad", get(get_part_cad))
         .route("/variants", post(create_variant))
         .route("/variants/{id}", put(update_variant).delete(delete_variant))
         .route("/suppliers", post(create_supplier))
@@ -304,6 +305,13 @@ async fn list_parts(State(st): State<Shared>, Query(f): Query<parts::PartFilter>
 
 async fn get_part(State(st): State<Shared>, Path(id): Path<i64>) -> R<parts::PartDetail> {
     Ok(Json(parts::part_detail(&st.db, id).await?))
+}
+
+/// ECAD data per variant (symbol, footprints of its package, 3D models). The
+/// local KiCad libraries are only consulted where server tools are allowed.
+async fn get_part_cad(State(st): State<Shared>, Path(id): Path<i64>) -> R<crate::domain::ecad::PartCad> {
+    let resolve = server_tools_allowed(&st).is_ok();
+    Ok(Json(crate::domain::ecad::part_cad(&st.db, id, resolve).await?))
 }
 
 async fn create_part(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {

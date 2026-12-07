@@ -14,6 +14,7 @@
   import DocLink from '../components/DocLink.svelte';
   import Photo from '../components/Photo.svelte';
   import PathField from '../components/PathField.svelte';
+  import CadTab from '../components/CadTab.svelte';
 
   let { id, onchange, onclose = null } = $props();
   let d = $state(null);
@@ -165,7 +166,7 @@
     stockMode = mode; stockEntry = entry; stockVariant = variant; stockOpen = true;
   }
 
-  const tabs = ['variants', 'storage', 'suppliers', 'movements', 'usage', 'history'];
+  const tabs = ['variants', 'cad', 'storage', 'suppliers', 'movements', 'usage', 'history'];
   const count = (k) => ({ variants: d?.varianten.length, storage: d?.lager.length, suppliers: d?.lieferanten.length, movements: d?.bewegungen.length, usage: (d?.projekte.length ?? 0) + (d?.bestellungen.length ?? 0) })[k];
   const statusClass = (s) => (s === 0 || s === 1 ? 'ok' : s >= 6 ? 'bad' : s === 2 || s === 3 || s === 4 ? 'warn' : '');
 </script>
@@ -252,6 +253,9 @@
           <p class="empty">{t('part.no_variants')}</p>
         {/if}
         <div><button class="btn" onclick={newVariant}>{t('part.new_variant')}</button></div>
+
+      {:else if tab === 'cad'}
+        <CadTab partId={id} variants={d.varianten} onchange={refresh} />
 
       {:else if tab === 'storage'}
         {#if d.lager.length}
