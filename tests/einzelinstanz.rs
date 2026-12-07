@@ -358,8 +358,7 @@ fn mcp_starts_a_server_when_none_runs() {
     assert!(!m.finish().contains("starte 'elager serve'"));
     // stop it by its PID (from `elager status`)
     let o = env.cmd().args(["--db", &db, "status"]).output().unwrap();
-    let t = text(&o);
-    let pid: u32 = t.split("PID ").nth(1).and_then(|r| r.split(',').next()).and_then(|p| p.trim().parse().ok()).unwrap_or_else(|| panic!("{t}"));
+    let pid = status_pid(&text(&o), &db);
     let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
     assert!(String::from_utf8_lossy(&cmdline).contains(log.to_str().unwrap()), "fremder Prozess {pid}?");
     Command::new("kill").arg(pid.to_string()).status().unwrap();
@@ -393,11 +392,22 @@ fn standalone_mcp_holds_the_database_too() {
     m.finish();
 }
 
+/// PID from `elager status` output for database `db`. `status` lists every
+/// running instance, so the line naming this database's file is chosen.
+fn status_pid(t: &str, db: &str) -> u32 {
+    let file = db.rsplit('/').next().unwrap();
+    t.lines()
+        .find(|l| l.contains("PID ") && l.contains(file))
+        .and_then(|l| l.split("PID ").nth(1))
+        .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("keine PID für {file}: {t}"))
+}
+
 /// PID of the instance `elager status` lists, after checking its command line.
 fn listed_pid(env: &Env, db: &str, marker: &str) -> u32 {
     let o = env.cmd().args(["--db", db, "status"]).output().unwrap();
-    let t = text(&o);
-    let pid: u32 = t.split("PID ").nth(1).and_then(|r| r.split(',').next()).and_then(|p| p.trim().parse().ok()).unwrap_or_else(|| panic!("{t}"));
+    let pid = status_pid(&text(&o), db);
     let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
     assert!(String::from_utf8_lossy(&cmdline).contains(marker), "fremder Prozess {pid}?");
     pid
