@@ -28,6 +28,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - `tar.gz`: in den Ordner `linux/`.
   - Installation ohne `--deb`: ebenfalls an diese Orte, danach `update-desktop-database` und `gtk-update-icon-cache`.
 - `--rerun`: Ein laufender Dienst wird mit `systemctl --user restart elager` neu gestartet. Seine PID wird nicht mehr beendet und losgelöst neu gestartet.
+- Review-Befunde (Fable):
+  - Mehrere Benutzer: ElageR steigt nie in die Instanz eines anderen OS-Benutzers auf dem Port ein. Unter Linux liest es die UID des lauschenden Sockets aus `/proc/net/tcp` und `/proc/net/tcp6`. Gehört der Port einem anderen Benutzer, endet `serve` (Starter wie Dienst) mit einer klaren Meldung und Exit 77. Der global eingeschaltete Dienst des zweiten Benutzers läuft so nicht in eine Neustart-Schleife und öffnet nicht die Instanz des ersten.
+  - Unit: `RestartPreventExitStatus=77 78` und `SuccessExitStatus=77 78`. Ohne Datenbank oder bei fremdem Port bleibt nach der Anmeldung keine *failed*-Unit stehen. `After=graphical-session.target`, damit KiCad aus dem Dienst die Anzeige findet.
+  - `postinst` schaltet den Dienst nur bei der Erstinstallation ein. Ein Upgrade lässt ein `systemctl --global disable` des Admins stehen.
+  - `serve -f` prüft vor dem Öffnen der Datenbank, ob dort schon ElageR läuft. Vorher wurde bei jedem Dienststart erst die Datenbank verbunden.
+  - Handbuch (5 Sprachen) und README beschreiben Exit 0 bei laufender Instanz, Exit 77 und 78, die Desktop-Benachrichtigung, die mitgelieferte Unit und den Starter.
+  - `deploy.sh`/`deploy.fish`: Ein Fehler bei `systemctl --user daemon-reload` wird gemeldet. Argumente nach `--` beim Dienst-Neustart ergeben einen Hinweis, dass sie nicht gelten.
+  - SPDX-Kopfzeilen in `postinst`, `prerm` und `elager.desktop`.
+  - Nebeneffekt der Standardwerte in der `ElageR.ini`: Weil sie fest in der Datei stehen, erreicht eine spätere Änderung eines Standards bestehende Installationen nicht. Wer den neuen Standard will, leert den Eintrag in den Einstellungen.
 
 ### 2026-12-03 – Projekt-Ablauf Mikrofonverstärker (PR `feat/projekt-mikrofon`)
 

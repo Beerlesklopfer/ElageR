@@ -360,9 +360,12 @@ if test $run -eq 1 -o $rerun -eq 1
     set -l svc 0
     if test $rerun -eq 1; and systemctl --user -q is-active elager.service 2>/dev/null
         step "Neustart des Dienstes: systemctl --user restart elager"
-        systemctl --user daemon-reload
+        systemctl --user daemon-reload; or die "systemctl --user daemon-reload fehlgeschlagen"
         systemctl --user restart elager.service; or die "systemctl --user restart elager fehlgeschlagen"
         set svc 1
+        if test (count $run_args) -gt 0
+            echo "Hinweis: Argumente nach -- gelten nicht für den Dienst – dessen Optionen in der Unit bzw. ElageR.ini ändern." >&2
+        end
     end
     set -l pids
     test $rerun -eq 1; and set pids (servers)

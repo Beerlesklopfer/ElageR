@@ -316,9 +316,12 @@ if [[ $run -eq 1 || $rerun -eq 1 ]]; then
     svc=0
     if [[ $rerun -eq 1 ]] && systemctl --user -q is-active elager.service 2>/dev/null; then
         step "Neustart des Dienstes: systemctl --user restart elager"
-        systemctl --user daemon-reload
+        systemctl --user daemon-reload || die "systemctl --user daemon-reload fehlgeschlagen"
         systemctl --user restart elager.service || die "systemctl --user restart elager fehlgeschlagen"
         svc=1
+        if [[ ${#run_args[@]} -gt 0 ]]; then
+            echo "Hinweis: Argumente nach -- gelten nicht für den Dienst – dessen Optionen in der Unit bzw. ElageR.ini ändern." >&2
+        fi
     fi
     mapfile -t pids < <(if [[ $rerun -eq 1 ]]; then servers; fi)
     if [[ ${#run_args[@]} -gt 0 && ${#pids[@]} -gt 1 ]]; then
