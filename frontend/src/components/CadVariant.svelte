@@ -1,15 +1,15 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-<!-- ECAD data per variant, grouped by CAD program. EleLa keeps the symbol at
-     the variant (Library + LibraryRef) and the footprints at the variant's
-     package (gehause.LibraryRef, {"F1": "Lib:Fp", …}); 3D models come from
-     the footprint files. -->
+<!-- ECAD data of one variant, shown in the variants tree below its row and grouped
+     by CAD program. EleLa keeps the symbol at the variant (Library + LibraryRef)
+     and the footprints at the variant's package (gehause.LibraryRef,
+     {"F1": "Lib:Fp", …}); 3D models come from the footprint files. -->
 <script>
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
 
-  let { partId, variants = [], onchange } = $props();
+  let { partId, variantId, onchange } = $props();
   let cad = $state(null);
   // edit state per variant id: { symbol: 'Lib:Name', footprints: ['Lib:Fp', …] }
   let edit = $state({});
@@ -31,10 +31,7 @@
   function dirtySymbol(v) { return (edit[v.variant_id]?.symbol ?? '').trim() !== (v.symbol?.reference ?? ''); }
   function dirtyFootprints(v) { return !same(clean(edit[v.variant_id]?.footprints ?? []), v.footprints.map((f) => f.reference)); }
 
-  const label = (v) => {
-    const x = variants.find((y) => y.id === v.variant_id);
-    return [x?.bezeichnung, v.gehause, x?.artikelnr].filter(Boolean).join(' · ') || `#${v.variant_id}`;
-  };
+  const mine = $derived(cad ? cad.variants.filter((v) => v.variant_id === variantId) : []);
   // the same package may serve several variants of this part
   const sharing = (v) => cad.variants.filter((w) => w.gehause_id && w.gehause_id === v.gehause_id).length;
 
@@ -70,16 +67,13 @@
 
 {#if !cad}
   <p class="muted">…</p>
-{:else if !cad.variants.length}
-  <p class="empty">{t('part.no_variants')}</p>
 {:else}
   {#if !cad.resolved}
     <p class="muted small">{cad.kicad_config === null ? t('cad.no_kicad') : t('cad.unchecked_hint')}</p>
   {/if}
-  {#each cad.variants as v (v.variant_id)}
+  {#each mine as v (v.variant_id)}
     {@const e = edit[v.variant_id]}
     <section class="variant">
-      <h3>{label(v)}</h3>
       <div class="app">
         <h4>KiCad</h4>
         <div class="grid">
@@ -146,9 +140,7 @@
 {/if}
 
 <style>
-  .variant { display: grid; gap: var(--s2); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
-  .variant:last-child { border-bottom: 0; }
-  h3 { margin: 0; font-size: 1.05rem; }
+  .variant { display: grid; gap: var(--s2); padding: var(--s2) 0 var(--s2) var(--s5); }
   h4 { margin: 0 0 var(--s2); font-size: 0.95rem; color: var(--ink-2); }
   .app { padding-left: var(--s3); border-left: 3px solid var(--line-2); }
   .grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s2) var(--s4); align-items: start; }

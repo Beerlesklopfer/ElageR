@@ -14,11 +14,14 @@
   import DocLink from '../components/DocLink.svelte';
   import Photo from '../components/Photo.svelte';
   import PathField from '../components/PathField.svelte';
-  import CadTab from '../components/CadTab.svelte';
+  import CadVariant from '../components/CadVariant.svelte';
 
   let { id, onchange, onclose = null } = $props();
   let d = $state(null);
   let tab = $state('variants');
+  // variants whose CAD data (symbol, footprints, 3D models) is unfolded below their row
+  let cadOpen = $state({});
+  $effect(() => { id; cadOpen = {}; });
 
   // dialogs
   let varOpen = $state(false);
@@ -166,7 +169,7 @@
     stockMode = mode; stockEntry = entry; stockVariant = variant; stockOpen = true;
   }
 
-  const tabs = ['variants', 'cad', 'storage', 'suppliers', 'movements', 'usage', 'history'];
+  const tabs = ['variants', 'storage', 'suppliers', 'movements', 'usage', 'history'];
   const count = (k) => ({ variants: d?.varianten.length, storage: d?.lager.length, suppliers: d?.lieferanten.length, movements: d?.bewegungen.length, usage: (d?.projekte.length ?? 0) + (d?.bestellungen.length ?? 0) })[k];
   const statusClass = (s) => (s === 0 || s === 1 ? 'ok' : s >= 6 ? 'bad' : s === 2 || s === 3 || s === 4 ? 'warn' : '');
 </script>
@@ -242,10 +245,14 @@
                   <td class="num rowbtns">
                     <button class="btn small" onclick={() => stock('in', null, v)}>{t('storage.book_in')}</button>
                     <button class="btn small" onclick={() => orderVariant(v)}>{t('variant.order')}</button>
+                    <button class="btn small quiet" aria-expanded={!!cadOpen[v.id]} onclick={() => (cadOpen[v.id] = !cadOpen[v.id])}>{cadOpen[v.id] ? '▾' : '▸'} {t('part.tab.cad')}</button>
                     <button class="btn small quiet" onclick={() => editVariant(v)}>{t('common.edit')}</button>
                     <button class="btn small quiet danger" onclick={() => deleteVariant(v)} aria-label={t('common.delete')}>✕</button>
                   </td>
                 </tr>
+                {#if cadOpen[v.id]}
+                  <tr class="cadrow"><td colspan="6"><CadVariant partId={id} variantId={v.id} onchange={refresh} /></td></tr>
+                {/if}
               {/each}
             </tbody>
           </table>
@@ -254,8 +261,6 @@
         {/if}
         <div><button class="btn" onclick={newVariant}>{t('part.new_variant')}</button></div>
 
-      {:else if tab === 'cad'}
-        <CadTab partId={id} variants={d.varianten} onchange={refresh} />
 
       {:else if tab === 'storage'}
         {#if d.lager.length}
@@ -381,6 +386,7 @@
   .head { display: flex; gap: var(--s4); align-items: flex-start; }
   .gallery { display: flex; gap: var(--s2); flex-wrap: wrap; }
   .withpic { display: flex; gap: var(--s2); align-items: flex-start; }
+  .cadrow > td { background: var(--silk); border-top: 0; }
   .photo { width: 88px; height: 88px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: var(--r-s); }
   .edit { display: grid; gap: 4px; max-width: 80ch; }
   .edit input, .edit textarea, .edit select { border: 1px solid transparent; background: transparent; border-radius: var(--r-s); padding: 2px var(--s2); margin-left: calc(-1 * var(--s2)); font: inherit; color: inherit; }
