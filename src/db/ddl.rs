@@ -13,6 +13,7 @@
 //! * `elager_session` – nur SQLite: Benutzer der laufenden Transaktion
 //! * `elager_cad`     – (ab v2) CAD-Dateien, die direkt an einer Variante hängen
 //!   (EleLa hat dafür kein Feld); Zeit/Benutzer und Audit pflegen Trigger
+//! * `elager_temp`    – Upgrade-Marker (siehe `db::guard`)
 //!
 //! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
 //! als Eindeutigkeit (alle Datenbanken gleich) und ein Trigger auf

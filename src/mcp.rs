@@ -3,8 +3,9 @@
 
 //! AI interface: Model Context Protocol (MCP) server.
 //!
-//! Transports: Streamable HTTP (`POST /mcp`, JSON responses) and stdio
-//! (`elager mcp`). Every tool calls the same `domain` functions as the GUI,
+//! Transports: Streamable HTTP (`POST /mcp`, JSON responses), the local IPC
+//! channel of the running instance (see `instance`; `elager --mcp` proxies
+//! stdio to it) and, test-only, stdio directly. Every tool calls the same `domain` functions as the GUI,
 //! so an AI agent sees and changes exactly what a user would – with its own
 //! user name in movements and audit trail.
 
@@ -100,13 +101,29 @@ fn rows(r: Vec<Row>) -> J {
     J::Array(r.into_iter().map(|r| serde_json::to_value(misc::strip_secrets(r)).unwrap_or(J::Null)).collect())
 }
 
-async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
+/// Per-connection restrictions of an MCP client (IPC). They can only narrow
+/// what the instance allows, never widen it.
+#[derive(Default, Clone, Debug)]
+pub struct Session {
+    /// The client asked for read-only access (`--ai-readonly`/`--readonly`).
+    pub readonly: bool,
+    /// User name for changes instead of the instance's `--ai-user`.
+    pub ai_user: Option<String>,
+}
+
+impl Session {
+    fn readonly(&self, st: &Shared) -> bool {
+        self.readonly || st.ai_readonly || st.db.readonly
+    }
+}
+
+async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> {
     let tool = tools().into_iter().find(|t| t.name == name).ok_or_else(|| anyhow!("Unbekanntes Werkzeug: {name}"))?;
-    if !tool.read_only && (st.ai_readonly || st.db.readonly) {
+    if !tool.read_only && sess.readonly(st) {
         return Err(domain::conflict("Die KI-Schnittstelle ist schreibgeschützt (--ai-readonly)"));
     }
     let db = &st.db;
-    let actor = Actor::new(st.ai_user.clone());
+    let actor = Actor::new(sess.ai_user.clone().unwrap_or_else(|| st.ai_user.clone()));
     let v = match name {
         "overview" => serde_json::to_value(misc::overview(db).await?)?,
         "search" => serde_json::to_value(search::search(db, &arg_s(a, "query").unwrap_or_default(), arg_i(a, "limit").unwrap_or(30)).await?)?,
@@ -372,6 +389,11 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
 
 /// Handles one JSON-RPC message. Returns None for notifications.
 pub async fn handle(st: &Shared, msg: &J) -> Option<J> {
+    handle_in(st, &Session::default(), msg).await
+}
+
+/// [`handle`] within a client session.
+pub async fn handle_in(st: &Shared, sess: &Session, msg: &J) -> Option<J> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or(json!({}));
@@ -394,7 +416,7 @@ pub async fn handle(st: &Shared, msg: &J) -> Option<J> {
         }
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let ro = st.ai_readonly || st.db.readonly;
+            let ro = sess.readonly(st);
             Ok(json!({"tools": tools().into_iter().filter(|t| !ro || t.read_only).map(|t| json!({
                 "name": t.name,
                 "description": t.description,
@@ -405,7 +427,7 @@ pub async fn handle(st: &Shared, msg: &J) -> Option<J> {
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match call_tool(st, name, &args).await {
+            match call_tool(st, sess, name, &args).await {
                 Ok(v) => Ok(json!({
                     "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
                     "isError": false,
@@ -454,17 +476,46 @@ pub async fn http_get() -> Response {
     StatusCode::METHOD_NOT_ALLOWED.into_response()
 }
 
+/// Longest accepted message line (stdio, IPC).
+pub const LINE_LIMIT: u64 = 64 * 1024 * 1024;
+
 /// stdio transport: one JSON-RPC message per line.
 pub async fn run_stdio(st: Shared) -> Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut out = tokio::io::stdout();
-    while let Some(line) = lines.next_line().await? {
+    serve_lines(&st, &Session::default(), tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
+}
+
+/// Line-framed JSON-RPC over any stream (stdio, IPC): one message per line.
+pub async fn serve_lines<R, W>(st: &Shared, sess: &Session, mut r: R, mut out: W) -> Result<()>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = (&mut r).take(LINE_LIMIT).read_until(b'\n', &mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if buf.last() != Some(&b'\n') && n as u64 >= LINE_LIMIT {
+            anyhow::bail!("MCP-Nachricht länger als {} MB – Verbindung beendet", LINE_LIMIT >> 20);
+        }
+        let line = String::from_utf8_lossy(&buf);
         if line.trim().is_empty() {
             continue;
         }
         let resp = match serde_json::from_str::<J>(&line) {
-            Ok(m) => handle(&st, &m).await,
+            // JSON-RPC 2.0: an empty batch is an invalid request
+            Ok(J::Array(batch)) if batch.is_empty() => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid Request: leeres Batch"}})),
+            Ok(J::Array(batch)) => {
+                let mut res = Vec::new();
+                for m in &batch {
+                    res.extend(handle_in(st, sess, m).await);
+                }
+                (!res.is_empty()).then_some(J::Array(res))
+            }
+            Ok(m) => handle_in(st, sess, &m).await,
             Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("Parse error: {e}")}})),
         };
         if let Some(r) = resp {
