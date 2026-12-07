@@ -504,6 +504,13 @@ Sekunden, die ein Start auf ein anderswo laufendes Upgrade der
 ElageR-Erweiterung wartet (Marker in
 .BR elager_temp );
 Standard 120.
+.TP
+.B ELAGER_START_WAIT
+Sekunden, die Hintergrundstart,
+.B \-\-mcp
+und der Aufbau einer MCP-Sitzung auf eine startende Instanz warten, zuzüglich
+.BR ELAGER_UPGRADE_WAIT ;
+Standard 30.
 .PP
 .B ELAGER_DB_URL
 und
@@ -643,6 +650,11 @@ Windows: Named Pipes
 .BI \e\e.\epipe\eelager\- benutzer \-db\- hash\fR.\fP
 Lässt sich kein Endpunkt anlegen (gehärteter Dienst), warnt ElageR und läuft
 ohne IPC.
+Die Erkennung gilt je OS-Benutzer: Ein Dienst unter einem anderen Benutzer
+wird von einem
+.B elager \-\-mcp
+auf dem Desktop nicht gefunden.
+Mehrbenutzerbetrieb ist ausdrücklich nicht Ziel.
 .TP
 .B Versionsschutz
 Ist die ElageR-Erweiterung in der Datenbank
@@ -657,13 +669,15 @@ ElageR-Version nennt, die zuletzt aktualisiert hat
 .RB ( elager_meta.elager_version ).
 .B db info
 funktioniert weiter.
+Geprüft wird nur beim Start; ein schon laufendes älteres ElageR merkt ein
+späteres Upgrade nicht.
 .TP
 .B Upgrade-Marker
 Vor Installation, Upgrade oder Entfernen der Erweiterung legt ElageR in der
 Hilfstabelle
 .B elager_temp
 die Spalte
-.BI upgrade_v Ziel _ Rechner _ PID
+.BI upgrade_v Ziel _ Rechner _ ID _ PID
 an (eigene Anweisung, sofort sichtbar), erledigt die Arbeit und löscht die
 Spalte wieder.
 Ein ElageR, das währenddessen auf derselben Datenbank startet, wartet (siehe
@@ -671,7 +685,20 @@ Ein ElageR, das währenddessen auf derselben Datenbank startet, wartet (siehe
 und prüft danach die Version erneut; ein Marker, der stehen bleibt, wird mit
 Rechner, PID und Hinweis zum Entfernen von Hand gemeldet.
 Ein Marker dieses Rechners, dessen Prozess nicht mehr läuft, wird
-automatisch entfernt.
+automatisch entfernt (mit
+.B \-\-readonly
+nur gemeldet).
+.I ID
+ist die Rechner-ID: 8 Hex-Zeichen aus
+.IR /etc/machine\-id ,
+sonst eine Zufalls-ID im Zustandsordner; nur ein Marker mit der ID dieses
+Rechners gilt als verwaist.
+Das Entfernen der Erweiterung nutzt
+.BR uninstall_v0_ \&…;
+.B db uninstall \-\-purge
+löscht auch
+.BR elager_temp ,
+außer ein anderes ElageR hat gerade einen Marker gesetzt.
 .PP
 Ein zweites
 .B elager serve

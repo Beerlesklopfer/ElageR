@@ -132,9 +132,22 @@ async fn shutdown_signal() {
     }
 }
 
-#[tokio::main]
-async fn main() {
-    if let Err(e) = run().await {
+fn main() {
+    let cli = Cli::parse();
+    // Secrets read from the environment must not reach child processes
+    // (browser, KiCad, SolidCraft …); our own children get them explicitly.
+    // Removed before the runtime starts: no other thread may read the
+    // environment meanwhile.
+    std::env::remove_var("ELAGER_DB_URL");
+    std::env::remove_var("ELAGER_TOKEN");
+    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("Fehler: Laufzeitumgebung nicht startbar: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = rt.block_on(run(cli)) {
         eprintln!("Fehler: {e:#}");
         let code = if e.downcast_ref::<daemon::NoDatabase>().is_some() { daemon::EXIT_CONFIG } else { 1 };
         std::process::exit(code);
@@ -194,12 +207,7 @@ fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
     Ok(())
 }
 
-async fn run() -> Result<()> {
-    let mut cli = Cli::parse();
-    // Secrets read from the environment must not reach child processes
-    // (browser, KiCad, SolidCraft …); our own children get them explicitly.
-    std::env::remove_var("ELAGER_DB_URL");
-    std::env::remove_var("ELAGER_TOKEN");
+async fn run(mut cli: Cli) -> Result<()> {
     // only an explicit --readonly locks the settings files; Readonly=1 in the
     // ElageR.ini must stay switchable from the settings page
     let cli_readonly = cli.readonly;
@@ -310,6 +318,10 @@ async fn run() -> Result<()> {
         }
     }
 
+    // IPC clients see why the start takes longer
+    let waiting = |note: String| {
+        let _ = state_tx.send(instance::State::Waiting(note));
+    };
     let started = async {
         // before anything touches the database (connect, extension upgrade)
         let lock = match locking {
@@ -337,7 +349,8 @@ async fn run() -> Result<()> {
         }
         if locking {
             // a newer extension or a running upgrade in this database stops us
-            db::guard::check(&db).await?;
+            db::guard::check(&db, &waiting).await?;
+            let _ = state_tx.send(instance::State::Connecting);
         }
         Ok::<_, anyhow::Error>((lock, db))
     }
@@ -406,7 +419,7 @@ async fn run() -> Result<()> {
             // here in the GUI server once it owns the port, never with --readonly; the
             // marker column in elager_temp keeps other starters of this database waiting.
             // A failure (e.g. missing rights) only disables the feature.
-            match db::guard::upgrade(&state.db).await {
+            match db::guard::upgrade(&state.db, &waiting).await {
                 Ok(Some(old)) => tracing::info!("ElageR-Erweiterung v{old} → v{} aktualisiert", db::ddl::DDL_VERSION),
                 Ok(None) => {}
                 Err(e) => tracing::warn!("ElageR-Erweiterung ließ sich nicht aktualisieren: {e:#}"),
@@ -461,7 +474,7 @@ async fn run() -> Result<()> {
                 print!("{}", db::ddl::script(db.backend, &db::ddl::stamped_tables(&s)));
             }
             DbCmd::Install => {
-                let n = db::guard::with_marker(&db, db::ddl::DDL_VERSION, || async {
+                let n = db::guard::with_marker(&db, db::guard::Op::Upgrade, db::ddl::DDL_VERSION, &db::guard::quiet, || async {
                     let n = db::ddl::install(&db).await?;
                     db::guard::record_program(&db).await?;
                     Ok(n)
@@ -470,8 +483,17 @@ async fn run() -> Result<()> {
                 println!("ElageR-Erweiterung v{} installiert: Trigger auf {n} Tabellen, Audit in elager_audit.", db::ddl::DDL_VERSION);
             }
             DbCmd::Uninstall { purge } => {
-                db::guard::with_marker(&db, 0, || db::ddl::uninstall(&db, purge)).await?;
-                println!("ElageR-Erweiterung entfernt{}.", if purge { " (inkl. Audit-Tabelle)" } else { "" });
+                db::guard::with_marker(&db, db::guard::Op::Uninstall, 0, &db::guard::quiet, || db::ddl::uninstall(&db, purge)).await?;
+                // the marker table goes too, unless another ElageR has a marker set right now
+                let temp = purge && db::guard::drop_table_if_unused(&db).await?;
+                println!(
+                    "ElageR-Erweiterung entfernt{}.",
+                    match (purge, temp) {
+                        (true, true) => " (inkl. Audit-Tabelle und elager_temp)",
+                        (true, false) => " (inkl. Audit-Tabelle; elager_temp bleibt, dort steht ein Marker eines anderen ElageR)",
+                        _ => "",
+                    }
+                );
             }
         },
         Cmd::NewDb { .. } | Cmd::Status => unreachable!(),

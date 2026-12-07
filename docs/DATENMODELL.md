@@ -216,7 +216,7 @@ Die Erweiterung wird nur auf ausdrücklichen Befehl installiert (`elager db inst
 | Objekt | Zweck |
 | --- | --- |
 | `elager_meta (name, val, txt)` | Version der Erweiterung (`ddl_version`) und ElageR-Programmversion, die zuletzt installiert/aktualisiert hat (`elager_version`, in `txt`) |
-| `elager_temp (id, upgrade_v…)` | Upgrade-Marker: Während einer Installation, eines Upgrades oder einer Entfernung trägt sie die Spalte `upgrade_v<Ziel>_<Rechner>_<PID>`; sonst ohne Marker-Spalten |
+| `elager_temp (id, upgrade_v…)` | Upgrade-Marker: Während einer Installation oder eines Upgrades trägt sie die Spalte `upgrade_v<Ziel>_<Rechner>_<Rechner-ID>_<PID>`, beim Entfernen `uninstall_v0_…`; sonst ohne Marker-Spalten. `db uninstall --purge` löscht sie mit, wenn kein fremder Marker steht |
 | `elager_audit (ID, ts, username, tabelle, row_id, op, idguid)` | Änderungsprotokoll: wer hat wann welchen Datensatz angelegt (I), geändert (U), gelöscht (D) |
 | `elager_session (username)` | nur SQLite: Benutzer der laufenden ElageR-Transaktion |
 | `elager_cad (ID, variante_guid, path, kind, bemerkung, ts, username)` | ab v2: CAD-Dateien (STEP, SolidCraft, GLB …) direkt an einer Variante, verknüpft über deren `IDGUID`; eindeutig je (`variante_guid`, `path`). `ts`/`username` und Audit (`idguid` = Varianten-GUID) per Trigger. Bleibt bei `--purge` erhalten (Benutzerdaten) |

@@ -499,6 +499,13 @@ Secondes pendant lesquelles un démarrage attend une mise à niveau de
 l'extension ElageR en cours ailleurs (marqueur dans
 .BR elager_temp ) ;
 120 par défaut.
+.TP
+.B ELAGER_START_WAIT
+Secondes pendant lesquelles un démarrage en arrière-plan,
+.B \-\-mcp
+et l'ouverture d'une session MCP attendent une instance qui démarre, plus
+.BR ELAGER_UPGRADE_WAIT ;
+30 par défaut.
 .PP
 .B ELAGER_DB_URL
 et
@@ -637,6 +644,11 @@ Windows : tubes nommés
 .BI \e\e.\epipe\eelager\- utilisateur \-db\- hash\fR.\fP
 Si aucun point ne peut être créé (service durci), ElageR avertit et tourne
 sans IPC.
+La détection vaut par utilisateur du système : un service tournant sous un
+autre utilisateur n'est pas trouvé par un
+.B elager \-\-mcp
+du bureau.
+Le fonctionnement multi-utilisateur n'est pas un objectif.
 .TP
 .B Contrôle de version
 Si l'extension ElageR dans la base
@@ -651,11 +663,13 @@ enregistrée, la version d'ElageR qui a fait la dernière mise à niveau
 .RB ( elager_meta.elager_version ).
 .B db info
 fonctionne toujours.
+La version n'est contrôlée qu'au démarrage ; un ElageR plus ancien déjà en
+cours ne remarque pas une mise à niveau ultérieure.
 .TP
 .B Marqueur de mise à niveau
 Avant d'installer, de mettre à niveau ou de retirer l'extension, ElageR ajoute
 la colonne
-.BI upgrade_v cible _ hôte _ pid
+.BI upgrade_v cible _ hôte _ id _ pid
 à la table auxiliaire
 .B elager_temp
 (instruction séparée, visible aussitôt), fait le travail puis supprime la
@@ -665,7 +679,20 @@ Un ElageR qui démarre entre-temps sur la même base attend (voir
 puis revérifie la version ; un marqueur qui reste est signalé avec l'hôte, le
 PID et la façon de le retirer à la main.
 Un marqueur de cet hôte dont le processus n'existe plus est retiré
-automatiquement.
+automatiquement (avec
+.B \-\-readonly
+seulement signalé).
+.I id
+est l'identifiant de la machine : 8 caractères hexadécimaux de
+.IR /etc/machine\-id ,
+sinon un identifiant aléatoire conservé dans le dossier d'état ; seul un
+marqueur portant l'identifiant de cette machine compte comme orphelin.
+Le retrait de l'extension utilise
+.BR uninstall_v0_ \&… ;
+.B db uninstall \-\-purge
+supprime aussi
+.BR elager_temp ,
+sauf si un autre ElageR a posé un marqueur.
 .PP
 Un second
 .B elager serve

@@ -503,7 +503,7 @@ fn temp_columns(url: &str) -> Vec<String> {
 }
 
 fn markers(url: &str) -> Vec<String> {
-    temp_columns(url).into_iter().filter(|c| c.starts_with("upgrade_")).collect()
+    temp_columns(url).into_iter().filter(|c| c.starts_with("upgrade_") || c.starts_with("uninstall_")).collect()
 }
 
 fn meta(url: &str, name: &str) -> Option<String> {
@@ -518,7 +518,21 @@ fn meta(url: &str, name: &str) -> Option<String> {
 /// The host name as ElageR puts it into marker columns.
 fn host_tag() -> String {
     let h = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim().to_lowercase();
-    h.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(30).collect()
+    h.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(20).collect()
+}
+
+/// The machine id as ElageR puts it into marker columns (first 8 hex chars of
+/// `/etc/machine-id`; else the random id in the state dir of `env`).
+fn machine_id(env: &Env) -> String {
+    let from = |f: PathBuf| {
+        let s = std::fs::read_to_string(f).ok()?;
+        let h: String = s.trim().chars().filter(|c| c.is_ascii_hexdigit()).take(8).collect::<String>().to_ascii_lowercase();
+        (h.len() == 8).then_some(h)
+    };
+    from("/etc/machine-id".into())
+        .or_else(|| from("/var/lib/dbus/machine-id".into()))
+        .or_else(|| from(env.path("state/elager/machine-id")))
+        .expect("Rechner-ID")
 }
 
 /// PID of a process that has just ended.
@@ -532,6 +546,14 @@ fn dead_pid() -> u32 {
 fn install(env: &Env, db: &str) {
     let o = env.cmd().args(["db", "install", "--db", db]).output().unwrap();
     assert!(o.status.success(), "{}", text(&o));
+}
+
+fn wait_until(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !ok() {
+        assert!(Instant::now() < deadline, "{what}: nach {secs} s nicht eingetreten");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// An older ElageR (here: an extension newer than this binary knows) is refused
@@ -564,35 +586,61 @@ fn check_newer_extension_refused(env: &Env, db: &str, port: u16) {
     sql(db, &["UPDATE elager_meta SET val = 2 WHERE name = 'ddl_version'"]);
 }
 
-/// A foreign marker makes the start wait; one that stays fails with host, PID
-/// and how to remove it; an orphan of this host is removed automatically.
+const FOREIGN: &str = "upgrade_v2_fremderhost_0badc0de_4242";
+const FOREIGN_TEXT: &str = "Upgrade der ElageR-Erweiterung auf v2 (Rechner fremderhost, PID 4242)";
+
+fn set_foreign_marker(db: &str) {
+    sql(db, &["CREATE TABLE IF NOT EXISTS elager_temp (id INTEGER PRIMARY KEY)", &format!("ALTER TABLE elager_temp ADD COLUMN {FOREIGN} INTEGER")]);
+}
+
+fn drop_foreign_marker(db: &str) {
+    sql(db, &[&format!("ALTER TABLE elager_temp DROP COLUMN {FOREIGN}")]);
+}
+
+/// A foreign marker makes the start wait; one that stays fails with host, PID,
+/// wait time and how to remove it; an orphan of this machine is removed
+/// automatically (with --readonly only reported).
 fn check_marker_wait_and_fail(env: &Env, db: &str, port: u16) {
     install(env, db);
-    sql(db, &["CREATE TABLE IF NOT EXISTS elager_temp (id INTEGER)", "ALTER TABLE elager_temp ADD COLUMN upgrade_v2_fremderhost_4242 INTEGER"]);
+    set_foreign_marker(db);
     let bind = format!("127.0.0.1:{port}");
     let o = env.cmd().env("ELAGER_UPGRADE_WAIT", "2").args(["serve", "-f", "--db", db, "--bind", &bind]).output().unwrap();
     assert!(!o.status.success());
     let t = text(&o);
-    assert!(t.contains("Upgrade auf v2 durch Rechner fremderhost (PID 4242) ist nicht abgeschlossen"), "{t}");
-    assert!(t.contains("ALTER TABLE elager_temp DROP COLUMN upgrade_v2_fremderhost_4242"), "{t}");
+    assert!(t.contains(&format!("{FOREIGN_TEXT} ist nach 2 s Wartezeit nicht abgeschlossen")), "{t}");
+    assert!(t.contains(&format!("ALTER TABLE elager_temp DROP COLUMN {FOREIGN}")), "{t}");
     assert!(std::net::TcpStream::connect(&bind).is_err());
-    let o = env.cmd().env("ELAGER_UPGRADE_WAIT", "1").args(["db", "install", "--db", db]).output().unwrap();
-    assert!(!o.status.success() && text(&o).contains("fremderhost"), "{}", text(&o));
+    for args in [["db", "install"].as_slice(), &["db", "uninstall"]] {
+        let o = env.cmd().env("ELAGER_UPGRADE_WAIT", "1").args(args).args(["--db", db]).output().unwrap();
+        assert!(!o.status.success() && text(&o).contains("fremderhost"), "{args:?}: {}", text(&o));
+    }
 
     // waiting start: goes on as soon as the marker is gone
     let mut c = env.cmd();
     c.env("ELAGER_UPGRADE_WAIT", "60");
     let s = env.spawn_serve(c, db, port, "wait.log");
-    s.wait_log("Warte auf das laufende Upgrade auf v2 durch Rechner fremderhost");
-    std::thread::sleep(Duration::from_millis(500));
+    s.wait_log(&format!("Warte auf das laufende {FOREIGN_TEXT}"));
+    // IPC clients see why
+    wait_until("Zustand im IPC-hello", 10, || {
+        let o = env.cmd().args(["--db", db, "status"]).output().unwrap();
+        text(&o).contains("connecting: warte auf Upgrade-Marker")
+    });
     assert!(std::net::TcpStream::connect(&bind).is_err(), "Server läuft trotz Marker");
-    sql(db, &["ALTER TABLE elager_temp DROP COLUMN upgrade_v2_fremderhost_4242"]);
+    drop_foreign_marker(db);
     s.wait_log("ElageR läuft");
     drop(s);
 
-    // orphan of this host (process gone): removed, the start goes on
-    let orphan = format!("upgrade_v2_{}_{}", host_tag(), dead_pid());
+    // orphan of this machine (process gone): reported with --readonly, removed otherwise
+    let orphan = format!("upgrade_v2_{}_{}_{}", host_tag(), machine_id(env), dead_pid());
     sql(db, &[&format!("ALTER TABLE elager_temp ADD COLUMN {orphan} INTEGER")]);
+    let mut c = env.cmd();
+    c.env("ELAGER_UPGRADE_WAIT", "60").arg("--readonly");
+    let started = Instant::now();
+    let s = env.serve_with(c, db, port, "orphan-ro.log");
+    assert!(started.elapsed() < Duration::from_secs(15), "--readonly hat auf den eigenen verwaisten Marker gewartet");
+    assert!(s.log().contains("mit --readonly nicht entfernt"), "{}", s.log());
+    assert_eq!(markers(db), std::slice::from_ref(&orphan));
+    drop(s);
     let mut c = env.cmd();
     c.env("ELAGER_UPGRADE_WAIT", "5");
     let s = env.serve_with(c, db, port, "orphan.log");
@@ -601,25 +649,121 @@ fn check_marker_wait_and_fail(env: &Env, db: &str, port: u16) {
     drop(s);
 }
 
+/// A start that waits for a marker longer than the base wait (here 2 s):
+/// background start and `--mcp` wait with it instead of giving up.
+fn check_long_marker_wait(env: &Env, db: &str, port: u16) {
+    set_foreign_marker(db);
+    let bind = format!("127.0.0.1:{port}");
+    let log = env.path("bg.log");
+    let mut c = env.cmd();
+    c.env("ELAGER_START_WAIT", "2").env("ELAGER_UPGRADE_WAIT", "30").args(["serve", "--db", db, "--bind", &bind, "--log", log.to_str().unwrap()]);
+    let starter = std::thread::spawn(move || c.output().unwrap());
+    wait_until("Hintergrundserver wartet auf den Marker", 15, || std::fs::read_to_string(&log).unwrap_or_default().contains("Warte auf das laufende"));
+    std::thread::sleep(Duration::from_secs(3)); // longer than the base wait
+    drop_foreign_marker(db);
+    let o = starter.join().unwrap();
+    assert!(o.status.success() && text(&o).contains("ElageR läuft im Hintergrund"), "{}", text(&o));
+    stop_pid(listed_pid(env, db, log.to_str().unwrap()));
+
+    set_foreign_marker(db);
+    let log = env.path("mcp-bg.log");
+    let mut child = env
+        .cmd()
+        .env("ELAGER_START_WAIT", "2")
+        .env("ELAGER_UPGRADE_WAIT", "30")
+        .args(["--mcp", "--db", db, "--bind", &bind, "--log", log.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = BufReader::new(child.stdout.take().unwrap());
+    let mut m = Mcp { child, out };
+    wait_until("MCP-Server wartet auf den Marker", 15, || {
+        let o = env.cmd().args(["--db", db, "status"]).output().unwrap();
+        text(&o).contains("connecting: warte auf Upgrade-Marker")
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    drop_foreign_marker(db);
+    mcp_roundtrip(&mut m);
+    m.finish();
+    stop_pid(listed_pid(env, db, log.to_str().unwrap()));
+}
+
+/// `db uninstall` works under its own marker (`uninstall_v0_…`) that makes a
+/// concurrent start wait; `--purge` removes `elager_temp` too.
+fn check_uninstall_marker(env: &Env, db: &str, port: u16) {
+    install(env, db);
+    let mut c = env.cmd();
+    c.env("ELAGER_TEST_MARKER_HOLD_MS", "3000").args(["db", "uninstall", "--db", db]);
+    let un = std::thread::spawn(move || c.output().unwrap());
+    wait_until("Entfern-Marker gesetzt", 10, || markers(db).iter().any(|m| m.starts_with("uninstall_v0_")));
+    // another "machine" (own run and state dirs): the admin command holds this one's IPC endpoint
+    let other = Env::new();
+    let s = other.spawn_serve(other.cmd(), db, port, "uninstall-wait.log");
+    s.wait_log("Warte auf das laufende Entfernen der ElageR-Erweiterung (Rechner");
+    let o = un.join().unwrap();
+    assert!(o.status.success() && text(&o).contains("ElageR-Erweiterung entfernt."), "{}", text(&o));
+    s.wait_log("ElageR läuft");
+    drop(s);
+    assert!(markers(db).is_empty(), "{:?}", markers(db));
+    assert_eq!(meta(db, "ddl_version"), None);
+    // --purge: the marker table goes as well
+    install(env, db);
+    let o = env.cmd().args(["db", "uninstall", "--purge", "--db", db]).output().unwrap();
+    assert!(o.status.success() && text(&o).contains("elager_temp"), "{}", text(&o));
+    assert!(temp_columns(db).is_empty(), "{:?}", temp_columns(db));
+    install(env, db);
+}
+
+fn upgraded(s: &Server) -> bool {
+    s.log().contains("v1 → v2 aktualisiert")
+}
+
 /// Two ElageR on the same database that do not see each other (other run and
-/// state dirs, as on two machines) start at once on an older extension: it is
-/// upgraded exactly once, and no marker column is left behind.
-fn check_concurrent_upgrade_once(db: &str, ports: [u16; 2]) {
+/// state dirs, as on two machines) start at once:
+/// * on an older extension without `elager_temp` (both create it at once): it
+///   is upgraded exactly once, the other start waits for the marker, and no
+///   marker column is left behind;
+/// * with an orphan marker of this machine: both remove it, both start.
+fn check_concurrent_starts(db: &str, ports: [u16; 2]) {
     let a = Env::new();
     let b = Env::new();
     install(&a, db);
-    sql(db, &["UPDATE elager_meta SET val = 1 WHERE name = 'ddl_version'", "DELETE FROM elager_meta WHERE name = 'elager_version'"]);
-    let sa = a.spawn_serve(a.cmd(), db, ports[0], "a.log");
-    let sb = b.spawn_serve(b.cmd(), db, ports[1], "b.log");
+    sql(db, &[
+        "DROP TABLE IF EXISTS elager_temp",
+        "UPDATE elager_meta SET val = 1 WHERE name = 'ddl_version'",
+        "DELETE FROM elager_meta WHERE name = 'elager_version'",
+    ]);
+    let hold = |e: &Env| {
+        let mut c = e.cmd();
+        c.env("ELAGER_TEST_MARKER_HOLD_MS", "2000");
+        c
+    };
+    let sa = a.spawn_serve(hold(&a), db, ports[0], "a.log");
+    let sb = b.spawn_serve(hold(&b), db, ports[1], "b.log");
     sa.wait_log("ElageR läuft");
     sb.wait_log("ElageR läuft");
-    let upgraded = [&sa, &sb].iter().filter(|s| s.log().contains("v1 → v2 aktualisiert")).count();
-    assert_eq!(upgraded, 1, "A:\n{}\nB:\n{}", sa.log(), sb.log());
-    let who = if sa.log().contains("v1 → v2 aktualisiert") { &sa } else { &sb };
+    assert_eq!([&sa, &sb].iter().filter(|s| upgraded(s)).count(), 1, "A:\n{}\nB:\n{}", sa.log(), sb.log());
+    let (who, other) = if upgraded(&sa) { (&sa, &sb) } else { (&sb, &sa) };
     assert!(who.log().contains("Upgrade-Marker elager_temp.upgrade_v2_") && who.log().contains("entfernt"), "{}", who.log());
+    assert!(other.log().contains("Warte auf das laufende Upgrade der ElageR-Erweiterung auf v2"), "{}", other.log());
+    assert!(!other.log().contains("ließ sich nicht aktualisieren"), "{}", other.log());
     assert!(markers(db).is_empty(), "{:?}", markers(db));
     assert_eq!(meta(db, "ddl_version").unwrap().split('|').next(), Some("2"));
     assert_eq!(meta(db, "elager_version"), Some(format!("2|{}", env!("CARGO_PKG_VERSION"))));
+    drop(sa);
+    drop(sb);
+
+    // the same orphan, removed by two starters at once
+    let orphan = format!("upgrade_v2_{}_{}_{}", host_tag(), machine_id(&a), dead_pid());
+    sql(db, &[&format!("ALTER TABLE elager_temp ADD COLUMN {orphan} INTEGER")]);
+    let sa = a.spawn_serve(a.cmd(), db, ports[0], "a2.log");
+    let sb = b.spawn_serve(b.cmd(), db, ports[1], "b2.log");
+    sa.wait_log("ElageR läuft");
+    sb.wait_log("ElageR läuft");
+    assert!(sa.log().contains("Verwaisten Upgrade-Marker") || sb.log().contains("Verwaisten Upgrade-Marker"), "A:\n{}\nB:\n{}", sa.log(), sb.log());
+    assert!(markers(db).is_empty(), "{:?}", markers(db));
     drop(sa);
     drop(sb);
 }
@@ -636,18 +780,23 @@ fn upgrade_marker_makes_starts_wait() {
     let env = Env::new();
     let db = env.new_db("a.sq3");
     check_marker_wait_and_fail(&env, &db, 8500);
+    check_long_marker_wait(&env, &db, 8500);
+    check_uninstall_marker(&env, &db, 8500);
 }
 
 #[test]
 fn concurrent_starts_upgrade_once() {
     let env = Env::new();
     let db = env.new_db("a.sq3");
-    check_concurrent_upgrade_once(&db, [8505, 8518]);
+    check_concurrent_starts(&db, [8505, 8518]);
 }
 
-/// Needs `ELAGER_TEST_PG_URL` (a disposable PostgreSQL with an EleLa schema,
-/// reached through a Unix socket given as `?host=<dir>`); skipped otherwise.
-/// One test function: the steps share the database.
+/// Needs `ELAGER_TEST_PG_URL`: a disposable PostgreSQL with an EleLa schema,
+/// reached through a Unix socket given as `?host=<socket dir>`, e.g.
+/// `ELAGER_TEST_PG_URL='postgres://pgt@localhost:55432/elela?host=/tmp/pgt/sock' cargo test`.
+/// Skipped without it. The database is changed (extension installed, marker
+/// table dropped) – never point it at a real database. One test function: the
+/// steps share the database.
 #[test]
 fn postgres_version_guard_marker_and_side_by_side() {
     let Ok(url) = std::env::var("ELAGER_TEST_PG_URL") else {
@@ -659,7 +808,18 @@ fn postgres_version_guard_marker_and_side_by_side() {
     sql(&url, &["DROP TABLE IF EXISTS elager_temp"]);
     check_newer_extension_refused(&env, &url, 8519);
     check_marker_wait_and_fail(&env, &url, 8519);
-    check_concurrent_upgrade_once(&url, [8519, 8520]);
+    check_long_marker_wait(&env, &url, 8519);
+    check_uninstall_marker(&env, &url, 8519);
+    check_concurrent_starts(&url, [8519, 8520]);
+
+    // PostgreSQL keeps dropped columns (limit 1600): after many markers the
+    // next marker run re-creates elager_temp
+    let attnum = || sql(&url, &["SELECT max(attnum)::text FROM pg_attribute WHERE attrelid = 'elager_temp'::regclass"])[0].parse::<i64>().unwrap();
+    sql(&url, &["DO $$ BEGIN FOR i IN 1..1001 LOOP EXECUTE format('ALTER TABLE elager_temp ADD COLUMN x%s INTEGER', i); \
+                 EXECUTE format('ALTER TABLE elager_temp DROP COLUMN x%s', i); END LOOP; END $$"]);
+    assert!(attnum() > 1000);
+    install(&env, &url);
+    assert!(attnum() < 10, "{}", attnum());
 
     // PostgreSQL on one port and a test SQLite on another run side by side,
     // `--mcp --db` reaches the matching instance

@@ -215,16 +215,29 @@ impl Db {
     /// - MySQL/MariaDB: `GET_LOCK` on one connection; DDL commits implicitly there, so
     ///   the statements must be idempotent and set the version last.
     pub async fn locked_ddl(&self, target: i64, statements: &[String]) -> Result<Option<i64>> {
+        self.locked(Some(target), statements).await
+    }
+
+    /// Runs DDL `statements` under the same database-wide lock as
+    /// [`Db::locked_ddl`], without a version condition.
+    pub async fn locked_script(&self, statements: &[String]) -> Result<()> {
+        self.locked(None, statements).await.map(|_| ())
+    }
+
+    async fn locked(&self, target: Option<i64>, statements: &[String]) -> Result<Option<i64>> {
         if self.readonly {
             bail!("Datenbank ist schreibgeschützt geöffnet");
         }
-        const VERSION: &str = "SELECT val FROM elager_meta WHERE name = 'ddl_version'";
+        // without a target no version is read (elager_meta may not exist)
+        let version_sql = |no_row: &'static str| if target.is_some() { "SELECT val FROM elager_meta WHERE name = 'ddl_version'" } else { no_row };
+        const NO_ROW: &str = "SELECT 0 AS val WHERE 1 = 0";
+        const NO_ROW_MY: &str = "SELECT 0 AS val FROM DUAL WHERE 1 = 0";
         let version = |r: Option<Row>| r.and_then(|r| r.get("val").and_then(Value::as_i64));
         match &self.pool {
             Pool::Sqlite(p) => {
                 let mut c = p.begin_with("BEGIN IMMEDIATE").await?;
-                let v = version(sqlx::query(VERSION).fetch_optional(&mut *c).await?.as_ref().map(decode_sqlite));
-                if v.is_some_and(|v| v >= target) {
+                let v = version(sqlx::query(version_sql(NO_ROW)).fetch_optional(&mut *c).await?.as_ref().map(decode_sqlite));
+                if target.is_some_and(|t| v.is_some_and(|v| v >= t)) {
                     return Ok(None);
                 }
                 for s in statements {
@@ -238,8 +251,8 @@ impl Db {
                 // fixed key for all ElageR DDL ("ELAGER" in ASCII)
                 sqlx::raw_sql("SELECT pg_advisory_xact_lock(76698571698082)").execute(&mut *c).await?;
                 sqlx::raw_sql("SET LOCAL lock_timeout = '5s'").execute(&mut *c).await?;
-                let v = version(sqlx::query(VERSION).fetch_optional(&mut *c).await?.as_ref().map(decode_pg));
-                if v.is_some_and(|v| v >= target) {
+                let v = version(sqlx::query(version_sql(NO_ROW)).fetch_optional(&mut *c).await?.as_ref().map(decode_pg));
+                if target.is_some_and(|t| v.is_some_and(|v| v >= t)) {
                     return Ok(None);
                 }
                 for s in statements {
@@ -255,8 +268,8 @@ impl Db {
                     bail!("Sperre elager_ddl nicht erhalten – läuft gerade eine andere ElageR-Installation?");
                 }
                 let res: Result<Option<i64>> = async {
-                    let v = version(sqlx::query(VERSION).fetch_optional(&mut *c).await?.as_ref().map(decode_my));
-                    if v.is_some_and(|v| v >= target) {
+                    let v = version(sqlx::query(version_sql(NO_ROW_MY)).fetch_optional(&mut *c).await?.as_ref().map(decode_my));
+                    if target.is_some_and(|t| v.is_some_and(|v| v >= t)) {
                         return Ok(None);
                     }
                     for s in statements {

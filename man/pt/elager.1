@@ -500,6 +500,13 @@ Segundos que um arranque espera por uma atualização da extensão do ElageR em
 curso noutro lado (marcador em
 .BR elager_temp );
 120 por omissão.
+.TP
+.B ELAGER_START_WAIT
+Segundos que um arranque em segundo plano,
+.B \-\-mcp
+e a abertura de uma sessão MCP esperam por uma instância a arrancar, mais
+.BR ELAGER_UPGRADE_WAIT ;
+30 por omissão.
 .PP
 .B ELAGER_DB_URL
 e
@@ -637,6 +644,11 @@ Windows: pipes com nome
 .BI \e\e.\epipe\eelager\- utilizador \-db\- hash\fR.\fP
 Se não for possível criar nenhum ponto (serviço reforçado), o ElageR avisa e
 funciona sem IPC.
+A deteção vale por utilizador do sistema: um serviço que corre com outro
+utilizador não é encontrado por um
+.B elager \-\-mcp
+do ambiente de trabalho.
+O uso multiutilizador não é um objetivo.
 .TP
 .B Controlo de versão
 Se a extensão do ElageR na base
@@ -651,11 +663,13 @@ versão do ElageR que atualizou por último
 .RB ( elager_meta.elager_version ).
 .B db info
 continua a funcionar.
+A versão só é verificada no arranque; um ElageR mais antigo já em execução
+não nota uma atualização posterior.
 .TP
 .B Marcador de atualização
 Antes de instalar, atualizar ou remover a extensão, o ElageR acrescenta a
 coluna
-.BI upgrade_v destino _ máquina _ pid
+.BI upgrade_v destino _ máquina _ id _ pid
 à tabela auxiliar
 .B elager_temp
 (instrução própria, visível de imediato), faz o trabalho e apaga a coluna.
@@ -664,7 +678,20 @@ Um ElageR que arranque entretanto sobre a mesma base espera (ver
 e volta a verificar a versão; um marcador que fique é indicado com máquina,
 PID e como removê-lo à mão.
 Um marcador desta máquina cujo processo já não existe é removido
-automaticamente.
+automaticamente (com
+.B \-\-readonly
+apenas indicado).
+.I id
+é o identificador da máquina: 8 caracteres hexadecimais de
+.IR /etc/machine\-id ,
+senão um identificador aleatório guardado na pasta de estado; só um marcador
+com o identificador desta máquina conta como órfão.
+Remover a extensão usa
+.BR uninstall_v0_ \&…;
+.B db uninstall \-\-purge
+apaga também
+.BR elager_temp ,
+salvo se outro ElageR tiver um marcador posto.
 .PP
 Um segundo
 .B elager serve

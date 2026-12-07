@@ -493,6 +493,13 @@ Seconds a start waits for an upgrade of the ElageR extension running
 elsewhere (marker in
 .BR elager_temp );
 default 120.
+.TP
+.B ELAGER_START_WAIT
+Seconds a background start,
+.B \-\-mcp
+and the opening of an MCP session wait for a starting instance, plus
+.BR ELAGER_UPGRADE_WAIT ;
+default 30.
 .PP
 .B ELAGER_DB_URL
 and
@@ -628,6 +635,10 @@ Windows: named pipes
 .BI \e\e.\epipe\eelager\- user \-db\- hash\fR.\fP
 If no endpoint can be created (hardened service), ElageR warns and runs
 without IPC.
+Detection works per OS user: a service running under another user is not
+found by a desktop
+.BR "elager \-\-mcp" .
+Several users sharing one instance is not a goal.
 .TP
 .B Version check
 If the ElageR extension in the database
@@ -642,11 +653,13 @@ version that last upgraded the extension
 .RB ( elager_meta.elager_version ).
 .B db info
 still works.
+The version is checked at start only; an older ElageR that is already running
+does not notice a later upgrade.
 .TP
 .B Upgrade marker
 Before installing, upgrading or removing the extension, ElageR adds the
 column
-.BI upgrade_v target _ host _ pid
+.BI upgrade_v target _ host _ id _ pid
 to the helper table
 .B elager_temp
 (its own statement, visible at once), does the work and drops the column
@@ -655,7 +668,21 @@ Another ElageR starting on the same database meanwhile waits (see
 .BR ELAGER_UPGRADE_WAIT )
 and checks the version again; a marker that stays is reported with host,
 PID and how to remove it by hand.
-A marker of this host whose process is gone is removed automatically.
+A marker of this machine whose process is gone is removed automatically
+(with
+.B \-\-readonly
+only reported).
+.I id
+is the machine id: 8 hex characters of
+.IR /etc/machine\-id ,
+else a random id kept in the state directory; only a marker with this
+machine's id counts as orphaned.
+Removing the extension uses
+.BR uninstall_v0_ \&…;
+.B db uninstall \-\-purge
+also drops
+.B elager_temp
+unless another ElageR has a marker set.
 .PP
 A second
 .B elager serve

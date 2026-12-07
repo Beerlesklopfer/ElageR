@@ -43,8 +43,17 @@ use tokio::sync::watch;
 /// talking to (or starting) the running instance.
 pub const STANDALONE_ENV: &str = "ELAGER_MCP_STANDALONE";
 
-/// How long to wait for a starting instance (same as the background start).
-pub const WAIT: Duration = Duration::from_secs(30);
+/// Base wait for a starting instance (`ELAGER_START_WAIT` seconds, default 30).
+pub fn base_wait() -> Duration {
+    let secs = std::env::var("ELAGER_START_WAIT").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(30);
+    Duration::from_secs(secs)
+}
+
+/// Whole wait for a start: the base wait plus the time a start may wait for an
+/// upgrade of the ElageR extension running elsewhere (`db::guard::max_wait`).
+pub fn start_wait() -> Duration {
+    base_wait() + crate::db::guard::max_wait()
+}
 
 /// How often a server checks that its socket still exists.
 #[cfg(unix)]
@@ -217,6 +226,8 @@ impl Hello {
 #[derive(Clone)]
 pub enum State {
     Connecting,
+    /// Still connecting, waiting for the noted reason (upgrade marker).
+    Waiting(String),
     Ready(Shared),
     Failed(String),
 }
@@ -225,6 +236,7 @@ impl State {
     fn label(&self) -> String {
         match self {
             State::Connecting => "connecting".into(),
+            State::Waiting(note) => format!("connecting: {note}"),
             State::Ready(_) => "ready".into(),
             State::Failed(e) => format!("error: {e}"),
         }
@@ -779,14 +791,20 @@ async fn handle_conn<S: Io + 'static>(s: S, ctx: Arc<Ctx>) {
                 return;
             }
             let mut rx = ctx.state.clone();
-            let waited = tokio::time::timeout(WAIT, rx.wait_for(|s| !matches!(s, State::Connecting)))
+            let wait = start_wait();
+            let waited = tokio::time::timeout(wait, rx.wait_for(|s| !matches!(s, State::Connecting | State::Waiting(_))))
                 .await
                 .map(|r| r.map(|s| s.clone()));
             let st = match waited {
                 Ok(Ok(s)) => s,
                 Ok(Err(_)) => return,
                 Err(_) => {
-                    let _ = write_line(&mut w, &json!({"error": "Die ElageR-Instanz ist nach 30 s noch nicht bereit"})).await;
+                    let why = match &*ctx.state.borrow() {
+                        State::Waiting(note) => format!(" ({note})"),
+                        _ => String::new(),
+                    };
+                    let msg = format!("Die ElageR-Instanz ist nach {} s noch nicht bereit{why}", wait.as_secs());
+                    let _ = write_line(&mut w, &json!({ "error": msg })).await;
                     return;
                 }
             };
@@ -796,7 +814,7 @@ async fn handle_conn<S: Io + 'static>(s: S, ctx: Arc<Ctx>) {
                     let _ = write_line(&mut w, &json!({"error": e})).await;
                     return;
                 }
-                State::Connecting => unreachable!(),
+                State::Connecting | State::Waiting(_) => unreachable!(),
             };
             let session = crate::mcp::Session {
                 readonly: req.get("readonly").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -837,7 +855,7 @@ type Tx = tokio::io::WriteHalf<Box<dyn Io>>;
 
 /// Finds the running instance, starting one in the background if none runs.
 pub async fn find_or_start(o: &ProxyOpts) -> Result<Hello> {
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + base_wait();
     loop {
         match probe(&o.kind).await {
             Probe::Running(h) => return Ok(h),
@@ -862,7 +880,7 @@ async fn open_session(endpoint: &str, o: &ProxyOpts) -> Result<(Rx, Tx)> {
     }
     write_line(&mut w, &req).await.context("Anfrage an die ElageR-Instanz fehlgeschlagen")?;
     // the instance may still be opening its database
-    match read_json_line(&mut r, WAIT + Duration::from_secs(5)).await {
+    match read_json_line(&mut r, start_wait() + Duration::from_secs(5)).await {
         Some(v) if v.get("ok").and_then(|o| o.as_bool()) == Some(true) => Ok((r.lines(), w)),
         Some(v) => bail!("ElageR-Instanz lehnt MCP ab: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("unbekannter Grund")),
         None => bail!("ElageR-Instanz unter {endpoint} antwortet nicht"),
@@ -917,6 +935,20 @@ async fn refuse_line<W: AsyncWrite + Unpin>(out: &mut W, line: &str, msg: &str) 
     Ok(())
 }
 
+/// Failures a newly started server would hit again (until somebody acts).
+fn lasting_failure(msg: &str) -> Option<&'static str> {
+    [
+        ("kennt nur bis v", "schema"),
+        ("lässt sich nicht öffnen", "open"),
+        ("keine EleLa-Datenbank", "elela"),
+        ("nicht abgeschlossen (Markerspalte", "marker"),
+        ("ist bereits belegt", "port"),
+    ]
+    .into_iter()
+    .find(|(needle, _)| msg.contains(needle))
+    .map(|(_, kind)| kind)
+}
+
 /// Connects again (finding or starting the instance) and replays the MCP
 /// handshake. Meanwhile client requests get an error. None: stdin closed.
 async fn reconnect<R, W>(o: &ProxyOpts, stdin: &mut tokio::io::Lines<R>, out: &mut W, init: &Option<J>, initialized: bool) -> Result<Option<(Rx, Tx)>>
@@ -925,6 +957,8 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut delay = Duration::ZERO;
+    // lasting failures are logged once per kind
+    let mut logged: Vec<&'static str> = Vec::new();
     loop {
         let wait = delay;
         let attempt = async move {
@@ -935,7 +969,7 @@ where
                 let mut i = i.clone();
                 i["id"] = J::String(REINIT_ID.into());
                 write_line(&mut tx, &i).await?;
-                let replayed = tokio::time::timeout(WAIT, async {
+                let replayed = tokio::time::timeout(base_wait(), async {
                     while let Ok(Some(l)) = rx.next_line().await {
                         if serde_json::from_str::<J>(&l).ok().and_then(|m| m.get("id").cloned()) == Some(J::String(REINIT_ID.into())) {
                             return true;
@@ -969,8 +1003,21 @@ where
                 return Ok(Some((rx, tx)));
             }
             Err(e) => {
-                delay = (delay * 2).clamp(Duration::from_millis(500), Duration::from_secs(5));
-                tracing::warn!("Neuverbindung fehlgeschlagen: {e:#} – neuer Versuch in {} ms", delay.as_millis());
+                let msg = format!("{e:#}");
+                match lasting_failure(&msg) {
+                    // starting yet another server would fail the same way: retry rarely
+                    Some(kind) => {
+                        delay = (delay * 2).clamp(Duration::from_secs(10), Duration::from_secs(60));
+                        if !logged.contains(&kind) {
+                            logged.push(kind);
+                            tracing::error!("Neuverbindung fehlgeschlagen: {msg} – neue Versuche höchstens jede Minute");
+                        }
+                    }
+                    None => {
+                        delay = (delay * 2).clamp(Duration::from_millis(500), Duration::from_secs(5));
+                        tracing::warn!("Neuverbindung fehlgeschlagen: {msg} – neuer Versuch in {} ms", delay.as_millis());
+                    }
+                }
             }
         }
     }
@@ -1028,7 +1075,7 @@ pub async fn mcp_proxy(o: &ProxyOpts) -> Result<()> {
             }
         };
         if client_done {
-            let _ = tokio::time::timeout(WAIT, async {
+            let _ = tokio::time::timeout(base_wait(), async {
                 while let Ok(Some(l)) = rx.next_line().await {
                     if out.write_all(format!("{l}\n").as_bytes()).await.is_err() {
                         break;
@@ -1046,8 +1093,8 @@ pub async fn mcp_proxy(o: &ProxyOpts) -> Result<()> {
     }
 }
 
-/// Starts `elager serve` in the background (same executable) and waits up to
-/// 30 s until it answers on the database endpoint.
+/// Starts `elager serve` in the background (same executable) and waits until
+/// it answers on the database endpoint (at most [`start_wait`]).
 pub async fn spawn_serve(o: &ProxyOpts) -> Result<Hello> {
     let exe = std::env::current_exe().context("Programmpfad nicht ermittelbar")?;
     let mut cmd = tokio::process::Command::new(&exe);
@@ -1059,7 +1106,8 @@ pub async fn spawn_serve(o: &ProxyOpts) -> Result<Hello> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().with_context(|| format!("{} serve ließ sich nicht starten", exe.display()))?;
-    let deadline = Instant::now() + WAIT;
+    let wait = start_wait();
+    let deadline = Instant::now() + wait;
     let mut exited_ok = false;
     loop {
         if !exited_ok {
@@ -1085,7 +1133,7 @@ pub async fn spawn_serve(o: &ProxyOpts) -> Result<Hello> {
             }
         }
         if Instant::now() > deadline {
-            bail!("ElageR-Server antwortet nach 30 s nicht auf dem IPC-Kanal (Log: {})", o.log.display());
+            bail!("ElageR-Server antwortet nach {} s nicht auf dem IPC-Kanal (Log: {})", wait.as_secs(), o.log.display());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }

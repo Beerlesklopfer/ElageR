@@ -97,7 +97,9 @@ pub async fn detach(bind: SocketAddr, log: &Path, open_browser: bool, envs: &[(&
     }
     let mut child = cmd.spawn().context("Hintergrundprozess nicht startbar")?;
     let pid = child.id();
-    let deadline = Instant::now() + crate::instance::WAIT;
+    // a start may wait for an upgrade of the extension running elsewhere
+    let wait = crate::instance::start_wait();
+    let deadline = Instant::now() + wait;
     loop {
         if let Some(status) = child.try_wait()? {
             bail!("ElageR hat sich gleich wieder beendet ({status}).\n{}", log_tail(log, start_len));
@@ -111,9 +113,15 @@ pub async fn detach(bind: SocketAddr, log: &Path, open_browser: bool, envs: &[(&
             }
         }
         if Instant::now() > deadline {
+            // what the instance was busy with (e.g. waiting for an upgrade marker)
+            let why = match crate::instance::running(kind).await {
+                Some(h) if h.pid == pid && h.state.starts_with("connecting: ") => format!(" ({})", &h.state["connecting: ".len()..]),
+                _ => String::new(),
+            };
             let _ = child.kill();
             bail!(
-                "ElageR antwortet nach 30 s nicht auf {probe} und wurde wieder beendet (PID {pid}).\n{}",
+                "ElageR antwortet nach {} s nicht auf {probe}{why} und wurde wieder beendet (PID {pid}).\n{}",
+                wait.as_secs(),
                 log_tail(log, start_len)
             );
         }

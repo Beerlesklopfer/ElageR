@@ -47,16 +47,18 @@ Wichtige Optionen von `elager serve`:
 
 - **IPC-Kanal:** Jede Instanz meldet sich über einen lokalen IPC-Kanal an.
   - Linux/macOS: Unix-Socket `db-<hash>.sock` bzw. `port-<port>.sock` in `$RUNTIME_DIRECTORY`, sonst `$XDG_RUNTIME_DIR/elager`, sonst `/run/user/<uid>/elager`, sonst `~/.local/state/elager/run`. Nur derselbe Benutzer darf sich verbinden. Verschwindet der Socket, legt der Server ihn binnen 10 s neu an.
+  - Die Erkennung gilt je OS-Benutzer: Ein Dienst, der unter einem anderen Benutzer läuft, wird von einem `--mcp` auf dem Desktop nicht gefunden. Mehrbenutzerbetrieb ist ausdrücklich nicht Ziel.
   - Windows: Named Pipe `\\.\pipe\elager-<benutzer>-db-<hash>`.
   - Die besitzenden `flock`-Sperren liegen in `~/.local/state/elager/locks`.
 - **SQLite-Sperre:** Eine SQLite-Datei wird zusätzlich nach Gerät und Inode gesperrt (Sperrdatei ebenfalls in `~/.local/state/elager/locks`; neben der Datenbank wird nichts angelegt).
 - **Zweiter Start:** Ein zweites `elager serve` für dieselbe Datenbank meldet die laufende Instanz und öffnet deren Oberfläche (mit `-f`: Fehler). Auf demselben Port wird es mit PID und Datenbank der laufenden Instanz abgewiesen.
 - **Befehle:** `elager db install`/`uninstall` verlangen, dass die Instanz vorher beendet wird. `elager status` listet die laufenden Instanzen.
-- **Versionsschutz:** Ist die ElageR-Erweiterung in der Datenbank neuer, als das Programm kennt, starten `serve`, Standalone-MCP und `db install`/`uninstall` nicht. Die Meldung nennt beide Schema-Versionen und die ElageR-Version, die zuletzt aktualisiert hat, mit der Bitte, ElageR zu aktualisieren. `db info` funktioniert weiter.
-- **Upgrade-Marker:** Installation, Upgrade und Entfernen der Erweiterung laufen unter einer Markerspalte `upgrade_v<Ziel>_<Rechner>_<PID>` in der Hilfstabelle `elager_temp`. Sie wird sofort angelegt und nach getaner Arbeit wieder gelöscht.
-  - Ein gleichzeitig startendes ElageR derselben Datenbank wartet so lange, höchstens `ELAGER_UPGRADE_WAIT` Sekunden (Standard 120).
+- **Versionsschutz:** Ist die ElageR-Erweiterung in der Datenbank neuer, als das Programm kennt, starten `serve`, Standalone-MCP und `db install`/`uninstall` nicht. Die Meldung nennt beide Schema-Versionen und die ElageR-Version, die zuletzt aktualisiert hat, mit der Bitte, ElageR zu aktualisieren. `db info` funktioniert weiter. Geprüft wird nur beim Start: Ein schon laufendes älteres ElageR merkt ein späteres Upgrade nicht.
+- **Upgrade-Marker:** Installation und Upgrade laufen unter einer Markerspalte `upgrade_v<Ziel>_<Rechner>_<Rechner-ID>_<PID>` in der Hilfstabelle `elager_temp`, das Entfernen unter `uninstall_v0_…`. Die Rechner-ID stammt aus `/etc/machine-id`, sonst aus einer Zufalls-ID im Zustandsordner. Die Spalte wird sofort angelegt und nach getaner Arbeit wieder gelöscht.
+  - Ein gleichzeitig startendes ElageR derselben Datenbank wartet so lange, höchstens `ELAGER_UPGRADE_WAIT` Sekunden (Standard 120). Hintergrundstart und `--mcp` warten entsprechend länger als ihre üblichen 30 s (`ELAGER_START_WAIT`).
   - Bleibt ein Marker stehen, nennt die Meldung Rechner und PID samt Befehl zum Entfernen.
-  - Verwaiste Marker dieses Rechners räumt ElageR selbst ab.
+  - Verwaiste Marker dieses Rechners (gleiche Rechner-ID, Prozess beendet) räumt ElageR selbst ab; mit `--readonly` werden sie nur gemeldet.
+  - `elager db uninstall --purge` entfernt `elager_temp` mit, außer ein anderes ElageR hat gerade einen Marker gesetzt.
 - **systemd:** Für einen gehärteten Dienst `RuntimeDirectory=elager` setzen. Lässt sich gar kein IPC-Kanal anlegen, läuft ElageR mit Warnung ohne IPC weiter.
 
 Fremde Webseiten haben keinen Zugriff: `/api` und `/mcp` lehnen Anfragen mit fremdem `Origin` ab; bei Bindung an `127.0.0.1` werden nur Loopback-Hostnamen (`localhost`, `127.x.x.x`, `[::1]`) akzeptiert. Ein Reverse-Proxy vor einem Loopback-gebundenen ElageR muss daher den Host nicht durchreichen (bei nginx kein `proxy_set_header Host $host`).
