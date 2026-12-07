@@ -519,6 +519,9 @@ pub async fn record_program(db: &Db) -> Result<()> {
 
 /// Upgrade at start (GUI server): raises an older extension under a marker.
 /// Returns the previous version if it upgraded.
+/// Upper bound for the extension DDL itself (not the wait for other markers).
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(60);
+
 pub async fn upgrade(db: &Db, notify: Notify<'_>) -> Result<Option<i64>> {
     let needs = |v: Option<i64>| v.is_some_and(|v| v < DDL_VERSION);
     if db.readonly || !needs(db.schema().await.elager_ddl_version) {
@@ -530,7 +533,11 @@ pub async fn upgrade(db: &Db, notify: Notify<'_>) -> Result<Option<i64>> {
             tracing::info!("ElageR-Erweiterung wurde inzwischen von einem anderen ElageR aktualisiert");
             return Ok(None);
         }
-        let r = super::ddl::upgrade(db).await?;
+        // bounded: the DDL transaction rolls back when dropped (MySQL: the detached
+        // connection closes), with_marker then removes the marker as usual
+        let r = tokio::time::timeout(UPGRADE_TIMEOUT, super::ddl::upgrade(db))
+            .await
+            .map_err(|_| anyhow::anyhow!("Aktualisierung nach {} s abgebrochen, nächster Versuch beim nächsten Start", UPGRADE_TIMEOUT.as_secs()))??;
         if r.is_some() {
             record_program(db).await?;
         }

@@ -149,7 +149,13 @@ fn main() {
     };
     if let Err(e) = rt.block_on(run(cli)) {
         eprintln!("Fehler: {e:#}");
-        let code = if e.downcast_ref::<daemon::NoDatabase>().is_some() { daemon::EXIT_CONFIG } else { 1 };
+        let code = if e.downcast_ref::<daemon::NoDatabase>().is_some() {
+            daemon::EXIT_CONFIG
+        } else if e.downcast_ref::<daemon::ForeignPort>().is_some() {
+            daemon::EXIT_FOREIGN_PORT
+        } else {
+            1
+        };
         std::process::exit(code);
     }
 }
@@ -287,6 +293,8 @@ async fn run(mut cli: Cli) -> Result<()> {
     match &cli.cmd {
         Some(Cmd::Serve) => {
             let bind = cli.bind.expect("set by apply_elager_ini");
+            // the server of another OS user is invisible over IPC; never join it (exit 77)
+            daemon::check_port_owner(bind)?;
             let hello = instance::Hello::new(&display_url, Some(bind), "serve", cli.readonly, cli.ai_readonly);
             ipc.extend(claim(&kind, hello.clone(), state_rx.clone(), true, |h| db_taken(&display_url, h)).await?);
             if bind.port() != 0 {
@@ -403,6 +411,11 @@ async fn run(mut cli: Cli) -> Result<()> {
                 Ok(l) => l,
                 Err(e) => {
                     let e = if e.kind() == std::io::ErrorKind::AddrInUse {
+                        // taken meanwhile by another OS user: same exit code as above
+                        if let Err(f) = daemon::check_port_owner(bind) {
+                            let _ = state_tx.send(instance::State::Failed(format!("{f:#}")));
+                            return Err(f);
+                        }
                         anyhow::anyhow!(
                             "Port {} ist bereits belegt (ein anderes Programm oder ElageR eines anderen Benutzers). \
                              Das Programm beenden oder mit --bind einen anderen Port wählen.",
@@ -415,10 +428,12 @@ async fn run(mut cli: Cli) -> Result<()> {
                     return Err(e);
                 }
             };
-            // Raise an installed older ElageR extension (v1 → v2: table elager_cad), only
-            // here in the GUI server once it owns the port, never with --readonly; the
-            // marker column in elager_temp keeps other starters of this database waiting.
-            // A failure (e.g. missing rights) only disables the feature.
+            // Raise an installed older ElageR extension (v1/v2 → v3: table elager_cad,
+            // path_hash, cleanup trigger), only here in the GUI server once it owns the
+            // port, never with --readonly; the marker column in elager_temp keeps other
+            // starters of this database waiting. A failure (e.g. missing rights, lock
+            // held elsewhere) only disables the feature; waiting for markers and the DDL
+            // itself are bounded in guard::upgrade (the marker is removed on timeout).
             match db::guard::upgrade(&state.db, &waiting).await {
                 Ok(Some(old)) => tracing::info!("ElageR-Erweiterung v{old} → v{} aktualisiert", db::ddl::DDL_VERSION),
                 Ok(None) => {}

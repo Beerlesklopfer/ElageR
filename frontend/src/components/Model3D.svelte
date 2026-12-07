@@ -3,7 +3,7 @@
 <script>
   // Standalone 3D view of a CAD file from the document folders: GLB, STL, OBJ and
   // STEP are read in the browser (STEP with OpenCascade compiled to WebAssembly,
-  // occt-import-js); for a SolidCraft design or FreeCAD file the server hands over
+  // occt-import-js, in a Web Worker); for a SolidCraft design or FreeCAD file the server hands over
   // the mesh of the same name lying next to it. three.js and OpenCascade are loaded
   // only when a model is opened.
   import { api, qs } from '../lib/api.js';
@@ -17,6 +17,10 @@
   let meshFile = $state('');
   let dims = $state(null); // [x, y, z] in mm
   let view = null; // { setView, dispose }
+  // the STEP worker running for the current model, terminated when the model changes
+  let stepWorker = null;
+  // largest STEP file triangulated in the browser (the server checks the same, MAX_STEP)
+  const MAX_STEP = 50 * 1024 * 1024;
 
   $effect(() => {
     const p = path;
@@ -24,12 +28,19 @@
     let cancelled = false;
     status = 'loading';
     error = '';
+    // nothing of the previous model while this one loads or fails
+    dims = null;
+    meshFile = '';
     (async () => {
       try {
         const [res, three] = await Promise.all([api.raw(`/files/model${qs({ path: p })}`), loadThree()]);
+        const kind = res.headers.get('X-ElageR-Mesh') || 'glb';
+        if (kind === 'step' && Number(res.headers.get('Content-Length') || 0) > MAX_STEP) {
+          res.body?.cancel();
+          throw new Error(t('model3d.step_too_big', { mb: MAX_STEP / 1024 / 1024 }));
+        }
         const buf = await res.arrayBuffer();
         if (cancelled) return;
-        const kind = res.headers.get('X-ElageR-Mesh') || 'glb';
         meshFile = decodeURIComponent(res.headers.get('X-ElageR-Mesh-File') || '');
         view = await mount(three, kind, buf, () => cancelled);
         if (cancelled) { view.dispose(); view = null; return; }
@@ -38,7 +49,7 @@
         if (!cancelled) { status = 'error'; error = e.message; }
       }
     })();
-    return () => { cancelled = true; view?.dispose(); view = null; };
+    return () => { cancelled = true; stepWorker?.terminate(); stepWorker = null; view?.dispose(); view = null; };
   });
 
   async function loadThree() {
@@ -53,15 +64,21 @@
     return { THREE, GLTFLoader, STLLoader, OBJLoader, OrbitControls, RoomEnvironment };
   }
 
-  // OpenCascade (about 8 MB of WebAssembly), started once per page
-  let occtReady = null;
-  function loadOcct() {
-    occtReady ??= Promise.all([
-      import('occt-import-js'),
-      import('occt-import-js/dist/occt-import-js.wasm?url'),
-    ]).then(([m, wasm]) => (m.default ?? m)({ locateFile: () => wasm.default }))
-      .catch((e) => { occtReady = null; throw e; });
-    return occtReady;
+  // OpenCascade (about 7.6 MB of WebAssembly) triangulates a STEP file in a Web Worker
+  // that ends after this one file, so the page stays responsive and its memory is freed
+  function readStep(buf) {
+    return new Promise((resolve, reject) => {
+      const w = new Worker(new URL('../lib/occt.worker.js', import.meta.url), { type: 'module' });
+      stepWorker = w;
+      const end = () => { w.terminate(); if (stepWorker === w) stepWorker = null; };
+      w.onmessage = (ev) => {
+        end();
+        if (ev.data.ok) resolve(ev.data.meshes);
+        else reject(new Error(ev.data.error ? `${t('model3d.step_failed')} (${ev.data.error})` : t('model3d.step_failed')));
+      };
+      w.onerror = (e) => { end(); reject(new Error(e.message || t('model3d.step_failed'))); };
+      w.postMessage(buf, [buf]);
+    });
   }
 
   // glTF is Y-up (SolidCraft and KiCad convert on export); STL, OBJ and STEP from CAD
@@ -69,16 +86,14 @@
   async function load({ THREE, GLTFLoader, STLLoader, OBJLoader }, kind, buf) {
     const material = (color) => new THREE.MeshStandardMaterial({ color: color ?? 0xb9c2bd, metalness: 0.05, roughness: 0.6 });
     if (kind === 'step') {
-      const occt = await loadOcct();
-      const res = occt.ReadStepFile(new Uint8Array(buf), { linearUnit: 'millimeter' });
-      if (!res?.success) throw new Error(t('model3d.step_failed'));
+      const meshes = await readStep(buf);
       const g = new THREE.Group();
-      for (const m of res.meshes) {
+      for (const m of meshes) {
         const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.Float32BufferAttribute(m.attributes.position.array, 3));
-        if (m.attributes.normal) geo.setAttribute('normal', new THREE.Float32BufferAttribute(m.attributes.normal.array, 3));
-        geo.setIndex(new THREE.Uint32BufferAttribute(m.index.array, 1));
-        if (!m.attributes.normal) geo.computeVertexNormals();
+        geo.setAttribute('position', new THREE.BufferAttribute(m.position, 3));
+        if (m.normal) geo.setAttribute('normal', new THREE.BufferAttribute(m.normal, 3));
+        geo.setIndex(new THREE.BufferAttribute(m.index, 1));
+        if (!m.normal) geo.computeVertexNormals();
         const color = m.color ? new THREE.Color(m.color[0], m.color[1], m.color[2]) : null;
         g.add(new THREE.Mesh(geo, material(color)));
       }
@@ -94,6 +109,8 @@
       return { model: g, scale: 1 };
     }
     if (kind === 'obj') {
+      // `.obj` is also a compiler object file (MSVC, Keil, IAR): a Wavefront OBJ is text
+      if (new Uint8Array(buf, 0, Math.min(buf.byteLength, 4096)).includes(0)) throw new Error(t('model3d.obj_binary'));
       const g = new OBJLoader().parse(new TextDecoder().decode(buf));
       g.traverse((o) => { if (o.isMesh) o.material = material(); });
       g.rotation.x = -Math.PI / 2;

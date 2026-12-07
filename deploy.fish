@@ -136,6 +136,9 @@ set -l start_dir $PWD
 if test $build -eq 0 -a $do_install -eq 0
     die "--no-install und --install-only schließen sich aus"
 end
+if test $do_install -eq 0 -a \( $run -eq 1 -o $rerun -eq 1 \)
+    die "--no-install mit --run/--rerun würde das alte /usr/bin/elager starten"
+end
 # Building as root (sudo ./deploy.fish) uses root's Rust toolchain and leaves
 # root-owned files in frontend/ and target/; sudo is only needed for installing.
 if test $build -eq 1 -a (id -u) -eq 0
@@ -357,9 +360,12 @@ if test $run -eq 1 -o $rerun -eq 1
     set -l svc 0
     if test $rerun -eq 1; and systemctl --user -q is-active elager.service 2>/dev/null
         step "Neustart des Dienstes: systemctl --user restart elager"
-        systemctl --user daemon-reload
+        systemctl --user daemon-reload; or die "systemctl --user daemon-reload fehlgeschlagen"
         systemctl --user restart elager.service; or die "systemctl --user restart elager fehlgeschlagen"
         set svc 1
+        if test (count $run_args) -gt 0
+            echo "Hinweis: Argumente nach -- gelten nicht für den Dienst – dessen Optionen in der Unit bzw. ElageR.ini ändern." >&2
+        end
     end
     set -l pids
     test $rerun -eq 1; and set pids (servers)

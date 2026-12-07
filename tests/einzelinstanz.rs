@@ -589,9 +589,9 @@ fn wait_until(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
 fn check_newer_extension_refused(env: &Env, db: &str, port: u16) {
     install(env, db);
     let me = env!("CARGO_PKG_VERSION");
-    assert_eq!(meta(db, "elager_version"), Some(format!("2|{me}")));
+    assert_eq!(meta(db, "elager_version"), Some(format!("3|{me}")));
     sql(db, &["UPDATE elager_meta SET val = 99 WHERE name = 'ddl_version'", "UPDATE elager_meta SET txt = '9.9.9' WHERE name = 'elager_version'"]);
-    let expect = format!("Die Datenbank hat ElageR-Schema v99 (zuletzt aktualisiert von ElageR 9.9.9), diese ElageR-Version ({me}) kennt nur bis v2 – bitte ElageR aktualisieren.");
+    let expect = format!("Die Datenbank hat ElageR-Schema v99 (zuletzt aktualisiert von ElageR 9.9.9), diese ElageR-Version ({me}) kennt nur bis v3 – bitte ElageR aktualisieren.");
     let bind = format!("127.0.0.1:{port}");
     let o = env.cmd().args(["serve", "-f", "--db", db, "--bind", &bind]).output().unwrap();
     assert!(!o.status.success() && text(&o).contains(&expect), "{}", text(&o));
@@ -605,7 +605,7 @@ fn check_newer_extension_refused(env: &Env, db: &str, port: u16) {
     // the proxy starts a server, which refuses: the client gets the real reason
     let log = env.path("mcp-newer.log");
     let o = env.cmd().args(["--mcp", "--db", db, "--bind", &bind, "--log", log.to_str().unwrap()]).stdin(Stdio::null()).output().unwrap();
-    assert!(!o.status.success() && text(&o).contains("kennt nur bis v2"), "{}", text(&o));
+    assert!(!o.status.success() && text(&o).contains("kennt nur bis v3"), "{}", text(&o));
     let o = env.cmd().args(["db", "info", "--db", db]).output().unwrap();
     assert!(o.status.success() && text(&o).contains("v99 installiert"), "{}", text(&o));
     // nothing was touched
@@ -614,8 +614,8 @@ fn check_newer_extension_refused(env: &Env, db: &str, port: u16) {
     sql(db, &["UPDATE elager_meta SET val = 2 WHERE name = 'ddl_version'"]);
 }
 
-const FOREIGN: &str = "upgrade_v2_fremderhost_0badc0de_4242";
-const FOREIGN_TEXT: &str = "Upgrade der ElageR-Erweiterung auf v2 (Rechner fremderhost, PID 4242)";
+const FOREIGN: &str = "upgrade_v3_fremderhost_0badc0de_4242";
+const FOREIGN_TEXT: &str = "Upgrade der ElageR-Erweiterung auf v3 (Rechner fremderhost, PID 4242)";
 
 fn set_foreign_marker(db: &str) {
     sql(db, &["CREATE TABLE IF NOT EXISTS elager_temp (id INTEGER PRIMARY KEY)", &format!("ALTER TABLE elager_temp ADD COLUMN {FOREIGN} INTEGER")]);
@@ -659,7 +659,7 @@ fn check_marker_wait_and_fail(env: &Env, db: &str, port: u16) {
     drop(s);
 
     // orphan of this machine (process gone): reported with --readonly, removed otherwise
-    let orphan = format!("upgrade_v2_{}_{}_{}", host_tag(), space_id(env), dead_pid());
+    let orphan = format!("upgrade_v3_{}_{}_{}", host_tag(), space_id(env), dead_pid());
     sql(db, &[&format!("ALTER TABLE elager_temp ADD COLUMN {orphan} INTEGER")]);
     let mut c = env.cmd();
     c.env("ELAGER_UPGRADE_WAIT", "60").arg("--readonly");
@@ -745,7 +745,7 @@ fn check_uninstall_marker(env: &Env, db: &str, port: u16) {
 }
 
 fn upgraded(s: &Server) -> bool {
-    s.log().contains("v1 → v2 aktualisiert")
+    s.log().contains("v1 → v3 aktualisiert")
 }
 
 /// Two ElageR on the same database that do not see each other (other run and
@@ -774,17 +774,17 @@ fn check_concurrent_starts(db: &str, ports: [u16; 2]) {
     sb.wait_log("ElageR läuft");
     assert_eq!([&sa, &sb].iter().filter(|s| upgraded(s)).count(), 1, "A:\n{}\nB:\n{}", sa.log(), sb.log());
     let (who, other) = if upgraded(&sa) { (&sa, &sb) } else { (&sb, &sa) };
-    assert!(who.log().contains("Upgrade-Marker elager_temp.upgrade_v2_") && who.log().contains("entfernt"), "{}", who.log());
-    assert!(other.log().contains("Warte auf das laufende Upgrade der ElageR-Erweiterung auf v2"), "{}", other.log());
+    assert!(who.log().contains("Upgrade-Marker elager_temp.upgrade_v3_") && who.log().contains("entfernt"), "{}", who.log());
+    assert!(other.log().contains("Warte auf das laufende Upgrade der ElageR-Erweiterung auf v3"), "{}", other.log());
     assert!(!other.log().contains("ließ sich nicht aktualisieren"), "{}", other.log());
     assert!(markers(db).is_empty(), "{:?}", markers(db));
-    assert_eq!(meta(db, "ddl_version").unwrap().split('|').next(), Some("2"));
-    assert_eq!(meta(db, "elager_version"), Some(format!("2|{}", env!("CARGO_PKG_VERSION"))));
+    assert_eq!(meta(db, "ddl_version").unwrap().split('|').next(), Some("3"));
+    assert_eq!(meta(db, "elager_version"), Some(format!("3|{}", env!("CARGO_PKG_VERSION"))));
     drop(sa);
     drop(sb);
 
     // the same orphan, removed by two starters at once
-    let orphan = format!("upgrade_v2_{}_{}_{}", host_tag(), space_id(&a), dead_pid());
+    let orphan = format!("upgrade_v3_{}_{}_{}", host_tag(), space_id(&a), dead_pid());
     sql(db, &[&format!("ALTER TABLE elager_temp ADD COLUMN {orphan} INTEGER")]);
     let sa = a.spawn_serve(a.cmd(), db, ports[0], "a2.log");
     let sb = b.spawn_serve(b.cmd(), db, ports[1], "b2.log");
@@ -809,7 +809,7 @@ fn check_reused_pid_marker(env: &Env, db: &str, port: u16) {
     let s = env.serve_with(c, db, port, "reused-pid.log");
     assert!(started.elapsed() < Duration::from_secs(15), "auf den eigenen Namen gewartet:\n{}", s.log());
     assert!(s.log().contains("PID inzwischen neu vergeben"), "{}", s.log());
-    s.wait_log("v1 → v2 aktualisiert");
+    s.wait_log("v1 → v3 aktualisiert");
     assert!(markers(db).is_empty(), "{:?}", markers(db));
     drop(s);
 }
@@ -832,7 +832,7 @@ fn check_pid_namespace(env: &Env, db: &str, port: u16) {
     let mut c = other.cmd_in_pid_ns();
     c.env("ELAGER_UPGRADE_WAIT", "60");
     let s = other.spawn_serve(c, db, port, "pidns.log");
-    s.wait_log("Warte auf das laufende Upgrade der ElageR-Erweiterung auf v2");
+    s.wait_log("Warte auf das laufende Upgrade der ElageR-Erweiterung auf v3");
     let o = inst.join().unwrap();
     assert!(o.status.success(), "{}", text(&o));
     s.wait_log("ElageR läuft");

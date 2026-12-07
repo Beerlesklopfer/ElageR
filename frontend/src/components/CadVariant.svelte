@@ -8,6 +8,7 @@
      table elager_cad and work for variants with or without package. -->
 <script>
   import { untrack } from 'svelte';
+  import { app } from '../lib/app.svelte.js';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
@@ -17,11 +18,16 @@
 
   const CAD_EXT = 'step,stp,sc,glb,stl,obj,wrl,fcstd,f3d';
 
-  let { partId, variantId, onchange } = $props();
-  let cad = $state(null);
-  // edit state per variant id: { symbol: 'Lib:Name', footprints: ['Lib:Fp', …] }
-  let edit = $state({});
-  let saving = $state(null);
+  // `cad`: CAD data of the whole part, loaded once by the part view for all its
+  // variant rows; `onsaved` reloads it, so every open variant shows the new state
+  let { cad, variantId, onsaved } = $props();
+  const v = $derived(cad?.variants.find((x) => x.variant_id === variantId) ?? null);
+  // edit state: { symbol: 'Lib:Name', footprints: [{ slot: 'F1' | null, ref: 'Lib:Fp' }] }
+  let edit = $state(null);
+  let baseline = null;
+  let saving = $state(false);
+  // EleLa: Library and LibraryRef of a variant are VARCHAR(70)
+  const MAXLEN = 70;
   // new file link and package choice (this component shows one variant)
   let addPath = $state('');
   let addNote = $state('');
@@ -29,46 +35,73 @@
   let packageId = $state('');
   let viewing = $state(null); // path shown in the 3D viewer
 
-  async function load() {
-    try {
-      cad = await api.get(`/parts/${partId}/cad`);
-      edit = Object.fromEntries(cad.variants.map((v) => [v.variant_id, initial(v)]));
-    } catch (e) { fail(e); }
-  }
-  $effect(() => { partId; load(); });
-
   function initial(v) {
-    return { symbol: v.symbol?.reference ?? '', footprints: v.footprints.map((f) => f.reference) };
+    return { symbol: v.symbol?.reference ?? '', footprints: v.footprints.map((f) => ({ slot: f.slot, ref: f.reference })) };
   }
-  const clean = (list) => list.map((s) => s.trim()).filter(Boolean);
-  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-  function dirtySymbol(v) { return (edit[v.variant_id]?.symbol ?? '').trim() !== (v.symbol?.reference ?? ''); }
-  function dirtyFootprints(v) { return !same(clean(edit[v.variant_id]?.footprints ?? []), v.footprints.map((f) => f.reference)); }
+  const fpList = (list) => list.map((f) => [f.slot, f.ref.trim()]).filter(([, r]) => r);
+  const key = (e) => JSON.stringify([e.symbol.trim(), fpList(e.footprints)]);
+  $effect(() => {
+    if (!v) return;
+    const init = initial(v);
+    untrack(() => {
+      // new data (own save, another variant with the same package): take it over
+      // unless this variant has unsaved edits
+      if (!edit || !baseline || key(edit) === key(baseline)) edit = init;
+      baseline = init;
+    });
+  });
 
-  const mine = $derived(cad ? cad.variants.filter((v) => v.variant_id === variantId) : []);
+  const dirtySymbol = $derived(!!v && !!edit && edit.symbol.trim() !== (v.symbol?.reference ?? ''));
+  const dirtyFootprints = $derived(
+    !!v && !!edit && JSON.stringify(fpList(edit.footprints)) !== JSON.stringify(v.footprints.map((f) => [f.slot, f.reference])),
+  );
   // the same package may serve several variants of this part
-  const sharing = (v) => cad.variants.filter((w) => w.gehause_id && w.gehause_id === v.gehause_id).length;
+  const sharing = $derived(v?.gehause_id ? cad.variants.filter((w) => w.gehause_id === v.gehause_id).length : 0);
 
-  async function save(v) {
-    const e = edit[v.variant_id];
-    saving = v.variant_id;
+  /** gehause.LibraryRef with the edited footprints: only the F<n> keys are replaced,
+   *  every other key stays; kept footprints keep their slot, new ones get a free F<n>. */
+  function packageRef() {
+    const obj = {};
+    for (const [k, val] of Object.entries(v.package_ref ?? {})) {
+      if (/^F\d+$/.test(k) && (typeof val === 'string' || val === null)) continue;
+      obj[k] = val;
+    }
+    const list = edit.footprints.map((f) => ({ slot: f.slot, ref: f.ref.trim() })).filter((f) => f.ref);
+    const used = new Set([...Object.keys(obj), ...list.map((f) => f.slot).filter(Boolean)]);
+    let n = 1;
+    for (const f of list) {
+      if (!f.slot) {
+        while (used.has(`F${n}`)) n++;
+        f.slot = `F${n}`;
+        used.add(f.slot);
+      }
+      obj[f.slot] = f.ref;
+    }
+    return Object.keys(obj).length ? obj : null;
+  }
+
+  async function save() {
+    let library = null;
+    let libraryref = null;
+    if (dirtySymbol) {
+      const s = edit.symbol.trim();
+      const i = s.indexOf(':');
+      library = (i >= 0 ? s.slice(0, i).trim() : '') || null;
+      libraryref = (i >= 0 ? s.slice(i + 1).trim() : s) || null;
+      if ((library ?? '').length > MAXLEN || (libraryref ?? '').length > MAXLEN) {
+        fail(t('cad.too_long', { n: MAXLEN }));
+        return;
+      }
+    }
+    saving = true;
     try {
-      if (dirtySymbol(v)) {
-        const s = e.symbol.trim();
-        const i = s.indexOf(':');
-        const library = i >= 0 ? s.slice(0, i).trim() : '';
-        const libraryref = i >= 0 ? s.slice(i + 1).trim() : s;
-        await api.put(`/variants/${v.variant_id}`, { library: library || null, libraryref: libraryref || null });
-      }
-      if (dirtyFootprints(v) && v.gehause_id) {
-        const list = clean(e.footprints);
-        const obj = Object.fromEntries(list.map((f, i) => [`F${i + 1}`, f]));
-        await api.put(`/t/gehause/${v.gehause_id}`, { libraryref: list.length ? obj : null });
-      }
+      if (dirtySymbol) await api.put(`/variants/${v.variant_id}`, { library, libraryref });
+      if (dirtyFootprints && v.gehause_id) await api.put(`/t/gehause/${v.gehause_id}`, { libraryref: packageRef() });
       toast(t('common.saved'));
-      await load();
-      onchange?.();
-    } catch (err) { fail(err); } finally { saving = null; }
+      baseline = null;
+      edit = null;
+      await onsaved?.();
+    } catch (err) { fail(err); } finally { saving = false; }
   }
 
   const fileName = (p) => p.split(/[\\/]/).pop();
@@ -82,7 +115,7 @@
       await api.post(`/variants/${v.variant_id}/cad-files`, { path, bemerkung: addNote.trim() || null });
       toast(t('cad.linked'));
       addPath = ''; addNote = '';
-      await load();
+      await onsaved?.();
     } catch (err) { fail(err); } finally { adding = false; }
   }
 
@@ -91,7 +124,7 @@
     try {
       await api.del(`/cad-files/${f.id}`);
       toast(t('cad.unlinked'));
-      await load();
+      await onsaved?.();
     } catch (err) { fail(err); }
   }
 
@@ -105,8 +138,7 @@
       await api.put(`/variants/${v.variant_id}`, { gehause_id: Number(packageId) });
       toast(t('common.saved'));
       packageId = '';
-      await load();
-      onchange?.();
+      await onsaved?.();
     } catch (err) { fail(err); }
   }
   // load the package list once (an empty list must not trigger reloading forever)
@@ -131,22 +163,22 @@
   }
 </script>
 
-{#if !cad}
+{#if !cad || !edit}
   <p class="muted">…</p>
 {:else}
   {#if !cad.resolved}
     <p class="muted small">{cad.kicad_config === null ? t('cad.no_kicad') : t('cad.unchecked_hint')}</p>
   {/if}
-  {#each mine as v (v.variant_id)}
-    {@const e = edit[v.variant_id]}
+  {#if v}
+    {@const e = edit}
     <section class="variant">
       <div class="app">
         <h4>KiCad</h4>
         <div class="grid">
           <label for="sym-{v.variant_id}">{t('cad.symbol')}</label>
           <div class="field">
-            <input id="sym-{v.variant_id}" class="mono" placeholder="Library:Symbol" bind:value={e.symbol} />
-            {#if v.symbol && !dirtySymbol(v)}
+            <input id="sym-{v.variant_id}" class="mono" placeholder="Library:Symbol" maxlength={2 * MAXLEN + 1} bind:value={e.symbol} />
+            {#if v.symbol && !dirtySymbol}
               {@const st = libStatus(v.symbol)}
               <span class="chip {st.cls}">{st.text}</span>
               {#if v.symbol.file}<div class="path mono small muted">{v.symbol.file}</div>{/if}
@@ -168,14 +200,14 @@
               {/if}
             {:else}
               <p class="muted small">
-                {t('cad.at_package', { name: v.gehause ?? `#${v.gehause_id}` })}{#if sharing(v) > 1} {t('cad.shared', { n: sharing(v) })}{/if}
+                {t('cad.at_package', { name: v.gehause ?? `#${v.gehause_id}` })}{#if sharing > 1} {t('cad.shared', { n: sharing })}{/if}
               </p>
-              {#each e.footprints as _, i}
-                {@const f = !dirtyFootprints(v) ? v.footprints[i] : null}
+              {#each e.footprints as fp, i}
+                {@const f = !dirtyFootprints ? v.footprints[i] : null}
                 <div class="fp">
                   <div class="row">
-                    <span class="slot mono">F{i + 1}</span>
-                    <input class="mono" placeholder="Library:Footprint" bind:value={e.footprints[i]} aria-label="{t('cad.footprint')} F{i + 1}" />
+                    <span class="slot mono">{fp.slot ?? '+'}</span>
+                    <input class="mono" placeholder="Library:Footprint" bind:value={fp.ref} aria-label="{t('cad.footprint')} {fp.slot ?? ''}" />
                     {#if f}{@const st = libStatus(f)}<span class="chip {st.cls}">{st.text}</span>{/if}
                     <button class="btn small quiet danger" onclick={() => e.footprints.splice(i, 1)} aria-label={t('common.delete')}>✕</button>
                   </div>
@@ -202,14 +234,14 @@
                   {/if}
                 </div>
               {/each}
-              <div><button class="btn small" onclick={() => e.footprints.push('')}>{t('cad.add_footprint')}</button></div>
+              <div><button class="btn small" onclick={() => e.footprints.push({ slot: null, ref: '' })}>{t('cad.add_footprint')}</button></div>
             {/if}
           </div>
         </div>
-        {#if dirtySymbol(v) || dirtyFootprints(v)}
+        {#if dirtySymbol || dirtyFootprints}
           <div class="actions">
-            <button class="btn primary" disabled={saving === v.variant_id} onclick={() => save(v)}>{t('common.save')}</button>
-            <button class="btn quiet" onclick={() => (edit[v.variant_id] = initial(v))}>{t('common.discard')}</button>
+            <button class="btn primary" disabled={saving} onclick={save}>{t('common.save')}</button>
+            <button class="btn quiet" onclick={() => (edit = initial(v))}>{t('common.discard')}</button>
           </div>
         {/if}
       </div>
@@ -235,7 +267,7 @@
                   {#if f.viewable && f.allowed}
                     <button class="btn small" onclick={() => (viewing = f.path)}>{t('cad.view3d')}</button>
                   {/if}
-                  {#if f.exists && f.allowed && scOpens(f.path)}
+                  {#if f.exists && f.allowed && app.info?.local && scOpens(f.path)}
                     <button class="btn small" onclick={() => openSolidCraft(f.path)}>{t('cad.solidcraft')}</button>
                   {/if}
                   <button class="btn small quiet danger" onclick={() => removeFile(f)} aria-label={t('cad.unlink')} title={t('cad.unlink')}>✕</button>
@@ -251,7 +283,7 @@
         {/if}
       </div>
     </section>
-  {/each}
+  {/if}
 {/if}
 
 <CadViewer bind:path={viewing} />

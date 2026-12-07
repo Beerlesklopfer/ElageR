@@ -582,8 +582,25 @@ zum Beenden aus und endet mit Status 0.
 Endet der Hintergrundprozess sofort oder antwortet er nicht rechtzeitig,
 werden die letzten Zeilen angezeigt, die er ins Protokoll geschrieben hat, und
 der Rückgabewert ist 1.
-Ist der Port schon belegt (läuft bereits ein anderes ElageR?), wird nichts
-gestartet.
+Antwortet auf dem Port bereits ElageR desselben OS-Benutzers, wird nichts
+gestartet: dessen Seite öffnet sich im Browser (außer mit
+.BR \-\-no\-browser ),
+der Rückgabewert ist 0 \(em der Desktop-Starter
+.B ElageR
+ruft bei jedem Klick
+.B elager serve
+auf.
+Mit
+.B \-f
+endet derselbe Fall ebenfalls mit 0, noch bevor die Datenbank geöffnet wird.
+In die Instanz eines Programms eines anderen OS-Benutzers steigt ElageR nie
+ein: Rückgabewert 77 (siehe
+.BR RÜCKGABEWERT ).
+Jedes andere Programm auf dem Port ist ein Fehler.
+Scheitert der Start und ist die Standardfehlerausgabe kein Terminal
+(Desktop-Starter), erscheint die Meldung zusätzlich als
+Desktop-Benachrichtigung
+.RB ( notify\-send ).
 .PP
 Den Hintergrundserver beendet man mit
 .BI "kill " PID
@@ -597,7 +614,32 @@ Für systemd
 Container und zur Fehlersuche
 .B \-f
 verwenden.
-Eine minimale Unit:
+Die Pakete bringen die User-Unit
+.I /usr/lib/systemd/user/elager.service
+.RB ( "elager serve \-\-foreground \-\-no\-browser" ,
+.BR Restart=on\-failure ,
+.B RestartPreventExitStatus
+und
+.B SuccessExitStatus
+für 77 und 78) und den Starter
+.I /usr/share/applications/elager.desktop
+mit.
+Das Debian-Paket schaltet die Unit bei der Erstinstallation für alle Benutzer
+ein
+.RB ( "systemctl \-\-global enable" ;
+ein Upgrade lässt diese Einstellung in Ruhe); sie startet bei der nächsten
+Anmeldung.
+Je Benutzer:
+.B systemctl \-\-user start elager
+startet sofort,
+.B systemctl \-\-user mask \-\-now elager
+schaltet ab.
+Auf einem Rechner mit mehreren Benutzern bekommt jeder einen eigenen Port
+.RB ( "[Server] Bind"
+in der
+.IR ElageR.ini ),
+sonst endet der Dienst des zweiten Benutzers mit Rückgabewert 77.
+Eine minimale System-Unit:
 .PP
 .in +4n
 .EX
@@ -915,14 +957,26 @@ Vordergrundserver wurde regulär beendet.
 .TP
 .B 1
 Ein Fehler ist aufgetreten (Datenbank nicht erreichbar, keine
-.I EleLa.ini
-gefunden, keine EleLa-Datenbank, Port belegt, Hintergrundprozess
+EleLa-Datenbank, Port belegt, Hintergrundprozess
 fehlgeschlagen, \&...).
 Die Meldung erscheint auf der Standardfehlerausgabe mit dem Präfix
 .BR Fehler: .
 .TP
 .B 2
 Ungültige Kommandozeile (unbekannte Option, ungültiger Wert).
+.TP
+.B 77
+.B serve
+wurde abgelehnt, weil ein Programm eines anderen OS-Benutzers auf dem Port
+lauscht; in die Instanz eines anderen Benutzers steigt ElageR nie ein.
+Die systemd-Unit startet darauf nicht neu und gilt nicht als fehlgeschlagen.
+.TP
+.B 78
+Keine Datenbank angegeben: keine
+.I EleLa.ini
+gefunden und kein
+.BR \-\-db .
+Die systemd-Unit startet darauf nicht neu und gilt nicht als fehlgeschlagen.
 .SH BEISPIELE
 Neben der
 .I EleLa.ini

@@ -568,8 +568,24 @@ stop it, and exits with status 0.
 .PP
 If the background process ends at once or does not answer in time, the last
 lines it wrote to the log are shown and the exit status is 1.
-If the port is already in use (another ElageR is running?), nothing is
-started.
+If ElageR of the same OS user already answers on the port, nothing is
+started: its page is opened in the browser (unless
+.BR \-\-no\-browser )
+and the exit status is 0 \(em the desktop launcher
+.B ElageR
+calls
+.B elager serve
+on every click.
+With
+.B \-f
+the same case also ends with status 0, before the database is opened.
+A port held by a program of another OS user is never joined: exit status 77
+(see
+.BR "EXIT STATUS" ).
+Any other program on the port is an error.
+If the start fails and standard error is not a terminal (desktop launcher),
+the message is also shown as a desktop notification
+.RB ( notify\-send ).
 .PP
 Stop the background server with
 .BI "kill " pid
@@ -582,7 +598,29 @@ For systemd
 .RB ( Type=simple ),
 containers and debugging use
 .BR \-f .
-A minimal unit:
+The packages ship the user unit
+.I /usr/lib/systemd/user/elager.service
+.RB ( "elager serve \-\-foreground \-\-no\-browser" ,
+.BR Restart=on\-failure ,
+.B RestartPreventExitStatus
+and
+.B SuccessExitStatus
+for 77 and 78) and the launcher
+.IR /usr/share/applications/elager.desktop .
+The Debian package enables the unit for all users on its first installation
+.RB ( "systemctl \-\-global enable" ;
+upgrades leave that setting alone); it starts at the next login.
+Per user:
+.B systemctl \-\-user start elager
+starts it now,
+.B systemctl \-\-user mask \-\-now elager
+switches it off.
+On a machine with several users give each one an own port
+.RB ( "[Server] Bind"
+in the
+.IR ElageR.ini ):
+the service of the second user otherwise ends with exit status 77.
+A minimal system unit:
 .PP
 .in +4n
 .EX
@@ -896,15 +934,27 @@ the background server was started and answers, or the foreground server was
 shut down normally.
 .TP
 .B 1
-An error occurred (database not reachable, no
-.I EleLa.ini
-found, not an EleLa database, port in use, background process failed,
+An error occurred (database not reachable, not an EleLa database, port in use, background process failed,
 \&...).
 The message is printed to standard error, prefixed with
 .BR Fehler: .
 .TP
 .B 2
 Invalid command line (unknown option, invalid value).
+.TP
+.B 77
+.B serve
+was refused because a program of another OS user listens on the port; ElageR
+never joins another user's instance.
+The systemd unit neither restarts nor marks itself failed on it.
+.TP
+.B 78
+No database configured: no
+.I EleLa.ini
+found and no
+.B \-\-db
+given.
+The systemd unit neither restarts nor marks itself failed on it.
 .SH EXAMPLES
 Start next to the
 .IR EleLa.ini ,

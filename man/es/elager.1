@@ -579,7 +579,24 @@ registro y la orden para detenerlo, y termina con estado 0.
 Si el proceso en segundo plano termina enseguida o no responde a tiempo, se
 muestran las últimas líneas que escribió en el registro y el estado de salida
 es 1.
-Si el puerto ya está en uso (¿hay otro ElageR en marcha?), no se inicia nada.
+Si ElageR del mismo usuario ya responde en el puerto, no se inicia nada: su
+página se abre en el navegador (salvo con
+.BR \-\-no\-browser )
+y el estado de salida es 0 \(em el lanzador de escritorio
+.B ElageR
+llama a
+.B elager serve
+en cada clic.
+Con
+.B \-f
+este caso también termina con 0, antes de abrir la base de datos.
+ElageR nunca se une a la instancia de un programa de otro usuario del
+sistema: estado de salida 77 (véase
+.BR "ESTADO DE SALIDA" ).
+Cualquier otro programa en el puerto es un error.
+Si el inicio falla y la salida de error no es un terminal (lanzador de
+escritorio), el mensaje se muestra además como notificación de escritorio
+.RB ( notify\-send ).
 .PP
 Detenga el servidor en segundo plano con
 .BI "kill " pid
@@ -592,7 +609,31 @@ Para systemd
 .RB ( Type=simple ),
 contenedores y depuración, use
 .BR \-f .
-Una unidad mínima:
+Los paquetes incluyen la unidad de usuario
+.I /usr/lib/systemd/user/elager.service
+.RB ( "elager serve \-\-foreground \-\-no\-browser" ,
+.BR Restart=on\-failure ,
+.B RestartPreventExitStatus
+y
+.B SuccessExitStatus
+para 77 y 78) y el lanzador
+.IR /usr/share/applications/elager.desktop .
+El paquete Debian activa la unidad para todos los usuarios en la primera
+instalación
+.RB ( "systemctl \-\-global enable" ;
+las actualizaciones no tocan ese ajuste); arranca en el siguiente inicio de
+sesión.
+Por usuario:
+.B systemctl \-\-user start elager
+la inicia ya,
+.B systemctl \-\-user mask \-\-now elager
+la desactiva.
+En un equipo con varios usuarios, asigne a cada uno su propio puerto
+.RB ( "[Server] Bind"
+en
+.IR ElageR.ini );
+si no, el servicio del segundo usuario termina con estado 77.
+Una unidad de sistema mínima:
 .PP
 .in +4n
 .EX
@@ -909,15 +950,28 @@ el servidor en segundo plano se inició y responde, o el servidor en primer
 plano se detuvo con normalidad.
 .TP
 .B 1
-Se produjo un error (base de datos inaccesible, no se encontró ningún
-.IR EleLa.ini ,
-no es una base de datos de EleLa, puerto en uso, fallo del proceso en
+Se produjo un error (base de datos inaccesible, no es una base de datos
+de EleLa, puerto en uso, fallo del proceso en
 segundo plano, \&...).
 El mensaje se imprime en la salida de error estándar, precedido de
 .BR Fehler: .
 .TP
 .B 2
 Línea de órdenes no válida (opción desconocida, valor no válido).
+.TP
+.B 77
+Se rechazó
+.B serve
+porque un programa de otro usuario del sistema escucha en el puerto; ElageR
+nunca se une a la instancia de otro usuario.
+La unidad de systemd no se reinicia ni queda como fallida.
+.TP
+.B 78
+No hay base de datos configurada: no se encontró ningún
+.I EleLa.ini
+ni se indicó
+.BR \-\-db .
+La unidad de systemd no se reinicia ni queda como fallida.
 .SH EJEMPLOS
 Arrancar junto al
 .IR EleLa.ini ,
