@@ -1066,6 +1066,54 @@ mod tests {
         p
     }
 
+    /// Deleting a box (`misc::generic_delete`, exclusive lock before the
+    /// reference check) against transfers and receipts by variant into that
+    /// box (share lock via `crud::lock_box`): afterwards either the box is gone
+    /// and no storage entry points to it, or it was refused because entries
+    /// exist.
+    async fn s_delete_box_vs_new_entry(dbs: Vec<Db>, tag: String, s: S) -> Vec<String> {
+        let mut p = Vec::new();
+        for round in 0..8 {
+            let tag = format!("{tag}-r{round}");
+            let db = &dbs[0];
+            let pv = part(db, &s, &tag).await;
+            let k0 = kiste(db, &s, &format!("{tag}-src")).await;
+            let a = entry(db, pv, k0, START).await;
+            let k = kiste(db, &s, &tag).await;
+            let fresh = part(db, &s, &format!("{tag}-w")).await.1;
+            let mut tasks = Vec::new();
+            for i in 0..N / 4 {
+                let db = dbs[i % dbs.len()].clone();
+                tasks.push(tokio::spawn(async move {
+                    if i.is_multiple_of(2) {
+                        transfer(&db, &actor(), a, k, 1.0, None).await.map(|_| ())
+                    } else {
+                        let b = Booking { variante_id: Some(fresh), kiste_id: Some(k), delta: 1.0, anlegen: true, ..Default::default() };
+                        book(&db, &actor(), &b).await.map(|_| ())
+                    }
+                }));
+            }
+            let del_db = dbs[dbs.len() - 1].clone();
+            let del = tokio::spawn(async move { super::super::misc::generic_delete(&del_db, &actor(), "kiste", k).await });
+            let r = results(tasks).await;
+            let deleted = del.await.unwrap();
+            unexpected(&tag, &r, &["nicht gefunden"], &mut p);
+            let in_box = db
+                .scalar("SELECT COUNT(*) FROM bauteilkiste WHERE Kiste_ID = ?", &[Value::Int(k)])
+                .await
+                .unwrap()
+                .as_i64()
+                .unwrap_or(-1);
+            match deleted {
+                Ok(()) if in_box != 0 => p.push(format!("{tag}: box deleted, but {in_box} storage entries point to it")),
+                Ok(()) => {}
+                Err(e) if e.to_string().contains("Wird noch verwendet") && in_box > 0 => {}
+                Err(e) => p.push(format!("{tag}: delete of the box failed ({in_box} entries): {e:#}")),
+            }
+        }
+        p
+    }
+
     /// All scenarios with one and with two `Db`; problems of all are collected.
     async fn all_scenarios(dbs_for: impl Fn(usize) -> Vec<Db>, prefix: &str) -> Vec<String> {
         let mut p = Vec::new();
@@ -1093,6 +1141,8 @@ mod tests {
             p.extend(guarded(&db, |s| s_delete_part_vs_variant(d, t("delete-part-vs-variant"), s)).await);
             let d = dbs.clone();
             p.extend(guarded(&db, |s| s_link_vs_delete_variant(d, t("link-vs-delete-variant"), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_delete_box_vs_new_entry(d, t("delete-box-vs-new-entry"), s)).await);
         }
         p
     }
