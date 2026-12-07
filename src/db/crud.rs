@@ -6,8 +6,11 @@
 //! Jeder Datensatz, den EleLa schreibt, trägt `IDGUID` (Delphi-GUID),
 //! `IDGUIDT` (Änderungszeit als Delphi-`TDateTime`) und `AendDatum`. Diese
 //! Felder pflegt ElageR hier genauso, damit EleLa die Datensätze nicht von
-//! eigenen unterscheiden kann. Sind die ElageR-Trigger installiert, sichern
-//! sie dasselbe zusätzlich auf Datenbankebene ab (auch für Fremdprogramme).
+//! eigenen unterscheiden kann. Hat eine Tabelle den Stempel-Trigger der
+//! ElageR-Erweiterung, setzt ElageR diese Felder dort NICHT selbst: der Trigger
+//! füllt sie mit Uhr und Zeitzone des Datenbankservers, wie bei Fremdprogrammen.
+//! Das gilt je Tabelle (siehe `TableInfo::stamped`): Tabellen ohne Trigger (später
+//! hinzugekommen, Erweiterung entfernt) stempelt die Anwendung.
 
 use super::value::{delphi_datetime, new_guid, now};
 use super::{Backend, Db, Row, RowExt, Tx, Value};
@@ -44,6 +47,8 @@ pub async fn insert(tx: &mut Tx, table: &str, data: &Data) -> Result<i64> {
         .ok_or_else(|| anyhow!("Tabelle {table} existiert nicht"))?
         .clone();
     let ts = now();
+    // the stamp trigger of this table fills the maintenance fields, else we do
+    let by_app = !ti.stamped;
     let mut cols: Vec<String> = Vec::new();
     let mut vals: Vec<Value> = Vec::new();
 
@@ -56,15 +61,15 @@ pub async fn insert(tx: &mut Tx, table: &str, data: &Data) -> Result<i64> {
             vals.push(super::schema::coerce(c.kind, v.clone()));
         }
     }
-    if let Some(c) = ti.col("idguid") {
+    if let Some(c) = ti.col("idguid").filter(|_| by_app) {
         cols.push(c.name.clone());
         vals.push(Value::Text(new_guid()));
     }
-    if let Some(c) = ti.col("idguidt") {
+    if let Some(c) = ti.col("idguidt").filter(|_| by_app) {
         cols.push(c.name.clone());
         vals.push(Value::Float(delphi_datetime(ts)));
     }
-    if let Some(c) = ti.col("aenddatum") {
+    if let Some(c) = ti.col("aenddatum").filter(|_| by_app) {
         cols.push(c.name.clone());
         vals.push(super::schema::coerce(c.kind, Value::DateTime(ts)));
     }
@@ -152,11 +157,12 @@ pub async fn update(tx: &mut Tx, table: &str, id: i64, data: &Data) -> Result<u6
     if sets.is_empty() {
         return Ok(0);
     }
-    if let Some(c) = ti.col("idguidt") {
+    let by_app = !ti.stamped;
+    if let Some(c) = ti.col("idguidt").filter(|_| by_app) {
         sets.push(format!("{} = ?", c.name));
         vals.push(Value::Float(delphi_datetime(ts)));
     }
-    if let Some(c) = ti.col("aenddatum") {
+    if let Some(c) = ti.col("aenddatum").filter(|_| by_app) {
         sets.push(format!("{} = ?", c.name));
         vals.push(super::schema::coerce(c.kind, Value::DateTime(ts)));
     }

@@ -3,8 +3,9 @@
 
 //! AI interface: Model Context Protocol (MCP) server.
 //!
-//! Transports: Streamable HTTP (`POST /mcp`, JSON responses) and stdio
-//! (`elager mcp`). Every tool calls the same `domain` functions as the GUI,
+//! Transports: Streamable HTTP (`POST /mcp`, JSON responses), the local IPC
+//! channel of the running instance (see `instance`; `elager --mcp` proxies
+//! stdio to it) and, test-only, stdio directly. Every tool calls the same `domain` functions as the GUI,
 //! so an AI agent sees and changes exactly what a user would – with its own
 //! user name in movements and audit trail.
 
@@ -44,7 +45,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "search", description: "Global search over parts, variants (article no., SMD marking, barcode/EAN), supplier order numbers, boxes, projects, addresses, packages and knowledge base.", schema: || obj(json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 30}}), &["query"]), read_only: true, destructive: false },
         Tool { name: "list_types", description: "Category tree of parts (tree_typ) with part counts.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "list_parts", description: "List parts with total stock. Filters: type (incl. subtypes), free text, only in stock, only below minimum.", schema: || obj(json!({"type_id": {"type": "integer"}, "query": {"type": "string"}, "in_stock_only": {"type": "boolean"}, "below_minimum": {"type": "boolean"}, "limit": {"type": "integer", "default": 50}, "offset": {"type": "integer"}}), &[]), read_only: true, destructive: false },
-        Tool { name: "get_part", description: "Full detail of a part: variants with stock, storage places (bauteilkiste entries), supplier offers and prices, recent movements, projects using it, open orders.", schema: || obj(json!({"part_id": {"type": "integer"}}), &["part_id"]), read_only: true, destructive: false },
+        Tool { name: "get_part", description: "Full detail of a part: variants with stock and their CAD files (cad_files: STEP, SolidCraft … linked to the variant, with id, kind, exists), storage places (bauteilkiste entries), supplier offers and prices, recent movements, projects using it, open orders.", schema: || obj(json!({"part_id": {"type": "integer"}}), &["part_id"]), read_only: true, destructive: false },
         Tool { name: "list_boxes", description: "Storage boxes/places (kiste) with number of entries and pieces.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "box_contents", description: "What lies in a box (0 = entries without box).", schema: || obj(json!({"box_id": {"type": "integer"}}), &["box_id"]), read_only: true, destructive: false },
         Tool { name: "below_minimum", description: "Storage entries whose quantity is at or below their minimum quantity, with quantity already on order.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
@@ -66,10 +67,13 @@ fn tools() -> Vec<Tool> {
         Tool { name: "project_files", description: "Files in the project folder (projekt.Handbuch), recursive, each with kind pdf|kicad|gerber|image|cad|doc|archive|other. Optional kind filter. Needs a server started with --doc-root.", schema: || obj(json!({"project_id": {"type": "integer"}, "kind": {"type": "string", "enum": ["pdf", "kicad", "gerber", "image", "cad", "doc", "archive", "other"]}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "read_file", description: "Text content of a document file (KiCad schematic/PCB, Gerber, CSV, TXT …) by path as returned by project_files or stored in EleLa. Max 512 KiB; binary files (PDF, images) are refused.", schema: || obj(json!({"path": {"type": "string"}}), &["path"]), read_only: true, destructive: false },
         Tool { name: "get_project", description: "Project with its BOM positions and available stock per position.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "project_summary", description: "Summed bill of materials (Summenstückliste) for N boards: one line per part variant with designators, values, package, quantity per board and total, stock, shortfall, cheapest supplier offer (supplier, order number, piece price, order quantity, cost) and the total cost of the missing parts.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number", "default": 1}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "project_availability", description: "Can we build N boards? Need vs. available stock per variant, incl. related (interchangeable) variants.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number", "default": 1}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "produce_project", description: "Book all parts for N boards out of stock (fails without change if anything is missing).", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number"}, "use_related": {"type": "boolean"}}), &["project_id", "quantity"]), read_only: false, destructive: true },
         Tool { name: "order_missing", description: "Create order lines for all parts missing to build N boards.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number"}}), &["project_id", "quantity"]), read_only: false, destructive: false },
         Tool { name: "import_bom", description: "Import a bill of materials into a project: either csv (KiCad BOM export, CSV/TSV) or schematic (path of a .kicad_sch, e.g. from project_files; sub-sheets are read too). Matches parts by MPN, by electrical value (33k = 'R 33 KOhm', 3p3, 10 uF) or part number, plus package. Lines with match_by '… (Gehäuse fehlt)' are assigned to the part only (bauteil_id, no variante_id): the package is not in stock. Ambiguous or unknown parts stay unassigned. Use dry_run first and check the matches.", schema: || obj(json!({"project_id": {"type": "integer"}, "csv": {"type": "string"}, "schematic": {"type": "string"}, "replace": {"type": "boolean"}, "dry_run": {"type": "boolean", "default": true}}), &["project_id"]), read_only: false, destructive: true },
+        Tool { name: "link_cad_file", description: "Link a CAD file (STEP, SolidCraft .sc, GLB, STL, OBJ, WRL, FreeCAD, Fusion …) directly to a variant, independent of its package. Path as on the server or in EleLa form. Needs the ElageR extension v2 (table elager_cad).", schema: || obj(json!({"variant_id": {"type": "integer"}, "path": {"type": "string"}, "bemerkung": {"type": "string", "description": "note"}}), &["variant_id", "path"]), read_only: false, destructive: false },
+        Tool { name: "unlink_cad_file", description: "Remove the link of a CAD file from its variant (id from get_part cad_files); the file itself stays.", schema: || obj(json!({"id": {"type": "integer"}}), &["id"]), read_only: false, destructive: true },
         Tool { name: "audit_trail", description: "Who changed what and when (requires the ElageR DDL extension).", schema: || obj(json!({"table": {"type": "string"}, "row_id": {"type": "integer"}, "limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
     ]
 }
@@ -97,13 +101,29 @@ fn rows(r: Vec<Row>) -> J {
     J::Array(r.into_iter().map(|r| serde_json::to_value(misc::strip_secrets(r)).unwrap_or(J::Null)).collect())
 }
 
-async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
+/// Per-connection restrictions of an MCP client (IPC). They can only narrow
+/// what the instance allows, never widen it.
+#[derive(Default, Clone, Debug)]
+pub struct Session {
+    /// The client asked for read-only access (`--ai-readonly`/`--readonly`).
+    pub readonly: bool,
+    /// User name for changes instead of the instance's `--ai-user`.
+    pub ai_user: Option<String>,
+}
+
+impl Session {
+    fn readonly(&self, st: &Shared) -> bool {
+        self.readonly || st.ai_readonly || st.db.readonly
+    }
+}
+
+async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> {
     let tool = tools().into_iter().find(|t| t.name == name).ok_or_else(|| anyhow!("Unbekanntes Werkzeug: {name}"))?;
-    if !tool.read_only && (st.ai_readonly || st.db.readonly) {
+    if !tool.read_only && sess.readonly(st) {
         return Err(domain::conflict("Die KI-Schnittstelle ist schreibgeschützt (--ai-readonly)"));
     }
     let db = &st.db;
-    let actor = Actor::new(st.ai_user.clone());
+    let actor = Actor::new(sess.ai_user.clone().unwrap_or_else(|| st.ai_user.clone()));
     let v = match name {
         "overview" => serde_json::to_value(misc::overview(db).await?)?,
         "search" => serde_json::to_value(search::search(db, &arg_s(a, "query").unwrap_or_default(), arg_i(a, "limit").unwrap_or(30)).await?)?,
@@ -130,6 +150,16 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
                         for c in misc::SECRET_COLUMNS {
                             o.remove(*c);
                         }
+                    }
+                }
+            }
+            if let Some(vs) = d.get_mut("varianten").and_then(|v| v.as_array_mut()) {
+                let guids: Vec<String> = vs.iter().filter_map(|v| v.get("idguid")?.as_str().map(str::to_string)).collect();
+                let mut files = domain::cadfiles::files_by_guid(db, &st.files, &guids).await?;
+                for v in vs.iter_mut() {
+                    let list = v.get("idguid").and_then(|g| g.as_str()).and_then(|g| files.remove(g)).unwrap_or_default();
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("cad_files".into(), serde_json::to_value(list)?);
                     }
                 }
             }
@@ -319,6 +349,7 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
             let text = String::from_utf8(bytes).map_err(|_| domain::invalid("Binärdatei – Inhalt nur über die GUI abrufbar"))?;
             json!({"path": p.display().to_string(), "kind": crate::files::classify(&p.to_string_lossy()), "content": text})
         }
+        "project_summary" => serde_json::to_value(projects::summary(db, need_i(a, "project_id")?, arg_f(a, "quantity").unwrap_or(1.0)).await?)?,
         "project_availability" => serde_json::to_value(
             projects::availability(db, need_i(a, "project_id")?, arg_f(a, "quantity").unwrap_or(1.0)).await?,
         )?,
@@ -342,6 +373,14 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
             r.warnings = warnings;
             serde_json::to_value(r)?
         }
+        "link_cad_file" => {
+            let path = arg_s(a, "path").ok_or_else(|| domain::invalid("Parameter path fehlt"))?;
+            json!({"id": domain::cadfiles::link(db, &actor, need_i(a, "variant_id")?, &path, arg_s(a, "bemerkung").as_deref()).await?})
+        }
+        "unlink_cad_file" => {
+            domain::cadfiles::unlink(db, &actor, need_i(a, "id")?).await?;
+            json!({"ok": true})
+        }
         "audit_trail" => rows(misc::audit(db, arg_s(a, "table").as_deref(), arg_i(a, "row_id"), arg_i(a, "limit").unwrap_or(50)).await?),
         _ => return Err(anyhow!("Unbekanntes Werkzeug: {name}")),
     };
@@ -350,6 +389,11 @@ async fn call_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
 
 /// Handles one JSON-RPC message. Returns None for notifications.
 pub async fn handle(st: &Shared, msg: &J) -> Option<J> {
+    handle_in(st, &Session::default(), msg).await
+}
+
+/// [`handle`] within a client session.
+pub async fn handle_in(st: &Shared, sess: &Session, msg: &J) -> Option<J> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or(json!({}));
@@ -372,7 +416,7 @@ pub async fn handle(st: &Shared, msg: &J) -> Option<J> {
         }
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let ro = st.ai_readonly || st.db.readonly;
+            let ro = sess.readonly(st);
             Ok(json!({"tools": tools().into_iter().filter(|t| !ro || t.read_only).map(|t| json!({
                 "name": t.name,
                 "description": t.description,
@@ -383,7 +427,7 @@ pub async fn handle(st: &Shared, msg: &J) -> Option<J> {
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match call_tool(st, name, &args).await {
+            match call_tool(st, sess, name, &args).await {
                 Ok(v) => Ok(json!({
                     "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
                     "isError": false,
@@ -432,17 +476,46 @@ pub async fn http_get() -> Response {
     StatusCode::METHOD_NOT_ALLOWED.into_response()
 }
 
+/// Longest accepted message line (stdio, IPC).
+pub const LINE_LIMIT: u64 = 64 * 1024 * 1024;
+
 /// stdio transport: one JSON-RPC message per line.
 pub async fn run_stdio(st: Shared) -> Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut out = tokio::io::stdout();
-    while let Some(line) = lines.next_line().await? {
+    serve_lines(&st, &Session::default(), tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
+}
+
+/// Line-framed JSON-RPC over any stream (stdio, IPC): one message per line.
+pub async fn serve_lines<R, W>(st: &Shared, sess: &Session, mut r: R, mut out: W) -> Result<()>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = (&mut r).take(LINE_LIMIT).read_until(b'\n', &mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if buf.last() != Some(&b'\n') && n as u64 >= LINE_LIMIT {
+            anyhow::bail!("MCP-Nachricht länger als {} MB – Verbindung beendet", LINE_LIMIT >> 20);
+        }
+        let line = String::from_utf8_lossy(&buf);
         if line.trim().is_empty() {
             continue;
         }
         let resp = match serde_json::from_str::<J>(&line) {
-            Ok(m) => handle(&st, &m).await,
+            // JSON-RPC 2.0: an empty batch is an invalid request
+            Ok(J::Array(batch)) if batch.is_empty() => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid Request: leeres Batch"}})),
+            Ok(J::Array(batch)) => {
+                let mut res = Vec::new();
+                for m in &batch {
+                    res.extend(handle_in(st, sess, m).await);
+                }
+                (!res.is_empty()).then_some(J::Array(res))
+            }
+            Ok(m) => handle_in(st, sess, &m).await,
             Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("Parse error: {e}")}})),
         };
         if let Some(r) = resp {
