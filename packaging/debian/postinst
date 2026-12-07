@@ -1,12 +1,14 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 ElageR contributors
 # SPDX-License-Identifier: AGPL-3.0-only
-# Enable the ElageR user service for all users (starts at their next login).
+# Enable the ElageR user service for all users (starts at their next login),
+# only on the first installation: an upgrade keeps an admin's
+# "systemctl --global disable elager".
 set -e
-if [ "$1" = configure ] && command -v systemctl >/dev/null 2>&1; then
+if [ "$1" = configure ] && [ -z "$2" ] && command -v systemctl >/dev/null 2>&1; then
     systemctl --global enable elager.service >/dev/null 2>&1 || true
-    if [ -z "$2" ]; then
-        echo "ElageR-Dienst eingeschaltet: startet bei der nächsten Anmeldung."
-        echo "Sofort starten: systemctl --user start elager  ·  Für einen Benutzer abschalten: systemctl --user mask --now elager"
-    fi
+    echo "ElageR-Dienst eingeschaltet: startet bei der nächsten Anmeldung."
+    echo "Sofort starten: systemctl --user start elager  ·  Für einen Benutzer abschalten: systemctl --user mask --now elager"
+    echo "Mehrere Benutzer: jedem einen eigenen Port geben ([Server] Bind in ~/.config/elager/ElageR.ini)."
 fi
 exit 0

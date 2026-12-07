@@ -1,6 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  import { untrack } from 'svelte';
   import { api, qs } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
   import { qty, money, dateTime } from '../lib/format.js';
@@ -38,8 +39,11 @@
   let stockEntry = $state(null);
   let stockVariant = $state(null);
 
+  // the part the loaded data belongs to, so a reload can tell itself apart from a switch
+  let dFor = null;
   async function load() {
-    try { d = await api.get(`/parts/${id}`); } catch (e) { fail(e); }
+    const want = id;
+    try { const r = await api.get(`/parts/${want}`); dFor = want; d = r; } catch (e) { fail(e); }
   }
   $effect(() => { load(); });
 
@@ -47,12 +51,21 @@
   const PART_KEYS = ['bezeichnung', 'tree_typ_id', 'beschreibung', 'info', 'handbuch'];
   let form = $state({});
   let base = {};
+  let formFor = null;
+  const norm = (v) => (v === '' || v === undefined ? null : v);
   $effect(() => {
     if (!d) return;
-    base = Object.fromEntries(PART_KEYS.map((k) => [k, d.bauteil[k] ?? null]));
-    form = { ...base };
+    const fresh = Object.fromEntries(PART_KEYS.map((k) => [k, d.bauteil[k] ?? null]));
+    untrack(() => {
+      // a reload of the same part (after saving a variant, supplier or storage entry)
+      // keeps the fields the user has changed but not saved yet; only a new part resets the form
+      const next = { ...fresh };
+      if (formFor === dFor) for (const k of PART_KEYS) if (norm(form[k]) !== norm(base[k])) next[k] = form[k];
+      base = fresh;
+      form = next;
+      formFor = dFor;
+    });
   });
-  const norm = (v) => (v === '' || v === undefined ? null : v);
   const dirty = $derived(!!d && PART_KEYS.some((k) => norm(form[k]) !== norm(base[k])));
   // leaving the popup (✕, Esc, back, menu) with unsaved changes asks first
   $effect(() => {

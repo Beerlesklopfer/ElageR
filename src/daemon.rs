@@ -46,6 +46,8 @@ pub fn detach(bind: SocketAddr, log: &Path, open_browser: bool) -> Result<()> {
         bail!("Im Hintergrund wird ein fester Port gebraucht (--bind …:8484); mit Port 0 nur zusammen mit -f");
     }
     if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
+        // never join (or open the browser on) the server of another OS user
+        check_port_owner(bind)?;
         if is_elager(probe) {
             let url = browser_url(bind);
             if open_browser {
@@ -125,9 +127,99 @@ fn probe_addr(bind: SocketAddr) -> SocketAddr {
     }
 }
 
-/// Whether ElageR already answers on the port of `bind`.
+/// Whether ElageR of this OS user already answers on the port of `bind`.
 pub fn elager_running(bind: SocketAddr) -> bool {
-    bind.port() != 0 && is_elager(probe_addr(bind))
+    bind.port() != 0 && !matches!(listener_owner(bind.port()), Owner::Foreign(_)) && is_elager(probe_addr(bind))
+}
+
+/// Exit code when the port is held by a program of another OS user (sysexits
+/// EX_NOPERM): the systemd unit neither restarts nor fails on it
+/// (RestartPreventExitStatus/SuccessExitStatus), and nothing joins that instance.
+pub const EXIT_FOREIGN_PORT: i32 = 77;
+
+/// Error marker: the port belongs to another OS user, mapped to [`EXIT_FOREIGN_PORT`].
+#[derive(Debug)]
+pub struct ForeignPort {
+    pub port: u16,
+    pub uid: u32,
+}
+
+impl std::fmt::Display for ForeignPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Port {} gehört einem Programm eines anderen Benutzers (UID {}). ElageR verbindet sich nie mit der Instanz \
+             eines anderen Benutzers – mit --bind bzw. [Server] Bind in der ElageR.ini einen eigenen Port wählen.",
+            self.port, self.uid
+        )
+    }
+}
+
+impl std::error::Error for ForeignPort {}
+
+/// Who listens on a TCP port of this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// At least one listening socket belongs to this user.
+    Own,
+    /// Only other users listen (first foreign UID).
+    Foreign(u32),
+    /// Nobody listens, or it cannot be told (not Linux, /proc unreadable).
+    Unknown,
+}
+
+/// Owner of the listening sockets on `port` (Linux: UID column of /proc/net/tcp and tcp6).
+pub fn listener_owner(port: u16) -> Owner {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        let mut uids = Vec::new();
+        for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            if let Ok(text) = std::fs::read_to_string(f) {
+                uids.extend(listening_uids(&text, port));
+            }
+        }
+        owner_of(&uids, me)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = port;
+        Owner::Unknown
+    }
+}
+
+fn owner_of(uids: &[u32], me: u32) -> Owner {
+    if uids.contains(&me) {
+        Owner::Own
+    } else {
+        uids.first().map_or(Owner::Unknown, |u| Owner::Foreign(*u))
+    }
+}
+
+/// UIDs of the sockets in LISTEN state on `port` in a /proc/net/tcp{,6} table.
+fn listening_uids(text: &str, port: u16) -> Vec<u32> {
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            // sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid ...
+            let (local, st, uid) = (f.get(1)?, f.get(3)?, f.get(7)?);
+            let p = u16::from_str_radix(local.rsplit(':').next()?, 16).ok()?;
+            (p == port && *st == "0A").then(|| uid.parse().ok()).flatten()
+        })
+        .collect()
+}
+
+/// Fails with [`ForeignPort`] when only another OS user listens on the port of `bind`.
+pub fn check_port_owner(bind: SocketAddr) -> Result<()> {
+    if bind.port() == 0 {
+        return Ok(());
+    }
+    match listener_owner(bind.port()) {
+        Owner::Foreign(uid) => Err(ForeignPort { port: bind.port(), uid }.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Exit code for "no database configured" (sysexits EX_CONFIG); the systemd
@@ -222,6 +314,30 @@ pub fn remove_pid_file(log: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listening_uids_from_proc_table() {
+        let t = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+   0: 0100007F:2124 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 1 1 0000000000000000 100 0 0 10 0\n\
+   1: 0100007F:2124 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1002        0 2 1 0000000000000000 20 4 30 10 -1\n\
+   2: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 3 1 0000000000000000 100 0 0 10 0\n";
+        assert_eq!(listening_uids(t, 8484), vec![1001]);
+        assert_eq!(listening_uids(t, 8080), vec![0]);
+        assert!(listening_uids(t, 9999).is_empty());
+        assert_eq!(owner_of(&[1001], 1001), Owner::Own);
+        assert_eq!(owner_of(&[1001, 1002], 1002), Owner::Own);
+        assert_eq!(owner_of(&[1001], 1002), Owner::Foreign(1001));
+        assert_eq!(owner_of(&[], 1002), Owner::Unknown);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn own_listener_is_recognised() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert_eq!(listener_owner(port), Owner::Own);
+        assert!(check_port_owner(l.local_addr().unwrap()).is_ok());
+    }
 
     #[test]
     fn browser_url_uses_localhost_for_unspecified() {
