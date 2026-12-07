@@ -383,13 +383,13 @@ pub async fn handle(st: &Shared, msg: &J) -> Option<J> {
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match call_tool(st, name, &args).await.map_err(crate::db::user_error) {
+            match call_tool(st, name, &args).await {
                 Ok(v) => Ok(json!({
                     "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
                     "isError": false,
                 })),
                 // Tool errors are results, so the model can read and react to them.
-                Err(e) => Ok(json!({"content": [{"type": "text", "text": format!("Fehler: {e:#}")}], "isError": true})),
+                Err(e) => Ok(json!({"content": [{"type": "text", "text": format!("Fehler: {:#}", crate::db::user_error(e))}], "isError": true})),
             }
         }
         "resources/list" => Ok(json!({"resources": []})),
