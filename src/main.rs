@@ -10,6 +10,7 @@ mod daemon;
 mod db;
 mod domain;
 mod files;
+mod instance;
 mod mcp;
 mod settings;
 mod web;
@@ -92,6 +93,8 @@ enum Cmd {
     },
     /// Create a new, empty EleLa-compatible SQLite database.
     NewDb { path: PathBuf },
+    /// List the running ElageR instances of this user.
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -204,6 +207,9 @@ async fn run() -> Result<()> {
             Some(_) => bail!("-m/--mcp startet nur den MCP-Server über stdin/stdout und lässt sich nicht mit einem anderen Befehl kombinieren"),
         }
     }
+    // what the user gave explicitly, for the server `--mcp` may have to start
+    let passthrough = serve_passthrough(&cli);
+    let explicit_ai_user = cli.ai_user.clone();
     let elager_ini = settings::ElagerIni::load(settings::elager_ini_path(cli.config.as_deref()))?;
     apply_elager_ini(&mut cli, &elager_ini)?;
     // `serve` runs in the background unless -f/--foreground: start a detached copy and return.
@@ -213,6 +219,9 @@ async fn run() -> Result<()> {
     };
     if let Some(bind) = serve_bind {
         if !cli.foreground && !daemon::is_child() {
+            // refuse in the terminal, before detaching (the background process checks again)
+            let (url, _) = db_url(&cli)?;
+            refuse_if_running(&url, bind, cli.no_browser).await?;
             return daemon::detach(bind, &cli.log.clone().unwrap_or_else(daemon::default_log));
         }
     }
@@ -229,8 +238,55 @@ async fn run() -> Result<()> {
     if let Some(Cmd::NewDb { path }) = &cli.cmd {
         return new_db(path).await;
     }
+    if let Some(Cmd::Status) = &cli.cmd {
+        return instance::status().await;
+    }
 
     let (url, ini_path) = db_url(&cli)?;
+    let display_url = db::redact_url(&url);
+    let kind = instance::Kind::db(&url)?;
+    let standalone = std::env::var_os(instance::STANDALONE_ENV).is_some_and(|v| v == "1");
+    if stdio_mcp && !standalone {
+        // never open the database next to a running instance: proxy to it
+        let readonly = cli.readonly || cli.ai_readonly;
+        mcp_client(&kind, readonly, explicit_ai_user.as_deref(), &passthrough).await?;
+        // stdin may still be held by a blocking reader thread; do not wait for it
+        std::process::exit(0);
+    }
+
+    // One process per database (and per port): claim the IPC endpoints before connecting.
+    let (mcp_tx, mcp_rx) = tokio::sync::watch::channel::<Option<api::Shared>>(None);
+    let mut ipc = Vec::new();
+    match &cli.cmd {
+        Some(Cmd::Serve) => {
+            let bind = cli.bind.expect("set by apply_elager_ini");
+            let hello = instance::Hello::new(&display_url, Some(bind), "serve", cli.readonly, cli.ai_readonly);
+            ipc.push(claim(&kind, hello.clone(), Some(mcp_rx.clone()), |h| db_taken(&display_url, h)).await?);
+            if bind.port() != 0 {
+                ipc.push(claim(&instance::Kind::Port(bind.port()), hello, None, |h| port_taken(bind.port(), h)).await?);
+            }
+        }
+        Some(Cmd::Mcp) => {
+            let hello = instance::Hello::new(&display_url, None, "mcp", cli.readonly, cli.ai_readonly);
+            ipc.push(claim(&kind, hello, Some(mcp_rx.clone()), |h| db_taken(&display_url, h)).await?);
+        }
+        Some(Cmd::Db { cmd: DbCmd::Install | DbCmd::Uninstall { .. } }) => {
+            let hello = instance::Hello::new(&display_url, None, "admin", cli.readonly, true);
+            ipc.push(claim(&kind, hello, None, |h| match h {
+                Some(h) => format!(
+                    "Für die Datenbank {display_url} läuft ElageR ({}). Bitte diese Instanz zuerst beenden, dann den Befehl wiederholen.",
+                    h.describe()
+                ),
+                None => db_taken(&display_url, None),
+            })
+            .await?);
+        }
+        _ => {}
+    }
+    for g in &ipc {
+        tracing::info!("IPC: {}", g.endpoint().display());
+    }
+
     let files = files::FileAccess::new(&cli.doc_root, &cli.path_map)?;
     let db = db::Db::connect(db::ConnectOptions {
         url,
@@ -274,11 +330,20 @@ async fn run() -> Result<()> {
                 settings_locked: settings_locked.clone(),
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
+            let _ = mcp_tx.send(Some(state.clone()));
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
             let app = api::router(state);
-            let listener = tokio::net::TcpListener::bind(bind)
-                .await
-                .with_context(|| format!("Port {bind} belegt?"))?;
+            let listener = tokio::net::TcpListener::bind(bind).await.map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AddrInUse {
+                    anyhow::anyhow!(
+                        "Port {} ist bereits von einem anderen Programm belegt (keine ElageR-Instanz mit Einzelinstanz-Prüfung). \
+                         Das Programm beenden oder mit --bind einen anderen Port wählen.",
+                        bind.port()
+                    )
+                } else {
+                    anyhow::Error::new(e).context(format!("Adresse {bind} nicht nutzbar"))
+                }
+            })?;
             let url = format!("http://{}", if bind.ip().is_unspecified() { format!("localhost:{}", bind.port()) } else { bind.to_string() });
             tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
             if !no_browser {
@@ -306,6 +371,7 @@ async fn run() -> Result<()> {
                 settings_locked: Some("MCP über stdio".into()),
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
+            let _ = mcp_tx.send(Some(state.clone()));
             mcp::run_stdio(state).await?;
         }
         Cmd::Db { cmd } => match cmd {
@@ -332,9 +398,145 @@ async fn run() -> Result<()> {
                 println!("ElageR-Erweiterung entfernt{}.", if purge { " (inkl. Audit-Tabelle)" } else { "" });
             }
         },
-        Cmd::NewDb { .. } => unreachable!(),
+        Cmd::NewDb { .. } | Cmd::Status => unreachable!(),
+    }
+    drop(ipc);
+    Ok(())
+}
+
+/// Arguments for the `elager serve` that `elager --mcp` starts when no instance
+/// runs: only what was given explicitly (the ElageR.ini is read by the server
+/// itself). Database URL and token go through the environment, not argv.
+fn serve_passthrough(cli: &Cli) -> (Vec<std::ffi::OsString>, Vec<(&'static str, String)>) {
+    let mut a: Vec<std::ffi::OsString> = Vec::new();
+    let mut opt = |k: &str, v: std::ffi::OsString| {
+        a.push(k.into());
+        a.push(v);
+    };
+    let abs = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone()).into_os_string();
+    if let Some(p) = &cli.config {
+        opt("--config", abs(p));
+    }
+    if let Some(p) = &cli.ini {
+        opt("--ini", abs(p));
+    }
+    for d in &cli.doc_root {
+        opt("--doc-root", abs(d));
+    }
+    for m in &cli.path_map {
+        opt("--path-map", m.into());
+    }
+    if let Some(b) = cli.bind {
+        opt("--bind", b.to_string().into());
+    }
+    if let Some(l) = &cli.log {
+        opt("--log", abs(l));
+    }
+    if let Some(u) = &cli.user {
+        opt("--user", u.into());
+    }
+    if let Some(u) = &cli.ai_user {
+        opt("--ai-user", u.into());
+    }
+    if cli.readonly {
+        a.push("--readonly".into());
+    }
+    if cli.ai_readonly {
+        a.push("--ai-readonly".into());
+    }
+    let mut env = Vec::new();
+    if let Some(d) = &cli.db {
+        env.push(("ELAGER_DB_URL", d.clone()));
+    }
+    if let Some(t) = &cli.token {
+        env.push(("ELAGER_TOKEN", t.clone()));
+    }
+    (a, env)
+}
+
+fn db_taken(display_url: &str, h: Option<&instance::Hello>) -> String {
+    match h {
+        Some(h) => format!(
+            "Für die Datenbank {display_url} läuft bereits ElageR ({}). Es darf nur ein ElageR-Prozess je Datenbank laufen.",
+            h.describe()
+        ),
+        None => format!(
+            "Die Datenbank {display_url} ist von einem anderen ElageR-Prozess belegt, der nicht antwortet. \
+             Es darf nur ein ElageR-Prozess je Datenbank laufen."
+        ),
+    }
+}
+
+fn port_taken(port: u16, h: Option<&instance::Hello>) -> String {
+    match h {
+        Some(h) => format!(
+            "Port {port} ist bereits von ElageR belegt ({}). Es darf nur ein ElageR-Prozess je Port laufen – mit --bind einen anderen Port wählen.",
+            h.describe()
+        ),
+        None => format!("Port {port} ist von einem anderen ElageR-Prozess belegt, der nicht antwortet. Mit --bind einen anderen Port wählen."),
+    }
+}
+
+/// Claims an IPC endpoint and starts answering on it, or fails with `refuse`'s message.
+async fn claim(
+    kind: &instance::Kind,
+    hello: instance::Hello,
+    mcp: Option<tokio::sync::watch::Receiver<Option<api::Shared>>>,
+    refuse: impl FnOnce(Option<&instance::Hello>) -> String,
+) -> Result<instance::Guard> {
+    match instance::Claim::acquire(kind).await? {
+        Ok(c) => Ok(c.serve(hello, mcp)),
+        Err(h) => bail!("{}", refuse(h.as_ref())),
+    }
+}
+
+/// Before detaching `serve`: is an instance already running for this database or port?
+async fn refuse_if_running(url: &str, bind: SocketAddr, no_browser: bool) -> Result<()> {
+    let display_url = db::redact_url(url);
+    if let Some(h) = instance::running(&instance::Kind::db(url)?).await {
+        if let Some(u) = h.url() {
+            if !no_browser {
+                let _ = open::that_detached(&u);
+                eprintln!("ElageR läuft bereits – öffne {u}");
+            }
+        }
+        bail!("{}", db_taken(&display_url, Some(&h)));
+    }
+    if bind.port() != 0 {
+        if let Some(h) = instance::running(&instance::Kind::Port(bind.port())).await {
+            bail!("{}", port_taken(bind.port(), Some(&h)));
+        }
     }
     Ok(())
+}
+
+/// `elager --mcp`: talks to the running instance of the database (starting
+/// one if needed) and never opens the database itself.
+async fn mcp_client(
+    kind: &instance::Kind,
+    readonly: bool,
+    ai_user: Option<&str>,
+    passthrough: &(Vec<std::ffi::OsString>, Vec<(&'static str, String)>),
+) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let h = loop {
+        match instance::probe(kind).await {
+            instance::Probe::Running(h) => break h,
+            // locked, but not answering yet: probably just starting
+            instance::Probe::Busy if std::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await
+            }
+            instance::Probe::Busy => bail!("Die ElageR-Instanz dieser Datenbank antwortet nicht auf dem IPC-Kanal"),
+            instance::Probe::Absent => {
+                tracing::info!("Keine ElageR-Instanz für diese Datenbank – starte 'elager serve' im Hintergrund");
+                break instance::spawn_serve(kind, &passthrough.0, &passthrough.1)
+                    .await
+                    .context("MCP braucht eine laufende ElageR-Instanz")?;
+            }
+        }
+    };
+    tracing::info!("MCP über die laufende ElageR-Instanz ({}) · IPC {}", h.describe(), h.endpoint);
+    instance::mcp_proxy(&h.endpoint, readonly, ai_user).await
 }
 
 /// Reference schema of EleLa V4.2 (dumped from the EleLa demo database).

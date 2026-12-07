@@ -4,6 +4,16 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-07 – Nur eine ElageR-Instanz je Datenbank und je Port (PR `feat/einzelinstanz`)
+
+- Jeder ElageR-Prozess, der eine Datenbank benutzt, meldet sich über einen lokalen IPC-Kanal an: Linux/macOS Unix-Socket `$XDG_RUNTIME_DIR/elager/db-<hash>.sock` (ohne `XDG_RUNTIME_DIR`: `/run/user/<uid>/elager`, sonst `~/.local/state/elager/run` bzw. macOS `~/Library/Application Support/ElageR/run`; Ordner 0700, Socket 0600), Windows Named Pipe `\\.\pipe\elager-db-<hash>`. Der Hash (FNV-1a, 64 bit) stammt aus der Datenbank-Identität ohne Zugangsdaten: SQLite der absolute Dateipfad, PostgreSQL/MySQL Server, Port und Datenbankname.
+- Ein zweites `elager serve` für dieselbe Datenbank bricht vor dem Verbindungsaufbau ab und nennt PID, Adresse und Modus der laufenden Instanz; im Hintergrundbetrieb geschieht das noch im Terminal, und ohne `--no-browser` öffnet sich die Oberfläche der laufenden Instanz. Ebenso abgelehnt: ein zweiter ElageR-Server auf demselben Port (auch mit anderer Datenbank, über `port-<port>.sock`). Belegt ein fremdes Programm den Port, gibt es eine klare deutsche Meldung.
+- `elager --mcp` (und `elager mcp`) öffnet die Datenbank nicht mehr selbst, sondern reicht stdin/stdout an die laufende Instanz weiter. Läuft keine, startet es `elager serve` im Hintergrund (gleiche Optionen, ohne Browser) und verbindet sich, sobald diese antwortet; die Instanz läuft danach weiter. Die MCP-Werkzeuge sind dieselben wie unter `/mcp`. `--ai-readonly` am Client schränkt nur dessen Sitzung ein. **Die MCP-Einrichtung in Claude Code (`/usr/bin/elager --mcp --ini …`) kann bleiben wie sie ist.** `ELAGER_MCP_STANDALONE=1` stellt das alte Verhalten her (nur für Tests; auch dann gilt die Sperre je Datenbank).
+- Sperre ohne Wettlauf: Unter Linux/macOS hält die Instanz eine `flock`-Sperre auf `db-<hash>.lock`; ein Socket, der ohne Sperre herumliegt (Absturz, `kill -9`), gilt als veraltet und wird entfernt. Beim Beenden (Strg+C, `SIGTERM`) wird der Socket gelöscht.
+- `elager db install`/`uninstall` verweigern, solange eine Instanz für die Datenbank läuft („zuerst beenden“); `db info`/`db ddl` laufen weiter.
+- Neuer Befehl `elager status`: listet die laufenden Instanzen mit PID, Adresse, Datenbank und IPC-Pfad. Der Start meldet den IPC-Pfad im Log.
+- Integrationstests (`tests/einzelinstanz.rs`) mit Wegwerf-SQLite-Datenbanken; Windows-Teil (Named Pipes) ungetestet.
+
 ### 2026-12-03 – Deploy-Skripte (PR `feat/lieferanten-api`)
 
 - `deploy.sh` (bash) und `deploy.fish` (fish): bauen Oberfläche und Programm, erzeugen in `dist/` ein `elager-<version>-linux-x86_64.tar.gz`, ein Debian-Paket `elager_<version>_amd64.deb` (mit `dpkg-deb`, sonst übersprungen) und `SHA256SUMS`, und installieren nach `/usr/bin/elager`.

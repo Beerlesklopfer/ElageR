@@ -48,7 +48,13 @@ pub fn detach(bind: SocketAddr, log: &Path) -> Result<()> {
         bail!("Im Hintergrund wird ein fester Port gebraucht (--bind …:8484); mit Port 0 nur zusammen mit -f");
     }
     if TcpStream::connect_timeout(&probe, Duration::from_millis(300)).is_ok() {
-        bail!("Port {probe} ist schon belegt – läuft ElageR bereits? (PID siehe {})", pid_file(log).display());
+        // ElageR instances were already asked over IPC (see instance.rs)
+        bail!(
+            "Port {} ist bereits von einem anderen Programm belegt (keine ElageR-Instanz mit Einzelinstanz-Prüfung; \
+             eine ältere ElageR-Version? PID siehe {}). Das Programm beenden oder mit --bind einen anderen Port wählen.",
+            bind.port(),
+            pid_file(log).display()
+        );
     }
     let exe = std::env::current_exe().context("Programmpfad nicht ermittelbar")?;
     let mut cmd = Command::new(exe);

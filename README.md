@@ -19,6 +19,9 @@ elager --db 'postgres://user:pass@host/EleLa'
 
 # neue, leere EleLa-kompatible Datenbank
 elager new-db Lager.sq3
+
+# laufende Instanzen anzeigen
+elager status
 ```
 
 Wichtige Optionen von `elager serve`:
@@ -27,7 +30,7 @@ Wichtige Optionen von `elager serve`:
 |---|---|
 | `-f`, `--foreground` | im Vordergrund bleiben; ohne diese Option startet `serve` im Hintergrund, meldet PID und Logdatei und kehrt zurück |
 | `--log DATEI` | Logdatei des Hintergrundbetriebs (Standard: Linux `~/.local/state/elager/elager.log`, macOS `~/Library/Logs/ElageR/elager.log`, Windows `%LOCALAPPDATA%\ElageR\elager.log`; daneben `elager.pid`) |
-| `-m`, `--mcp` | nur MCP über stdin/stdout (wie `elager mcp`), ohne HTTP-Server und ohne Hintergrundbetrieb |
+| `-m`, `--mcp` | MCP über stdin/stdout (wie `elager mcp`): reicht an die laufende Instanz der Datenbank weiter und startet sie bei Bedarf im Hintergrund |
 | `--config DATEI` | eigene Einstellungsdatei `ElageR.ini` (Standard: neben dem Programm, falls vorhanden, sonst Linux `~/.config/elager/ElageR.ini`, macOS `~/Library/Application Support/ElageR/ElageR.ini`, Windows `%APPDATA%\ElageR\ElageR.ini`) |
 | `--bind 0.0.0.0:8484` | im Netz erreichbar machen (dann unbedingt `--token` setzen) |
 | `--token GEHEIM` | Bearer-Token für `/api` und `/mcp` |
@@ -39,6 +42,8 @@ Wichtige Optionen von `elager serve`:
 | `--path-map VON=NACH` | EleLa-Pfade übersetzen, z. B. `'\\PDC\Users=/mnt/pdc'` oder `H:=/mnt/h` (mehrfach möglich; ist das Projektverzeichnis in EleLa leer: `'($P)=/srv/projekte'`) |
 
 **Hintergrundbetrieb:** `elager serve` startet sich selbst losgelöst vom Terminal neu (Linux/macOS: eigene Sitzung, Windows: ohne Konsole) und wartet, bis der Server antwortet. Schlägt der Start fehl, zeigt es das Ende der Logdatei. Beenden mit `kill <PID>` bzw. `taskkill /F /PID <PID>`. Für systemd (`Type=simple`) oder zur Fehlersuche `-f` verwenden. `elager mcp`, `db` und `new-db` laufen immer im Vordergrund.
+
+**Eine Instanz je Datenbank und je Port:** Jeder ElageR-Prozess meldet sich über einen lokalen IPC-Kanal an (Linux/macOS: Unix-Socket `$XDG_RUNTIME_DIR/elager/db-<hash>.sock` bzw. `port-<port>.sock`, ohne `XDG_RUNTIME_DIR` unter `/run/user/<uid>/elager` oder `~/.local/state/elager/run`, macOS `~/Library/Application Support/ElageR/run`; Windows: Named Pipe `\\.\pipe\elager-db-<hash>`). Ein zweites `elager serve` für dieselbe Datenbank oder denselben Port bricht mit PID, Adresse und Datenbank der laufenden Instanz ab (ohne `--no-browser` öffnet es deren Oberfläche). `elager db install`/`uninstall` verlangen, dass die Instanz vorher beendet wird. `elager status` listet die laufenden Instanzen.
 
 Fremde Webseiten haben keinen Zugriff: `/api` und `/mcp` lehnen Anfragen mit fremdem `Origin` ab; bei Bindung an `127.0.0.1` werden nur Loopback-Hostnamen (`localhost`, `127.x.x.x`, `[::1]`) akzeptiert. Ein Reverse-Proxy vor einem Loopback-gebundenen ElageR muss daher den Host nicht durchreichen (bei nginx kein `proxy_set_header Host $host`).
 
@@ -58,7 +63,7 @@ ElageR spricht das Model Context Protocol – 31 Werkzeuge zum Suchen, Prüfen u
 claude mcp add --transport http elager http://127.0.0.1:8484/mcp
 ```
 
-**Lokal (stdio)**, z. B. Claude Code oder Claude Desktop. `-m`/`--mcp` startet nur den MCP-Server über stdin/stdout – keinen HTTP-Server, kein Hintergrundbetrieb; eine bereits laufende Instanz stört also nicht:
+**Lokal (stdio)**, z. B. Claude Code oder Claude Desktop. `-m`/`--mcp` öffnet die Datenbank nicht selbst, sondern reicht stdin/stdout an die laufende ElageR-Instanz dieser Datenbank weiter (IPC). Läuft keine, startet es `elager serve` im Hintergrund (ohne Browser, mit denselben Optionen) und verbindet sich dann; die Instanz läuft danach weiter. `--ai-readonly` am Client schränkt nur dessen Sitzung ein. (`ELAGER_MCP_STANDALONE=1` stellt das alte Verhalten mit eigener Datenbankverbindung her – nur für Tests.)
 
 ```sh
 claude mcp add --scope user elager -- /usr/bin/elager --mcp --ini /pfad/EleLa.ini
