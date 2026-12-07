@@ -7,6 +7,7 @@
      linked directly to the variant (STEP, SolidCraft, GLB …) live in ElageR's
      table elager_cad and work for variants with or without package. -->
 <script>
+  import { untrack } from 'svelte';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
@@ -108,12 +109,18 @@
       onchange?.();
     } catch (err) { fail(err); }
   }
-  $effect(() => { if (!lookups.packages.length) loadLookups().catch(() => {}); });
+  // load the package list once (an empty list must not trigger reloading forever)
+  let lookupsTried = false;
+  $effect(() => {
+    if (lookupsTried || untrack(() => lookups.packages.length)) return;
+    lookupsTried = true;
+    loadLookups().catch(() => {});
+  });
 
   function fileStatus(f) {
-    if (!f.exists) return { cls: 'bad', text: t('cad.missing') };
+    // existence is only checked inside the released document folders
     if (!f.allowed) return { cls: 'warn', text: t('cad.not_released') };
-    return { cls: 'ok', text: t('cad.found') };
+    return f.exists ? { cls: 'ok', text: t('cad.found') } : { cls: 'bad', text: t('cad.missing') };
   }
 
   function libStatus(item) {
@@ -210,7 +217,7 @@
       <div class="app">
         <h4>{t('cad.files')}</h4>
         {#if !cad.files_available}
-          <p class="muted small">{t('cad.files_unavailable')}</p>
+          <p class="muted small">{cad.extension_version == null ? t('cad.files_no_extension') : t('cad.files_pending')}</p>
         {:else}
           <p class="muted small">{t('cad.files_hint')}</p>
           {#if !v.files.length}

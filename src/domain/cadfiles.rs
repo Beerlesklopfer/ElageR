@@ -19,8 +19,21 @@ pub const TABLE: &str = "elager_cad";
 const MAX_PATH: usize = 500;
 const MAX_NOTE: usize = 255;
 
-fn missing_table() -> anyhow::Error {
-    conflict("CAD-Dateien an Varianten brauchen die ElageR-Erweiterung v2 (Tabelle elager_cad): ElageR einmal ohne --readonly starten oder „elager db install“ ausführen")
+/// Version of the ElageR extension that brings `elager_cad`.
+pub const MIN_DDL_VERSION: i64 = 2;
+
+async fn missing_table(db: &Db) -> anyhow::Error {
+    if db.schema().await.elager_ddl_version.is_none() {
+        conflict("CAD-Dateien an Varianten brauchen die ElageR-Erweiterung in der Datenbank; sie ist nicht installiert – bitte an den Administrator wenden")
+    } else {
+        conflict("CAD-Dateien an Varianten sind noch nicht eingerichtet: die Tabelle elager_cad wird beim nächsten Start des ElageR-Servers (ohne --readonly) angelegt")
+    }
+}
+
+/// The database refused a second identical link (unique index), e.g. two clients at once.
+fn is_unique_violation(e: &anyhow::Error) -> bool {
+    let m = format!("{e:#}").to_lowercase();
+    m.contains("unique") || m.contains("duplicate")
 }
 
 /// One linked file with its state on this server.
@@ -57,21 +70,48 @@ pub fn kind_of(path: &str) -> &'static str {
     }
 }
 
-/// Normalises a path as entered: trimmed, without surrounding quotes and `file://`.
+/// Normalises a path as entered: trimmed, without surrounding quotes; a `file://`
+/// URL becomes a path (percent-decoded, `file:///C:/x` → `C:/x`).
 pub fn normalize(path: &str) -> String {
     let s = path.trim().trim_matches('"').trim();
-    s.strip_prefix("file://").unwrap_or(s).to_string()
+    let Some(url) = s.strip_prefix("file://") else { return s.to_string() };
+    let p = percent_encoding::percent_decode_str(url).decode_utf8_lossy().into_owned();
+    // `file://localhost/x` → `/x`
+    let p = p.strip_prefix("localhost").map(str::to_string).unwrap_or(p);
+    let b = p.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        return p[1..].to_string();
+    }
+    p
 }
 
-/// State of a file on this server: (exists, allowed, viewable).
+/// UNC path (`\\server\share`, `//server/share`) after translation.
+fn is_unc(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    s.starts_with("\\\\") || s.starts_with("//")
+}
+
+/// State of a file on this server: (exists, allowed, viewable). Existence is only
+/// reported inside the released document folders, so the listing cannot probe
+/// arbitrary paths; a UNC path not mapped by `--path-map` is not touched at all
+/// (no network access on every display) unless a document root is itself UNC.
 pub fn file_state(fa: &FileAccess, ph: &Placeholders, raw: &str) -> (bool, bool, bool) {
+    let Some(t) = fa.translate(raw, ph) else { return (false, false, false) };
+    // canonical roots: Windows `\\?\UNC\server\…` (`\\?\C:\…` is local), Unix `//server/…`
+    let unc_root = |r: &std::path::PathBuf| {
+        let r = r.to_string_lossy();
+        r.starts_with("\\\\?\\UNC\\") || r.starts_with("//")
+    };
+    if is_unc(&t) && !fa.roots.iter().any(unc_root) {
+        return (false, false, false);
+    }
     match fa.resolve(raw, ph) {
         Some(c) => {
             let exists = c.is_file();
             let viewable = exists && (kind_of(&c.to_string_lossy()) == "sc" || crate::files::mesh_for(fa, &c).is_some());
             (exists, true, viewable)
         }
-        None => (fa.translate(raw, ph).is_some_and(|p| p.is_file()), false, false),
+        None => (false, false, false),
     }
 }
 
@@ -83,9 +123,11 @@ pub fn local_state(fa: &FileAccess, p: &Path) -> (bool, bool) {
     }
 }
 
-/// The table exists (extension v2 installed).
+/// Extension v2 is installed (version recorded and the table exists). A table
+/// without the version may still be under construction by a concurrent upgrade.
 pub async fn available(db: &Db) -> bool {
-    db.schema().await.has_table(TABLE)
+    let s = db.schema().await;
+    s.elager_ddl_version.is_some_and(|v| v >= MIN_DDL_VERSION) && s.has_table(TABLE)
 }
 
 /// Stored rows (without file checks) per variant GUID.
@@ -145,7 +187,7 @@ pub async fn link(db: &Db, actor: &Actor, variant_id: i64, path: &str, bemerkung
         return Err(conflict("Datenbank ist schreibgeschützt geöffnet (--readonly) – CAD-Dateien können nicht zugeordnet werden"));
     }
     if !available(db).await {
-        return Err(missing_table());
+        return Err(missing_table(db).await);
     }
     let path = normalize(path);
     if path.is_empty() {
@@ -168,11 +210,16 @@ pub async fn link(db: &Db, actor: &Actor, variant_id: i64, path: &str, bemerkung
     if dup.as_i64().is_some() {
         return Err(conflict(format!("Die Datei {path} ist dieser Variante bereits zugeordnet")));
     }
-    tx.execute(
-        "INSERT INTO elager_cad (variante_guid, path, kind, bemerkung) VALUES (?, ?, ?, ?)",
-        &[Value::Text(guid), Value::Text(path.clone()), Value::Text(kind_of(&path).into()), note.map(Value::Text).unwrap_or(Value::Null)],
-    )
-    .await?;
+    let ins = tx
+        .execute(
+            "INSERT INTO elager_cad (variante_guid, path, kind, bemerkung) VALUES (?, ?, ?, ?)",
+            &[Value::Text(guid), Value::Text(path.clone()), Value::Text(kind_of(&path).into()), note.map(Value::Text).unwrap_or(Value::Null)],
+        )
+        .await;
+    match ins {
+        Err(e) if is_unique_violation(&e) => return Err(conflict(format!("Die Datei {path} ist dieser Variante bereits zugeordnet"))),
+        r => r?,
+    };
     let id = tx
         .scalar("SELECT ID FROM elager_cad WHERE variante_guid = ? AND path = ?", &key)
         .await?
@@ -188,7 +235,7 @@ pub async fn unlink(db: &Db, actor: &Actor, id: i64) -> Result<()> {
         return Err(conflict("Datenbank ist schreibgeschützt geöffnet (--readonly) – CAD-Dateien können nicht entfernt werden"));
     }
     if !available(db).await {
-        return Err(missing_table());
+        return Err(missing_table(db).await);
     }
     let mut tx = db.begin(&actor.user).await?;
     let n = tx.execute("DELETE FROM elager_cad WHERE ID = ?", &[Value::Int(id)]).await?.rows_affected;
@@ -231,12 +278,7 @@ pub mod tests {
     /// Installs extension v1 as it was before this version (triggers + audit, no elager_cad).
     async fn install_v1(db: &Db) {
         let tables = crate::db::ddl::stamped_tables(&*db.schema().await);
-        for s in crate::db::ddl::install_statements(db.backend, &tables) {
-            if s.contains("elager_cad") {
-                continue;
-            }
-            db.execute_raw(&s.replace("VALUES ('ddl_version', 2,", "VALUES ('ddl_version', 1,")).await.unwrap();
-        }
+        crate::db::ddl::run(db, &crate::db::ddl::base_statements(db.backend, &tables)).await.unwrap();
         db.reload_schema().await.unwrap();
         assert_eq!(db.schema().await.elager_ddl_version, Some(1));
         assert!(!db.schema().await.has_table(TABLE));
@@ -358,6 +400,9 @@ pub mod tests {
         assert_eq!(kind_of("g.FCStd"), "fcstd");
         assert_eq!(kind_of("a.dir/noext"), "other");
         assert_eq!(normalize("  \"file:///a/b.step\" "), "/a/b.step");
+        assert_eq!(normalize("file:///C:/x/Mein%20Teil.step"), "C:/x/Mein Teil.step");
+        assert_eq!(normalize("file://localhost/a%25b.sc"), "/a%b.sc");
+        assert_eq!(normalize("/plain/50%20.sc"), "/plain/50%20.sc");
     }
 
     #[test]
@@ -373,6 +418,110 @@ pub mod tests {
             assert!(all.contains("elager_cad"), "{b:?}");
             let un = crate::db::ddl::uninstall_statements(b, &["bauteil".to_string()], true).join(";\n");
             assert!(un.contains("elager_cad") && !un.contains("DROP TABLE IF EXISTS elager_cad"), "{b:?}");
+            assert!(!s.contains("CREATE INDEX IF NOT EXISTS elager_cad_var"), "{b:?}: unique index suffices");
+            // base (v1) ends with version 1, the upgrade sets the current one
+            let base = crate::db::ddl::base_statements(b, &["bauteil".to_string()]).join(";\n");
+            assert!(base.contains("'ddl_version', 1,") && !base.contains("elager_cad"), "{b:?}");
         }
+        let my = crate::db::ddl::upgrade_statements(crate::db::Backend::MySql).join(";\n");
+        assert!(my.contains("path(191)"), "utf8mb4 index length on older MySQL");
+    }
+
+    /// Inserts a type and updates it through crud; returns (AendDatum, IDGUID, IDGUIDT) after
+    /// insert and AendDatum after the update.
+    async fn crud_round(db: &Db) -> (Option<String>, Option<String>, Option<f64>, Option<String>) {
+        use crate::db::crud;
+        let mut tx = db.begin("tester").await.unwrap();
+        let id = crud::insert(&mut tx, "tree_typ", &crate::data! {"bezeichnung" => "Crud-Test"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let r = db.query_one("SELECT * FROM tree_typ WHERE ID = ?", &[Value::Int(id)]).await.unwrap().unwrap();
+        let first = r.get("aenddatum").and_then(Value::to_text);
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let mut tx = db.begin("tester").await.unwrap();
+        crud::update(&mut tx, "tree_typ", id, &crate::data! {"bezeichnung" => "Crud-Test 2"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let r2 = db.query_one("SELECT * FROM tree_typ WHERE ID = ?", &[Value::Int(id)]).await.unwrap().unwrap();
+        let mut tx = db.begin("tester").await.unwrap();
+        crud::delete(&mut tx, "tree_typ", id).await.unwrap();
+        tx.commit().await.unwrap();
+        (first, r.text("idguid"), r.get("idguidt").and_then(Value::as_f64), r2.get("aenddatum").and_then(Value::to_text))
+    }
+
+    #[tokio::test]
+    async fn crud_leaves_maintenance_fields_to_triggers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _) = elela_db(dir.path()).await;
+        // without extension: the application stamps
+        let (a, g, t, u) = crud_round(&db).await;
+        assert!(a.is_some() && g.is_some() && t.is_some() && u.is_some() && u != a);
+        // with extension: crud sends none of the fields, the triggers fill them
+        crate::db::ddl::install(&db).await.unwrap();
+        let (a, g, t, u) = crud_round(&db).await;
+        assert!(a.is_some(), "AendDatum from the INSERT trigger");
+        assert!(g.is_some_and(|g| g.starts_with('{') && g.len() == 38), "IDGUID from the trigger");
+        assert!(t.is_some(), "IDGUIDT from the trigger");
+        assert!(u.is_some() && u != a, "UPDATE trigger renews AendDatum: {a:?} → {u:?}");
+    }
+
+    /// Against a disposable PostgreSQL (`ELAGER_TEST_PG=postgres://…`), skipped otherwise:
+    /// concurrent v1 → v2 upgrades and trigger-maintained fields through crud.
+    #[tokio::test]
+    async fn postgres_upgrade_and_triggers() {
+        let Ok(url) = std::env::var("ELAGER_TEST_PG") else { return };
+        let open = || Db::connect(ConnectOptions { url: url.clone(), readonly: false, create: false });
+        let db = open().await.unwrap();
+        assert!(db.schema().await.elager_ddl_version.is_some(), "test database needs the extension");
+        // back to v1 without elager_cad
+        db.execute_raw("DROP TABLE IF EXISTS elager_cad").await.unwrap();
+        db.execute_raw("DROP FUNCTION IF EXISTS elager_cad_stamp() CASCADE").await.unwrap();
+        db.execute_raw("DROP FUNCTION IF EXISTS elager_cad_audit_fn() CASCADE").await.unwrap();
+        db.execute_raw("UPDATE elager_meta SET val = 1 WHERE name = 'ddl_version'").await.unwrap();
+        let mut dbs = Vec::new();
+        for _ in 0..4 {
+            dbs.push(open().await.unwrap());
+        }
+        let res = futures_join_all(dbs.iter().map(crate::db::ddl::upgrade).collect()).await;
+        let ran = res.iter().filter(|r| matches!(r, Ok(Some(1)))).count();
+        assert!(res.iter().all(|r| r.is_ok()), "{:?}", res.iter().filter_map(|r| r.as_ref().err()).map(|e| format!("{e:#}")).collect::<Vec<_>>());
+        assert_eq!(ran, 1, "exactly one start upgrades");
+        for d in &dbs {
+            assert!(available(d).await);
+        }
+        db.reload_schema().await.unwrap();
+        let (a, g, t, u) = crud_round(&db).await;
+        assert!(a.is_some() && g.is_some() && t.is_some(), "INSERT trigger");
+        assert!(u.is_some() && u != a, "UPDATE trigger renews AendDatum: {a:?} → {u:?}");
+        // link round trip on PostgreSQL
+        let var = db.scalar("SELECT MIN(ID) FROM bauteilvariante", &[]).await.unwrap().as_i64().unwrap();
+        let actor = Actor::new("tester");
+        let id = link(&db, &actor, var, "/x/pg-test.step", None).await.unwrap();
+        let r = db.query_one("SELECT * FROM elager_cad WHERE ID = ?", &[Value::Int(id)]).await.unwrap().unwrap();
+        assert_eq!(r.text("username").as_deref(), Some("tester"));
+        assert!(r.get("ts").is_some_and(|v| !matches!(v, Value::Null)));
+        assert!(link(&db, &actor, var, "/x/pg-test.step", None).await.unwrap_err().to_string().contains("bereits"));
+        unlink(&db, &actor, id).await.unwrap();
+    }
+
+    /// Runs futures concurrently (no extra dependency).
+    async fn futures_join_all<F: std::future::Future>(fs: Vec<F>) -> Vec<F::Output> {
+        let mut set = Vec::new();
+        for f in fs {
+            set.push(Box::pin(f));
+        }
+        let mut out: Vec<Option<F::Output>> = set.iter().map(|_| None).collect();
+        std::future::poll_fn(|cx| {
+            let mut pending = false;
+            for (i, f) in set.iter_mut().enumerate() {
+                if out[i].is_none() {
+                    match f.as_mut().poll(cx) {
+                        std::task::Poll::Ready(v) => out[i] = Some(v),
+                        std::task::Poll::Pending => pending = true,
+                    }
+                }
+            }
+            if pending { std::task::Poll::Pending } else { std::task::Poll::Ready(()) }
+        })
+        .await;
+        out.into_iter().map(Option::unwrap).collect()
     }
 }

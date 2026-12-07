@@ -87,6 +87,8 @@ pub struct PartCad {
     pub resolved: bool,
     /// table `elager_cad` exists (ElageR extension v2), files can be linked
     pub files_available: bool,
+    /// installed ElageR extension version (None: not installed)
+    pub extension_version: Option<i64>,
     pub variants: Vec<VariantCad>,
 }
 
@@ -343,6 +345,7 @@ pub async fn part_cad(db: &Db, fa: &FileAccess, id: i64, resolve: bool) -> Resul
     }
     let guids: Vec<String> = rows.iter().filter_map(|r| r.text("idguid")).collect();
     let files_available = cadfiles::available(db).await;
+    let extension_version = db.schema().await.elager_ddl_version;
     let linked = cadfiles::rows_by_guid(db, &guids).await?;
     let ph = super::projects::placeholders(db).await?;
     let fa = fa.clone();
@@ -391,6 +394,7 @@ pub async fn part_cad(db: &Db, fa: &FileAccess, id: i64, resolve: bool) -> Resul
             kicad_config: libs.config_dir.as_ref().map(|d| d.display().to_string()),
             resolved: resolve && libs.config_dir.is_some(),
             files_available,
+            extension_version,
             variants,
         }
     })

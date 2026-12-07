@@ -252,16 +252,6 @@ async fn run() -> Result<()> {
         );
     }
 
-    // Raise an installed older ElageR extension (v1 → v2: table elager_cad). Never
-    // in read-only mode; a failure (e.g. missing rights) only disables the feature.
-    if matches!(cli.cmd, Some(Cmd::Serve) | Some(Cmd::Mcp)) {
-        match db::ddl::upgrade(&db).await {
-            Ok(Some(old)) => tracing::info!("ElageR-Erweiterung v{old} → v{} aktualisiert (Tabelle elager_cad)", db::ddl::DDL_VERSION),
-            Ok(None) => {}
-            Err(e) => tracing::warn!("ElageR-Erweiterung ließ sich nicht aktualisieren: {e:#}"),
-        }
-    }
-
     let settings_locked = cli_readonly.then(|| "Schreibgeschützter Betrieb (--readonly): Einstellungen nicht änderbar".to_string());
     match cli.cmd.expect("set by apply_elager_ini") {
         Cmd::Serve => {
@@ -285,6 +275,7 @@ async fn run() -> Result<()> {
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
+            let ddl_db = state.db.clone();
             let app = api::router(state);
             // Foreground (systemd unit, -f): another ElageR on the port is not an
             // error, otherwise the unit would restart in a loop.
@@ -295,6 +286,14 @@ async fn run() -> Result<()> {
             let listener = tokio::net::TcpListener::bind(bind)
                 .await
                 .with_context(|| format!("Port {bind} belegt?"))?;
+            // Raise an installed older ElageR extension (v1 → v2: table elager_cad), only
+            // here in the GUI server once it owns the port, never with --readonly. A
+            // failure (e.g. missing rights) only disables the feature.
+            match db::ddl::upgrade(&ddl_db).await {
+                Ok(Some(old)) => tracing::info!("ElageR-Erweiterung v{old} → v{} aktualisiert (Tabelle elager_cad)", db::ddl::DDL_VERSION),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("ElageR-Erweiterung ließ sich nicht aktualisieren: {e:#}"),
+            }
             let url = daemon::browser_url(bind);
             tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
             if !no_browser {

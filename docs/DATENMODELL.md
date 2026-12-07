@@ -227,7 +227,8 @@ Die Erweiterung wird nur auf ausdrücklichen Befehl installiert (`elager db inst
 - UPDATE: hat der Schreiber `AendDatum` nicht geändert, setzt der Trigger `AendDatum` und `IDGUIDT` auf jetzt; Audit-Eintrag `U`.
 - DELETE: Audit-Eintrag `D` mit der `IDGUID` des gelöschten Satzes.
 - Benutzer: von ElageR pro Transaktion gesetzt (PostgreSQL `set_config('elager.user', …, true)`, MySQL `@elager_user`, SQLite `elager_session`). Schreibt ein anderes Programm (z. B. EleLa), steht dort der Datenbankbenutzer bzw. `extern`.
-- Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`. Eine installierte v1 wird beim Start von `serve`/`mcp` automatisch auf v2 gehoben (idempotent, nie mit `--readonly`).
+- Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`. Eine installierte v1 wird beim Start des GUI-Servers (`serve`) unter einer Datenbanksperre auf v2 gehoben (idempotent, nie mit `--readonly`, nicht in `mcp`).
+- Ist die Erweiterung installiert, setzt ElageR `AendDatum`, `IDGUID` und `IDGUIDT` nicht selbst, sondern überlässt sie den Triggern (Uhr und Zeitzone des Datenbankservers); ohne Erweiterung stempelt die Anwendung.
 - Umsetzung: PostgreSQL mit einer gemeinsamen Funktion `elager_stamp()` (BEFORE) und `elager_audit_fn()` (AFTER); MySQL/MariaDB mit BEFORE- und AFTER-Triggern; SQLite mit AFTER-Triggern (SQLite kann `NEW` nicht ändern).
 
 ---

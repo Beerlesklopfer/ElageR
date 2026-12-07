@@ -204,6 +204,71 @@ impl Db {
             .unwrap_or(Value::Null))
     }
 
+    /// Runs DDL `statements` under a database-wide lock if the stored extension
+    /// version (`elager_meta.ddl_version`), re-read under the lock, is below `target`.
+    /// Returns the previous version if it ran. Concurrent starts thus never run the
+    /// DDL twice at the same time.
+    /// - SQLite: one `BEGIN IMMEDIATE` transaction on one connection.
+    /// - PostgreSQL: one transaction with `pg_advisory_xact_lock` (DDL is transactional).
+    /// - MySQL/MariaDB: `GET_LOCK` on one connection; DDL commits implicitly there, so
+    ///   the statements must be idempotent and set the version last.
+    pub async fn locked_ddl(&self, target: i64, statements: &[String]) -> Result<Option<i64>> {
+        if self.readonly {
+            bail!("Datenbank ist schreibgeschützt geöffnet");
+        }
+        const VERSION: &str = "SELECT val FROM elager_meta WHERE name = 'ddl_version'";
+        let version = |r: Option<Row>| r.and_then(|r| r.get("val").and_then(Value::as_i64));
+        match &self.pool {
+            Pool::Sqlite(p) => {
+                let mut c = p.begin_with("BEGIN IMMEDIATE").await?;
+                let v = version(sqlx::query(VERSION).fetch_optional(&mut *c).await?.as_ref().map(decode_sqlite));
+                if v.is_some_and(|v| v >= target) {
+                    return Ok(None);
+                }
+                for s in statements {
+                    sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                }
+                c.commit().await?;
+                Ok(Some(v.unwrap_or(0)))
+            }
+            Pool::Pg(p) => {
+                let mut c = p.begin().await?;
+                // fixed key for all ElageR DDL ("ELAGER" in ASCII)
+                sqlx::raw_sql("SELECT pg_advisory_xact_lock(76698571698082)").execute(&mut *c).await?;
+                sqlx::raw_sql("SET LOCAL lock_timeout = '5s'").execute(&mut *c).await?;
+                let v = version(sqlx::query(VERSION).fetch_optional(&mut *c).await?.as_ref().map(decode_pg));
+                if v.is_some_and(|v| v >= target) {
+                    return Ok(None);
+                }
+                for s in statements {
+                    sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                }
+                c.commit().await?;
+                Ok(Some(v.unwrap_or(0)))
+            }
+            Pool::My(p) => {
+                let mut c = p.acquire().await?;
+                let got: Option<i64> = sqlx::query_scalar("SELECT GET_LOCK('elager_ddl', 10)").fetch_one(&mut *c).await?;
+                if got != Some(1) {
+                    bail!("Sperre elager_ddl nicht erhalten – läuft gerade eine andere ElageR-Installation?");
+                }
+                let res: Result<Option<i64>> = async {
+                    let v = version(sqlx::query(VERSION).fetch_optional(&mut *c).await?.as_ref().map(decode_my));
+                    if v.is_some_and(|v| v >= target) {
+                        return Ok(None);
+                    }
+                    for s in statements {
+                        sqlx::raw_sql(s).execute(&mut *c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
+                    }
+                    Ok(Some(v.unwrap_or(0)))
+                }
+                .await;
+                let _ = sqlx::raw_sql("DO RELEASE_LOCK('elager_ddl')").execute(&mut *c).await;
+                res
+            }
+        }
+    }
+
     /// Ausführung außerhalb einer Transaktion (nur für Verwaltungsbefehle wie DDL).
     pub async fn execute_raw(&self, sql: &str) -> Result<()> {
         if self.readonly {

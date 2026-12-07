@@ -39,8 +39,16 @@ pub fn stamped_tables(schema: &Schema) -> Vec<String> {
         .collect()
 }
 
-/// Erzeugt die DDL-Anweisungen (einzeln ausführbar) für die Installation.
+/// Erzeugt die DDL-Anweisungen (einzeln ausführbar) für die Installation:
+/// Basis (v1) und Upgrade auf die aktuelle Version.
 pub fn install_statements(backend: Backend, tables: &[String]) -> Vec<String> {
+    let mut v = base_statements(backend, tables);
+    v.extend(upgrade_statements(backend));
+    v
+}
+
+/// Base of the extension (v1: triggers, audit), ending with `ddl_version` = 1.
+pub fn base_statements(backend: Backend, tables: &[String]) -> Vec<String> {
     match backend {
         Backend::Sqlite => sqlite_install(tables),
         Backend::Postgres => pg_install(tables),
@@ -110,16 +118,21 @@ pub async fn install(db: &Db) -> Result<usize> {
             db.execute_raw(&s).await?;
         }
     }
-    for s in install_statements(db.backend, &tables) {
-        db.execute_raw(&s).await?;
-    }
+    // Base first (ends with ddl_version = 1), then the upgrade under the lock: a
+    // failing v2 part leaves a complete v1 that the next server start upgrades.
+    run(db, &base_statements(db.backend, &tables)).await?;
     db.reload_schema().await?;
+    upgrade(db)
+        .await
+        .map_err(|e| e.context("Erweiterung v1 installiert, das Upgrade auf v2 (Tabelle elager_cad) ist fehlgeschlagen"))?;
     Ok(tables.len())
 }
 
 /// Raises an installed older extension to [`DDL_VERSION`] (v1 → v2: table
-/// `elager_cad` with its triggers). Idempotent; does nothing in read-only mode or
-/// without installed extension. Returns the previous version if it upgraded.
+/// `elager_cad` with its triggers). Does nothing in read-only mode or without
+/// installed extension. Runs under a database lock and re-reads the version
+/// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
+/// previous version if it upgraded.
 pub async fn upgrade(db: &Db) -> Result<Option<i64>> {
     if db.readonly {
         return Ok(None);
@@ -128,9 +141,12 @@ pub async fn upgrade(db: &Db) -> Result<Option<i64>> {
     if v >= DDL_VERSION {
         return Ok(None);
     }
-    run(db, &upgrade_statements(db.backend)).await?;
-    db.reload_schema().await?;
-    Ok(Some(v))
+    let res = db.locked_ddl(DDL_VERSION, &upgrade_statements(db.backend)).await;
+    // also after a failure: the schema cache must show what is really there
+    let reload = db.reload_schema().await;
+    let res = res?;
+    reload?;
+    Ok(res)
 }
 
 /// Runs DDL statements. SQLite gets them as one script on one connection: a pooled
@@ -149,7 +165,7 @@ pub async fn run(db: &Db, statements: &[String]) -> Result<()> {
 /// Statements of the upgrade to the current version (each idempotent).
 pub fn upgrade_statements(backend: Backend) -> Vec<String> {
     let mut v = cad_statements(backend);
-    v.push(meta_upsert(backend));
+    v.push(meta_upsert(backend, DDL_VERSION));
     v
 }
 
@@ -217,13 +233,12 @@ fn sqlite_install(tables: &[String]) -> Vec<String> {
              END"
         ));
     }
-    v.extend(cad_statements(Backend::Sqlite));
-    v.push(meta_upsert(Backend::Sqlite));
+    v.push(meta_upsert(Backend::Sqlite, 1));
     v
 }
 
-fn meta_upsert(backend: Backend) -> String {
-    let head = format!("INSERT INTO elager_meta (name, val, txt) VALUES ('ddl_version', {DDL_VERSION}, 'ElageR Trigger/Audit')");
+fn meta_upsert(backend: Backend, version: i64) -> String {
+    let head = format!("INSERT INTO elager_meta (name, val, txt) VALUES ('ddl_version', {version}, 'ElageR Trigger/Audit')");
     match backend {
         Backend::Sqlite => format!("{head} ON CONFLICT(name) DO UPDATE SET val = excluded.val"),
         Backend::Postgres => format!("{head} ON CONFLICT (name) DO UPDATE SET val = EXCLUDED.val"),
@@ -257,7 +272,9 @@ fn sqlite_cad() -> Vec<String> {
         "CREATE TABLE IF NOT EXISTS elager_cad (ID INTEGER NOT NULL PRIMARY KEY, variante_guid VARCHAR(38) NOT NULL, \
          path VARCHAR(500) NOT NULL, kind VARCHAR(20), bemerkung VARCHAR(255), ts DATETIME, username VARCHAR(100))"
             .to_string(),
-        "CREATE INDEX IF NOT EXISTS elager_cad_var_IX ON elager_cad(variante_guid)".to_string(),
+        // the unique index (variante_guid, path) serves lookups by variant; an early
+        // development build also created a separate one
+        "DROP INDEX IF EXISTS elager_cad_var_IX".to_string(),
         "CREATE UNIQUE INDEX IF NOT EXISTS elager_cad_UX ON elager_cad(variante_guid, path)".to_string(),
         "DROP TRIGGER IF EXISTS elager_cad_ai".to_string(),
         format!(
@@ -287,7 +304,7 @@ fn pg_cad() -> Vec<String> {
          path VARCHAR(500) NOT NULL, kind VARCHAR(20), bemerkung VARCHAR(255), ts TIMESTAMP(3), username VARCHAR(100), \
          CONSTRAINT elager_cad_ux UNIQUE (variante_guid, path))"
             .to_string(),
-        "CREATE INDEX IF NOT EXISTS elager_cad_var_ix ON elager_cad(variante_guid)".to_string(),
+        "DROP INDEX IF EXISTS elager_cad_var_ix".to_string(),
         format!(
             r#"CREATE OR REPLACE FUNCTION elager_cad_stamp() RETURNS trigger LANGUAGE plpgsql AS $f$
 BEGIN
@@ -329,7 +346,7 @@ fn mysql_cad() -> Vec<String> {
     let mut v = vec![
         "CREATE TABLE IF NOT EXISTS elager_cad (ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, variante_guid VARCHAR(38) NOT NULL, \
          path VARCHAR(500) NOT NULL, kind VARCHAR(20), bemerkung VARCHAR(255), ts DATETIME(3), username VARCHAR(100), \
-         INDEX elager_cad_var_IX (variante_guid), UNIQUE INDEX elager_cad_UX (variante_guid, path))"
+         UNIQUE INDEX elager_cad_UX (variante_guid, path(191)))"
             .to_string(),
         "DROP TRIGGER IF EXISTS elager_cad_bi".to_string(),
         format!(
@@ -412,8 +429,7 @@ $f$"#
             "CREATE TRIGGER elager_audit_{l} AFTER INSERT OR UPDATE OR DELETE ON {t} FOR EACH ROW EXECUTE FUNCTION elager_audit_fn()"
         ));
     }
-    v.extend(cad_statements(Backend::Postgres));
-    v.push(meta_upsert(Backend::Postgres));
+    v.push(meta_upsert(Backend::Postgres, 1));
     v
 }
 
@@ -459,8 +475,7 @@ fn mysql_install(tables: &[String]) -> Vec<String> {
             ));
         }
     }
-    v.extend(cad_statements(Backend::MySql));
-    v.push(meta_upsert(Backend::MySql));
+    v.push(meta_upsert(Backend::MySql, 1));
     v
 }
 
