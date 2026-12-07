@@ -51,6 +51,11 @@ impl Env {
             .env("XDG_STATE_HOME", self.path("state"))
             .env("HOME", self.path("home"))
             .env_remove("RUNTIME_DIRECTORY")
+            // Keep tests off the user's desktop: without a session bus and display,
+            // notify-send (daemon::notify_failure) and the browser cannot reach it.
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
             .env("RUST_LOG", "info")
             .arg("--config")
             .arg(self.path("ElageR.ini"))
