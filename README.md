@@ -88,10 +88,12 @@ Die Trigger stempeln `AendDatum`/`IDGUID`/`IDGUIDT` auch bei Änderungen durch E
 ./deploy.sh --no-install       # nur bauen und Pakete erzeugen
 ./deploy.sh --install-only     # nicht bauen, vorhandenes target/release/elager installieren
 ./deploy.sh --deb              # über das Debian-Paket installieren (sudo dpkg -i)
+./deploy.sh --rerun            # danach laufende Server neu starten (gleiche Argumente)
+./deploy.sh --run -- --ini /opt/EleLa/EleLa.ini   # danach im Hintergrund starten
 fish deploy.fish --no-install  # dasselbe mit fish
 ```
 
-In `dist/` entstehen `elager-<version>-linux-x86_64.tar.gz` (Programm, README, LICENSE, Changelog, Handbuchseiten aus `man/`), `elager_<version>_amd64.deb` (nur wenn `dpkg-deb` vorhanden ist; `/usr/bin/elager`, Handbuchseiten unter `/usr/share/man`) und `SHA256SUMS`. Ohne `--deb` werden die Handbuchseiten ebenfalls nach `/usr/share/man` installiert. Ein laufender Hintergrund-Server wird nicht angehalten: ihn danach selbst neu starten (PID mit `ss -ltnp | grep elager` oder aus `~/.local/state/elager/elager.pid`). Der in Claude Code eingetragene MCP-Server nutzt `/usr/bin/elager`.
+In `dist/` entstehen `elager-<version>-linux-x86_64.tar.gz` (Programm, README, LICENSE, Changelog, Handbuchseiten aus `man/`), `elager_<version>_amd64.deb` (nur wenn `dpkg-deb` vorhanden ist; `/usr/bin/elager`, Handbuchseiten unter `/usr/share/man`) und `SHA256SUMS`. Ohne `--deb` werden die Handbuchseiten ebenfalls nach `/usr/share/man` installiert. Ohne `--run`/`--rerun` wird ein laufender Server nicht angehalten: ihn danach selbst neu starten (PID mit `ss -ltnp | grep elager` oder aus `~/.local/state/elager/elager.pid`). `--rerun` beendet die laufenden Server aus `/usr/bin/elager` (nur solche, die auf einem Port lauschen – MCP-Instanzen über stdio bleiben unberührt) per PID und startet sie mit denselben Argumenten, im selben Arbeitsordner und mit denselben `ELAGER_*`-Variablen im Hintergrund neu; Argumente nach `--` ersetzen die bisherigen. Das Skript selbst nie mit `sudo` starten. Der in Claude Code eingetragene MCP-Server nutzt `/usr/bin/elager`.
 
 ## Entwicklung
 

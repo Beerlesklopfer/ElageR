@@ -222,8 +222,13 @@ pub fn router(state: Shared) -> Router {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}", get(get_project).put(update_project))
         .route("/projects/{id}/availability", get(project_availability))
+        .route("/projects/{id}/summary", get(project_summary))
         .route("/projects/{id}/produce", post(project_produce))
         .route("/projects/{id}/order-missing", post(project_order_missing))
+        .route("/open-kicad", post(open_kicad))
+        .route("/open-gerbview", post(open_gerbview))
+        .route("/board3d", get(board3d))
+        .route("/gerbers", get(gerbers))
         .route("/projects/{id}/bom", post(project_bom).layer(axum::extract::DefaultBodyLimit::max(kicad_body_limit())))
         .route("/positions", post(create_position))
         .route("/positions/{id}", put(update_position).delete(delete_position))
@@ -277,6 +282,8 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "ai_readonly": st.ai_readonly,
         "ini_path": st.ini_path,
         "files_enabled": st.files.enabled(),
+        // ElageR runs on this machine: desktop actions (open in KiCad) make sense
+        "local": st.loopback_only,
         "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
         "exe_path": std::env::current_exe().ok().map(|p| p.display().to_string()),
     })))
@@ -485,6 +492,10 @@ struct QtyQ {
 
 async fn project_availability(State(st): State<Shared>, Path(id): Path<i64>, Query(q): Query<QtyQ>) -> R<projects::Availability> {
     Ok(Json(projects::availability(&st.db, id, q.quantity.unwrap_or(1.0)).await?))
+}
+
+async fn project_summary(State(st): State<Shared>, Path(id): Path<i64>, Query(q): Query<QtyQ>) -> R<projects::Summary> {
+    Ok(Json(projects::summary(&st.db, id, q.quantity.unwrap_or(1.0)).await?))
 }
 
 async fn project_produce(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(q): Json<QtyQ>) -> R<projects::ProductionResult> {
@@ -774,6 +785,78 @@ async fn files_zip(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<
         .into_response())
 }
 
+/// Project folder resolved inside the document roots, or the reason why not.
+async fn project_dir(st: &AppState, raw: &str) -> Result<std::path::PathBuf, ApiError> {
+    if !st.files.enabled() {
+        return Err(DomainError::Conflict(
+            "Der Projektordner ist nicht freigegeben: unter Einstellungen → ElageR.ini → Dateien → DocRoot den Ordner eintragen (z. B. ~/Nextcloud/KiCAD) und ElageR neu starten".into(),
+        )
+        .into());
+    }
+    Ok(resolve_blocking(st, raw)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Projektordner nicht gefunden oder nicht freigegeben".into()))?)
+}
+
+/// 3D model of the project's board as GLB (exported by kicad-cli, cached until the board changes).
+/// Header `X-ElageR-Missing-Models`: designators without a 3D model, comma-separated.
+async fn board3d(State(st): State<Shared>, Query(q): Query<FilesQ>) -> Result<Response, ApiError> {
+    let dir = project_dir(&st, &q.path).await?;
+    let fa = st.files.clone();
+    let pcb = tokio::task::spawn_blocking(move || crate::kicadapp::pcb_file(&dir).filter(|f| fa.allowed(f)))
+        .await
+        .map_err(anyhow::Error::from)?
+        .ok_or_else(|| DomainError::NotFound("Keine Platine (.kicad_pcb) im Projektordner".into()))?;
+    let b = crate::kicadapp::board_glb(&pcb).await.map_err(|e| DomainError::Conflict(format!("3D-Export fehlgeschlagen: {e}")))?;
+    let bytes = tokio::fs::read(&b.glb).await.map_err(anyhow::Error::from)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "model/gltf-binary".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::HeaderName::from_static("x-elager-missing-models"), b.missing.join(",")),
+            (header::HeaderName::from_static("x-elager-board"), percent_encoding::utf8_percent_encode(&pcb.file_name().unwrap_or_default().to_string_lossy(), percent_encoding::NON_ALPHANUMERIC).to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// The Gerber set of a project folder (directory with the most Gerber/drill files).
+async fn gerbers(State(st): State<Shared>, Query(q): Query<FilesQ>) -> R<J> {
+    let root = project_dir(&st, &q.path).await?;
+    let fa = st.files.clone();
+    let set = tokio::task::spawn_blocking(move || crate::kicadapp::gerber_set(&fa, &root)).await.map_err(anyhow::Error::from)?;
+    let Some((dir, files)) = set else {
+        return Ok(Json(json!({ "dir": null, "files": [] })));
+    };
+    let files: Vec<J> = files
+        .iter()
+        .map(|f| json!({ "name": f.file_name().map(|n| n.to_string_lossy().into_owned()), "path": f.display().to_string() }))
+        .collect();
+    Ok(Json(json!({ "dir": dir.display().to_string(), "files": files })))
+}
+
+/// Open the project's Gerber set in KiCad's GerbView on this machine.
+async fn open_gerbview(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> {
+    if !st.loopback_only {
+        return Err(DomainError::Conflict("GerbView öffnen geht nur, wenn ElageR auf diesem Rechner läuft (--bind 127.0.0.1)".into()).into());
+    }
+    let root = project_dir(&st, &b.path).await?;
+    let fa = st.files.clone();
+    let (dir, files) = tokio::task::spawn_blocking(move || crate::kicadapp::gerber_set(&fa, &root))
+        .await
+        .map_err(anyhow::Error::from)?
+        .ok_or_else(|| DomainError::NotFound("Keine Gerber-Dateien im Projektordner".into()))?;
+    let n = files.len();
+    let how = tokio::task::spawn_blocking(move || crate::kicadapp::launch(crate::kicadapp::Tool::Gerbview, &files))
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("GerbView nicht startbar: {e}"))?;
+    tracing::info!("GerbView geöffnet ({how}): {} Dateien aus {}", n, dir.display());
+    Ok(Json(json!({ "opened": n })))
+}
+
 #[derive(Deserialize)]
 struct AuditQ {
     table: Option<String>,
@@ -825,6 +908,55 @@ mod origin_tests {
 // ---------------------------------------------------------------------------
 // Settings files (EleLa.ini, ElageR.ini) and the server-side path chooser
 // ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct OpenKicad {
+    /// Project folder or KiCad file as stored (EleLa form, placeholders allowed).
+    path: String,
+}
+
+/// Opens the KiCad project of a folder/file with the desktop's default program.
+/// Only when ElageR listens on loopback (a remote browser would start KiCad on the
+/// server, not on its own machine) and only inside the released document folders.
+async fn open_kicad(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> R<J> {
+    if !st.loopback_only {
+        return Err(DomainError::Conflict("KiCad öffnen geht nur, wenn ElageR auf diesem Rechner läuft (--bind 127.0.0.1)".into()).into());
+    }
+    if !st.files.enabled() {
+        return Err(DomainError::Conflict(
+            "Der Projektordner ist nicht freigegeben: unter Einstellungen → ElageR.ini → Dateien → DocRoot den Ordner eintragen (z. B. ~/Nextcloud/KiCAD) und ElageR neu starten".into(),
+        )
+        .into());
+    }
+    let path = resolve_blocking(&st, &b.path)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Projektordner nicht gefunden oder nicht freigegeben".into()))?;
+    let fa = st.files.clone();
+    let file = tokio::task::spawn_blocking(move || crate::domain::kicad::project_file(&path).filter(|f| fa.allowed(f)))
+        .await
+        .map_err(anyhow::Error::from)?
+        .ok_or_else(|| DomainError::NotFound("Kein KiCad-Projekt (.kicad_pro) im Projektordner".into()))?;
+    let how = tokio::task::spawn_blocking({
+        let file = file.clone();
+        move || {
+            // not the desktop's default handler: `.kicad_pro` is JSON and would open in a
+            // text editor. Only a schematic or board without project falls back to it.
+            let pro = file.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("kicad_pro"));
+            crate::kicadapp::launch(crate::kicadapp::Tool::Kicad, std::slice::from_ref(&file)).or_else(|e| {
+                if pro {
+                    Err(e.to_string())
+                } else {
+                    open::that_detached(&file).map(|_| "Standardprogramm".to_string()).map_err(|e| e.to_string())
+                }
+            })
+        }
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(|e| DomainError::Conflict(format!("KiCad nicht startbar: {e} (Pfad mit ELAGER_KICAD setzen)")))?;
+    tracing::info!("KiCad geöffnet ({how}): {}", file.display());
+    Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()), "how": how })))
+}
 
 /// Settings, folder browser and connection test only for this computer, or with a
 /// token: otherwise anyone in the network could rewrite the settings, look around

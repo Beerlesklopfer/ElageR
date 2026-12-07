@@ -8,6 +8,11 @@
   import { api } from './lib/api.js';
   import { app } from './lib/app.svelte.js';
   import GlobalSearch from './components/GlobalSearch.svelte';
+  import PartPopup from './components/PartPopup.svelte';
+  import { partPopup, closePart } from './lib/partpopup.svelte.js';
+  import { untrack } from 'svelte';
+  // moving to another page closes a part opened over the old one
+  $effect(() => { route.view; route.id; untrack(() => (partPopup.id = null)); });
   import Overview from './views/Overview.svelte';
   import Parts from './views/Parts.svelte';
   import Storage from './views/Storage.svelte';
@@ -102,6 +107,9 @@
     </main>
   </div>
 </div>
+
+<!-- a part opened from a link on another page (in Parts the address drives its own popup) -->
+<PartPopup id={route.view === 'parts' ? null : partPopup.id} onclose={closePart} onchange={() => partPopup.onchange?.()} />
 
 <div class="toasts" role="status" aria-live="polite">
   {#each toasts as m (m.id)}

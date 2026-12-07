@@ -6,6 +6,15 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 // During development the Rust server runs on :8484; the GUI is served by Vite.
 export default defineConfig({
   plugins: [svelte()],
+  // browser builds of the Node modules the Gerber renderer (pcb-stackup) needs;
+  // the trailing slash picks the npm package, not the Node builtin
+  resolve: {
+    alias: [
+      { find: /^buffer$/, replacement: 'buffer/' },
+      { find: /^events$/, replacement: 'events/' },
+      { find: /^process$/, replacement: 'process/browser.js' },
+    ],
+  },
   server: {
     proxy: {
       '/api': 'http://127.0.0.1:8484',

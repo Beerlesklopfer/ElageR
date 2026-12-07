@@ -10,6 +10,7 @@ mod daemon;
 mod db;
 mod domain;
 mod files;
+mod kicadapp;
 mod mcp;
 mod settings;
 mod web;

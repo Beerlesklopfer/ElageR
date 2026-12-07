@@ -119,9 +119,11 @@ fn log_tail(log: &Path, from: u64) -> String {
     }
 }
 
-/// PID file of the background server (next to the log file).
+/// PID file of the background server: next to the log file, named after it
+/// (`elager.log` → `elager.pid`), so instances logging into the same folder
+/// keep separate PID files.
 pub fn pid_file(log: &Path) -> PathBuf {
-    log.with_file_name("elager.pid")
+    log.with_extension("pid")
 }
 
 /// Removes the PID file when the background server stops (only if it is still ours).
@@ -129,5 +131,18 @@ pub fn remove_pid_file(log: &Path) {
     let f = pid_file(log);
     if std::fs::read_to_string(&f).ok().and_then(|s| s.trim().parse::<u32>().ok()) == Some(std::process::id()) {
         let _ = std::fs::remove_file(f);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_file_follows_log_name() {
+        assert_eq!(pid_file(Path::new("/var/log/elager.log")), PathBuf::from("/var/log/elager.pid"));
+        assert_eq!(pid_file(Path::new("/tmp/prod-ro.log")), PathBuf::from("/tmp/prod-ro.pid"));
+        assert_eq!(pid_file(Path::new("/tmp/server")), PathBuf::from("/tmp/server.pid"));
+        assert_ne!(pid_file(Path::new("/tmp/a.log")), pid_file(Path::new("/tmp/b.log")));
     }
 }

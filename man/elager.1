@@ -269,9 +269,10 @@ honoured),
 (macOS),
 .I %LOCALAPPDATA%\(rsElageR\(rselager.log
 (Windows).
-The PID file
-.I elager.pid
-is written next to it.
+The PID file is written next to it, named after the log file with
+.I .pid
+(by default
+.IR elager.pid ).
 Environment:
 .BR ELAGER_LOG .
 .TP
@@ -422,6 +423,15 @@ Same as
 .B ELAGER_AI_USER
 Same as
 .BR \-\-ai\-user .
+.TP
+.B ELAGER_KICAD
+The KiCad program that "Open in KiCad" starts (default: \fBkicad\fR in the PATH or in \fI~/.local/bin\fR, a KiCad AppImage in \fI/opt\fR or \fI~/Applications\fR, Flatpak, on macOS \fBopen \-a KiCad\fR, on Windows the newest \fIkicad.exe\fR under \fIProgram Files\\KiCad\fR).
+.TP
+.B ELAGER_KICAD_CLI
+The kicad-cli program for the 3D view (search as for \fBELAGER_KICAD\fR).
+.TP
+.B ELAGER_GERBVIEW
+The GerbView program for "Open in GerbView" (search as for \fBELAGER_KICAD\fR).
 .PP
 A command line option overrides its environment variable; both override
 .IR ElageR.ini .

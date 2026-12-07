@@ -272,9 +272,10 @@ Predefinição:
 (macOS),
 .I %LOCALAPPDATA%\(rsElageR\(rselager.log
 (Windows).
-O ficheiro PID
-.I elager.pid
-é escrito ao lado.
+O ficheiro PID é escrito ao lado, com o nome do ficheiro de registo e
+.I .pid
+(por omissão
+.IR elager.pid ).
 Ambiente:
 .BR ELAGER_LOG .
 .TP
@@ -428,6 +429,15 @@ O mesmo que
 .B ELAGER_AI_USER
 O mesmo que
 .BR \-\-ai\-user .
+.TP
+.B ELAGER_KICAD
+O programa KiCad que «Abrir no KiCad» inicia (padrão: \fBkicad\fR no PATH ou em \fI~/.local/bin\fR, uma AppImage do KiCad em \fI/opt\fR ou \fI~/Applications\fR, Flatpak, no macOS \fBopen \-a KiCad\fR, no Windows o \fIkicad.exe\fR mais recente em \fIProgram Files\\KiCad\fR).
+.TP
+.B ELAGER_KICAD_CLI
+O programa kicad-cli para a vista 3D (procura como em \fBELAGER_KICAD\fR).
+.TP
+.B ELAGER_GERBVIEW
+O programa GerbView para «Abrir no GerbView» (procura como em \fBELAGER_KICAD\fR).
 .PP
 Uma opção de linha de comandos prevalece sobre a respetiva variável de
 ambiente; ambas prevalecem sobre
