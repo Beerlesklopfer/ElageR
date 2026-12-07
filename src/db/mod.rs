@@ -84,50 +84,25 @@ pub fn redact_url(url: &str) -> String {
     url.to_string()
 }
 
-/// The local time zone as IANA name (TZ, /etc/timezone or the /etc/localtime link), if known.
-fn local_tz_name() -> Option<String> {
-    let valid = |s: &str| {
-        !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
-    };
-    if let Ok(tz) = std::env::var("TZ") {
-        let tz = tz.trim().trim_start_matches(':').to_string();
-        if valid(&tz) && tz.contains('/') {
-            return Some(tz);
-        }
-    }
-    if let Ok(s) = std::fs::read_to_string("/etc/timezone") {
-        let s = s.trim().to_string();
-        if valid(&s) {
-            return Some(s);
-        }
-    }
-    let link = std::fs::read_link("/etc/localtime").ok()?;
-    let link = link.to_string_lossy();
-    let name = link.split("zoneinfo/").nth(1)?.to_string();
-    valid(&name).then_some(name)
-}
+/// Server-side time zone of the PostgreSQL session, as PostgreSQL itself would choose it
+/// without a client override: `ALTER ROLE/DATABASE … SET timezone` (role+database,
+/// role, database), else the server's own setting. sqlx sends `TimeZone=UTC` in the
+/// startup packet, which hides postgresql.conf's `timezone`; `log_timezone` is not
+/// overridden by clients and initdb sets both to the same zone.
+const PG_SERVER_TZ: &str = "SELECT COALESCE(\
+    (SELECT substring(c FROM 10) FROM pg_db_role_setting s, unnest(s.setconfig) AS c \
+     WHERE c ILIKE 'timezone=%' \
+       AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) \
+       AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user)) \
+     ORDER BY (s.setrole <> 0) DESC, (s.setdatabase <> 0) DESC LIMIT 1), \
+    current_setting('log_timezone'))";
 
-/// The current local UTC offset as "+HH:MM".
-fn local_utc_offset() -> String {
-    let secs = chrono::Local::now().offset().local_minus_utc();
-    let sign = if secs < 0 { '-' } else { '+' };
-    let m = secs.abs() / 60;
-    format!("{sign}{:02}:{:02}", m / 60, m % 60)
-}
-
-/// Sets the session time zone of a new PostgreSQL connection to the local zone:
-/// its IANA name when the server knows it, else the current offset.
-async fn set_pg_local_timezone(conn: &mut sqlx::PgConnection) -> std::result::Result<(), sqlx::Error> {
-    use sqlx::Executor;
-    if let Some(name) = local_tz_name() {
-        // name is validated to [A-Za-z0-9/_+-]
-        if conn.execute(format!("SET TIME ZONE '{name}'").as_str()).await.is_ok() {
-            return Ok(());
-        }
-    }
-    conn.execute(format!("SET TIME ZONE INTERVAL '{}' HOUR TO MINUTE", local_utc_offset()).as_str())
-        .await
-        .map(|_| ())
+/// Gives a new PostgreSQL connection the server's time zone, so trigger time stamps
+/// (`localtimestamp`) follow the RDBMS setting like EleLa's sessions do.
+async fn set_pg_server_timezone(conn: &mut sqlx::PgConnection) -> std::result::Result<(), sqlx::Error> {
+    let tz: String = sqlx::query_scalar(PG_SERVER_TZ).fetch_one(&mut *conn).await?;
+    sqlx::query("SELECT set_config('TimeZone', $1, false)").bind(tz).execute(&mut *conn).await?;
+    Ok(())
 }
 
 impl Db {
@@ -155,17 +130,18 @@ impl Db {
             let p = PgPoolOptions::new()
                 .max_connections(8)
                 .acquire_timeout(Duration::from_secs(10))
-                // sqlx starts every session with TimeZone=UTC; trigger defaults
-                // (localtimestamp) must use local time like EleLa and AendDatum.
-                .after_connect(|conn, _| Box::pin(async move { set_pg_local_timezone(conn).await }))
+                // sqlx starts every session with TimeZone=UTC; trigger time stamps
+                // (localtimestamp) must follow the server's setting.
+                .after_connect(|conn, _| Box::pin(async move { set_pg_server_timezone(conn).await }))
                 .connect_with(o)
                 .await
                 .with_context(|| format!("PostgreSQL {display_url} nicht erreichbar"))?;
             (Pool::Pg(p), Backend::Postgres)
         } else if url.starts_with("mysql:") || url.starts_with("mariadb:") {
             let url = url.replacen("mariadb:", "mysql:", 1);
-            // sqlx defaults to time_zone '+00:00'; NOW() in triggers must be local time.
-            let o = MySqlConnectOptions::from_str(&url)?.charset("utf8mb4").timezone(local_utc_offset());
+            // sqlx defaults to time_zone '+00:00'; None keeps the server's time_zone,
+            // so NOW() in triggers follows the RDBMS setting.
+            let o = MySqlConnectOptions::from_str(&url)?.charset("utf8mb4").timezone(None);
             let p = MySqlPoolOptions::new()
                 .max_connections(8)
                 .acquire_timeout(Duration::from_secs(10))
