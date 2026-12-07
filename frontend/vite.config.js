@@ -22,4 +22,6 @@ export default defineConfig({
     },
   },
   build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 800 },
+  // the STEP worker (occt.worker.js) is an ES module worker
+  worker: { format: 'es' },
 });

@@ -4,6 +4,24 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-07 – 3D-Viewer für CAD-Dateien im Projektordner (PR `feat/cad-viewer`)
+
+- In der Dateiübersicht eines Projekts haben CAD-Dateien einen Knopf „3D“. Er öffnet einen eigenständigen Viewer, der kein CAD-Programm braucht: drehen, verschieben, zoomen, Ansichten Schräg/Oben/Vorne/Seite, Außenmaße in mm.
+- GLB, STL, OBJ und STEP liest der Browser direkt (three.js; STEP mit OpenCascade als WebAssembly über `occt-import-js`, LGPL-2.1; die WebAssembly-Datei ist 7,6 MB groß, wird unkomprimiert ausgeliefert, danach vom Browser zwischengespeichert, und das Programm wird um diese Größe größer). Beides wird erst beim Öffnen eines Modells geladen. Für SolidCraft (`.sc`) und FreeCAD zeigt der Viewer das gleichnamige Netz daneben (`Gehaeuse.sc` → `Gehaeuse.glb`); fehlt es, sagt die Meldung, welche Datei anzulegen ist. Auch bei STEP hat ein gleichnamiges GLB Vorrang.
+- Ein Klick auf den Namen einer solchen Datei öffnet den Viewer; heruntergeladen wird über „Herunterladen“ im Viewer.
+- SolidCraft-Konstruktionen haben zusätzlich den Reiter „Konstruktion“: Vorschaubild, Komponenten und Features in Timeline-Reihenfolge, gelesen aus dem Container (`container.json`, `document.json`, `cache/thumbnail.png`). Die Körper selbst speichert SolidCraft als eigenes B-Rep, das nur SolidCraft liest.
+- „In SolidCraft öffnen“ (im Viewer für `.sc` und STEP, in der Dateiliste für `.sc`): startet das lokale SolidCraft mit der Datei. Wie „In KiCad öffnen“ nur, wenn ElageR auf demselben Rechner läuft; das Programm wird im `PATH` gesucht (Linux `solidcraft`), unter macOS in `/Applications/SolidCraft.app`, unter Windows in `%LOCALAPPDATA%\Programs\SolidCraft` bzw. `Programme\SolidCraft`, oder über `ELAGER_SOLIDCRAFT`. API: `POST /api/open-solidcraft`.
+- Neue Dateiendungen in der Art „3D/CAD“: `.glb`, `.obj`, `.sc`.
+- API: `GET /api/files/model`, `GET /api/files/sc`, `GET /api/files/sc/thumb` (Pfade wie bei `/api/files`, nur innerhalb der `--doc-root`-Freigaben).
+- Review-Befunde (Fable):
+  - STEP-Dateien über 50 MB zeigt der Viewer nicht mehr an (eigene Grenze neben den 256 MB für Netze). Die Meldung empfiehlt ein gleichnamiges GLB daneben. Die Oberfläche prüft vorab auch `Content-Length`.
+  - OpenCascade trianguliert STEP in einem Web Worker (`frontend/src/lib/occt.worker.js`). Die Seite friert nicht ein, und der Worker wird nach jeder Datei beendet. Damit ist auch der WebAssembly-Speicher wieder frei. Wechselt man vorher das Modell, wird der Worker abgebrochen.
+  - Lizenz: Der LGPL-2.1-Text für `occt-import-js` und das enthaltene OpenCascade liegt unter `LICENSES/LGPL-2.1-only.txt`, der Hinweis mit Quelle im README.
+  - Beim Wechsel des Modells verschwinden Name und Maße des vorigen sofort.
+  - `.obj` kann auch eine Compiler-Objektdatei sein: Der Dateiname bleibt ein Link, nur der Knopf „3D“ öffnet den Viewer. Binäre `.obj` meldet er verständlich.
+  - Die Knöpfe „SolidCraft“ erscheinen nur, wenn ElageR auf diesem Rechner läuft (`local` aus `/api/info`).
+  - Eine SolidCraft-Datei wird für die Übersicht nur einmal geöffnet. Die Svelte-Warnung „Empty block“ und die Clippy-Warnung in `files.rs` sind behoben.
+
 ### 2026-12-07 – Bauteil: CAD-Daten je Variante (PR `feat/bauteil-cad`)
 
 - CAD-Daten im Variantenbaum des Bauteil-Dialogs: „▸ CAD“ in der Zeile einer Variante klappt darunter ihre ECAD-Daten auf, gegliedert nach CAD-Programm (zunächst KiCad), gespeichert wie in EleLa:
