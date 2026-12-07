@@ -433,7 +433,7 @@ pub async fn handle_in(st: &Shared, sess: &Session, msg: &J) -> Option<J> {
                     "isError": false,
                 })),
                 // Tool errors are results, so the model can read and react to them.
-                Err(e) => Ok(json!({"content": [{"type": "text", "text": format!("Fehler: {e:#}")}], "isError": true})),
+                Err(e) => Ok(json!({"content": [{"type": "text", "text": format!("Fehler: {:#}", crate::db::user_error(e))}], "isError": true})),
             }
         }
         "resources/list" => Ok(json!({"resources": []})),

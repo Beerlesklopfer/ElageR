@@ -424,7 +424,18 @@ pub async fn update_part(db: &Db, actor: &Actor, id: i64, data: Data) -> Result<
 /// und Bewegungen (wie EleLa). Verweigert, wenn Projekte es verwenden oder
 /// noch Bestand vorhanden ist.
 pub async fn delete_part(db: &Db, actor: &Actor, id: i64) -> Result<()> {
-    let mut tx = db.begin(&actor.user).await?;
+    super::stock::retrying(|| delete_part_once(db, actor, id)).await
+}
+
+async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
+    // Stock lock: no booking may slip in between the stock check and the delete.
+    let mut tx = db.begin_stock(&actor.user).await?;
+    // Lock the part first (lock order, see Db::begin_stock): `create_variant`
+    // locks it too, so no variant of another process can appear (uncommitted,
+    // invisible to the deletes below) and be left behind without its part.
+    if crud::lock_row(&mut tx, "bauteil", id).await?.is_none() {
+        return Err(not_found(format!("Bauteil #{id} nicht gefunden")));
+    }
     let p = [Value::Int(id)];
     let used = tx
         .scalar("SELECT COUNT(*) AS n FROM projektpos WHERE Bauteil_ID = ?", &p)
@@ -436,11 +447,15 @@ pub async fn delete_part(db: &Db, actor: &Actor, id: i64) -> Result<()> {
             "Bauteil wird in {used} Projektposition(en) verwendet und kann nicht gelöscht werden"
         )));
     }
-    let menge = tx
-        .scalar("SELECT COALESCE(SUM(Menge), 0) AS n FROM bauteilkiste WHERE Bauteil_ID = ?", &p)
+    // Lock variants, then storage entries (lock order, see Db::begin_stock):
+    // no booking from another process can add stock between check and delete.
+    // The stock is summed from the locked rows themselves.
+    crud::lock_where(&mut tx, "bauteilvariante", "Bauteil_ID = ?", &p).await?;
+    let menge: f64 = crud::lock_where(&mut tx, "bauteilkiste", "Bauteil_ID = ?", &p)
         .await?
-        .as_f64()
-        .unwrap_or(0.0);
+        .iter()
+        .filter_map(|e| e.float("menge"))
+        .sum();
     if menge > 0.0 {
         return Err(super::conflict(format!(
             "Bauteil hat noch {menge} Stück Bestand – erst ausbuchen"
@@ -460,7 +475,11 @@ pub async fn delete_part(db: &Db, actor: &Actor, id: i64) -> Result<()> {
 
 /// Legt eine Variante an. Pflicht: `bauteil_id`. Optional `menge` + `kiste_id`
 /// erzeugt direkt einen Lagereintrag mit Lagerbewegung (wie EleLa).
-pub async fn create_variant(db: &Db, actor: &Actor, mut data: Data) -> Result<i64> {
+pub async fn create_variant(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
+    super::stock::retrying(|| create_variant_once(db, actor, data.clone())).await
+}
+
+async fn create_variant_once(db: &Db, actor: &Actor, mut data: Data) -> Result<i64> {
     let bauteil_id = data
         .get("bauteil_id")
         .and_then(Value::as_i64)
@@ -470,9 +489,16 @@ pub async fn create_variant(db: &Db, actor: &Actor, mut data: Data) -> Result<i6
     let menge_min = data.shift_remove("menge_min").and_then(|v| v.as_f64());
     data.entry("smd".into()).or_insert(Value::Int(0));
     data.entry("status".into()).or_insert(Value::Int(0));
-    let mut tx = db.begin(&actor.user).await?;
-    if crud::get_tx(&mut tx, "bauteil", bauteil_id).await?.is_none() {
+    let mut tx = db.begin_stock(&actor.user).await?;
+    // Locked, not just read: `delete_part` locks the part before collecting its
+    // variants, so it either sees this variant or this waits and finds the
+    // part gone.
+    if crud::lock_row(&mut tx, "bauteil", bauteil_id).await?.is_none() {
         return Err(not_found(format!("Bauteil #{bauteil_id} nicht gefunden")));
+    }
+    // Box of the new storage entry: must exist and stay (before the ID locks).
+    if let Some(kid) = kiste_id {
+        crud::lock_box(&mut tx, kid).await?;
     }
     let id = crud::insert(&mut tx, "bauteilvariante", &data).await?;
     if menge > 0.0 || kiste_id.is_some() || menge_min.is_some() {
@@ -515,7 +541,12 @@ pub async fn update_variant(db: &Db, actor: &Actor, id: i64, data: Data) -> Resu
 }
 
 pub async fn delete_variant(db: &Db, actor: &Actor, id: i64) -> Result<()> {
-    let mut tx = db.begin(&actor.user).await?;
+    super::stock::retrying(|| delete_variant_once(db, actor, id)).await
+}
+
+async fn delete_variant_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
+    // Stock lock: no booking may slip in between the stock check and the delete.
+    let mut tx = db.begin_stock(&actor.user).await?;
     let p = [Value::Int(id)];
     let used = tx
         .scalar("SELECT COUNT(*) AS n FROM projektpos WHERE BauteilVariante_ID = ?", &p)
@@ -525,11 +556,14 @@ pub async fn delete_variant(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     if used > 0 {
         return Err(super::conflict(format!("Variante wird in {used} Projektposition(en) verwendet")));
     }
-    let menge = tx
-        .scalar("SELECT COALESCE(SUM(Menge), 0) AS n FROM bauteilkiste WHERE BauteilVariante_ID = ?", &p)
+    // Lock variant, then its storage entries (lock order, see Db::begin_stock);
+    // the stock is summed from the locked rows themselves.
+    crud::lock_row(&mut tx, "bauteilvariante", id).await?;
+    let menge: f64 = crud::lock_where(&mut tx, "bauteilkiste", "BauteilVariante_ID = ?", &p)
         .await?
-        .as_f64()
-        .unwrap_or(0.0);
+        .iter()
+        .filter_map(|e| e.float("menge"))
+        .sum();
     if menge > 0.0 {
         return Err(super::conflict(format!("Variante hat noch {menge} Stück Bestand – erst ausbuchen")));
     }

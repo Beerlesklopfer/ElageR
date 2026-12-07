@@ -8,7 +8,7 @@
 use super::{conflict, invalid, not_found, Actor};
 use crate::db::crud::{self, Data};
 use crate::db::value::now;
-use crate::db::{Db, Row, RowExt, Tx, Value};
+use crate::db::{lock_failure, LockFailure, Db, Row, RowExt, Tx, Value, BUSY_MSG};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -39,17 +39,19 @@ pub struct BookingResult {
     pub menge_nachher: f64,
 }
 
-/// Findet (oder legt an) den Lagereintrag, auf den gebucht wird.
-async fn resolve_entry(tx: &mut Tx, b: &Booking) -> Result<Row> {
+/// Findet (oder legt an) den Lagereintrag, auf den gebucht wird, und liefert
+/// seine ID. Lock order everywhere: bestellen → bauteilvariante → bauteilkiste
+/// (ascending ID), so transactions locking several rows cannot deadlock.
+async fn resolve_entry(tx: &mut Tx, b: &Booking) -> Result<i64> {
     if let Some(id) = b.bauteilkiste_id {
-        return crud::get_tx(tx, "bauteilkiste", id)
-            .await?
-            .ok_or_else(|| not_found(format!("Lagereintrag #{id} nicht gefunden")));
+        return Ok(id);
     }
     let vid = b
         .variante_id
         .ok_or_else(|| invalid("bauteilkiste_id oder variante_id angeben"))?;
-    let variante = crud::get_tx(tx, "bauteilvariante", vid)
+    // Locking the variant serialises "look for an entry, create one if none":
+    // two bookings cannot both see no entry and create two.
+    let variante = crud::lock_row(tx, "bauteilvariante", vid)
         .await?
         .ok_or_else(|| not_found(format!("Variante #{vid} nicht gefunden")))?;
     let mut entries = tx
@@ -62,7 +64,7 @@ async fn resolve_entry(tx: &mut Tx, b: &Booking) -> Result<Row> {
         entries.retain(|e| e.int("kiste_id") == Some(kid));
     }
     match entries.len() {
-        1 => Ok(entries.remove(0)),
+        1 => Ok(entries[0].int("id").unwrap_or(0)),
         0 => {
             if b.delta < 0.0 {
                 return Err(conflict(format!(
@@ -80,12 +82,10 @@ async fn resolve_entry(tx: &mut Tx, b: &Booking) -> Result<Row> {
                 "status" => 0,
             };
             if let Some(k) = b.kiste_id {
+                crud::lock_box(tx, k).await?;
                 d.insert("kiste_id".into(), Value::Int(k));
             }
-            let id = crud::insert(tx, "bauteilkiste", &d).await?;
-            crud::get_tx(tx, "bauteilkiste", id)
-                .await?
-                .ok_or_else(|| not_found("Lagereintrag nach Anlage nicht lesbar"))
+            crud::insert(tx, "bauteilkiste", &d).await
         }
         n => {
             let list: Vec<String> = entries
@@ -108,13 +108,24 @@ async fn resolve_entry(tx: &mut Tx, b: &Booking) -> Result<Row> {
     }
 }
 
-/// Bucht innerhalb einer bestehenden Transaktion.
+/// Bucht innerhalb einer bestehenden Transaktion. Die Transaktion muss mit
+/// [`Db::begin_stock`] geöffnet sein.
 pub async fn book_in_tx(tx: &mut Tx, actor: &Actor, b: &Booking) -> Result<BookingResult> {
+    if !tx.holds_stock_lock() {
+        // Programming error: a booking path opened its transaction with `begin`.
+        anyhow::bail!("Interner Fehler: Lagerbuchung ohne Buchungssperre (Db::begin_stock verwenden)");
+    }
     if !b.delta.is_finite() || b.delta == 0.0 {
         return Err(invalid("Buchungsmenge muss ungleich 0 sein"));
     }
-    let entry = resolve_entry(tx, b).await?;
-    let kid = entry.int("id").unwrap_or(0);
+    let kid = resolve_entry(tx, b).await?;
+    // Read under the row lock: the quantity is only valid from here on.
+    let entry = lock_entry(tx, kid).await?;
+    if let Some(vid) = b.variante_id {
+        if entry.int("bauteilvariante_id") != Some(vid) {
+            return Err(invalid(format!("Lagereintrag #{kid} gehört nicht zu Variante #{vid}")));
+        }
+    }
     let vorher = entry.float("menge").unwrap_or(0.0);
     let nachher = vorher + b.delta;
     if nachher < -1e-9 {
@@ -163,11 +174,68 @@ pub async fn book_in_tx(tx: &mut Tx, actor: &Actor, b: &Booking) -> Result<Booki
     })
 }
 
+/// Locks a storage entry for a read → check → write sequence, its variant
+/// first (lock order, see [`Db::begin_stock`]). With foreign keys from the
+/// journal to variant and entry (EleLa option), locking the variant first also
+/// keeps MySQL's shared FK locks in the same order.
+pub(crate) async fn lock_entry(tx: &mut Tx, id: i64) -> Result<Row> {
+    let missing = || not_found(format!("Lagereintrag #{id} nicht gefunden"));
+    let peek = crud::get_tx(tx, "bauteilkiste", id).await?.ok_or_else(missing)?;
+    let vid = peek.int("bauteilvariante_id");
+    if let Some(v) = vid {
+        crud::lock_row(tx, "bauteilvariante", v).await?;
+    }
+    let entry = crud::lock_row(tx, "bauteilkiste", id).await?.ok_or_else(missing)?;
+    if entry.int("bauteilvariante_id") != vid {
+        // Moved to another variant between the two reads: try again later.
+        return Err(conflict(BUSY_MSG));
+    }
+    Ok(entry)
+}
+
+/// Attempts of a booking transaction that the database aborted as deadlock victim.
+const ATTEMPTS: usize = 3;
+
+/// Number of deadlock retries so far (for tests).
+pub(crate) static DEADLOCK_RETRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Runs a whole booking transaction (`op` opens it with [`Db::begin_stock`]
+/// and commits it). Lock timeouts and deadlocks become a 409 conflict with
+/// [`BUSY_MSG`]; a deadlock is retried up to two times first.
+pub async fn retrying<T, F, Fut>(mut op: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut attempt = 1;
+    loop {
+        let e = match op().await {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        match lock_failure(&e) {
+            Some(LockFailure::Deadlock) if attempt < ATTEMPTS => {
+                attempt += 1;
+                DEADLOCK_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tracing::info!("Buchung nach Deadlock wiederholt (Versuch {attempt}): {e:#}");
+            }
+            Some(_) => {
+                tracing::warn!("Buchung wegen Sperre abgebrochen: {e:#}");
+                return Err(conflict(BUSY_MSG));
+            }
+            None => return Err(e),
+        }
+    }
+}
+
 pub async fn book(db: &Db, actor: &Actor, b: &Booking) -> Result<BookingResult> {
-    let mut tx = db.begin(&actor.user).await?;
-    let r = book_in_tx(&mut tx, actor, b).await?;
-    tx.commit().await?;
-    Ok(r)
+    retrying(|| async {
+        let mut tx = db.begin_stock(&actor.user).await?;
+        let r = book_in_tx(&mut tx, actor, b).await?;
+        tx.commit().await?;
+        Ok(r)
+    })
+    .await
 }
 
 /// Inventur: setzt den Bestand eines Lagereintrags auf einen Zählwert.
@@ -175,10 +243,12 @@ pub async fn set_count(db: &Db, actor: &Actor, bauteilkiste_id: i64, menge: f64,
     if menge < 0.0 {
         return Err(invalid("Menge darf nicht negativ sein"));
     }
-    let mut tx = db.begin(&actor.user).await?;
-    let e = crud::get_tx(&mut tx, "bauteilkiste", bauteilkiste_id)
-        .await?
-        .ok_or_else(|| not_found(format!("Lagereintrag #{bauteilkiste_id} nicht gefunden")))?;
+    retrying(|| set_count_once(db, actor, bauteilkiste_id, menge, grund.clone())).await
+}
+
+async fn set_count_once(db: &Db, actor: &Actor, bauteilkiste_id: i64, menge: f64, grund: Option<String>) -> Result<Option<BookingResult>> {
+    let mut tx = db.begin_stock(&actor.user).await?;
+    let e = lock_entry(&mut tx, bauteilkiste_id).await?;
     let delta = menge - e.float("menge").unwrap_or(0.0);
     if delta.abs() < 1e-9 {
         return Ok(None);
@@ -210,34 +280,49 @@ pub async fn transfer(
     if menge <= 0.0 {
         return Err(invalid("Menge muss positiv sein"));
     }
-    let mut tx = db.begin(&actor.user).await?;
-    let src = crud::get_tx(&mut tx, "bauteilkiste", von_bauteilkiste_id)
-        .await?
-        .ok_or_else(|| not_found(format!("Lagereintrag #{von_bauteilkiste_id} nicht gefunden")))?;
-    let vid = src.int("bauteilvariante_id").unwrap_or(0);
-    let grund = format!("Umlagerung nach Kiste #{nach_kiste_id}");
-    let a = book_in_tx(
-        &mut tx,
-        actor,
-        &Booking {
-            bauteilkiste_id: Some(von_bauteilkiste_id),
-            delta: -menge,
-            reason: Some(grund.clone()),
-            ..Default::default()
-        },
-    )
-    .await?;
+    retrying(|| transfer_once(db, actor, von_bauteilkiste_id, nach_kiste_id, menge, nach_lagernr.clone())).await
+}
+
+async fn transfer_once(
+    db: &Db,
+    actor: &Actor,
+    von_bauteilkiste_id: i64,
+    nach_kiste_id: i64,
+    menge: f64,
+    nach_lagernr: Option<String>,
+) -> Result<(BookingResult, BookingResult)> {
+    let missing = || not_found(format!("Lagereintrag #{von_bauteilkiste_id} nicht gefunden"));
+    let mut tx = db.begin_stock(&actor.user).await?;
+    let peek = crud::get_tx(&mut tx, "bauteilkiste", von_bauteilkiste_id).await?.ok_or_else(missing)?;
+    let vid = peek
+        .int("bauteilvariante_id")
+        .ok_or_else(|| invalid(format!("Lagereintrag #{von_bauteilkiste_id} hat keine Variante")))?;
+    // Lock order: the variant (guards creating the target entry), then all its
+    // storage entries in ascending ID order – source and possible targets are
+    // among them, and the target search below reads the locked rows.
+    crud::lock_row(&mut tx, "bauteilvariante", vid).await?;
+    let entries = crud::lock_where(&mut tx, "bauteilkiste", "BauteilVariante_ID = ?", &[Value::Int(vid)]).await?;
+    let src = entries
+        .iter()
+        .find(|e| e.int("id") == Some(von_bauteilkiste_id))
+        // moved to another variant meanwhile
+        .ok_or_else(|| conflict(BUSY_MSG))?;
+    // The target box must exist and may not be deleted meanwhile (lock order:
+    // after the entries, before the ID locks).
+    crud::lock_box(&mut tx, nach_kiste_id).await?;
     // Zielplatz: vorhandener Eintrag gleicher Variante in der Zielkiste (und Fach), sonst neu.
-    let mut targets = tx
-        .query(
-            "SELECT * FROM bauteilkiste WHERE BauteilVariante_ID = ? AND Kiste_ID = ? AND ID <> ?",
-            &[Value::Int(vid), Value::Int(nach_kiste_id), Value::Int(von_bauteilkiste_id)],
-        )
-        .await?;
-    if let Some(l) = &nach_lagernr {
-        targets.retain(|t| t.text("lagernr").as_deref() == Some(l.as_str()));
-    }
-    let target_id = match targets.first().and_then(|t| t.int("id")) {
+    let existing = entries
+        .iter()
+        .filter(|t| t.int("id") != Some(von_bauteilkiste_id) && t.int("kiste_id") == Some(nach_kiste_id))
+        .find(|t| match &nach_lagernr {
+            Some(l) => t.text("lagernr").as_deref() == Some(l.as_str()),
+            None => true,
+        })
+        .and_then(|t| t.int("id"));
+    // Create a new target *before* booking the source: the ID locks of
+    // `MAX(ID)+1` are then taken in table order bauteilkiste → bauteilbewegung,
+    // like in every other booking path.
+    let target_id = match existing {
         Some(id) => id,
         None => {
             let mut d = crate::data! {
@@ -253,6 +338,17 @@ pub async fn transfer(
             crud::insert(&mut tx, "bauteilkiste", &d).await?
         }
     };
+    let a = book_in_tx(
+        &mut tx,
+        actor,
+        &Booking {
+            bauteilkiste_id: Some(von_bauteilkiste_id),
+            delta: -menge,
+            reason: Some(format!("Umlagerung nach Kiste #{nach_kiste_id}")),
+            ..Default::default()
+        },
+    )
+    .await?;
     let b = book_in_tx(
         &mut tx,
         actor,
@@ -273,7 +369,18 @@ pub async fn update_entry(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Re
     if data.shift_remove("menge").is_some() {
         return Err(invalid("Menge nur über Buchung/Inventur ändern (für lückenloses Journal)"));
     }
+    // Moving an entry to another variant/part would bypass the booking locks
+    // (they lock the variant first) and break the journal: refused like menge.
+    if ["bauteilvariante_id", "bauteil_id"].iter().any(|k| data.contains_key(*k)) {
+        return Err(invalid(
+            "Variante/Bauteil eines Lagereintrags lassen sich nicht ändern – Bestand umbuchen \
+             und einen neuen Lagereintrag anlegen",
+        ));
+    }
     let mut tx = db.begin(&actor.user).await?;
+    if let Some(k) = data.get("kiste_id").and_then(Value::as_i64) {
+        crud::lock_box(&mut tx, k).await?;
+    }
     crud::update(&mut tx, "bauteilkiste", id, &data).await?;
     tx.commit().await?;
     Ok(())
@@ -318,4 +425,882 @@ pub async fn below_minimum(db: &Db) -> Result<Vec<Row>> {
         &[],
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    //! Concurrency of stock bookings: no lost booking, no gap in the journal
+    //! (`bauteilbewegung.Menge` = running stock), no duplicate storage entry,
+    //! no duplicate ID, no deadlock. Several `Db` objects on one database stand
+    //! for several processes; within one `Db` the process mutex applies.
+    //!
+    //! Every scenario runs in its own task; the objects it created are removed
+    //! afterwards even if it panicked (see [`guarded`]).
+    use super::*;
+    use crate::db::ConnectOptions;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    const N: usize = 40;
+    const START: f64 = 100.0;
+    /// User name of all test writes; the cleanup removes their audit rows.
+    const USER: &str = "mutex-test";
+
+    /// Delta of booking `i`: alternating receipts and withdrawals.
+    fn delta(i: usize) -> f64 {
+        if i.is_multiple_of(2) {
+            5.0
+        } else {
+            -2.0
+        }
+    }
+
+    fn actor() -> Actor {
+        Actor::new(USER)
+    }
+
+    async fn scratch_sqlite(dir: &std::path::Path) -> String {
+        let path = dir.join("stock.sq3");
+        let url = format!("sqlite://{}", path.display());
+        let db = Db::connect(ConnectOptions { url: url.clone(), readonly: false, create: true })
+            .await
+            .unwrap();
+        db.execute_raw(include_str!("../../reference/elela_v4_schema_sqlite.sql"))
+            .await
+            .unwrap();
+        url
+    }
+
+    async fn connect(url: &str) -> Db {
+        Db::connect(ConnectOptions { url: url.into(), readonly: false, create: false })
+            .await
+            .unwrap()
+    }
+
+    async fn sqlite_dbs(dir: &std::path::Path, n: usize) -> Vec<Db> {
+        let url = scratch_sqlite(dir).await;
+        let mut dbs = Vec::new();
+        for _ in 0..n {
+            dbs.push(connect(&url).await);
+        }
+        dbs
+    }
+
+    // ---------------------------------------------------------------- fixtures
+
+    /// Everything a scenario created; removed by [`cleanup`].
+    #[derive(Default)]
+    struct Scratch {
+        bauteile: Vec<i64>,
+        varianten: Vec<i64>,
+        kisten: Vec<i64>,
+        bestellungen: Vec<i64>,
+        projekte: Vec<i64>,
+    }
+    type S = Arc<Mutex<Scratch>>;
+
+    async fn insert(db: &Db, table: &str, d: Data) -> i64 {
+        let mut tx = db.begin(USER).await.unwrap();
+        let id = crud::insert(&mut tx, table, &d).await.unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+
+    /// Part with one variant; returns (bauteil, variante).
+    async fn part(db: &Db, s: &S, tag: &str) -> (i64, i64) {
+        let b = insert(db, "bauteil", crate::data! {"tree_typ_id" => 0, "bezeichnung" => tag}).await;
+        s.lock().unwrap().bauteile.push(b);
+        let v = insert(
+            db,
+            "bauteilvariante",
+            crate::data! {"bauteil_id" => b, "bezeichnung" => tag, "smd" => 0, "status" => 0},
+        )
+        .await;
+        s.lock().unwrap().varianten.push(v);
+        (b, v)
+    }
+
+    async fn kiste(db: &Db, s: &S, tag: &str) -> i64 {
+        let k = insert(db, "kiste", crate::data! {"bezeichnung" => tag}).await;
+        s.lock().unwrap().kisten.push(k);
+        k
+    }
+
+    /// Storage entry (removed with its variant).
+    async fn entry(db: &Db, (b, v): (i64, i64), k: i64, menge: f64) -> i64 {
+        insert(
+            db,
+            "bauteilkiste",
+            crate::data! {"bauteil_id" => b, "bauteilvariante_id" => v, "kiste_id" => k, "menge" => menge, "status" => 0},
+        )
+        .await
+    }
+
+    async fn cleanup(db: &Db, s: &Scratch) {
+        fn del(sql: &'static str, ids: &[i64]) -> Vec<(&'static str, i64)> {
+            ids.iter().map(|id| (sql, *id)).collect()
+        }
+        let mut steps = Vec::new();
+        steps.extend(del("DELETE FROM projektpos WHERE Projekt_ID = ?", &s.projekte));
+        steps.extend(del("DELETE FROM projekt WHERE ID = ?", &s.projekte));
+        steps.extend(del("DELETE FROM bestellen WHERE ID = ?", &s.bestellungen));
+        // By part as well: variants created inside a scenario (and orphans of
+        // a failed one) are not listed in `varianten`.
+        steps.extend(del("DELETE FROM bauteilbewegung WHERE Bauteil_ID = ?", &s.bauteile));
+        steps.extend(del("DELETE FROM bauteilkiste WHERE Bauteil_ID = ?", &s.bauteile));
+        steps.extend(del("DELETE FROM bauteilvariante WHERE Bauteil_ID = ?", &s.bauteile));
+        steps.extend(del("DELETE FROM bauteilbewegung WHERE BauteilVariante_ID = ?", &s.varianten));
+        steps.extend(del("DELETE FROM bauteilkiste WHERE BauteilVariante_ID = ?", &s.varianten));
+        steps.extend(del("DELETE FROM bauteilvariante WHERE ID = ?", &s.varianten));
+        steps.extend(del("DELETE FROM bauteil WHERE ID = ?", &s.bauteile));
+        steps.extend(del("DELETE FROM kiste WHERE ID = ?", &s.kisten));
+        // Retried, so a transient lock problem does not leave test data behind.
+        let mut last = None;
+        for _ in 0..3 {
+            match cleanup_once(db, &steps).await {
+                Ok(()) => return,
+                Err(e) => last = Some(e),
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        panic!("cleanup failed, test data left behind: {:#}", last.unwrap());
+    }
+
+    async fn cleanup_once(db: &Db, steps: &[(&'static str, i64)]) -> Result<()> {
+        let mut tx = db.begin(USER).await?;
+        for (sql, id) in steps {
+            tx.execute(sql, &[Value::Int(*id)]).await?;
+        }
+        // Audit rows of the test writes (only if the ElageR DDL is installed).
+        if tx.schema.has_table("elager_audit") {
+            tx.execute("DELETE FROM elager_audit WHERE username = ?", &[Value::Text(USER.into())])
+                .await?;
+        }
+        tx.commit().await
+    }
+
+    /// Runs `scenario` in its own task, then removes what it created – also
+    /// when it panicked (the panic is passed on afterwards).
+    async fn guarded<F, Fut>(db: &Db, scenario: F) -> Vec<String>
+    where
+        F: FnOnce(S) -> Fut,
+        Fut: std::future::Future<Output = Vec<String>> + Send + 'static,
+    {
+        let s: S = Arc::default();
+        let r = tokio::spawn(scenario(s.clone())).await;
+        let scratch = std::mem::take(&mut *s.lock().unwrap_or_else(|e| e.into_inner()));
+        cleanup(db, &scratch).await;
+        match r {
+            Ok(problems) => problems,
+            Err(e) => std::panic::resume_unwind(e.into_panic()),
+        }
+    }
+
+    // ----------------------------------------------------------------- checks
+
+    async fn stock_of(db: &Db, entry: i64) -> f64 {
+        db.scalar("SELECT Menge FROM bauteilkiste WHERE ID = ?", &[Value::Int(entry)])
+            .await
+            .unwrap()
+            .as_f64()
+            .unwrap_or(f64::NAN)
+    }
+
+    async fn entries_of(db: &Db, v: i64) -> Vec<Row> {
+        db.query("SELECT * FROM bauteilkiste WHERE BauteilVariante_ID = ? ORDER BY ID", &[Value::Int(v)])
+            .await
+            .unwrap()
+    }
+
+    /// Journal of `entry`: `n` rows (if given), each `Menge` the running stock
+    /// from `start`, ending at the entry's current stock.
+    async fn check_journal(db: &Db, tag: &str, entry: i64, start: f64, n: Option<usize>, p: &mut Vec<String>) {
+        let journal = db
+            .query(
+                "SELECT PMMenge, Menge FROM bauteilbewegung WHERE BauteilKiste_ID = ? ORDER BY ID",
+                &[Value::Int(entry)],
+            )
+            .await
+            .unwrap();
+        if let Some(n) = n {
+            if journal.len() != n {
+                p.push(format!("{tag}: entry #{entry} has {} journal rows, expected {n}", journal.len()));
+            }
+        }
+        let mut running = start;
+        for (i, r) in journal.iter().enumerate() {
+            running += r.float("pmmenge").unwrap_or(0.0);
+            if r.float("menge") != Some(running) {
+                p.push(format!("{tag}: entry #{entry} journal row {i}: Menge {:?}, running stock {running}", r.float("menge")));
+            }
+        }
+        let now = stock_of(db, entry).await;
+        if running != now {
+            p.push(format!("{tag}: entry #{entry} journal ends at {running}, stock is {now}"));
+        }
+    }
+
+    async fn results<T>(tasks: Vec<tokio::task::JoinHandle<Result<T>>>) -> Vec<Result<T, String>> {
+        let mut out = Vec::new();
+        for t in tasks {
+            out.push(t.await.unwrap().map_err(|e| format!("{e:#}")));
+        }
+        out
+    }
+
+    fn unexpected<T>(tag: &str, r: &[Result<T, String>], allowed: &[&str], p: &mut Vec<String>) {
+        for e in r.iter().filter_map(|r| r.as_ref().err()) {
+            if !allowed.iter().any(|a| e.contains(a)) {
+                p.push(format!("{tag}: unexpected error: {e}"));
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- scenarios
+
+    /// `N` parallel bookings; task `i` uses `dbs[i % dbs.len()]` and storage
+    /// entry `i % entries` (with two `Db` and two entries every process books
+    /// its own entry: only the ID generation is shared).
+    async fn s_bookings(dbs: Vec<Db>, tag: String, entries: usize, s: S) -> Vec<String> {
+        let db = &dbs[0];
+        let mut ids = Vec::new();
+        for e in 0..entries {
+            let pv = part(db, &s, &format!("{tag}-{e}")).await;
+            let k = kiste(db, &s, &format!("{tag}-{e}")).await;
+            ids.push(entry(db, pv, k, START).await);
+        }
+        let mut tasks = Vec::new();
+        for i in 0..N {
+            let db = dbs[i % dbs.len()].clone();
+            let e = ids[i % entries];
+            tasks.push(tokio::spawn(async move {
+                let b = Booking { bauteilkiste_id: Some(e), delta: delta(i), ..Default::default() };
+                book(&db, &actor(), &b).await
+            }));
+        }
+        let r = results(tasks).await;
+        let mut p = Vec::new();
+        unexpected(&tag, &r, &[], &mut p);
+        for (e, id) in ids.iter().enumerate() {
+            let mine: Vec<usize> = (0..N).filter(|i| i % entries == e).collect();
+            let expected = START + mine.iter().map(|i| delta(*i)).sum::<f64>();
+            let menge = stock_of(db, *id).await;
+            if menge != expected {
+                p.push(format!("{tag}: entry #{id} final stock {menge}, expected {expected} (lost bookings)"));
+            }
+            check_journal(db, &tag, *id, START, Some(mine.len()), &mut p).await;
+        }
+        p
+    }
+
+    /// `N` parallel `receive` (rest quantity) of the same order line of 10
+    /// packs × VPE 2: exactly one succeeds, the stock grows by 20 once.
+    async fn s_receive(dbs: Vec<Db>, tag: String, s: S) -> Vec<String> {
+        let db = &dbs[0];
+        let pv = part(db, &s, &tag).await;
+        let k = kiste(db, &s, &tag).await;
+        let e = entry(db, pv, k, START).await;
+        let o = insert(
+            db,
+            "bestellen",
+            crate::data! {"bauteil_id" => pv.0, "bauteilvariante_id" => pv.1, "bauteilkiste_id" => e,
+            "menge" => 10.0, "lief1_mengevpe" => 2.0, "uselief12" => 1, "status" => 1},
+        )
+        .await;
+        s.lock().unwrap().bestellungen.push(o);
+        let mut tasks = Vec::new();
+        for i in 0..N {
+            let db = dbs[i % dbs.len()].clone();
+            tasks.push(tokio::spawn(async move {
+                super::super::orders::receive(&db, &actor(), o, &Default::default()).await
+            }));
+        }
+        let r = results(tasks).await;
+        let mut p = Vec::new();
+        let ok = r.iter().filter(|r| r.is_ok()).count();
+        if ok != 1 {
+            p.push(format!("{tag}: {ok} receives succeeded, expected exactly 1"));
+        }
+        unexpected(&tag, &r, &["nichts mehr offen"], &mut p);
+        let menge = stock_of(db, e).await;
+        if menge != START + 20.0 {
+            p.push(format!("{tag}: final stock {menge}, expected {}", START + 20.0));
+        }
+        let summe = db
+            .scalar("SELECT Lager_MengeVPESum FROM bestellen WHERE ID = ?", &[Value::Int(o)])
+            .await
+            .unwrap()
+            .as_f64();
+        if summe != Some(10.0) {
+            p.push(format!("{tag}: Lager_MengeVPESum {summe:?}, expected 10"));
+        }
+        check_journal(db, &tag, e, START, Some(1), &mut p).await;
+        // A target entry of another variant is refused.
+        let other = part(db, &s, &format!("{tag}-other")).await;
+        let foreign = entry(db, other, k, 0.0).await;
+        let o2 = insert(
+            db,
+            "bestellen",
+            crate::data! {"bauteil_id" => pv.0, "bauteilvariante_id" => pv.1, "menge" => 1.0, "uselief12" => 1, "status" => 1},
+        )
+        .await;
+        s.lock().unwrap().bestellungen.push(o2);
+        let rcv = super::super::orders::Receive { bauteilkiste_id: Some(foreign), ..Default::default() };
+        match super::super::orders::receive(db, &actor(), o2, &rcv).await {
+            Err(e) if e.to_string().contains("gehört nicht zu Variante") => {}
+            other => p.push(format!("{tag}: receive into an entry of another variant: {:?}", other.map(|r| r.stueck))),
+        }
+        p
+    }
+
+    /// `N` parallel receipts by `variante_id` on a variant without storage
+    /// entry: exactly one entry is created and holds all pieces.
+    async fn s_new_entry(dbs: Vec<Db>, tag: String, s: S) -> Vec<String> {
+        let db = &dbs[0];
+        let (_, v) = part(db, &s, &tag).await;
+        let mut tasks = Vec::new();
+        for i in 0..N {
+            let db = dbs[i % dbs.len()].clone();
+            tasks.push(tokio::spawn(async move {
+                let b = Booking { variante_id: Some(v), delta: 1.0, anlegen: true, ..Default::default() };
+                book(&db, &actor(), &b).await
+            }));
+        }
+        let r = results(tasks).await;
+        let mut p = Vec::new();
+        unexpected(&tag, &r, &[], &mut p);
+        let entries = entries_of(db, v).await;
+        if entries.len() != 1 {
+            p.push(format!("{tag}: {} storage entries created, expected 1", entries.len()));
+        } else {
+            let id = entries[0].int("id").unwrap();
+            if entries[0].float("menge") != Some(N as f64) {
+                p.push(format!("{tag}: stock {:?}, expected {N}", entries[0].float("menge")));
+            }
+            check_journal(db, &tag, id, 0.0, Some(N), &mut p).await;
+        }
+        p
+    }
+
+    /// Transfers in opposite directions between two entries (A → box of B,
+    /// B → box of A): no deadlock, nothing lost, no new entry.
+    async fn s_transfer_cross(dbs: Vec<Db>, tag: String, s: S) -> Vec<String> {
+        let db = &dbs[0];
+        let pv = part(db, &s, &tag).await;
+        let (k1, k2) = (kiste(db, &s, &format!("{tag}-1")).await, kiste(db, &s, &format!("{tag}-2")).await);
+        let (a, b) = (entry(db, pv, k1, START).await, entry(db, pv, k2, START).await);
+        let mut tasks = Vec::new();
+        for i in 0..N {
+            let db = dbs[i % dbs.len()].clone();
+            let (from, to) = if i.is_multiple_of(2) { (a, k2) } else { (b, k1) };
+            tasks.push(tokio::spawn(async move { transfer(&db, &actor(), from, to, 1.0, None).await }));
+        }
+        let r = results(tasks).await;
+        let mut p = Vec::new();
+        unexpected(&tag, &r, &[], &mut p);
+        for e in [a, b] {
+            let m = stock_of(db, e).await;
+            if m != START {
+                p.push(format!("{tag}: entry #{e} stock {m}, expected {START}"));
+            }
+            check_journal(db, &tag, e, START, Some(N), &mut p).await;
+        }
+        let n = entries_of(db, pv.1).await.len();
+        if n != 2 {
+            p.push(format!("{tag}: {n} storage entries, expected 2"));
+        }
+        p
+    }
+
+    /// Productions (1 piece each) against transfers that move the stock into a
+    /// new entry in a third box. The stock is tight but always sufficient, so
+    /// no production may fail with "reicht nicht".
+    async fn s_produce_transfer(dbs: Vec<Db>, tag: String, s: S) -> Vec<String> {
+        let db = &dbs[0];
+        let pv = part(db, &s, &tag).await;
+        let (k1, k3) = (kiste(db, &s, &format!("{tag}-1")).await, kiste(db, &s, &format!("{tag}-3")).await);
+        let start = N as f64;
+        let a = entry(db, pv, k1, start).await;
+        let pj = insert(db, "projekt", crate::data! {"bezeichnung" => tag.clone()}).await;
+        s.lock().unwrap().projekte.push(pj);
+        insert(
+            db,
+            "projektpos",
+            crate::data! {"projekt_id" => pj, "bauteil_id" => pv.0, "bauteilvariante_id" => pv.1, "menge" => 1.0},
+        )
+        .await;
+        let mut tasks = Vec::new();
+        let mut produces = 0;
+        for i in 0..N {
+            let db = dbs[i % dbs.len()].clone();
+            if i.is_multiple_of(2) {
+                produces += 1;
+                tasks.push(tokio::spawn(async move {
+                    super::super::projects::produce(&db, &actor(), pj, 1.0, false).await.map(|_| ())
+                }));
+            } else {
+                tasks.push(tokio::spawn(async move { transfer(&db, &actor(), a, k3, 1.0, None).await.map(|_| ()) }));
+            }
+        }
+        let r = results(tasks).await;
+        let mut p = Vec::new();
+        // A transfer may legitimately find A empty (productions took from it).
+        unexpected(&tag, &r, &["Nicht genug Bestand in Lagereintrag"], &mut p);
+        for (i, x) in r.iter().enumerate() {
+            if i.is_multiple_of(2) && x.is_err() {
+                p.push(format!("{tag}: production {i} failed: {}", x.as_ref().err().unwrap()));
+            }
+        }
+        let entries = entries_of(db, pv.1).await;
+        if entries.len() > 2 {
+            p.push(format!("{tag}: {} storage entries, expected at most 2", entries.len()));
+        }
+        let total: f64 = entries.iter().filter_map(|e| e.float("menge")).sum();
+        if total != start - produces as f64 {
+            p.push(format!("{tag}: total stock {total}, expected {}", start - produces as f64));
+        }
+        for e in &entries {
+            let id = e.int("id").unwrap();
+            check_journal(db, &tag, id, if id == a { start } else { 0.0 }, None, &mut p).await;
+        }
+        p
+    }
+
+    /// `delete_variant` against receipts on its (empty) entry: the variant is
+    /// either deleted with no successful receipt, or kept with all of them.
+    async fn s_delete_vs_book(dbs: Vec<Db>, tag: String, s: S) -> Vec<String> {
+        let mut p = Vec::new();
+        for round in 0..5 {
+            let tag = format!("{tag}-r{round}");
+            let db = &dbs[0];
+            let pv = part(db, &s, &tag).await;
+            let k = kiste(db, &s, &tag).await;
+            let e = entry(db, pv, k, 0.0).await;
+            let mut tasks = Vec::new();
+            for i in 0..N / 4 {
+                let db = dbs[i % dbs.len()].clone();
+                tasks.push(tokio::spawn(async move {
+                    let b = Booking { bauteilkiste_id: Some(e), delta: 1.0, ..Default::default() };
+                    book(&db, &actor(), &b).await.map(|_| ())
+                }));
+            }
+            let del_db = dbs[dbs.len() - 1].clone();
+            let del = tokio::spawn(async move { super::super::parts::delete_variant(&del_db, &actor(), pv.1).await });
+            let r = results(tasks).await;
+            let deleted = del.await.unwrap();
+            let ok = r.iter().filter(|x| x.is_ok()).count();
+            unexpected(&tag, &r, &["nicht gefunden"], &mut p);
+            match deleted {
+                Ok(()) => {
+                    let left = db
+                        .scalar("SELECT COUNT(*) FROM bauteilbewegung WHERE BauteilVariante_ID = ?", &[Value::Int(pv.1)])
+                        .await
+                        .unwrap()
+                        .as_i64()
+                        .unwrap_or(-1)
+                        + entries_of(db, pv.1).await.len() as i64;
+                    if ok > 0 || left != 0 {
+                        p.push(format!("{tag}: variant deleted although {ok} receipts succeeded ({left} rows left)"));
+                    }
+                }
+                Err(err) => {
+                    if !err.to_string().contains("Bestand") {
+                        p.push(format!("{tag}: delete failed unexpectedly: {err:#}"));
+                    }
+                    let m = stock_of(db, e).await;
+                    if m != ok as f64 {
+                        p.push(format!("{tag}: stock {m}, but {ok} receipts succeeded"));
+                    }
+                    check_journal(db, &tag, e, 0.0, Some(ok), &mut p).await;
+                }
+            }
+        }
+        p
+    }
+
+    /// Transfers into new boxes (insert of a storage entry, then journal)
+    /// against receipts by variant that create an entry (same insert order):
+    /// the ID locks of `MAX(ID)+1` must not deadlock.
+    async fn s_id_locks(dbs: Vec<Db>, tag: String, s: S) -> Vec<String> {
+        let db = &dbs[0];
+        let pv = part(db, &s, &tag).await;
+        let k0 = kiste(db, &s, &format!("{tag}-src")).await;
+        let a = entry(db, pv, k0, START).await;
+        let mut targets = Vec::new();
+        let mut fresh = Vec::new();
+        for i in 0..N / 2 {
+            targets.push(kiste(db, &s, &format!("{tag}-k{i}")).await);
+            fresh.push(part(db, &s, &format!("{tag}-w{i}")).await.1);
+        }
+        let mut tasks = Vec::new();
+        for i in 0..N {
+            let db = dbs[i % dbs.len()].clone();
+            let (k, w) = (targets[i / 2], fresh[i / 2]);
+            tasks.push(tokio::spawn(async move {
+                if i.is_multiple_of(2) {
+                    transfer(&db, &actor(), a, k, 1.0, None).await.map(|_| ())
+                } else {
+                    let b = Booking { variante_id: Some(w), delta: 1.0, anlegen: true, ..Default::default() };
+                    book(&db, &actor(), &b).await.map(|_| ())
+                }
+            }));
+        }
+        let r = results(tasks).await;
+        let mut p = Vec::new();
+        unexpected(&tag, &r, &[], &mut p);
+        let m = stock_of(db, a).await;
+        if m != START - (N / 2) as f64 {
+            p.push(format!("{tag}: source stock {m}, expected {}", START - (N / 2) as f64));
+        }
+        if entries_of(db, pv.1).await.len() != 1 + N / 2 {
+            p.push(format!("{tag}: expected {} storage entries of the transferred variant", 1 + N / 2));
+        }
+        for w in fresh {
+            let e = entries_of(db, w).await;
+            if e.len() != 1 || e[0].float("menge") != Some(1.0) {
+                p.push(format!("{tag}: variant #{w} has {} entries", e.len()));
+            }
+        }
+        p
+    }
+
+    /// `delete_part` against `create_variant` (with an empty storage entry in a
+    /// box) of the same part: afterwards either the part is gone together with
+    /// every variant and entry, or it exists with all successfully created
+    /// variants. A variant created while the delete ran must not be left
+    /// behind without its part.
+    async fn s_delete_part_vs_variant(dbs: Vec<Db>, tag: String, s: S) -> Vec<String> {
+        let mut p = Vec::new();
+        for round in 0..8 {
+            let tag = format!("{tag}-r{round}");
+            let db = &dbs[0];
+            let (b, _) = part(db, &s, &tag).await;
+            let k = kiste(db, &s, &tag).await;
+            let mut tasks = Vec::new();
+            for i in 0..N / 4 {
+                let db = dbs[i % dbs.len()].clone();
+                let tag = format!("{tag}-v{i}");
+                tasks.push(tokio::spawn(async move {
+                    let d = crate::data! {"bauteil_id" => b, "bezeichnung" => tag, "kiste_id" => k};
+                    super::super::parts::create_variant(&db, &actor(), d).await
+                }));
+            }
+            let del_db = dbs[dbs.len() - 1].clone();
+            let del = tokio::spawn(async move { super::super::parts::delete_part(&del_db, &actor(), b).await });
+            let r = results(tasks).await;
+            let deleted = del.await.unwrap();
+            unexpected(&tag, &r, &["nicht gefunden"], &mut p);
+            let count = |sql: &'static str| async move {
+                db.scalar(sql, &[Value::Int(b)]).await.unwrap().as_i64().unwrap_or(-1)
+            };
+            let parts = count("SELECT COUNT(*) FROM bauteil WHERE ID = ?").await;
+            let variants = count("SELECT COUNT(*) FROM bauteilvariante WHERE Bauteil_ID = ?").await;
+            let entries = count("SELECT COUNT(*) FROM bauteilkiste WHERE Bauteil_ID = ?").await;
+            match deleted {
+                Ok(()) => {
+                    if parts != 0 || variants != 0 || entries != 0 {
+                        p.push(format!(
+                            "{tag}: part deleted, but {parts} part / {variants} variants / {entries} entries left (orphans)"
+                        ));
+                    }
+                }
+                Err(e) => p.push(format!("{tag}: delete_part failed: {e:#}")),
+            }
+        }
+        p
+    }
+
+    /// `cadfiles::link` against `delete_variant` (needs the ElageR extension
+    /// with `elager_cad`, skipped without): afterwards either the variant is
+    /// gone together with all its CAD links, or it exists with every link that
+    /// succeeded. A link committed while the delete ran must not be left
+    /// behind without its variant.
+    async fn s_link_vs_delete_variant(dbs: Vec<Db>, tag: String, s: S) -> Vec<String> {
+        let mut p = Vec::new();
+        let db = &dbs[0];
+        if !super::super::cadfiles::available(db).await {
+            return p;
+        }
+        for round in 0..8 {
+            let tag = format!("{tag}-r{round}");
+            let (_, v) = part(db, &s, &tag).await;
+            let guid = db
+                .scalar("SELECT IDGUID FROM bauteilvariante WHERE ID = ?", &[Value::Int(v)])
+                .await
+                .unwrap()
+                .to_text()
+                .unwrap_or_default();
+            let mut tasks = Vec::new();
+            for i in 0..N / 4 {
+                let db = dbs[i % dbs.len()].clone();
+                let path = format!("/elager-mutex-test/{tag}-{i}.step");
+                tasks.push(tokio::spawn(async move {
+                    super::super::cadfiles::link(&db, &actor(), v, &path, None).await.map(|_| ())
+                }));
+            }
+            let del_db = dbs[dbs.len() - 1].clone();
+            let del = tokio::spawn(async move { super::super::parts::delete_variant(&del_db, &actor(), v).await });
+            let r = results(tasks).await;
+            let deleted = del.await.unwrap();
+            let ok = r.iter().filter(|x| x.is_ok()).count() as i64;
+            unexpected(&tag, &r, &["nicht gefunden"], &mut p);
+            let links = db
+                .scalar("SELECT COUNT(*) FROM elager_cad WHERE variante_guid = ?", &[Value::Text(guid.clone())])
+                .await
+                .unwrap()
+                .as_i64()
+                .unwrap_or(-1);
+            match deleted {
+                Ok(()) if links != 0 => p.push(format!("{tag}: variant deleted, but {links} CAD links left (orphans)")),
+                Ok(()) => {}
+                Err(e) => p.push(format!("{tag}: delete_variant failed ({links} links of {ok}): {e:#}")),
+            }
+            // links are keyed by IDGUID: remove what is left (orphans of a failed round too)
+            let mut tx = db.begin(USER).await.unwrap();
+            tx.execute("DELETE FROM elager_cad WHERE variante_guid = ?", &[Value::Text(guid)])
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        p
+    }
+
+    /// All scenarios with one and with two `Db`; problems of all are collected.
+    async fn all_scenarios(dbs_for: impl Fn(usize) -> Vec<Db>, prefix: &str) -> Vec<String> {
+        let mut p = Vec::new();
+        for n in [1, 2] {
+            let dbs = dbs_for(n);
+            let db = dbs[0].clone();
+            let t = |x: &str| format!("{prefix}-{n}db-{x}");
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_bookings(d, t("book"), 1, s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_bookings(d, t("book2"), 2, s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_receive(d, t("receive"), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_new_entry(d, t("new-entry"), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_transfer_cross(d, t("transfer-cross"), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_produce_transfer(d, t("produce-transfer"), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_delete_vs_book(d, t("delete-vs-book"), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_id_locks(d, t("id-locks"), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_delete_part_vs_variant(d, t("delete-part-vs-variant"), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_link_vs_delete_variant(d, t("link-vs-delete-variant"), s)).await);
+        }
+        p
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn parallel_bookings_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = scratch_sqlite(dir.path()).await;
+        let mut pool = Vec::new();
+        for _ in 0..2 {
+            pool.push(connect(&url).await);
+        }
+        let p = all_scenarios(|n| pool[..n].to_vec(), "sqlite").await;
+        assert!(p.is_empty(), "{}", p.join("\n"));
+    }
+
+    /// A booking transaction opened without the stock lock is refused.
+    #[tokio::test]
+    async fn book_in_tx_needs_stock_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = &sqlite_dbs(dir.path(), 1).await[0];
+        let s: S = Arc::default();
+        let pv = part(db, &s, "no-lock").await;
+        let k = kiste(db, &s, "no-lock").await;
+        let e = entry(db, pv, k, START).await;
+        let mut tx = db.begin(USER).await.unwrap();
+        let b = Booking { bauteilkiste_id: Some(e), delta: 1.0, ..Default::default() };
+        let err = book_in_tx(&mut tx, &actor(), &b).await.unwrap_err();
+        assert!(err.to_string().contains("ohne Buchungssperre"), "{err:#}");
+        drop(tx);
+        assert_eq!(stock_of(db, e).await, START);
+    }
+
+    /// Clear refusals: moving an entry to another variant, a target box that
+    /// does not exist.
+    #[tokio::test]
+    async fn entry_refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = &sqlite_dbs(dir.path(), 1).await[0];
+        let s: S = Arc::default();
+        let pv = part(db, &s, "refuse").await;
+        let other = part(db, &s, "refuse-other").await;
+        let k = kiste(db, &s, "refuse").await;
+        let e = entry(db, pv, k, START).await;
+        for key in ["bauteilvariante_id", "bauteil_id"] {
+            let mut d = Data::new();
+            d.insert(key.into(), Value::Int(other.1));
+            let err = update_entry(db, &actor(), e, d).await.unwrap_err();
+            assert!(err.to_string().contains("lassen sich nicht ändern"), "{err:#}");
+        }
+        let err = update_entry(db, &actor(), e, crate::data! {"kiste_id" => 999_999}).await.unwrap_err();
+        assert_eq!(err.to_string(), "Kiste #999999 nicht gefunden");
+        update_entry(db, &actor(), e, crate::data! {"lagernr" => "A1"}).await.unwrap();
+
+        let err = transfer(db, &actor(), e, 999_999, 1.0, None).await.unwrap_err();
+        assert_eq!(err.to_string(), "Kiste #999999 nicht gefunden");
+        assert_eq!(stock_of(db, e).await, START);
+        let b = Booking { variante_id: Some(other.1), kiste_id: Some(999_999), delta: 1.0, ..Default::default() };
+        let err = book(db, &actor(), &b).await.unwrap_err();
+        assert_eq!(err.to_string(), "Kiste #999999 nicht gefunden");
+        // (An entry without variant – old data – cannot be built here: the v4
+        // schema has BauteilVariante_ID NOT NULL.)
+    }
+
+    /// Lock failures outside a booking reach the user as German 409.
+    #[test]
+    fn user_error_maps_lock_failures() {
+        use crate::domain::DomainError;
+        let e = crate::db::user_error(conflict("x"));
+        assert!(matches!(e.downcast_ref::<DomainError>(), Some(DomainError::Conflict(m)) if m == "x"));
+        let e = crate::db::user_error(anyhow::anyhow!("anything else"));
+        assert_eq!(e.to_string(), "anything else");
+    }
+
+    /// While a booking transaction is open, a second one of the same process
+    /// waits for the mutex and gives up after `stock_wait` with a clear message
+    /// (without the mutex it would hang in the SQLite busy loop for 15 s).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stock_mutex_serialises() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = sqlite_dbs(dir.path(), 1).await.remove(0);
+        db.stock_wait = Duration::from_millis(200);
+        let first = db.begin_stock(USER).await.unwrap();
+        let t = std::time::Instant::now();
+        let err = db.begin_stock(USER).await.err().expect("second booking must wait");
+        assert!(t.elapsed() < Duration::from_secs(5), "waited {:?}", t.elapsed());
+        assert_eq!(err.to_string(), BUSY_MSG);
+        drop(first);
+        db.begin_stock(USER).await.expect("free again after the first booking");
+    }
+
+    fn pg_url() -> Option<String> {
+        std::env::var("ELAGER_TEST_PG_URL").ok().filter(|u| !u.is_empty())
+    }
+
+    /// PostgreSQL lock timeout and deadlock are recognised (and mapped to the
+    /// busy message / retried by `retrying`).
+    async fn pg_lock_errors(url: &str) -> Vec<String> {
+        let (db1, db2) = (connect(url).await, connect(url).await);
+        let s: S = Arc::default();
+        let mut p = Vec::new();
+        let x = part(&db1, &s, "lockerr-x").await.1;
+        let y = part(&db1, &s, "lockerr-y").await.1;
+        // lock timeout
+        let mut t1 = db1.begin(USER).await.unwrap();
+        crud::lock_row(&mut t1, "bauteilvariante", x).await.unwrap();
+        let mut t2 = db2.begin(USER).await.unwrap();
+        t2.execute("SET LOCAL lock_timeout = '100ms'", &[]).await.unwrap();
+        let e = crud::lock_row(&mut t2, "bauteilvariante", x).await.unwrap_err();
+        if lock_failure(&e) != Some(LockFailure::Busy) {
+            p.push(format!("lock timeout not recognised: {e:#}"));
+        }
+        let shown = crate::db::user_error(e);
+        if shown.to_string() != crate::db::LOCKED_MSG {
+            p.push(format!("lock timeout shown to the user as: {shown:#}"));
+        }
+        drop((t1, t2));
+        // deadlock: x then y against y then x
+        let mut t1 = db1.begin(USER).await.unwrap();
+        let mut t2 = db2.begin(USER).await.unwrap();
+        crud::lock_row(&mut t1, "bauteilvariante", x).await.unwrap();
+        crud::lock_row(&mut t2, "bauteilvariante", y).await.unwrap();
+        let a = tokio::spawn(async move { crud::lock_row(&mut t1, "bauteilvariante", y).await.map(|_| t1) });
+        let b = tokio::spawn(async move { crud::lock_row(&mut t2, "bauteilvariante", x).await.map(|_| t2) });
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        match (&a, &b) {
+            (Err(e), Ok(_)) | (Ok(_), Err(e)) => {
+                if lock_failure(e) != Some(LockFailure::Deadlock) {
+                    p.push(format!("deadlock not recognised: {e:#}"));
+                }
+            }
+            _ => p.push("expected exactly one deadlock victim".into()),
+        }
+        drop((a, b));
+        let scratch = std::mem::take(&mut *s.lock().unwrap());
+        cleanup(&db1, &scratch).await;
+        p
+    }
+
+    /// Temporary foreign keys like EleLa's "Erzeuge Foreign Keys" option.
+    const TEST_FKS: &[(&str, &str)] = &[
+        ("elager_test_fk_bew_var", "bauteilbewegung (BauteilVariante_ID) REFERENCES bauteilvariante (ID)"),
+        ("elager_test_fk_bew_kiste", "bauteilbewegung (BauteilKiste_ID) REFERENCES bauteilkiste (ID)"),
+        ("elager_test_fk_kiste_var", "bauteilkiste (BauteilVariante_ID) REFERENCES bauteilvariante (ID)"),
+    ];
+
+    async fn drop_test_fks(db: &Db) {
+        for (name, def) in TEST_FKS {
+            let table = def.split_whitespace().next().unwrap();
+            db.execute_raw(&format!("ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {name}"))
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Optional: `ELAGER_TEST_PG_URL` names a disposable PostgreSQL with the
+    /// EleLa schema. It has no ID sequences (EleLa itself creates SERIAL
+    /// columns), so it also exercises the `MAX(ID)+1` path. Afterwards the
+    /// database holds exactly what it held before (except sequence counters).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn parallel_bookings_pg() {
+        let Some(url) = pg_url() else { return };
+        let retries = DEADLOCK_RETRIES.load(Ordering::Relaxed);
+        let mut pool = Vec::new();
+        for _ in 0..2 {
+            pool.push(connect(&url).await);
+        }
+        let mut p = all_scenarios(|n| pool[..n].to_vec(), "pg").await;
+        p.extend(pg_lock_errors(&url).await);
+
+        // Once more with foreign keys; they are removed even after a panic.
+        let admin = pool[0].clone();
+        for (name, def) in TEST_FKS {
+            let table = def.split_whitespace().next().unwrap();
+            admin
+                .execute_raw(&format!("ALTER TABLE {table} ADD CONSTRAINT {name} FOREIGN KEY {}", &def[table.len()..]))
+                .await
+                .unwrap();
+        }
+        let dbs = pool.clone();
+        let fk = tokio::spawn(async move {
+            let db = dbs[0].clone();
+            let mut p = Vec::new();
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_bookings(d, "pg-fk-book2".into(), 2, s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_receive(d, "pg-fk-receive".into(), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_new_entry(d, "pg-fk-new-entry".into(), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_transfer_cross(d, "pg-fk-transfer-cross".into(), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_produce_transfer(d, "pg-fk-produce-transfer".into(), s)).await);
+            let d = dbs.clone();
+            p.extend(guarded(&db, |s| s_delete_vs_book(d, "pg-fk-delete-vs-book".into(), s)).await);
+            p
+        })
+        .await;
+        drop_test_fks(&admin).await;
+        match fk {
+            Ok(x) => p.extend(x),
+            Err(e) => std::panic::resume_unwind(e.into_panic()),
+        }
+
+        let retried = DEADLOCK_RETRIES.load(Ordering::Relaxed) - retries;
+        if retried > 0 {
+            p.push(format!("{retried} deadlock(s) occurred (retried) – lock order violated"));
+        }
+        assert!(p.is_empty(), "{}", p.join("\n"));
+    }
 }

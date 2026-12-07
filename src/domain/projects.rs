@@ -398,11 +398,22 @@ pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related
             list.join("; ")
         )));
     }
-    let mut tx = db.begin(&actor.user).await?;
-    let mut bookings = Vec::new();
-    for line in &avail.lines {
+    super::stock::retrying(|| produce_once(db, actor, id, quantity, use_related, &avail.lines)).await
+}
+
+async fn produce_once(
+    db: &Db,
+    actor: &Actor,
+    id: i64,
+    quantity: f64,
+    use_related: bool,
+    lines: &[NeedLine],
+) -> Result<ProductionResult> {
+    let mut tx = db.begin_stock(&actor.user).await?;
+    // Phase 1: variants each line may draw from.
+    let mut plan: Vec<(&NeedLine, Vec<i64>)> = Vec::new();
+    for line in lines {
         let Some(vid) = line.variante_id else { continue };
-        let mut remaining = line.need;
         let mut variants = vec![vid];
         if use_related && line.related_allowed {
             let rel = tx
@@ -415,37 +426,65 @@ pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related
                 .await?;
             variants.extend(rel.iter().filter_map(|r| r.int("id")));
         }
+        plan.push((line, variants));
+    }
+    // Lock order (see Db::begin_stock): all variants ascending, then all their
+    // storage entries ascending. New entries of a variant are only created
+    // under its lock, so the entry set cannot change until commit.
+    let all_variants: Vec<i64> = plan.iter().flat_map(|(_, v)| v.iter().copied()).collect();
+    crud::lock_ids(&mut tx, "bauteilvariante", &all_variants).await?;
+    let mut entry_ids = Vec::new();
+    for v in &all_variants {
+        let rows = tx
+            .query("SELECT ID FROM bauteilkiste WHERE BauteilVariante_ID = ?", &[Value::Int(*v)])
+            .await?;
+        entry_ids.extend(rows.iter().filter_map(|r| r.int("id")));
+    }
+    // Quantities come from the locked rows.
+    let mut stock: std::collections::HashMap<i64, f64> = crud::lock_ids(&mut tx, "bauteilkiste", &entry_ids)
+        .await?
+        .iter()
+        .filter_map(|e| Some((e.int("id")?, e.float("menge").unwrap_or(0.0))))
+        .collect();
+    // Phase 2: book, largest entry first.
+    let mut bookings = Vec::new();
+    for (line, variants) in plan {
+        let mut remaining = line.need;
         for v in variants {
             if remaining <= 1e-9 {
                 break;
             }
-            let entries = tx
+            // Which entries are available (entry and box status); quantities from `stock`.
+            let usable = tx
                 .query(
                     &format!(
-                        "SELECT k.ID, k.Menge FROM bauteilkiste k LEFT JOIN kiste o ON o.ID = k.Kiste_ID \
-                         WHERE k.BauteilVariante_ID = ? AND k.Menge > 0 \
-                         AND (k.Status IS NULL OR k.Status NOT IN {}) AND (o.Status IS NULL OR o.Status NOT IN {}) \
-                         ORDER BY k.Menge DESC",
+                        "SELECT k.ID FROM bauteilkiste k LEFT JOIN kiste o ON o.ID = k.Kiste_ID \
+                         WHERE k.BauteilVariante_ID = ? \
+                         AND (k.Status IS NULL OR k.Status NOT IN {}) AND (o.Status IS NULL OR o.Status NOT IN {})",
                         codes::KISTE_EINTRAG_NICHT_VERFUEGBAR,
                         codes::KISTE_NICHT_VERFUEGBAR
                     ),
                     &[Value::Int(v)],
                 )
                 .await?;
-            for e in entries {
+            let mut entries: Vec<(i64, f64)> = usable
+                .iter()
+                .filter_map(|r| r.int("id"))
+                .filter_map(|k| Some((k, *stock.get(&k)?)))
+                .filter(|(_, m)| *m > 0.0)
+                .collect();
+            entries.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            for (k, menge) in entries {
                 if remaining <= 1e-9 {
                     break;
                 }
-                let take = remaining.min(e.float("menge").unwrap_or(0.0));
-                if take <= 0.0 {
-                    continue;
-                }
+                let take = remaining.min(menge);
                 bookings.push(
                     book_in_tx(
                         &mut tx,
                         actor,
                         &Booking {
-                            bauteilkiste_id: e.int("id"),
+                            bauteilkiste_id: Some(k),
                             delta: -take,
                             reason: Some(format!("Produktion {quantity} Stück")),
                             projekt_id: Some(id),
@@ -456,6 +495,10 @@ pub async fn produce(db: &Db, actor: &Actor, id: i64, quantity: f64, use_related
                     .await?,
                 );
                 remaining -= take;
+                // two lines may draw from the same (related) entry
+                if let Some(m) = stock.get_mut(&k) {
+                    *m -= take;
+                }
             }
         }
         if remaining > 1e-9 {

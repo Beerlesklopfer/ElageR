@@ -8,7 +8,7 @@
 //! Time stamp, user and audit entries are maintained by the table's triggers.
 
 use super::{conflict, invalid, not_found, Actor};
-use crate::db::{Db, RowExt, Value};
+use crate::db::{crud, Db, RowExt, Value};
 use crate::files::{FileAccess, Placeholders};
 use anyhow::Result;
 use serde::Serialize;
@@ -218,8 +218,12 @@ pub async fn link(db: &Db, actor: &Actor, variant_id: i64, path: &str, bemerkung
     }
     let note = bemerkung.map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(MAX_NOTE).collect::<String>());
     let mut tx = db.begin(&actor.user).await?;
-    let guid = tx
-        .query_one("SELECT IDGUID FROM bauteilvariante WHERE ID = ?", &[Value::Int(variant_id)])
+    // Locked, not just read (lock order, see Db::begin_stock): `delete_variant`
+    // and `delete_part` lock the variant before dropping its links, so a link
+    // either commits first and is removed with the variant, or waits and finds
+    // the variant gone. A share lock would not do: it is compatible with their
+    // `FOR NO KEY UPDATE`, and the link would be left without its variant.
+    let guid = crud::lock_row(&mut tx, "bauteilvariante", variant_id)
         .await?
         .ok_or_else(|| not_found(format!("Variante #{variant_id} nicht gefunden")))?
         .text("idguid")
@@ -526,7 +530,6 @@ pub mod tests {
     /// Inserts a type and updates it through crud; returns (AendDatum, IDGUID, IDGUIDT) after
     /// insert and AendDatum after the update.
     async fn crud_round(db: &Db) -> (Option<String>, Option<String>, Option<f64>, Option<String>) {
-        use crate::db::crud;
         let mut tx = db.begin("tester").await.unwrap();
         let id = crud::insert(&mut tx, "tree_typ", &crate::data! {"bezeichnung" => "Crud-Test"}).await.unwrap();
         tx.commit().await.unwrap();
@@ -563,7 +566,6 @@ pub mod tests {
     /// later EleLa update, or after `db uninstall`) is stamped by the application.
     #[tokio::test]
     async fn stamping_per_table() {
-        use crate::db::crud;
         let dir = tempfile::tempdir().unwrap();
         let (db, _) = elela_db(dir.path()).await;
         crate::db::ddl::install(&db).await.unwrap();
