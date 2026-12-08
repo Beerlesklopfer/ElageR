@@ -15,6 +15,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - KI-Schnittstelle: neue Werkzeuge `project_revisions` (mit `version_id`: Stückliste dieser Version), `release_project_revision`, `start_new_revision`, `init_project_repo`.
 - git läuft als externes Programm (`ELAGER_GIT` überschreibt den Pfad) ohne Hooks und Dateisystem-Monitor; ohne eingerichtete Git-Identität werden Benutzer und Rechner von ElageR als Autor verwendet. Tags werden nicht gepusht.
 - Nach Review: Repositories, deren eigene Konfiguration Git-Filter (clean/smudge/process) definiert oder deren `.git` woanders liegt, werden abgelehnt – sonst könnte ein beschreibbarer Projektordner ElageR Programme ausführen lassen. Hooks sind über `core.hooksPath=/dev/null` (Windows `NUL`) abgeschaltet statt über einen Ordner im gemeinsamen Temp-Verzeichnis.
+- Nach Fable-Review:
+  - **Datenverlust:** „Repository anlegen“ verweigert einen Ordner, in dem schon `.git` liegt, das Git nicht als Repository erkennt (beschädigt, halb synchronisiert). Vorher konnte ein Fehler beim ersten Commit das vorhandene `.git` samt Geschichte löschen.
+  - **Sicherheit:** `git status` steigt nicht mehr in verschachtelte Repositories und Submodule ab (`--ignore-submodules=all`, `diff.ignoreSubmodules=all`, `submodule.recurse=false`). Dort definierte Git-Filter konnten sonst beim Öffnen der Projektseite Programme starten.
+  - Eine schreibgeschützte Instanz (`--readonly`) legt weder Repository noch Tag an.
+  - Die Version darf mit führendem `v` höchstens 30 Zeichen haben (so lang ist die Spalte).
+  - Gleichzeitige Abrufe desselben Revisionsstands (Doppelklick) stören sich nicht mehr; eine fertige Kopie bleibt bestehen.
 - Das Revisions-ZIP lässt dieselben Dateien weg, die ElageR nie ausliefert (versteckte Ordner wie `.ssh/`, `.env`, `*.ini`, `*.sq3`, `*.db`, `*.pem` …); die Standard-`.gitignore` schließt sie aus. Ein ganzer freigegebener Dokumentordner wird nie zum Repository.
 - „Ohne Git-Tag einfrieren“ (MCP: `without_tag`), wenn der Projektordner nicht erreichbar oder kein Repository ist. Freigeben stempelt die eingefrorenen Positionen (`IDGUIDT`/`AendDatum`) wie jede Änderung. Speichern einer unveränderten Position legt keine Versionskopie an. Ein abgebrochenes „Repository anlegen“ hinterlässt kein halbes Repository. Tags in SHA-256-Repositories werden richtig gelesen.
 - Globale Suche und Übersicht zählen Versionskopien von Projekten nicht mehr mit.

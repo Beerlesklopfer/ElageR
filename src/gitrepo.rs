@@ -96,7 +96,10 @@ async fn run_t(dir: &Path, args: &[&str], identity: Option<&(String, String)>, t
         .arg(dir)
         .arg("-c")
         .arg(format!("core.hooksPath={NO_HOOKS}"))
-        .args(["-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]);
+        .args(["-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"])
+        // nested repositories and submodules have their own config (filters, …):
+        // git must not start itself inside them
+        .args(["-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false"]);
     if let Some((name, mail)) = identity {
         cmd.arg("-c").arg(format!("user.name={name}")).arg("-c").arg(format!("user.email={mail}"));
     }
@@ -222,7 +225,7 @@ pub async fn state(dir: &Path) -> Result<RepoState> {
 
 /// Uncommitted changes (porcelain v1 lines, untracked files included), at most 50.
 pub async fn changes(dir: &Path) -> Result<Vec<String>> {
-    let o = must(dir, &["status", "--porcelain", "--untracked-files=normal"], None).await?;
+    let o = must(dir, &["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], None).await?;
     Ok(o.text().lines().filter(|l| !l.trim().is_empty()).take(50).map(String::from).collect())
 }
 
@@ -277,6 +280,11 @@ pub async fn init(dir: &Path, user: &str, computer: &str, message: &str) -> Resu
         }
         bail!("{} liegt im Repository {}; ein eigenes Repository darin legt ElageR nicht an", dir.display(), top.display());
     }
+    // A damaged repository looks like none to rev-parse; never re-init (and on
+    // failure delete) a `.git` that is already there.
+    if tokio::fs::symlink_metadata(dir.join(".git")).await.is_ok() {
+        bail!("{} enthält bereits .git, Git erkennt es aber nicht als Repository (beschädigt?) – bitte von Hand prüfen", dir.display());
+    }
     must(dir, &["init", "-q", "-b", "main"], None).await?;
     let gi = dir.join(".gitignore");
     let wrote_gi = !gi.exists();
@@ -304,6 +312,10 @@ pub async fn init(dir: &Path, user: &str, computer: &str, message: &str) -> Resu
 pub fn tag_name(version: &str, revision: &str) -> Result<String> {
     let ok = |s: &str| !s.is_empty() && s.len() <= 30 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
     let (v, r) = (version.trim(), revision.trim());
+    // the database keeps the version as typed (with a leading v): 30 characters at most
+    if v.chars().count() > 30 {
+        bail!("Version „{version}“: höchstens 30 Zeichen");
+    }
     let v = v.strip_prefix(['v', 'V']).filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(v);
     if !ok(v) {
         bail!("Version „{version}“: nur Buchstaben, Ziffern, Punkt und Unterstrich, höchstens 30 Zeichen");
@@ -434,6 +446,9 @@ mod tests {
         assert!(tag_name("1..0", "A").is_err());
         assert!(tag_name("1.0", "A/B").is_err());
         assert!(tag_name("1.0.", "A").is_err());
+        // the version is stored with its v: 30 characters in all
+        assert!(tag_name(&format!("v{}", "1".repeat(30)), "A").is_err());
+        assert!(tag_name(&"1".repeat(30), "A").is_ok());
     }
 
     fn git_available() -> bool {
@@ -471,6 +486,37 @@ mod tests {
         let s = state(&sub).await.unwrap();
         assert!(!s.repo && s.parent_repo.is_some());
         assert!(init(&sub, "T", "pc", "x").await.is_err());
+
+        // a damaged .git is neither re-initialised nor deleted
+        let broken = tmp.path().join("Kaputt");
+        std::fs::create_dir_all(broken.join(".git")).unwrap();
+        std::fs::write(broken.join(".git/HEAD"), "Unsinn").unwrap();
+        std::fs::write(broken.join(".git/objekt"), "Geschichte").unwrap();
+        let e = init(&broken, "T", "pc", "x").await.unwrap_err().to_string();
+        assert!(e.contains("beschädigt"), "{e}");
+        assert!(broken.join(".git/objekt").is_file());
+
+        // a nested repository's filter driver never runs (git status would recurse)
+        let nested = d.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        must(&nested, &["init", "-q"], None).await.unwrap();
+        let marker = tmp.path().join("RAN");
+        must(&nested, &["config", "filter.x.clean", &format!("touch {}", marker.display())], None).await.unwrap();
+        std::fs::write(nested.join(".gitattributes"), "* filter=x\n").unwrap();
+        std::fs::write(nested.join("f.txt"), "x").unwrap();
+        let id = Some(("T".to_string(), "t@pc".to_string()));
+        must(&nested, &["-c", "filter.x.clean=cat", "add", "-A"], None).await.unwrap();
+        must(&nested, &["-c", "filter.x.clean=cat", "commit", "-q", "-m", "n"], id.as_ref()).await.unwrap();
+        // committed in the outer repository as a gitlink, as `init` does with `add -A`
+        must(&d, &["add", "nested"], None).await.unwrap();
+        must(&d, &["commit", "-q", "-m", "gitlink"], id.as_ref()).await.unwrap();
+        std::fs::write(nested.join("f.txt"), "y").unwrap();
+        let _ = changes(&d).await;
+        let _ = state(&d).await;
+        assert!(!marker.exists(), "Filter im verschachtelten Repository ausgeführt");
+        must(&d, &["rm", "-q", "--cached", "nested"], None).await.unwrap();
+        must(&d, &["commit", "-q", "-m", "ohne gitlink"], id.as_ref()).await.unwrap();
+        std::fs::remove_dir_all(&nested).unwrap();
 
         // dirty tree blocks the tag
         std::fs::write(d.join("neu.txt"), "x").unwrap();

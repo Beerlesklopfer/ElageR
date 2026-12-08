@@ -437,6 +437,7 @@ pub async fn overview(db: &Db, id: i64, dir: std::result::Result<Option<std::pat
 /// project has a folder), then the frozen version in the database. A failed
 /// database step removes the tag again.
 pub async fn release(db: &Db, actor: &Actor, id: i64, r: &NewRevision, dir: Option<std::path::PathBuf>) -> Result<Released> {
+    refuse_readonly(db)?;
     let tag = prepare(db, id, r).await?;
     let Some(dir) = dir.filter(|_| !r.ohne_tag) else {
         return freeze(db, actor, id, r, None).await;
@@ -468,6 +469,7 @@ pub async fn release(db: &Db, actor: &Actor, id: i64, r: &NewRevision, dir: Opti
 
 /// Creates the git repository of a project folder (first commit with all files).
 pub async fn init_repo(db: &Db, actor: &Actor, id: i64, dir: &std::path::Path) -> Result<String> {
+    refuse_readonly(db)?;
     let p = crud::get(db, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
     let msg = format!("Ausgangsstand {} (ElageR, Projekt #{id})", p.text("bezeichnung").unwrap_or_default());
     crate::gitrepo::init(dir, &actor.user, &actor.computer, &msg).await.map_err(|e| conflict(e.to_string()))
@@ -497,7 +499,10 @@ pub async fn snapshot(db: &Db, id: i64, vid: i64, dir: &std::path::Path, cache: 
         return Ok(target);
     }
     let zip = crate::gitrepo::archive_zip(dir, &tag, &name).await.map_err(|e| conflict(e.to_string()))?;
-    let tmp = cache.join(format!("{key}.tmp-{}", std::process::id()));
+    // unique per request: two requests for the same snapshot (double click) must not share it
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = cache.join(format!("{key}.tmp-{}-{n}", std::process::id()));
     let (tmp2, base2) = (tmp.clone(), base.clone());
     tokio::task::spawn_blocking(move || -> Result<()> {
         let _ = std::fs::remove_dir_all(&tmp2);
@@ -524,12 +529,25 @@ pub async fn snapshot(db: &Db, id: i64, vid: i64, dir: &std::path::Path, cache: 
             std::fs::set_permissions(&out, perm)?;
         }
         std::fs::write(tmp2.join("fertig"), b"")?;
+        if base2.join("fertig").is_file() {
+            // another request finished first: keep its copy, it may be in use
+            let _ = remove_tree(&tmp2);
+            return Ok(());
+        }
         let _ = remove_tree(&base2);
         std::fs::rename(&tmp2, &base2)?;
         Ok(())
     })
     .await??;
     Ok(target)
+}
+
+/// A read-only instance writes neither the database nor the project folder (git).
+fn refuse_readonly(db: &Db) -> Result<()> {
+    if db.readonly {
+        return Err(conflict("Datenbank ist schreibgeschützt geöffnet – keine Revisionen und kein Repository"));
+    }
+    Ok(())
 }
 
 /// Removes a snapshot folder whose files are read-only.
