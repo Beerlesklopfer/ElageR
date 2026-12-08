@@ -196,8 +196,16 @@ pub async fn set_package_family(db: &Db, actor: &Actor, ids: &[i64], family: &st
     if let Some((_, max)) = too_long(&tx.schema, "gehause", "typ", &v) {
         return Err(invalid(format!("Familie '{path}' ist länger als {max} Zeichen")));
     }
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let rows = crud::lock_ids(&mut tx, "gehause", &ids).await?;
+    // all or nothing: a missing package stops the whole assignment
+    if rows.len() < ids.len() {
+        return Err(not_found(format!("{} der {} Gehäuse gibt es nicht", ids.len() - rows.len(), ids.len())));
+    }
     let mut n = 0;
-    for r in crud::lock_ids(&mut tx, "gehause", ids).await? {
+    for r in rows {
         let id = r.int("id").unwrap_or(0);
         // unchanged rows keep their change date
         let cur = r.text("typ").unwrap_or_default();
@@ -206,10 +214,6 @@ pub async fn set_package_family(db: &Db, actor: &Actor, ids: &[i64], family: &st
         }
         crud::update(&mut tx, "gehause", id, &crate::data! {"typ" => v.clone()}).await?;
         n += 1;
-    }
-    let found = crud::lock_ids(&mut tx, "gehause", ids).await?.len();
-    if found < ids.len() {
-        return Err(not_found(format!("{} der {} Gehäuse gibt es nicht", ids.len() - found, ids.len())));
     }
     tx.commit().await?;
     Ok(n)
@@ -827,6 +831,9 @@ mod adr_tests {
         assert!(set_package_family(&db, &actor, &[dip8, 99_999], "X").await.is_err());
         assert_eq!(crud::get(&db, "gehause", dip8).await.unwrap().unwrap().text("typ").as_deref(), Some("Bedrahtet/DIP"), "all or nothing");
         assert!(set_package_family(&db, &actor, &[], "X").await.is_err());
+        // the same package twice is still one package
+        assert_eq!(set_package_family(&db, &actor, &[dip8, dip8], "Doppelt").await.unwrap(), 1);
+        set_package_family(&db, &actor, &[dip8], "Bedrahtet/DIP").await.unwrap();
         set_package_family(&db, &actor, &[dip8], "THT/DIP").await.unwrap();
         // nothing to change: no stamps, 0 changed
         let before = crud::get(&db, "gehause", 1).await.unwrap().unwrap().text("aenddatum");

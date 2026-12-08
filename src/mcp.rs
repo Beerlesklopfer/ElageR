@@ -534,7 +534,11 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         }
         "list_package_families" => serde_json::to_value(misc::package_families(db).await?)?,
         "set_package_family" => {
-            let ids: Vec<i64> = a.get("package_ids").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+            let list = a.get("package_ids").and_then(|v| v.as_array()).ok_or_else(|| domain::invalid("package_ids: Liste von Gehäusenummern"))?;
+            let ids = list
+                .iter()
+                .map(|x| x.as_i64().ok_or_else(|| domain::invalid(format!("package_ids: {x} ist keine Gehäusenummer"))))
+                .collect::<Result<Vec<i64>>>()?;
             let family = a.get("family").and_then(|v| v.as_str()).ok_or_else(|| domain::invalid("Parameter family fehlt"))?;
             json!({"changed": misc::set_package_family(db, &actor, &ids, family).await?, "families": misc::package_families(db).await?})
         }
