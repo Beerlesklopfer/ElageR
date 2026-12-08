@@ -68,7 +68,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "update_package", description: "Change fields of a package by id; only the given fields change (null or an empty string clears a field; the name cannot be cleared).", schema: || obj(field_props(PACKAGE_FIELDS, Some("package_id")), &["package_id"]), read_only: false, destructive: false },
         Tool { name: "add_photo", description: "Store a picture (JPG, PNG, GIF or BMP, max. 10 MiB) for a part, variant, package, box, address, project or category. Exactly one source: path (file on the server, as for read_file), data (base64) or clipboard: true (the clipboard of the server's desktop session, e.g. after the user copied a picture). The first picture becomes the main picture; main: true makes a later one the main picture. Returns the photo id.", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}, "path": {"type": "string"}, "data": {"type": "string", "description": "base64, optionally as data: URL"}, "clipboard": {"type": "boolean"}, "name": {"type": "string", "description": "caption"}, "main": {"type": "boolean"}}), &["kind", "id"]), read_only: false, destructive: false },
         Tool { name: "list_photos", description: "Pictures of a part, variant, package, box, address, project or category (id, caption, type, main flag; no image data).", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}}), &["kind", "id"]), read_only: true, destructive: false },
-        Tool { name: "set_photo", description: "Make an existing picture (photo_id from add_photo or list_photos, any owner) the main picture of a row; photo_id null removes the main picture (the picture itself stays).", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}, "photo_id": {"type": ["integer", "null"]}}), &["kind", "id", "photo_id"]), read_only: false, destructive: false },
+        Tool { name: "set_photo", description: "Make a picture the main picture of a row (photo_id from add_photo or list_photos; a picture of another entry is copied, pictures are never shared); photo_id null removes the main picture (the picture itself stays).", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}, "photo_id": {"type": ["integer", "null"]}}), &["kind", "id", "photo_id"]), read_only: false, destructive: false },
         Tool { name: "delete_photo", description: "Delete a picture; rows that use it as main picture lose it.", schema: || obj(json!({"photo_id": {"type": "integer"}}), &["photo_id"]), read_only: false, destructive: true },
         Tool { name: "add_supplier_offer", description: "Add a supplier offer (order number, unit price per pack, pack size, price break quantity) to a variant.", schema: || obj(json!({"variant_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "order_no": {"type": "string"}, "unit_price": {"type": "number"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number"}}), &["variant_id", "supplier_id"]), read_only: false, destructive: false },
         Tool { name: "list_orders", description: "Order list (suggestions and open orders) or archive. Status codes: 0 open, 1 ordered, 2 delivered, 3 stored, 4 later, 5 partial delivery, 6 cancelled.", schema: || obj(json!({"archive": {"type": "boolean"}, "status": {"type": "array", "items": {"type": "integer"}}, "supplier_id": {"type": "integer"}, "project_id": {"type": "integer"}, "query": {"type": "string"}}), &[]), read_only: true, destructive: false },
@@ -223,7 +223,7 @@ const PART_FIELDS: &[Field] = &[
     ("datasheet", "handbuch", F::Text, "path or URL"),
     ("library", "library", F::Text, "CAD symbol library"),
     ("info", "info", F::Text, "short info"),
-    ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos)"),
+    ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos); a picture of another entry is copied"),
 ];
 
 const VARIANT_FIELDS: &[Field] = &[
@@ -245,7 +245,7 @@ const VARIANT_FIELDS: &[Field] = &[
     ("status", "status", F::Int, "variant status (codes)"),
     ("info", "info", F::Text, "short info"),
     ("note", "bemerkung", F::Text, ""),
-    ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos)"),
+    ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos); a picture of another entry is copied"),
 ];
 
 const PACKAGE_FIELDS: &[Field] = &[
@@ -261,7 +261,7 @@ const PACKAGE_FIELDS: &[Field] = &[
     ("datasheet", "handbuch", F::Text, "path or URL of a drawing"),
     ("info", "info", F::Text, "short info"),
     ("note", "bemerkung", F::Text, ""),
-    ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos)"),
+    ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos); a picture of another entry is copied"),
 ];
 
 fn photo_kinds() -> Vec<&'static str> {
@@ -356,6 +356,19 @@ async fn field_data(db: &crate::db::Db, table: &str, fields: &[Field], a: &J) ->
         d.insert((*col).into(), val);
     }
     Ok(d)
+}
+
+/// `photo_id` of the create/update tools: taken out of the column data and set
+/// afterwards through the picture groups (photos::assign), never written raw.
+async fn apply_photo(db: &crate::db::Db, actor: &Actor, kind: &str, id: i64, photo: Option<Value>) -> Result<()> {
+    if let Some(v) = photo {
+        let p = match v {
+            Value::Null | Value::NullOf(_) => None,
+            v => v.as_i64(),
+        };
+        domain::photos::assign(db, actor, kind, id, p).await?;
+    }
+    Ok(())
 }
 
 /// Picture bytes and file name from exactly one source of add_photo.
@@ -549,23 +562,31 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             json!({"from": x, "to": y})
         }
         "create_part" => {
-            let d = field_data(db, "bauteil", PART_FIELDS, a).await?;
-            json!({"id": parts::create_part(db, &actor, d).await?})
+            let mut d = field_data(db, "bauteil", PART_FIELDS, a).await?;
+            let photo = d.shift_remove("foto_id");
+            let id = parts::create_part(db, &actor, d).await?;
+            apply_photo(db, &actor, "part", id, photo).await?;
+            json!({"id": id})
         }
         "update_part" => {
             let id = need_i(a, "part_id")?;
-            let d = field_data(db, "bauteil", PART_FIELDS, a).await?;
-            if d.is_empty() {
+            let mut d = field_data(db, "bauteil", PART_FIELDS, a).await?;
+            let photo = d.shift_remove("foto_id");
+            if d.is_empty() && photo.is_none() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
             }
             if crate::db::crud::get(db, "bauteil", id).await?.is_none() {
                 return Err(domain::not_found(format!("Bauteil #{id} nicht gefunden")));
             }
-            parts::update_part(db, &actor, id, d).await?;
+            if !d.is_empty() {
+                parts::update_part(db, &actor, id, d).await?;
+            }
+            apply_photo(db, &actor, "part", id, photo).await?;
             json!({"id": id, "part": crate::db::crud::get(db, "bauteil", id).await?})
         }
         "create_variant" => {
             let mut d = field_data(db, "bauteilvariante", VARIANT_FIELDS, a).await?;
+            let photo = d.shift_remove("foto_id");
             d.insert("bauteil_id".into(), Value::Int(need_i(a, "part_id")?));
             if let Some(i) = arg_i(a, "box_id") {
                 d.insert("kiste_id".into(), Value::Int(i));
@@ -575,35 +596,47 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                     d.insert(col.into(), Value::Float(f));
                 }
             }
-            json!({"id": parts::create_variant(db, &actor, d).await?})
+            let id = parts::create_variant(db, &actor, d).await?;
+            apply_photo(db, &actor, "variant", id, photo).await?;
+            json!({"id": id})
         }
         "update_variant" => {
             let id = need_i(a, "variant_id")?;
-            let d = field_data(db, "bauteilvariante", VARIANT_FIELDS, a).await?;
-            if d.is_empty() {
+            let mut d = field_data(db, "bauteilvariante", VARIANT_FIELDS, a).await?;
+            let photo = d.shift_remove("foto_id");
+            if d.is_empty() && photo.is_none() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
             }
             if crate::db::crud::get(db, "bauteilvariante", id).await?.is_none() {
                 return Err(domain::not_found(format!("Variante #{id} nicht gefunden")));
             }
-            parts::update_variant(db, &actor, id, d).await?;
+            if !d.is_empty() {
+                parts::update_variant(db, &actor, id, d).await?;
+            }
+            apply_photo(db, &actor, "variant", id, photo).await?;
             json!({"id": id, "variant": crate::db::crud::get(db, "bauteilvariante", id).await?})
         }
         "create_package" => {
-            let d = field_data(db, "gehause", PACKAGE_FIELDS, a).await?;
+            let mut d = field_data(db, "gehause", PACKAGE_FIELDS, a).await?;
+            let photo = d.shift_remove("foto_id");
             let id = misc::generic_save(db, &actor, "gehause", None, d).await?;
+            apply_photo(db, &actor, "package", id, photo).await?;
             json!({"id": id, "package": misc::generic_get(db, "gehause", id).await?})
         }
         "update_package" => {
             let id = need_i(a, "package_id")?;
-            let d = field_data(db, "gehause", PACKAGE_FIELDS, a).await?;
-            if d.is_empty() {
+            let mut d = field_data(db, "gehause", PACKAGE_FIELDS, a).await?;
+            let photo = d.shift_remove("foto_id");
+            if d.is_empty() && photo.is_none() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
             }
             if crate::db::crud::get(db, "gehause", id).await?.is_none() {
                 return Err(domain::not_found(format!("Gehäuse #{id} nicht gefunden")));
             }
-            misc::generic_save(db, &actor, "gehause", Some(id), d).await?;
+            if !d.is_empty() {
+                misc::generic_save(db, &actor, "gehause", Some(id), d).await?;
+            }
+            apply_photo(db, &actor, "package", id, photo).await?;
             json!({"id": id, "package": misc::generic_get(db, "gehause", id).await?})
         }
         "add_photo" => {
@@ -839,10 +872,18 @@ pub async fn handle_in(st: &Shared, sess: &Session, msg: &J) -> Option<J> {
     })
 }
 
-pub async fn http_handler(State(st): State<Shared>, headers: HeaderMap, Json(body): Json<J>) -> Response {
+pub async fn http_handler(State(st): State<Shared>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
+    // token first: a client without it does not get up to 16 MiB parsed
     if !check_token(&st, &headers) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Anmeldung erforderlich (Bearer-Token)"}))).into_response();
     }
+    let body: J = match serde_json::from_slice(&raw) {
+        Ok(b) => b,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("Parse error: {e}")}})))
+                .into_response()
+        }
+    };
     match &body {
         J::Array(batch) => {
             let mut out = Vec::new();
@@ -1093,16 +1134,25 @@ mod tests {
         assert!(err && v.as_str().unwrap().contains("Nur eine"), "{v}");
         let (err, v) = call(&st, "add_photo", json!({"kind": "variant", "id": var, "data": "PHN2Zy8+"})).await;
         assert!(err && v.as_str().unwrap().contains("JPG, PNG"), "{v}");
+        // a picture of another entry is copied, never shared
         let (err, v) = call(&st, "set_photo", json!({"kind": "variant", "id": var, "photo_id": f1})).await;
         assert!(!err, "{v}");
+        let vf = v["photos"][0]["id"].as_i64().unwrap();
+        assert_ne!(vf, f1);
         let (err, v) = call(&st, "update_part", json!({"part_id": part, "photo_id": f1})).await;
-        assert!(!err && v["part"]["foto_id"] == f1, "{v}");
+        assert!(!err, "{v}");
+        let pf = v["part"]["foto_id"].as_i64().unwrap();
+        assert!(pf != f1 && pf != vf, "{v}");
         let (_, v) = call(&st, "list_photos", json!({"kind": "package", "id": pkg})).await;
         assert_eq!(v.as_array().unwrap().len(), 1);
         let (err, v) = call(&st, "delete_photo", json!({"photo_id": f1})).await;
         assert!(!err, "{v}");
-        for (t, id) in [("gehause", pkg), ("bauteilvariante", var), ("bauteil", part)] {
-            assert_eq!(crate::db::crud::get(&st.db, t, id).await.unwrap().unwrap().int("foto_id"), None, "{t}");
-        }
+        let fid = |t: &'static str, id: i64| {
+            let db = st.db.clone();
+            async move { crate::db::crud::get(&db, t, id).await.unwrap().unwrap().int("foto_id") }
+        };
+        assert_eq!(fid("gehause", pkg).await, None);
+        assert_eq!(fid("bauteilvariante", var).await, Some(vf), "the copy stays");
+        assert_eq!(fid("bauteil", part).await, Some(pf));
     }
 }

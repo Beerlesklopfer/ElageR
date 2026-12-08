@@ -25,8 +25,6 @@ pub const KINDS: &[(&str, &str, &str, &str)] = &[
     ("category", "tree_typ", "tree_Typ", "Kategorie"),
 ];
 
-/// Tables whose `Foto_ID` may point at a picture (cleared when it is deleted).
-const FOTO_ID_TABLES: &[&str] = &["bauteil", "bauteilvariante", "gehause", "kiste", "adr", "projekt", "tree_typ", "kosten", "projektpos", "projekteinzel"];
 
 pub fn kind(name: &str) -> Result<(&'static str, &'static str, &'static str)> {
     KINDS
@@ -66,11 +64,6 @@ pub struct NewPhoto {
 /// Main picture of a row, if any.
 fn main_of(row: &crate::db::Row) -> Option<i64> {
     row.int("foto_id").filter(|f| *f > 0)
-}
-
-/// Does picture `id` exist? (without loading its image data)
-pub async fn exists(db: &Db, id: i64) -> Result<bool> {
-    Ok(db.query_one("SELECT ID FROM foto WHERE ID = ?", &[Value::Int(id)]).await?.is_some())
 }
 
 /// Makes `new` the head of the picture group of `old` (EleLa: further
@@ -136,24 +129,45 @@ pub async fn add(db: &Db, actor: &Actor, kind_name: &str, id: i64, p: NewPhoto) 
 
 /// Sets (or with `None` removes) the main picture of row `id` of `kind`.
 /// A further picture of the row becomes its main picture (the group is
-/// re-hung); a picture of another row is shared as is.
+/// re-hung). A picture of another row is copied into this row's group:
+/// pictures are never shared, so one row's change never moves another
+/// row's pictures (EleLa's data shares none either).
 pub async fn assign(db: &Db, actor: &Actor, kind_name: &str, id: i64, photo: Option<i64>) -> Result<()> {
-    let (table, _, label) = kind(kind_name)?;
+    let (table, tabelle, label) = kind(kind_name)?;
     let mut tx = db.begin(&actor.user).await?;
-    let row = crud::lock_row(&mut tx, table, id)
+    assign_in_tx(&mut tx, table, tabelle, label, id, photo).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn assign_in_tx(tx: &mut crate::db::Tx, table: &str, tabelle: &str, label: &str, id: i64, photo: Option<i64>) -> Result<()> {
+    let row = crud::lock_row(tx, table, id)
         .await?
         .ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
     let current = main_of(&row);
     let v = match photo {
+        Some(f) if Some(f) == current => return Ok(()),
         Some(f) => {
             let r = tx
                 .query_one("SELECT ID, ID_ID FROM foto WHERE ID = ?", &[Value::Int(f)])
                 .await?
                 .ok_or_else(|| not_found(format!("Bild #{f} nicht gefunden")))?;
-            if current.is_some() && r.int("id_id") == current {
-                rehang(&mut tx, current, f).await?;
-            }
-            Value::Int(f)
+            let own = current.is_some() && r.int("id_id") == current;
+            let new = if own {
+                f
+            } else {
+                // picture of another row: a copy of its own for this row
+                let src = crud::get_tx(tx, "foto", f).await?.ok_or_else(|| not_found(format!("Bild #{f} nicht gefunden")))?;
+                let mut d = crate::data! {"tabelle" => tabelle};
+                for c in ["bildtyp", "bild", "bezeichnung", "bilddatei"] {
+                    if let Some(v) = src.get(c).filter(|v| !matches!(v, Value::Null | Value::NullOf(_))) {
+                        d.insert(c.into(), v.clone());
+                    }
+                }
+                crud::insert(tx, "foto", &d).await?
+            };
+            rehang(tx, current, new).await?;
+            Value::Int(new)
         }
         None => {
             if let Some(c) = current {
@@ -167,8 +181,7 @@ pub async fn assign(db: &Db, actor: &Actor, kind_name: &str, id: i64, photo: Opt
             tx.schema.coerce(table, "foto_id", Value::Null)
         }
     };
-    crud::update(&mut tx, table, id, &crate::data! {"foto_id" => v}).await?;
-    tx.commit().await?;
+    crud::update(tx, table, id, &crate::data! {"foto_id" => v}).await?;
     Ok(())
 }
 
@@ -187,10 +200,10 @@ pub async fn delete(db: &Db, actor: &Actor, photo: i64) -> Result<()> {
     if let Some(n) = next {
         rehang(&mut tx, Some(photo), n).await?;
     }
-    for t in FOTO_ID_TABLES {
-        if !tx.schema.has_col(t, "foto_id") {
-            continue;
-        }
+    // every table with a Foto_ID column (EleLa has more than the photo kinds)
+    let tables: Vec<String> = tx.schema.tables.iter().filter(|(_, ti)| ti.has("foto_id")).map(|(n, _)| n.clone()).collect();
+    for t in &tables {
+        let t = t.as_str();
         let ids: Vec<i64> = tx
             .query(&format!("SELECT ID FROM {t} WHERE Foto_ID = ?"), &[Value::Int(photo)])
             .await?
@@ -339,6 +352,21 @@ mod tests {
         assign(&db, &actor, "part", part, None).await.unwrap();
         assert_eq!(crud::get(&db, "bauteil", part).await.unwrap().unwrap().int("foto_id"), None);
         assert!(list(&db, "part", part).await.unwrap().is_empty());
+        // another row choosing one of this row's pictures gets a copy: this
+        // row's group stays as it is
+        let g1 = add(&db, &actor, "part", part, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        let g2 = add(&db, &actor, "part", part, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        let other = super::super::parts::create_part(&db, &actor, crate::data! {"bezeichnung" => "Anderes", "tree_typ_id" => tt}).await.unwrap();
+        assign(&db, &actor, "part", other, Some(g1)).await.unwrap();
+        let copy = crud::get(&db, "bauteil", other).await.unwrap().unwrap().int("foto_id").unwrap();
+        assert_ne!(copy, g1);
+        let o2 = add(&db, &actor, "part", other, NewPhoto { bytes: PNG.to_vec(), main: Some(true), ..Default::default() }).await.unwrap();
+        assert_eq!(list(&db, "part", part).await.unwrap().len(), 2, "untouched by the other row");
+        assert_eq!(list(&db, "part", other).await.unwrap().iter().map(|r| r.int("id").unwrap()).collect::<Vec<_>>(), vec![o2, copy]);
+        // a Foto_ID in a table that is no photo kind is cleared too
+        db.execute_raw(&format!("INSERT INTO wissen (ID, Bezeichnung, Foto_ID) VALUES (9, 'Notiz', {g2})")).await.unwrap();
+        delete(&db, &actor, g2).await.unwrap();
+        assert_eq!(crud::get(&db, "wissen", 9).await.unwrap().unwrap().int("foto_id"), None);
         // projects follow the same rule
         db.execute_raw("INSERT INTO projekt (ID, Bezeichnung) VALUES (77, 'Foto-Projekt')").await.unwrap();
         {
