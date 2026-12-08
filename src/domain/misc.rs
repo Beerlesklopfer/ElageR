@@ -234,9 +234,12 @@ async fn check_parent(tx: &mut crate::db::Tx, table: &str, id: Option<i64>, data
         if Some(p) == id {
             return Err(invalid("Ein Eintrag kann nicht unter sich selbst oder einem seiner Untereinträge liegen"));
         }
-        // the chain is locked: the parent cannot be deleted meanwhile, and two
-        // crossing moves (A under B, B under A) cannot both pass (PostgreSQL/MySQL)
-        let row = if p == parent { crud::lock_ref(tx, table, p).await? } else { crud::lock_row(tx, table, p).await? };
+        // The chain is locked so that the parent cannot be deleted meanwhile and two
+        // crossing moves (A under B, B under A) cannot both pass. A new row only needs
+        // the parent to stay (share lock); a move locks the whole chain for update –
+        // on PostgreSQL FOR KEY SHARE would not conflict with the other move's update
+        // where ID_ID is no key column (kiste).
+        let row = if p == parent && id.is_none() { crud::lock_ref(tx, table, p).await? } else { crud::lock_row(tx, table, p).await? };
         let Some(row) = row else {
             if p == parent {
                 return Err(invalid(format!("Übergeordneter Eintrag #{parent} gibt es nicht")));

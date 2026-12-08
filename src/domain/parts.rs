@@ -408,7 +408,6 @@ pub async fn create_part(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
     Ok(id)
 }
 
-/// The category exists (`bauteil.tree_typ_ID` is NOT NULL and must name a `tree_typ` row).
 /// Whole number of a value (integer, or text/float without fraction).
 pub fn whole(v: &Value) -> Option<i64> {
     match v {
@@ -419,6 +418,7 @@ pub fn whole(v: &Value) -> Option<i64> {
     }
 }
 
+/// The category exists (`bauteil.tree_typ_ID` is NOT NULL and must name a `tree_typ` row).
 async fn check_type(tx: &mut crate::db::Tx, typ: i64) -> Result<()> {
     // share-locked: the category cannot be deleted before this part is saved
     if crud::lock_ref(tx, "tree_typ", typ).await?.is_none() {
