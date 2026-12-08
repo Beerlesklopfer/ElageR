@@ -40,6 +40,8 @@ pub struct AppState {
     pub elager_ini: std::path::PathBuf,
     /// Settings files may not be written (read-only mode), with the reason.
     pub settings_locked: Option<String>,
+    /// Open GUI tabs the AI may steer (`/api/ui/ws`, `ui_*` tools).
+    pub ui: Arc<crate::uihub::UiHub>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -179,7 +181,7 @@ async fn guard(State(st): State<Shared>, req: axum::extract::Request, next: axum
     next.run(req).await
 }
 
-fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+pub fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -265,6 +267,9 @@ pub fn router(state: Shared) -> Router {
     Router::new()
         .nest("/api", api)
         .route("/mcp", post(crate::mcp::http_handler).get(crate::mcp::http_get))
+        // WebSockets: the GUI tab (auth in its first message) and MCP for AI clients
+        .route("/api/ui/ws", get(ui_ws))
+        .route("/mcp/ws", get(crate::mcp::ws_handler))
         .fallback(crate::web::static_handler)
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -273,6 +278,11 @@ pub fn router(state: Shared) -> Router {
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
+
+/// GUI tab for the AI's remote control; the token comes in the first message.
+async fn ui_ws(State(st): State<Shared>, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+    ws.max_message_size(64 * 1024).on_upgrade(move |socket| crate::uihub::serve_tab(st, socket))
+}
 
 async fn info(State(st): State<Shared>) -> R<J> {
     let s = st.db.schema().await;

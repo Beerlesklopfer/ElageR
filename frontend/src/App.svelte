@@ -11,6 +11,7 @@
   import PartPopup from './components/PartPopup.svelte';
   import { partPopup, closePart } from './lib/partpopup.svelte.js';
   import { untrack } from 'svelte';
+  import { remote, startRemote, stopRemote, report } from './lib/remote.svelte.js';
   // moving to another page closes a part opened over the old one
   $effect(() => { route.view; route.id; untrack(() => (partPopup.id = null)); });
   import Overview from './views/Overview.svelte';
@@ -42,6 +43,25 @@
 
   $effect(() => {
     document.documentElement.lang = session.lang;
+  });
+
+  // AI remote control: (re)connect when allowed or the token changes; report page changes
+  $effect(() => {
+    session.remote; session.token; session.user;
+    untrack(() => { stopRemote(); if (session.remote) startRemote(); });
+    return () => untrack(stopRemote);
+  });
+  $effect(() => { route.view; route.id; route.sub; untrack(() => setTimeout(report, 50)); });
+  $effect(() => {
+    const f = () => report();
+    document.addEventListener('visibilitychange', f);
+    window.addEventListener('focus', f);
+    window.addEventListener('blur', f);
+    return () => {
+      document.removeEventListener('visibilitychange', f);
+      window.removeEventListener('focus', f);
+      window.removeEventListener('blur', f);
+    };
   });
 
   // Load server info once (DB, read-only flag, default user).
@@ -98,6 +118,7 @@
       <GlobalSearch />
       <div class="who">
         {#if app.info?.readonly}<span class="chip warn">{t('common.readonly')}</span>{/if}
+        {#if remote.connected}<span class="chip" class:copper={remote.active} title={t('remote.chip_hint')}>{remote.active ? t('remote.chip_active') : t('remote.chip')}</span>{/if}
         <button class="btn quiet small" onclick={() => go('settings')} title={t('settings.user')}>{session.user || '—'}</button>
       </div>
     </header>

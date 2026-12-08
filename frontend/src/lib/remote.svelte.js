@@ -1,0 +1,108 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// Remote control by the AI: this tab keeps a WebSocket to the server (wss:// under HTTPS),
+// reports where it is and carries out the AI's commands (show a page, search, message).
+// Nothing here writes data; unsaved input is never thrown away.
+import { route, go, hasUnsaved } from './router.svelte.js';
+import { session } from './session.svelte.js';
+import { toast } from './toast.svelte.js';
+import { t } from './i18n.svelte.js';
+
+export const remote = $state({ connected: false, clientId: null, error: '', active: false });
+// the global search watches this (ui_search)
+export const remoteSearch = $state({ text: '', n: 0 });
+
+let ws = null;
+let stopped = true;
+let retry = 1000;
+let timer;
+let activeTimer;
+
+function where() {
+  return {
+    view: route.view, id: route.id, sub: route.sub, query: route.query, path: location.hash,
+    // an open dialog (part popup) is what the user sees
+    title: (document.querySelector('dialog[open] h1, dialog[open] h2') ?? document.querySelector('main h1'))?.textContent?.trim() || '',
+    visible: document.visibilityState === 'visible', focused: document.hasFocus(),
+  };
+}
+
+function send(m) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+}
+
+/** Tells the server where this tab is (page change, focus, visibility). */
+export function report() {
+  send({ type: 'state', state: where() });
+}
+
+function connect() {
+  if (stopped) return;
+  const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ui/ws`);
+  ws = sock;
+  sock.onopen = () => sock.send(JSON.stringify({ type: 'hello', token: session.token || '', user: session.user || '', state: where() }));
+  sock.onmessage = (e) => {
+    let m;
+    try { m = JSON.parse(e.data); } catch { return; }
+    if (m.type === 'welcome') { Object.assign(remote, { connected: true, clientId: m.client_id, error: '' }); retry = 1000; }
+    else if (m.type === 'error') { remote.error = m.error; stopped = true; } // e.g. wrong token: wait for new settings
+    else if (m.type === 'cmd') run(m);
+  };
+  sock.onclose = () => {
+    if (ws !== sock) return;
+    ws = null;
+    remote.connected = false;
+    if (!stopped) {
+      timer = setTimeout(connect, retry);
+      retry = Math.min(retry * 2, 30000);
+    }
+  };
+}
+
+async function run(m) {
+  remote.active = true;
+  clearTimeout(activeTimer);
+  activeTimer = setTimeout(() => (remote.active = false), 3000);
+  try {
+    send({ type: 'result', id: m.id, ok: true, data: await exec(m.cmd, m.args || {}) });
+  } catch (e) {
+    send({ type: 'result', id: m.id, ok: false, error: String(e?.message || e) });
+  }
+}
+
+async function exec(cmd, a) {
+  switch (cmd) {
+    case 'navigate': {
+      if (hasUnsaved()) throw new Error('Die Seite hat ungespeicherte Änderungen – nicht gewechselt');
+      go(a.view, a.id ?? null);
+      await new Promise((r) => setTimeout(r, 100)); // let the page render its title
+      return where();
+    }
+    case 'search':
+      remoteSearch.text = String(a.text ?? '');
+      remoteSearch.n++;
+      return { shown: true };
+    case 'notify':
+      toast(t('remote.from_ai', { text: String(a.text ?? '') }), 'ok', 8000);
+      return { shown: true };
+    default:
+      throw new Error(`Unbekannter Befehl: ${cmd}`);
+  }
+}
+
+export function startRemote() {
+  if (!stopped && ws) return;
+  stopped = false;
+  remote.error = '';
+  retry = 1000;
+  connect();
+}
+
+export function stopRemote() {
+  stopped = true;
+  clearTimeout(timer);
+  const s = ws;
+  ws = null;
+  remote.connected = false;
+  s?.close();
+}

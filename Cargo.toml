@@ -19,7 +19,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
-axum = { version = "0.8", features = ["macros"] }
+axum = { version = "0.8", features = ["macros", "ws"] }
 tower-http = { version = "0.6", features = ["trace"] }
 rust-embed = { version = "8", features = ["include-exclude"] }
 mime_guess = "2"
@@ -35,6 +35,9 @@ percent-encoding = "2"
 sha2 = "0.10"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
+# HTTPS/WSS for the server (--tls-cert/--tls-key); ring as provider, like sqlx
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 
 # KiCad file parsing (schematics), from Konnect – AGPL-3.0, pinned
 konnect-sexp = { git = "https://github.com/mixelpixx/Konnect", rev = "9488e5f09717cb508cb25779dc16586d1f06f758" }
@@ -45,6 +48,8 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 
 [profile.release]
 lto = "thin"

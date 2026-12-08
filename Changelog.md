@@ -4,6 +4,22 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-08 – KI steuert die Oberfläche über WebSocket, HTTPS/WSS (PR `feat/ki-fernsteuerung`)
+
+- **Fernsteuerung:** Jeder offene Browser-Tab hält einen WebSocket zur Instanz (`/api/ui/ws`, unter HTTPS `wss://`; Token in der ersten Nachricht, nicht in der URL) und meldet Seite, geöffneten Datensatz, Titel und ob er sichtbar ist. Neue MCP-Werkzeuge:
+  - `ui_status`: verbundene Tabs, zuletzt benutzter zuerst.
+  - `ui_navigate`: Seite zeigen, optional mit Datensatz.
+  - `ui_open`: Bauteil, Projekt, Kiste oder Adresse öffnen.
+  - `ui_search`: Text in die globale Suche tippen und die Treffer zeigen.
+  - `ui_notify`: Meldung „KI: …“ anzeigen.
+  
+  Ziel ist standardmäßig der zuletzt benutzte sichtbare Tab, sonst der mit `client_id` angegebene. Die Werkzeuge ändern keine Daten. Eine Seite mit ungespeicherten Eingaben verlässt die KI nicht; sie bekommt den Grund als Fehler. Antwortet ein Tab nicht binnen 10 s oder wird er geschlossen, meldet das Werkzeug das.
+- **Anzeige und Schalter:** Im Kopf erscheint „KI verbunden“, während die KI etwas tut „KI steuert“. In den Einstellungen (Allgemein) lässt sich „KI darf diese Oberfläche steuern“ je Browser abschalten.
+- **MCP über WebSocket:** `/mcp/ws` (`wss://` mit TLS), eine JSON-RPC-Nachricht oder ein Batch je Textrahmen, Token als `Authorization: Bearer` der Upgrade-Anfrage.
+- **Absicherung:** Beide WebSockets prüfen die Herkunft (fremde Webseiten werden abgelehnt). Im Netzwerk (nicht Loopback) sind WebSockets und `ui_*`-Werkzeuge nur mit eingestelltem Token nutzbar. Nachrichten eines Tabs sind auf 64 KB begrenzt, und ein Tab kann nur Befehle beantworten, die er selbst bekommen hat.
+- **HTTPS/WSS:** `--tls-cert`/`--tls-key` (PEM, auch `[Server] TlsCert`/`TlsKey` in der ElageR.ini, `ELAGER_TLS_CERT`/`ELAGER_TLS_KEY`) schalten den Server auf HTTPS (rustls). Handshakes laufen parallel und mit Zeitlimit. URLs und Startmeldungen zeigen `https://`. Die Prüfung „läuft ElageR schon auf dem Port?“ erkennt auch eine Instanz mit TLS. Ohne TLS im Netz warnt ElageR beim Start, ohne Token zusätzlich, dass die Fernsteuerung gesperrt ist.
+- Man-Seiten (5 Sprachen) und README beschreiben WebSocket, Fernsteuerung und TLS.
+
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 
 - Seite **Adressen**: Liste mit Suche und Rollenfilter (Lieferanten, Hersteller, Kunden, alle), Spalten Name, Firma, Ort, Land, Rollen, Telefon, E-Mail, Website. Eigener Dialog zum Anlegen und Bearbeiten mit allen Feldern (u. a. Telefon 2, Mobil, Fax, E-Mail 2, USt-IdNr., Rabatt, Bewertung, Gesperrt). Gesendet werden nur geänderte Felder. Neue Adressen übernehmen die Rolle des gewählten Filters.
