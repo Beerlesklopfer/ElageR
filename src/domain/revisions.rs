@@ -1,0 +1,545 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Project revisions, compatible with EleLa's versioning (help topic
+//! "Projekt Version"), plus a git tag `v<Version>-<Revision>` in the project folder.
+//!
+//! EleLa's model:
+//! - Freezing ("Version erzeugen") inserts a `projektversion` row and stores its
+//!   ID in `projekt.ProjektVersion_ID`; positions with `ProjektVersion_ID` NULL
+//!   get the new ID. A frozen project and its positions cannot be changed.
+//! - Unfreezing ("Version ändern") copies the project row; the copy gets
+//!   `ID_ID_Version` = original ID, the original gets `ProjektVersion_ID` NULL.
+//! - A position is copied only when it is changed: the copy keeps the old
+//!   `ProjektVersion_ID` and gets `ID_ID_Version` = original ID; the original
+//!   gets the change and `ProjektVersion_ID` NULL. Deleting sets `Geloescht` = 1
+//!   the same way. `projektpos.Projekt_ID` always names the original project.
+//! - The original project is the row with `ID_ID_Version` NULL; the current
+//!   positions are the rows with `ID_ID_Version` NULL and not deleted.
+//! - The state of version V: per position chain the row with the largest
+//!   `ProjektVersion_ID` ≤ V (version IDs grow), unless that row is deleted.
+
+use super::{conflict, invalid, not_found, Actor};
+use crate::db::crud::{self, Data};
+use crate::db::{Db, Row, RowExt, Tx, Value};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// SQL condition: current (not versioned-away, not deleted) positions of alias `pp`.
+pub const CURRENT_POS: &str = "pp.ID_ID_Version IS NULL AND COALESCE(pp.Geloescht, 0) = 0";
+
+/// `projektversion.Status` (frmMain.spPVers*; order of the buttons, not yet
+/// verified against an EleLa database).
+pub const STATUS: &[super::codes::Code] = &[
+    super::codes::u(0, "NF", "nicht freigegeben"),
+    super::codes::u(1, "FA", "Freigabe aktiv"),
+    super::codes::u(2, "F", "Freigabe erteilt"),
+    super::codes::u(3, "P", "Prototyp"),
+    super::codes::u(4, "S", "storniert"),
+    super::codes::u(5, "G", "gesperrt"),
+];
+pub const STATUS_FREIGEGEBEN: i64 = 2;
+
+/// Prefix of `projektversion.Info` written by ElageR: `git <tag> <commit>`.
+const INFO_GIT: &str = "git ";
+
+/// Frozen state of a project, from its row.
+#[derive(Debug, Clone, Serialize)]
+pub struct Frozen {
+    pub version_id: i64,
+    pub label: String,
+}
+
+fn label(v: &Row) -> String {
+    let ver = v.text("version").unwrap_or_default();
+    let rev = v.text("revision").unwrap_or_default();
+    match (ver.is_empty(), rev.is_empty()) {
+        (false, false) => format!("{ver} Rev. {rev}"),
+        (false, true) => ver,
+        _ => v.text("bezeichnung").unwrap_or_else(|| format!("#{}", v.int("id").unwrap_or(0))),
+    }
+}
+
+/// Checks that project `id` may be changed: it exists, is the original (not a
+/// version copy) and is not frozen. Takes a row lock on the project.
+pub async fn ensure_editable(tx: &mut Tx, id: i64) -> Result<Row> {
+    let p = crud::lock_row(tx, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
+    if let Some(orig) = p.int("id_id_version") {
+        return Err(conflict(format!(
+            "Projekt #{id} ist ein älterer Versionsstand von Projekt #{orig} und kann nicht geändert werden"
+        )));
+    }
+    if let Some(vid) = p.int("projektversion_id") {
+        let v = crud::get_tx(tx, "projektversion", vid).await?;
+        let l = v.as_ref().map(label).unwrap_or_else(|| format!("#{vid}"));
+        return Err(conflict(format!(
+            "Projekt ist als Version {l} eingefroren – erst „Neue Revision beginnen“, dann ändern"
+        )));
+    }
+    Ok(p)
+}
+
+/// The project a position belongs to, checked with [`ensure_editable`], and the locked position.
+pub async fn editable_position(tx: &mut Tx, pos_id: i64) -> Result<Row> {
+    let pp = crud::get_tx(tx, "projektpos", pos_id).await?.ok_or_else(|| not_found(format!("Position #{pos_id} nicht gefunden")))?;
+    let pid = pp.int("projekt_id").ok_or_else(|| invalid(format!("Position #{pos_id} hat kein Projekt")))?;
+    ensure_editable(tx, pid).await?;
+    let pp = crud::lock_row(tx, "projektpos", pos_id).await?.ok_or_else(|| not_found(format!("Position #{pos_id} nicht gefunden")))?;
+    if pp.int("id_id_version").is_some() || pp.int("geloescht").unwrap_or(0) != 0 {
+        return Err(conflict(format!("Position #{pos_id} gehört zu einem älteren Versionsstand und kann nicht geändert werden")));
+    }
+    Ok(pp)
+}
+
+/// Inserts a copy of `row` into `table` with `overrides` applied.
+async fn copy_row(tx: &mut Tx, table: &str, row: &Row, overrides: Data) -> Result<i64> {
+    let mut d: Data = row.iter().filter(|(k, _)| !matches!(k.as_str(), "id" | "idguid" | "idguidt" | "aenddatum")).map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (k, v) in overrides {
+        d.insert(k, v);
+    }
+    crud::insert(tx, table, &d).await
+}
+
+/// Before changing a current position: keeps its versioned state as a copy (EleLa).
+/// Returns the data to merge into the change (`ProjektVersion_ID` = NULL) or nothing.
+async fn preserve(tx: &mut Tx, pp: &Row) -> Result<Option<(String, Value)>> {
+    if pp.int("projektversion_id").is_none() {
+        return Ok(None);
+    }
+    let id = pp.int("id").unwrap_or(0);
+    copy_row(tx, "projektpos", pp, crate::data! {"id_id_version" => id}).await?;
+    Ok(Some(("projektversion_id".into(), Value::Null)))
+}
+
+/// Changes a current position (copy-on-write when it belongs to a version).
+pub async fn update_position(tx: &mut Tx, pp: &Row, mut data: Data) -> Result<()> {
+    for k in ["id_id_version", "projektversion_id", "geloescht", "projekt_id"] {
+        data.shift_remove(k);
+    }
+    if data.is_empty() {
+        return Ok(());
+    }
+    if let Some((k, v)) = preserve(tx, pp).await? {
+        data.insert(k, v);
+    }
+    crud::update(tx, "projektpos", pp.int("id").unwrap_or(0), &data).await?;
+    Ok(())
+}
+
+/// Removes a current position: deleted for good when no version knows it,
+/// otherwise marked `Geloescht` = 1 (copy-on-write first when versioned).
+pub async fn retire_position(tx: &mut Tx, pp: &Row) -> Result<()> {
+    let id = pp.int("id").unwrap_or(0);
+    let has_copies = tx
+        .scalar("SELECT COUNT(*) AS n FROM projektpos WHERE ID_ID_Version = ?", &[Value::Int(id)])
+        .await?
+        .as_i64()
+        .unwrap_or(0)
+        > 0;
+    if pp.int("projektversion_id").is_none() && !has_copies {
+        crud::delete(tx, "projektpos", id).await?;
+        return Ok(());
+    }
+    let mut d = crate::data! {"geloescht" => 1};
+    if let Some((k, v)) = preserve(tx, pp).await? {
+        d.insert(k, v);
+    }
+    crud::update(tx, "projektpos", id, &d).await?;
+    Ok(())
+}
+
+/// Versions of a project, newest first.
+pub async fn list(db: &Db, id: i64) -> Result<Vec<Row>> {
+    db.query(
+        "SELECT * FROM projektversion WHERE Projekt_ID = ? AND COALESCE(Geloescht, 0) = 0 ORDER BY ID DESC",
+        &[Value::Int(id)],
+    )
+    .await
+}
+
+/// Git tag and commit ElageR stored in `projektversion.Info`.
+pub fn git_ref(v: &Row) -> Option<(String, Option<String>)> {
+    let info = v.text("info")?;
+    let rest = info.strip_prefix(INFO_GIT)?;
+    let mut it = rest.split_whitespace();
+    let tag = it.next()?.to_string();
+    Some((tag, it.next().map(String::from)))
+}
+
+/// Positions of project `id` as frozen in version `vid` (EleLa's rule, see module docs).
+pub async fn positions_at(db: &Db, id: i64, vid: i64) -> Result<Vec<Row>> {
+    let v = crud::get(db, "projektversion", vid).await?.ok_or_else(|| not_found(format!("Version #{vid} nicht gefunden")))?;
+    if v.int("projekt_id") != Some(id) {
+        return Err(not_found(format!("Version #{vid} gehört nicht zu Projekt #{id}")));
+    }
+    let rows = db
+        .query(
+            "SELECT pp.*, b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, v.ArtikelNr AS v_artikelnr, \
+             g.Bezeichnung AS v_gehause \
+             FROM projektpos pp \
+             LEFT JOIN bauteil b ON b.ID = pp.Bauteil_ID \
+             LEFT JOIN bauteilvariante v ON v.ID = pp.BauteilVariante_ID \
+             LEFT JOIN gehause g ON g.ID = v.Gehause_ID \
+             WHERE pp.Projekt_ID = ? AND pp.ProjektVersion_ID IS NOT NULL AND pp.ProjektVersion_ID <= ?",
+            &[Value::Int(id), Value::Int(vid)],
+        )
+        .await?;
+    Ok(select_at(rows))
+}
+
+/// Per chain (`COALESCE(ID_ID_Version, ID)`) the row with the largest version, without deleted ones.
+fn select_at(rows: Vec<Row>) -> Vec<Row> {
+    let mut best: BTreeMap<i64, Row> = BTreeMap::new();
+    for r in rows {
+        let key = r.int("id_id_version").or_else(|| r.int("id")).unwrap_or(0);
+        let pv = r.int("projektversion_id").unwrap_or(0);
+        match best.get(&key) {
+            Some(b) if b.int("projektversion_id").unwrap_or(0) >= pv => {}
+            _ => {
+                best.insert(key, r);
+            }
+        }
+    }
+    let mut out: Vec<Row> = best.into_values().filter(|r| r.int("geloescht").unwrap_or(0) == 0).collect();
+    out.sort_by_cached_key(|r| (r.int("kennz").unwrap_or(0), r.text("symbol").map(|s| super::kicad::natural(&s)), r.int("id")));
+    out
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct NewRevision {
+    pub version: String,
+    pub revision: String,
+    /// Name of the version (EleLa requires one); default "Version <v> Rev. <r>".
+    pub bezeichnung: Option<String>,
+    pub beschreibung: Option<String>,
+    pub bearbeiter: Option<String>,
+    /// `projektversion.Status`, default 2 (Freigabe erteilt).
+    pub status: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Released {
+    pub version_id: i64,
+    pub tag: Option<String>,
+    pub commit: Option<String>,
+    pub positionen: u64,
+}
+
+/// Checks the input and that the project can be frozen; returns the tag name.
+pub async fn prepare(db: &Db, id: i64, r: &NewRevision) -> Result<String> {
+    let tag = crate::gitrepo::tag_name(&r.version, &r.revision).map_err(|e| invalid(e.to_string()))?;
+    if let Some(s) = r.status {
+        if !STATUS.iter().any(|c| c.code == s) {
+            return Err(invalid(format!("Status {s} unbekannt (0–5)")));
+        }
+    }
+    let mut tx = db.begin("").await?;
+    ensure_editable(&mut tx, id).await?;
+    drop(tx);
+    let same = db
+        .scalar(
+            "SELECT COUNT(*) AS n FROM projektversion WHERE Projekt_ID = ? AND Version = ? AND Revision = ? AND COALESCE(Geloescht, 0) = 0",
+            &[Value::Int(id), Value::Text(r.version.trim().to_string()), Value::Text(r.revision.trim().to_string())],
+        )
+        .await?
+        .as_i64()
+        .unwrap_or(0);
+    if same > 0 {
+        return Err(conflict(format!("Version {} Rev. {} gibt es für dieses Projekt schon", r.version.trim(), r.revision.trim())));
+    }
+    Ok(tag)
+}
+
+/// Freezes project `id` as a new version (database part). `git` = tag and commit when tagged.
+pub async fn freeze(db: &Db, actor: &Actor, id: i64, r: &NewRevision, git: Option<(&str, &str)>) -> Result<Released> {
+    let mut tx = db.begin(&actor.user).await?;
+    let p = ensure_editable(&mut tx, id).await?;
+    let (ver, rev) = (r.version.trim().to_string(), r.revision.trim().to_string());
+    let bez = r
+        .bezeichnung
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("Version {ver} Rev. {rev}"));
+    let mut d = crate::data! {
+        "projekt_id" => id,
+        "bezeichnung" => bez.chars().take(100).collect::<String>(),
+        "version" => ver,
+        "revision" => rev,
+        "status" => r.status.unwrap_or(STATUS_FREIGEGEBEN),
+        "datum" => Value::Date(chrono::Local::now().date_naive()),
+        "bearbeiter" => r.bearbeiter.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| actor.user.clone()).chars().take(50).collect::<String>(),
+        "beschreibung" => r.beschreibung.clone(),
+        "bauteil_id" => p.int("bauteil_id"),
+        "bauteilvariante_id" => p.int("bauteilvariante_id"),
+        "mengefertig" => p.float("mengefertig"),
+        "mengeoffen" => p.float("mengeoffen"),
+        "vpreis" => p.float("vpreis"),
+        "handbuch" => p.text("handbuch"),
+        "auftrag" => p.text("auftrag"),
+        "termin" => p.get("termin").cloned().unwrap_or(Value::Null),
+    };
+    if let Some((tag, commit)) = git {
+        d.insert("info".into(), Value::Text(format!("{INFO_GIT}{tag} {commit}")));
+    }
+    let vid = crud::insert(&mut tx, "projektversion", &d).await?;
+    crud::update(&mut tx, "projekt", id, &crate::data! {"projektversion_id" => vid}).await?;
+    let n = tx
+        .execute(
+            "UPDATE projektpos SET ProjektVersion_ID = ? WHERE Projekt_ID = ? AND ProjektVersion_ID IS NULL AND ID_ID_Version IS NULL",
+            &[Value::Int(vid), Value::Int(id)],
+        )
+        .await?
+        .rows_affected;
+    tx.commit().await?;
+    Ok(Released { version_id: vid, tag: git.map(|g| g.0.to_string()), commit: git.map(|g| g.1.to_string()), positionen: n })
+}
+
+/// "Version ändern": the frozen project becomes editable again; its frozen
+/// row is kept as a copy (EleLa). Returns the ID of that copy.
+pub async fn unfreeze(db: &Db, actor: &Actor, id: i64) -> Result<i64> {
+    let mut tx = db.begin(&actor.user).await?;
+    let p = crud::lock_row(&mut tx, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
+    if p.int("id_id_version").is_some() {
+        return Err(conflict(format!("Projekt #{id} ist ein älterer Versionsstand")));
+    }
+    if p.int("projektversion_id").is_none() {
+        return Err(conflict("Projekt ist nicht eingefroren – es kann schon geändert werden".to_string()));
+    }
+    let copy = copy_row(&mut tx, "projekt", &p, crate::data! {"id_id_version" => id}).await?;
+    crud::update(&mut tx, "projekt", id, &crate::data! {"projektversion_id" => Value::Null}).await?;
+    tx.commit().await?;
+    Ok(copy)
+}
+
+/// One version with its git tag state.
+#[derive(Debug, Serialize)]
+pub struct RevisionInfo {
+    /// The `projektversion` row.
+    pub row: Row,
+    pub label: String,
+    /// Tag name ElageR stored, or the one the scheme gives for version/revision.
+    pub tag: Option<String>,
+    /// Commit stored at release time.
+    pub commit: Option<String>,
+    /// The tag exists in the repository.
+    pub tag_present: bool,
+    /// The tag points to another commit than at release time.
+    pub tag_moved: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Overview {
+    pub projekt_id: i64,
+    pub frozen: Option<Frozen>,
+    /// Project folder as stored (EleLa path), if any.
+    pub folder: Option<String>,
+    pub repo: Option<crate::gitrepo::RepoState>,
+    /// Why the repository could not be read (folder not released, git missing …).
+    pub repo_error: Option<String>,
+    pub versions: Vec<RevisionInfo>,
+    /// Revision tags in the repository without a version in the database.
+    pub foreign_tags: Vec<crate::gitrepo::Tag>,
+    pub status_codes: &'static [super::codes::Code],
+}
+
+/// Frozen state of project row `p`.
+pub async fn frozen(db: &Db, p: &Row) -> Result<Option<Frozen>> {
+    let Some(vid) = p.int("projektversion_id") else { return Ok(None) };
+    let v = crud::get(db, "projektversion", vid).await?;
+    Ok(Some(Frozen { version_id: vid, label: v.as_ref().map(label).unwrap_or_else(|| format!("#{vid}")) }))
+}
+
+/// Versions of project `id` next to the tags of its repository.
+/// `dir`: resolved project folder, None without folder, or the reason it is unavailable.
+pub async fn overview(db: &Db, id: i64, dir: std::result::Result<Option<std::path::PathBuf>, String>) -> Result<Overview> {
+    let p = crud::get(db, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
+    let (repo, repo_error) = match dir {
+        Ok(Some(d)) => match crate::gitrepo::state(&d).await {
+            Ok(s) => (Some(s), None),
+            Err(e) => (None, Some(e.to_string())),
+        },
+        Ok(None) => (None, None),
+        Err(e) => (None, Some(e)),
+    };
+    let tags = repo.as_ref().map(|r| r.tags.clone()).unwrap_or_default();
+    let mut known = std::collections::HashSet::new();
+    let mut versions = Vec::new();
+    for v in list(db, id).await? {
+        let (tag, commit) = match git_ref(&v) {
+            Some((t, c)) => (Some(t), c),
+            None => (crate::gitrepo::tag_name(&v.text("version").unwrap_or_default(), &v.text("revision").unwrap_or_default()).ok(), None),
+        };
+        let found = tag.as_ref().and_then(|t| tags.iter().find(|x| &x.name == t));
+        if let Some(t) = &tag {
+            known.insert(t.clone());
+        }
+        versions.push(RevisionInfo {
+            label: label(&v),
+            tag_present: found.is_some(),
+            tag_moved: matches!((found, &commit), (Some(f), Some(c)) if &f.commit != c),
+            tag,
+            commit,
+            row: v,
+        });
+    }
+    let foreign_tags = tags.into_iter().filter(|t| !known.contains(&t.name)).collect();
+    Ok(Overview {
+        projekt_id: id,
+        frozen: frozen(db, &p).await?,
+        folder: p.text("handbuch").filter(|h| !h.trim().is_empty()),
+        repo,
+        repo_error,
+        versions,
+        foreign_tags,
+        status_codes: STATUS,
+    })
+}
+
+/// Releases a revision: git tag on the clean project repository (when the
+/// project has a folder), then the frozen version in the database. A failed
+/// database step removes the tag again.
+pub async fn release(db: &Db, actor: &Actor, id: i64, r: &NewRevision, dir: Option<std::path::PathBuf>) -> Result<Released> {
+    let tag = prepare(db, id, r).await?;
+    let Some(dir) = dir else {
+        return freeze(db, actor, id, r, None).await;
+    };
+    let p = crud::get(db, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
+    let mut msg = r
+        .bezeichnung
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("{} – Version {} Rev. {}", p.text("bezeichnung").unwrap_or_default(), r.version.trim(), r.revision.trim()));
+    if let Some(b) = r.beschreibung.as_deref().filter(|s| !s.trim().is_empty()) {
+        msg.push_str("\n\n");
+        msg.push_str(b.trim());
+    }
+    msg.push_str(&format!("\n\nElageR: Projekt #{id}"));
+    let commit = crate::gitrepo::create_tag(&dir, &tag, &msg, &actor.user, &actor.computer)
+        .await
+        .map_err(|e| conflict(e.to_string()))?;
+    match freeze(db, actor, id, r, Some((&tag, &commit))).await {
+        Ok(rel) => Ok(rel),
+        Err(e) => {
+            if let Err(e2) = crate::gitrepo::delete_tag(&dir, &tag).await {
+                tracing::warn!("Tag {tag} nach Fehler nicht entfernt: {e2}");
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Creates the git repository of a project folder (first commit with all files).
+pub async fn init_repo(db: &Db, actor: &Actor, id: i64, dir: &std::path::Path) -> Result<String> {
+    let p = crud::get(db, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
+    let msg = format!("Ausgangsstand {} (ElageR, Projekt #{id})", p.text("bezeichnung").unwrap_or_default());
+    crate::gitrepo::init(dir, &actor.user, &actor.computer, &msg).await.map_err(|e| conflict(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data;
+
+    async fn setup() -> (tempfile::TempDir, Db, Actor) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        (dir, db, Actor::new("tester"))
+    }
+
+    async fn ins(db: &Db, t: &str, d: Data) -> i64 {
+        let mut tx = db.begin("t").await.unwrap();
+        let id = crud::insert(&mut tx, t, &d).await.unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+
+    fn syms(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(|r| format!("{}={}", r.text("symbol").unwrap_or_default(), r.text("wert").unwrap_or_default())).collect()
+    }
+
+    async fn current(db: &Db, id: i64) -> Vec<String> {
+        let rows = db
+            .query(&format!("SELECT * FROM projektpos pp WHERE pp.Projekt_ID = ? AND {CURRENT_POS} ORDER BY pp.Symbol"), &[Value::Int(id)])
+            .await
+            .unwrap();
+        syms(&rows)
+    }
+
+    fn rev(v: &str, r: &str) -> NewRevision {
+        NewRevision { version: v.into(), revision: r.into(), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn freeze_change_view() {
+        let (_d, db, a) = setup().await;
+        let pj = ins(&db, "projekt", data! {"bezeichnung" => "Mic"}).await;
+        let r1 = ins(&db, "projektpos", data! {"projekt_id" => pj, "symbol" => "R1", "wert" => "10k"}).await;
+        let c1 = ins(&db, "projektpos", data! {"projekt_id" => pj, "symbol" => "C1", "wert" => "100p"}).await;
+        ins(&db, "projektpos", data! {"projekt_id" => pj, "symbol" => "C2", "wert" => "1u"}).await;
+
+        assert_eq!(prepare(&db, pj, &rev("1.0", "A")).await.unwrap(), "v1.0-A");
+        let v1 = freeze(&db, &a, pj, &rev("1.0", "A"), Some(("v1.0-A", "abc"))).await.unwrap();
+        assert_eq!(v1.positionen, 3);
+        let vrow = crud::get(&db, "projektversion", v1.version_id).await.unwrap().unwrap();
+        assert_eq!(git_ref(&vrow), Some(("v1.0-A".into(), Some("abc".into()))));
+        assert_eq!(vrow.int("status"), Some(STATUS_FREIGEGEBEN));
+
+        // frozen: no changes, no second freeze
+        let mut tx = db.begin("t").await.unwrap();
+        let e = editable_position(&mut tx, c1).await.unwrap_err().to_string();
+        assert!(e.contains("eingefroren"), "{e}");
+        drop(tx);
+        assert!(prepare(&db, pj, &rev("1.1", "B")).await.is_err());
+
+        let copy = unfreeze(&db, &a, pj).await.unwrap();
+        assert_eq!(crud::get(&db, "projekt", copy).await.unwrap().unwrap().int("id_id_version"), Some(pj));
+        assert!(unfreeze(&db, &a, pj).await.is_err());
+        assert!(prepare(&db, pj, &rev("1.0", "A")).await.unwrap_err().to_string().contains("schon"));
+
+        // change C1, delete C2, add C3
+        let mut tx = db.begin("t").await.unwrap();
+        let pp = editable_position(&mut tx, c1).await.unwrap();
+        update_position(&mut tx, &pp, data! {"wert" => "10u"}).await.unwrap();
+        let c2 = tx.scalar("SELECT ID AS n FROM projektpos WHERE Symbol = 'C2'", &[]).await.unwrap().as_i64().unwrap();
+        let pp = editable_position(&mut tx, c2).await.unwrap();
+        retire_position(&mut tx, &pp).await.unwrap();
+        tx.commit().await.unwrap();
+        let c3 = ins(&db, "projektpos", data! {"projekt_id" => pj, "symbol" => "C3", "wert" => "47n"}).await;
+        assert_eq!(current(&db, pj).await, ["C1=10u", "C3=47n", "R1=10k"]);
+
+        // a never versioned position is deleted for good
+        let mut tx = db.begin("t").await.unwrap();
+        let pp = editable_position(&mut tx, c3).await.unwrap();
+        retire_position(&mut tx, &pp).await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(crud::get(&db, "projektpos", c3).await.unwrap().is_none());
+
+        let v2 = freeze(&db, &a, pj, &rev("1.1", "B"), None).await.unwrap();
+        // C1 (changed) and C2 (deleted) get v2, R1 keeps v1
+        assert_eq!(v2.positionen, 2);
+        assert_eq!(crud::get(&db, "projektpos", r1).await.unwrap().unwrap().int("projektversion_id"), Some(v1.version_id));
+
+        assert_eq!(syms(&positions_at(&db, pj, v1.version_id).await.unwrap()), ["C1=100p", "C2=1u", "R1=10k"]);
+        assert_eq!(syms(&positions_at(&db, pj, v2.version_id).await.unwrap()), ["C1=10u", "R1=10k"]);
+        assert_eq!(list(&db, pj).await.unwrap().len(), 2);
+        // version copies are not current positions
+        assert_eq!(current(&db, pj).await, ["C1=10u", "R1=10k"]);
+
+        // a version copy is never editable
+        let mut tx = db.begin("t").await.unwrap();
+        assert!(ensure_editable(&mut tx, copy).await.unwrap_err().to_string().contains("älterer"));
+    }
+
+    #[tokio::test]
+    async fn prepare_checks_input() {
+        let (_d, db, _a) = setup().await;
+        let pj = ins(&db, "projekt", data! {"bezeichnung" => "X"}).await;
+        assert!(prepare(&db, pj, &rev("1 0", "A")).await.is_err());
+        assert!(prepare(&db, pj, &rev("1.0", "")).await.is_err());
+        assert!(prepare(&db, pj, &NewRevision { status: Some(9), ..rev("1", "A") }).await.is_err());
+        assert!(prepare(&db, 999, &rev("1", "A")).await.is_err());
+    }
+}

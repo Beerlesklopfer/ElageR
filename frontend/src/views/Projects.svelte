@@ -18,6 +18,7 @@
   import SumBom from '../components/SumBom.svelte';
   import Board3D from '../components/Board3D.svelte';
   import GerberView from '../components/GerberView.svelte';
+  import Revisions from '../components/Revisions.svelte';
   import { app } from '../lib/app.svelte.js';
 
   let list = $state([]);
@@ -145,7 +146,9 @@
     try { await api.del(`/t/projektdoku/${docId}`); toast(t('common.deleted')); docOpen = false; loadDetail(); } catch (e) { fail(e); }
   }
   const fotos = $derived(d ? d.fotos.filter((f) => f.hat_bild) : []);
-  const tabs = ['bom', 'sum', 'docs', 'pictures', 'board3d', 'gerber', 'folder'];
+  const tabs = ['bom', 'sum', 'revisions', 'docs', 'pictures', 'board3d', 'gerber', 'folder'];
+  // frozen as a version: project and BOM cannot change (EleLa)
+  const locked = $derived(!!d?.frozen);
   const count = (k) => (k === 'bom' ? d?.positionen.length : k === 'docs' ? d?.dokumente.length : k === 'pictures' ? fotos.length : 0);
   const short = $derived(avail ? avail.lines.filter((l) => l.missing > 0).length : 0);
 </script>
@@ -159,7 +162,7 @@
     <div class="scroll">
       {#each list as p (p.id)}
         <button class="prow" class:sel={p.id === sel} onclick={() => go('projects', p.id)}>
-          <strong>{p.bezeichnung}</strong>
+          <strong>{p.bezeichnung}{#if p.projektversion_id}<span class="lock" title={t('revisions.locked')}> 🔒</span>{/if}</strong>
           <span class="muted small">{p.kunde ?? ''}{#if p.termin} · {date(p.termin)}{/if}</span>
           <span class="muted small">{p.positionen} {t('projects.positions')}</span>
         </button>
@@ -178,11 +181,12 @@
           {#if d.projekt.kunde}<p class="muted small">{d.projekt.kunde}</p>{/if}
           <h1>{d.projekt.bezeichnung}</h1>
           {#if d.projekt.beschreibung}<p class="desc">{d.projekt.beschreibung}</p>{/if}
+          {#if d.frozen}<p class="frozen small">{t('revisions.frozen', { v: d.frozen.label })}</p>{/if}
         </div>
         {#if app.info?.local && d.projekt.handbuch}
           <button class="btn" onclick={openKicad}>{t('projects.open_kicad')}</button>
         {/if}
-        <button class="btn" onclick={editProject}>{t('common.edit')}</button>
+        <button class="btn" onclick={editProject} disabled={locked} title={locked ? t('revisions.locked') : ''}>{t('common.edit')}</button>
       </header>
 
       <section class="panel check">
@@ -232,8 +236,8 @@
       {#if tab === 'bom'}
       <div class="row">
         <h2 class="grow">{t('projects.bom')} <span class="muted small">{d.positionen.length}</span></h2>
-        <button class="btn" onclick={() => (importOpen = true)}>{t('projects.import_bom')}</button>
-        <button class="btn" onclick={newPos}>{t('projects.new_position')}</button>
+        <button class="btn" onclick={() => (importOpen = true)} disabled={locked}>{t('projects.import_bom')}</button>
+        <button class="btn" onclick={newPos} disabled={locked}>{t('projects.new_position')}</button>
       </div>
       {#if d.positionen.length}
         <table class="data">
@@ -248,8 +252,10 @@
                 <td class="num mono">{qty(p.menge)}</td>
                 <td class="num mono" class:miss={p.bauteilvariante_id && (p.verfuegbar ?? 0) < (p.menge ?? 0) * boards}>{p.bauteilvariante_id ? qty(p.verfuegbar) : ''}</td>
                 <td class="num rowbtns">
+                  {#if !locked}
                   <button class="btn small quiet" onclick={() => editPos(p)}>{t('common.edit')}</button>
                   <button class="btn small quiet danger" onclick={() => deletePos(p)} aria-label={t('common.delete')}>✕</button>
+                  {/if}
                 </td>
               </tr>
             {/each}
@@ -261,6 +267,9 @@
 
       {:else if tab === 'sum'}
         <SumBom projectId={sel} {boards} name={d.projekt.bezeichnung} />
+
+      {:else if tab === 'revisions'}
+        <Revisions projectId={sel} name={d.projekt.bezeichnung} onchange={refresh} />
 
       {:else if tab === 'docs'}
         <div class="row">
@@ -349,6 +358,8 @@
   .files { display: grid; gap: 2px; }
   .pre { white-space: pre-line; }
   .withpic { display: flex; gap: var(--s2); align-items: center; }
+  .frozen { display: inline-block; margin-top: var(--s2); padding: 2px var(--s2); border-left: 3px solid var(--copper); background: var(--copper-tint); }
+  .lock { font-weight: 400; font-size: 0.85em; }
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }
     .layout.has-detail .list { display: none; }

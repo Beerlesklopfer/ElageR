@@ -4,6 +4,17 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-08 – Projektrevisionen mit Git-Tags (PR `feat/projekt-revisionen`)
+
+- Neuer Reiter **Revisionen** im Projekt: Versionen mit Status, Datum, Bearbeiter, Git-Tag und Commit; Stückliste jedes freigegebenen Stands; die Dateien einer Revision als ZIP (`git archive` des Tags).
+- **Revision freigeben**: verlangt einen sauberen Arbeitsbaum im Projektordner, setzt den annotierten Tag `v<Version>-<Revision>` (z. B. `v1.0-A`), legt die EleLa-Version (`projektversion`) an und friert Projekt und Stückliste ein. Scheitert der Datenbankschritt, wird der Tag wieder entfernt. Projekte ohne Projektordner werden ohne Tag eingefroren.
+- **Neue Revision beginnen** macht ein eingefrorenes Projekt wieder bearbeitbar (EleLa „Version ändern“); der freigegebene Stand bleibt erhalten.
+- **Repository anlegen**: `git init` im Projektordner mit KiCad-`.gitignore` (Sperr-, Backup- und lokale Zustandsdateien) und erstem Commit. Ordner, die schon in einem Repository liegen, werden abgelehnt; Revisionen brauchen ein eigenes Repository je Projekt.
+- EleLa-kompatible Versionierung: Ändern und Löschen von Positionen nach einer Freigabe kopiert die versionierte Zeile (Copy-on-Write), gelöschte versionierte Positionen werden nur markiert. Eingefrorene Projekte lehnen Änderungen am Projekt, an Positionen und den Stücklisten-Import ab (HTTP 409).
+- Fehlerbehebung: Projektliste, Stückliste, Bedarfsrechnung, Summenstückliste, Fertigung und „verwendet in Projekten“ zählten in EleLa versionierte Projekte doppelt (Versionskopien von Projekt und Positionen sowie gelöschte Positionen). Sie zeigen jetzt nur den aktuellen Stand.
+- KI-Schnittstelle: neue Werkzeuge `project_revisions` (mit `version_id`: Stückliste dieser Version), `release_project_revision`, `start_new_revision`, `init_project_repo`.
+- git läuft als externes Programm (`ELAGER_GIT` überschreibt den Pfad) ohne Hooks und Dateisystem-Monitor; ohne eingerichtete Git-Identität werden Benutzer und Rechner von ElageR als Autor verwendet. Tags werden nicht gepusht.
+
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 
 - Seite **Adressen**: Liste mit Suche und Rollenfilter (Lieferanten, Hersteller, Kunden, alle), Spalten Name, Firma, Ort, Land, Rollen, Telefon, E-Mail, Website. Eigener Dialog zum Anlegen und Bearbeiten mit allen Feldern (u. a. Telefon 2, Mobil, Fax, E-Mail 2, USt-IdNr., Rabatt, Bewertung, Gesperrt). Gesendet werden nur geänderte Felder. Neue Adressen übernehmen die Rolle des gewählten Filters.

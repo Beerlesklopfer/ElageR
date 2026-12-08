@@ -10,6 +10,7 @@ mod daemon;
 mod db;
 mod domain;
 mod files;
+mod gitrepo;
 mod instance;
 mod kicadapp;
 mod mcp;
