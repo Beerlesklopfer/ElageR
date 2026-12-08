@@ -590,4 +590,8 @@ export default {
   'supplier.note_url': "Nota / URL",
   'supplier.note_url_hint': "La primera URL enlaza el número de pedido (página del producto en el proveedor).",
   'common.discard': "Descartar",
+  'common.choose': "– elija una opción –",
+  'types.new': "Nuevo tipo",
+  'types.new_top': "Nombre del nuevo tipo (nivel superior):",
+  'types.new_below': "Nombre del nuevo tipo bajo «{parent}»:",
 };

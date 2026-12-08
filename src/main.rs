@@ -657,8 +657,10 @@ async fn refuse_if_running(url: &str, bind: Option<SocketAddr>, no_browser: bool
 
 /// Reference schema of EleLa V4.2 (dumped from the EleLa demo database).
 const ELELA_SCHEMA: &str = include_str!("../reference/elela_v4_schema_sqlite.sql");
+/// EleLa's category tree: a part cannot be created without a category.
+const ELELA_TREE_TYP: &str = include_str!("../reference/elela_v4_tree_typ.sql");
 
-async fn new_db(path: &std::path::Path) -> Result<()> {
+pub(crate) async fn new_db(path: &std::path::Path) -> Result<()> {
     if path.exists() {
         bail!("{} existiert bereits", path.display());
     }
@@ -674,6 +676,44 @@ async fn new_db(path: &std::path::Path) -> Result<()> {
          (16, 'ProjektAuftragFormat', 'P######', NULL), (14, 'DateFormat', NULL, NULL)",
     )
     .await?;
+    db.execute_raw(ELELA_TREE_TYP).await?;
     println!("Neue EleLa-kompatible Datenbank angelegt: {}", path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::db::RowExt;
+
+    /// A new database has EleLa's category tree, so the first part can be created.
+    #[tokio::test]
+    async fn new_db_has_type_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("neu.sq3");
+        super::new_db(&path).await.unwrap();
+        let db = crate::db::Db::connect(crate::db::ConnectOptions { url: format!("sqlite://{}", path.display()), readonly: false, create: false })
+            .await
+            .unwrap();
+        db.reload_schema().await.unwrap();
+        crate::db::ddl::install(&db).await.unwrap();
+        let n = db.scalar("SELECT COUNT(*) AS n FROM tree_typ", &[]).await.unwrap().as_i64();
+        assert_eq!(n, Some(100));
+        // every parent exists
+        let orphans = db
+            .scalar("SELECT COUNT(*) AS n FROM tree_typ t WHERE t.ID_ID IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tree_typ p WHERE p.ID = t.ID_ID)", &[])
+            .await
+            .unwrap()
+            .as_i64();
+        assert_eq!(orphans, Some(0));
+        let a = crate::domain::Actor::new("tester");
+        let typ = db.query_one("SELECT ID FROM tree_typ WHERE Bezeichnung = 'Widerstand'", &[]).await.unwrap().unwrap().int("id").unwrap();
+        let id = crate::domain::parts::create_part(&db, &a, crate::data! {"bezeichnung" => "10k", "tree_typ_id" => typ}).await.unwrap();
+        assert!(id > 0);
+        // no type, unknown type, clearing the type: refused
+        assert!(crate::domain::parts::create_part(&db, &a, crate::data! {"bezeichnung" => "x"}).await.is_err());
+        let e = crate::domain::parts::create_part(&db, &a, crate::data! {"bezeichnung" => "y", "tree_typ_id" => 9999}).await.unwrap_err();
+        assert!(e.to_string().contains("9999"), "{e}");
+        assert!(crate::domain::parts::update_part(&db, &a, id, crate::data! {"tree_typ_id" => crate::db::Value::Null}).await.is_err());
+        crate::domain::parts::update_part(&db, &a, id, crate::data! {"tree_typ_id" => 2}).await.unwrap();
+    }
 }

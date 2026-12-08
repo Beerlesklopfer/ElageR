@@ -49,7 +49,7 @@ Fremdschlüssel-Constraints legt EleLa V4 nur auf Wunsch an (Konfiguration → �
 ```mermaid
 erDiagram
     tree_typ ||--o{ tree_typ : "ID_ID (Untertyp)"
-    tree_typ ||--o{ bauteil : tree_typ_ID
+    tree_typ ||--o{ bauteil : "tree_typ_ID (NOT NULL)"
     bauteil ||--o{ bauteilvariante : Bauteil_ID
     gehause ||--o{ bauteilvariante : Gehause_ID
     adr ||--o{ bauteilvariante : "Adr_ID (Hersteller)"
@@ -88,8 +88,8 @@ Ein **Bauteil** ist der Oberbegriff („R 10 Ohm“). Erst die **Variante** besc
 
 | Tabelle | Zweck | Wichtige Spalten | Eindeutig |
 | --- | --- | --- | --- |
-| `tree_typ` | Kategoriebaum (Typ-F8), z. B. Transistor > N-Mosfet | `ID_ID` (Elternteil), `Bezeichnung`, `BarFormat`, `VLibrary`, `VInfo`, `VBezKurz` (Vorgaben für Varianten) | `(ID_ID, Bezeichnung)` |
-| `bauteil` | Bauteil, Oberbegriff | `tree_typ_ID` (Pflicht), `Bezeichnung`, `Beschreibung`, `Library`, `LibraryRef` (CAD-Symbol) | `Bezeichnung` |
+| `tree_typ` | Kategoriebaum (Typ-F8), z. B. Transistor > N-Mosfet; jedes Bauteil braucht einen Typ, deshalb startet `elager new-db` mit EleLas Typ-Baum (100 Einträge aus `EleLa.sq3`, `reference/elela_v4_tree_typ.sql`) | `ID_ID` (Elternteil), `Bezeichnung`, `BarFormat`, `VLibrary`, `VInfo`, `VBezKurz` (Vorgaben für Varianten) | `(ID_ID, Bezeichnung)` |
+| `bauteil` | Bauteil, Oberbegriff | `tree_typ_ID` (**NOT NULL**, Pflicht beim Anlegen: Verweis auf `tree_typ.ID`), `Bezeichnung`, `Beschreibung`, `Library`, `LibraryRef` (CAD-Symbol) | `Bezeichnung` |
 | `bauteilvariante` | Konkrete Ausführung (Gehäuse/Variante) | `Bauteil_ID`, `Gehause_ID`, `Adr_ID` (Hersteller), `ArtikelNr`, `ArtikelNr2`, `EAN`, `Barcode`, `SMD`, `SMD_Text` (Marking-Code, `;`-getrennt), `EPreis` (Einkauf je Stück), `VPreis`, `BWare`, `RoHS`, `Art`, `Status`, `Einheit`, `MengeBestellen` (Vorgabe Bestellmenge), `BauteilVerwandt_ID`, `VerwandtPrio`, `BezKurz`, `Library`, `LibraryRef`, `Pinout`, Zolldaten `ZNummer`/`ZHersteller`/`ZULand`/`ZURegion`, `TecData` | – |
 | `bauteilverwandt` | Gruppe austauschbarer Varianten (pin-/funktionskompatibel) | `Bezeichnung` | `Bezeichnung` |
 | `gehause` | Gehäuse/Footprint | `Typ`, `Normbez`, `Herstellerbez`, `Pins`, `Raster`, `SMD`, `Gewicht`, `Library`, `LibraryRef` (JSON, mehrere Footprints als `{"F1": "Bibliothek:Footprint", …}`; ElageR ändert beim Speichern nur die `F<n>`-Schlüssel und lässt andere stehen), Bestückungsversatz `VersatzX/Y/Z/RZ`, `Status` | `Bezeichnung` |

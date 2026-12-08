@@ -636,4 +636,8 @@ export default {
   'supplier.note_url': "Note / URL",
   'supplier.note_url_hint': "The first URL links the order number (product page at the supplier).",
   'common.discard': "Discard",
+  'common.choose': "– please choose –",
+  'types.new': "New type",
+  'types.new_top': "Name of the new type (top level):",
+  'types.new_below': "Name of the new type below “{parent}”:",
 };

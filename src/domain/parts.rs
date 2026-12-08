@@ -397,18 +397,31 @@ fn require_text(d: &Data, key: &str, what: &str) -> Result<String> {
 /// Legt ein Bauteil an. Pflicht: `bezeichnung`, `tree_typ_id`.
 pub async fn create_part(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
     let bez = require_text(&data, "bezeichnung", "Bezeichnung")?;
-    if data.get("tree_typ_id").and_then(Value::as_i64).is_none() {
-        return Err(invalid("Typ (tree_typ_id) fehlt"));
-    }
+    let Some(typ) = data.get("tree_typ_id").and_then(Value::as_i64) else {
+        return Err(invalid("Typ (tree_typ_id) fehlt – jedes Bauteil braucht einen Typ aus dem Typ-Baum"));
+    };
     let mut tx = db.begin(&actor.user).await?;
+    check_type(&mut tx, typ).await?;
     ensure_unique(&mut tx, "bauteil", &bez, None).await?;
     let id = crud::insert(&mut tx, "bauteil", &data).await?;
     tx.commit().await?;
     Ok(id)
 }
 
+/// The category exists (`bauteil.tree_typ_ID` is NOT NULL and must name a `tree_typ` row).
+async fn check_type(tx: &mut crate::db::Tx, typ: i64) -> Result<()> {
+    if crud::get_tx(tx, "tree_typ", typ).await?.is_none() {
+        return Err(invalid(format!("Typ #{typ} gibt es nicht – einen Typ aus dem Typ-Baum wählen")));
+    }
+    Ok(())
+}
+
 pub async fn update_part(db: &Db, actor: &Actor, id: i64, data: Data) -> Result<()> {
     let mut tx = db.begin(&actor.user).await?;
+    if let Some(v) = data.get("tree_typ_id") {
+        let typ = v.as_i64().ok_or_else(|| invalid("Typ darf nicht leer sein – jedes Bauteil braucht einen Typ"))?;
+        check_type(&mut tx, typ).await?;
+    }
     if let Some(b) = data.get("bezeichnung").and_then(Value::to_text) {
         if b.trim().is_empty() {
             return Err(invalid("Bezeichnung darf nicht leer sein"));

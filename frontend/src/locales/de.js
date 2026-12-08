@@ -636,4 +636,8 @@ export default {
   'supplier.note_url': "Notiz / URL",
   'supplier.note_url_hint': "Die erste URL verlinkt die Bestellnummer (Produktseite beim Lieferanten).",
   'common.discard': "Verwerfen",
+  'common.choose': "– bitte wählen –",
+  'types.new': "Neuer Typ",
+  'types.new_top': "Name des neuen Typs (oberste Ebene):",
+  'types.new_below': "Name des neuen Typs unter „{parent}“:",
 };

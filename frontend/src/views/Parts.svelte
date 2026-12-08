@@ -43,6 +43,17 @@
   });
   function onQ() { clearTimeout(timer); timer = setTimeout(load, 200); }
 
+  // "+" next to the type: new category below the type chosen on the left (top level without one)
+  async function newType() {
+    const parent = typ ? lookups.types.find((x) => x.value === typ)?.label : null;
+    const name = prompt(parent ? t('types.new_below', { parent }) : t('types.new_top'));
+    if (!name?.trim()) return null;
+    try {
+      const r = await api.post('/t/tree_typ', { bezeichnung: name.trim(), id_id: typ ?? null });
+      tree = await loadLookups();
+      return r.id;
+    } catch (e) { fail(e); return null; }
+  }
   async function createPart(v) {
     try {
       const r = await api.post('/parts', v);
@@ -99,7 +110,7 @@
   values={{ tree_typ_id: typ }}
   fields={[
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
-    { key: 'tree_typ_id', label: t('parts.type'), type: 'select', options: lookups.types, numeric: true, required: true, always: true, wide: true },
+    { key: 'tree_typ_id', label: t('parts.type'), type: 'select', options: lookups.types, numeric: true, required: true, always: true, wide: true, add: newType, addLabel: t('types.new') },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
     { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
   ]}

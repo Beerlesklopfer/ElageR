@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-08 – Typ-Baum aus EleLa, Typ beim Anlegen Pflicht (PR `fix/typbaum`)
+
+- Fehler: Eine mit `elager new-db` angelegte Datenbank hatte keinen Typ-Baum (`tree_typ` leer). Da `bauteil.tree_typ_ID` NOT NULL ist, scheiterte jedes neue Bauteil mit einer Datenbank-Ausnahme.
+- `new-db` übernimmt jetzt den Typ-Baum aus EleLa (100 Kategorien: Batterie, Diode, IC, Kondensator, Transistor …, mit Original-IDs und GUIDs; Quelle `reference/elela_v4_tree_typ.sql`).
+- Neues Bauteil (REST und KI-Werkzeug `create_part`): Ohne Typ meldet ElageR „Typ (tree_typ_id) fehlt – jedes Bauteil braucht einen Typ aus dem Typ-Baum“. Ein unbekannter Typ wird mit eigener Meldung abgelehnt. Ein Bearbeiten darf den Typ nicht leeren.
+- Pflicht-Auswahlfelder starten mit „Bitte wählen“ statt still den ersten Eintrag vorzubelegen; der Browser verlangt eine Auswahl. Neben der Kategorie legt „+“ einen neuen Typ an (unter dem gewählten Typ oder oben) und wählt ihn aus.
+- docs/DATENMODELL.md: `bauteil.tree_typ_ID` als NOT NULL dokumentiert.
+
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 
 - Seite **Adressen**: Liste mit Suche und Rollenfilter (Lieferanten, Hersteller, Kunden, alle), Spalten Name, Firma, Ort, Land, Rollen, Telefon, E-Mail, Website. Eigener Dialog zum Anlegen und Bearbeiten mit allen Feldern (u. a. Telefon 2, Mobil, Fax, E-Mail 2, USt-IdNr., Rabatt, Bewertung, Gesperrt). Gesendet werden nur geänderte Felder. Neue Adressen übernehmen die Rolle des gewählten Filters.
