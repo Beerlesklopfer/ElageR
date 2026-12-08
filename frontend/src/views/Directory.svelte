@@ -11,6 +11,7 @@
   import AddressDialog from '../components/AddressDialog.svelte';
   import Photo from '../components/Photo.svelte';
   import PhotoManager from '../components/PhotoManager.svelte';
+  import TypeTree from '../components/TypeTree.svelte';
 
   let { kind } = $props();
   let q = $state('');
@@ -20,6 +21,19 @@
   let values = $state({});
   let editId = $state(null);
   let timer;
+  // package families: EleLa's type field as a path ("IC/DIP"); null = all, '' = without family
+  let family = $state(null);
+  let families = $state([]);
+  let renameOpen = $state(false);
+  const familyPaths = $derived.by(() => {
+    const out = [];
+    const walk = (ns) => { for (const n of ns) { out.push(n.id); walk(n.children); } };
+    walk(families);
+    return out;
+  });
+  async function loadFamilies() {
+    try { families = await api.get('/packages/families'); } catch (e) { fail(e); }
+  }
 
   const table = $derived({ addresses: 'adr', packages: 'gehause', knowledge: 'wissen' }[kind]);
 
@@ -40,7 +54,7 @@
     packages: {
       cols: [
         { key: 'bezeichnung', label: t('common.name'), strong: true },
-        { key: 'typ', label: t('packages.type') },
+        { key: 'typ', label: t('packages.family') },
         { key: 'normbez', label: t('packages.standard') },
         { key: 'pins', label: t('packages.pins'), num: true },
         { key: 'raster', label: t('packages.pitch'), num: true },
@@ -48,7 +62,7 @@
       ],
       fields: [
         { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
-        { key: 'typ', label: t('packages.type') },
+        { key: 'typ', label: t('packages.family'), suggest: familyPaths, hint: t('packages.family_hint') },
         { key: 'normbez', label: t('packages.standard') },
         { key: 'herstellerbez', label: t('packages.vendor_name') },
         { key: 'library', label: t('packages.library') },
@@ -77,11 +91,15 @@
   async function load() {
     try {
       const path = { addresses: '/addresses', packages: '/packages', knowledge: '/knowledge' }[kind];
-      rows = await api.get(`${path}${qs({ q, role: kind === 'addresses' ? role : '' })}`);
+      let url = `${path}${qs({ q, role: kind === 'addresses' ? role : '' })}`;
+      // '' (without family) is a filter of its own, qs would drop it
+      if (kind === 'packages' && family !== null) url += `${url.includes('?') ? '&' : '?'}family=${encodeURIComponent(family)}`;
+      rows = await api.get(url);
     } catch (e) { fail(e); }
   }
-  $effect(() => { kind; role; load(); });
-  $effect(() => { kind; q = ''; role = ''; });
+  $effect(() => { kind; role; family; load(); });
+  $effect(() => { kind; q = ''; role = ''; family = null; });
+  $effect(() => { if (kind === 'packages') loadFamilies(); });
   function onQ() { clearTimeout(timer); timer = setTimeout(load, 200); }
 
   // Addresses have their own dialog (AddressDialog) with all fields.
@@ -91,7 +109,7 @@
   function create() {
     editId = null;
     if (kind === 'addresses') { adrOpen = true; return; }
-    values = {}; open = true;
+    values = kind === 'packages' && family ? { typ: family } : {}; open = true;
   }
   async function edit(r) {
     if (kind === 'addresses') { editId = r.id; adrOpen = true; return; }
@@ -111,14 +129,31 @@
       if (editId) await api.put(`/t/${table}/${editId}`, v);
       else await api.post(`/t/${table}`, v);
       toast(t('common.saved')); load(); loadLookups().catch(() => {});
+      if (kind === 'packages') loadFamilies();
     } catch (e) { fail(e); throw e; }
   }
   async function del() {
     if (!confirm(t('common.confirm_delete', { name: values.bezeichnung }))) return;
-    try { await api.del(`/t/${table}/${editId}`); toast(t('common.deleted')); open = false; load(); } catch (e) { fail(e); }
+    try { await api.del(`/t/${table}/${editId}`); toast(t('common.deleted')); open = false; load(); if (kind === 'packages') loadFamilies(); } catch (e) { fail(e); }
+  }
+  async function renameFamily(v) {
+    try {
+      const r = await api.post('/packages/families/rename', { from: family, to: v.to ?? '' });
+      toast(t('packages.family_renamed', { n: r.changed }));
+      family = (v.to ?? '').split('/').map((x) => x.trim()).filter(Boolean).join('/') || null;
+      await loadFamilies(); load(); loadLookups().catch(() => {});
+    } catch (e) { fail(e); throw e; }
   }
 </script>
 
+<div class="wrap" class:withtree={kind === 'packages'}>
+{#if kind === 'packages'}
+  <aside class="tree scroll" aria-label={t('packages.families')}>
+    <button class="all" class:sel={family === null} onclick={() => (family = null)}>{t('packages.all')}</button>
+    <TypeTree nodes={families} selected={family} onselect={(id) => (family = id)} />
+    <button class="all" class:sel={family === ''} onclick={() => (family = '')}>{t('packages.no_family')}</button>
+  </aside>
+{/if}
 <div class="page">
   <header class="head">
     <h1>{t(`${kind}.title`)}</h1>
@@ -130,8 +165,10 @@
       </div>
     {/if}
     <input type="search" class="grow" bind:value={q} oninput={onQ} placeholder={t('common.filter')} aria-label={t('common.filter')} />
+    {#if kind === 'packages' && family}<button class="btn" onclick={() => (renameOpen = true)}>{t('packages.family_rename')}</button>{/if}
     <button class="btn primary" onclick={create}>{t('common.new')}</button>
   </header>
+  {#if kind === 'packages' && family}<p class="muted small crumbs">{family.split('/').join(' › ')}</p>{/if}
 
   {#if rows.length}
     <div class="panel scroll">
@@ -161,15 +198,26 @@
     <p class="empty">{t('common.nothing')}</p>
   {/if}
 </div>
+</div>
 
 {#if kind === 'addresses'}
   <AddressDialog bind:open={adrOpen} id={editId} defaults={presets[role] ?? {}} onsaved={adrDone} ondeleted={adrDone} />
 {:else}
   <FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} extra={kind === 'packages' && editId && open ? pics : null} />
+  {#if kind === 'packages'}
+    <FormDialog bind:open={renameOpen} title={t('packages.family_rename')} values={{ to: family }} saveLabel={t('packages.family_rename_do')}
+      fields={[{ key: 'to', label: t('packages.family_new_path'), wide: true, suggest: familyPaths, hint: t('packages.family_rename_hint') }]} onsave={renameFamily} />
+  {/if}
   {#snippet pics()}<PhotoManager kind="package" id={editId} label={t('photos.title')} onchange={load} />{/snippet}
 {/if}
 
 <style>
+  .wrap.withtree { display: grid; grid-template-columns: 240px minmax(360px, 1fr); height: 100%; min-height: 0; }
+  .tree { padding: var(--s3) var(--s2); border-right: 1px solid var(--line); background: var(--silk); }
+  .all { width: 100%; text-align: left; border: 0; background: none; padding: 4px var(--s2) 4px 22px; border-radius: var(--r-s); cursor: pointer; }
+  .all.sel { background: var(--copper-tint); font-weight: 700; }
+  .crumbs { margin: calc(-1 * var(--s3)) 0 0; }
+  @media (max-width: 900px) { .wrap.withtree { grid-template-columns: 1fr; } .tree { display: none; } }
   .page { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; max-width: 1400px; }
   .head { display: flex; gap: var(--s4); align-items: center; flex-wrap: wrap; }
   .seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: var(--r-s); overflow: hidden; }

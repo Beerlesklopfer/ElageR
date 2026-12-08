@@ -247,6 +247,8 @@ pub fn router(state: Shared) -> Router {
         .route("/boxes", get(boxes))
         .route("/boxes/{id}/contents", get(box_contents))
         .route("/packages", get(packages))
+        .route("/packages/families", get(package_families))
+        .route("/packages/families/rename", post(package_family_rename))
         .route("/addresses", get(addresses))
         .route("/knowledge", get(knowledge))
         .route("/t/{table}", post(generic_create))
@@ -639,8 +641,30 @@ async fn box_contents(State(st): State<Shared>, Path(id): Path<i64>) -> R<Vec<cr
     Ok(Json(misc::box_contents(&st.db, if id == 0 { None } else { Some(id) }).await?))
 }
 
-async fn packages(State(st): State<Shared>, Query(q): Query<SearchQ>) -> R<Vec<crate::db::Row>> {
-    Ok(Json(misc::packages(&st.db, q.q.as_deref()).await?))
+#[derive(Deserialize)]
+struct PackagesQ {
+    q: Option<String>,
+    /// Family path ("IC/DIP", sub-families included); "" = without family.
+    family: Option<String>,
+}
+
+async fn packages(State(st): State<Shared>, Query(q): Query<PackagesQ>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(misc::packages(&st.db, q.q.as_deref(), q.family.as_deref()).await?))
+}
+
+async fn package_families(State(st): State<Shared>) -> R<Vec<misc::Family>> {
+    Ok(Json(misc::package_families(&st.db).await?))
+}
+
+#[derive(Deserialize)]
+struct FamilyRenameB {
+    from: String,
+    to: String,
+}
+
+async fn package_family_rename(State(st): State<Shared>, User(a): User, Json(b): Json<FamilyRenameB>) -> R<J> {
+    let n = misc::rename_package_family(&st.db, &a, &b.from, &b.to).await?;
+    Ok(Json(json!({"changed": n})))
 }
 
 #[derive(Deserialize)]

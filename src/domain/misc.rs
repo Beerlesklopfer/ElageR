@@ -96,7 +96,19 @@ pub async fn box_contents(db: &Db, id: Option<i64>) -> Result<Vec<Row>> {
     .await
 }
 
-pub async fn packages(db: &Db, q: Option<&str>) -> Result<Vec<Row>> {
+/// Family path of a package type: EleLa writes families into `gehause.Typ`
+/// separated by "/" (e.g. "IC/DIP"). Segments trimmed, empty ones dropped.
+pub fn family_path(typ: &str) -> Vec<String> {
+    typ.split('/').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
+}
+
+/// Is `typ` the family `family` or one of its sub-families? (case-insensitive)
+pub fn in_family(typ: &str, family: &[String]) -> bool {
+    let p = family_path(typ);
+    p.len() >= family.len() && p.iter().zip(family).all(|(a, b)| a.to_lowercase() == b.to_lowercase())
+}
+
+pub async fn packages(db: &Db, q: Option<&str>, family: Option<&str>) -> Result<Vec<Row>> {
     let mut sql = "SELECT g.ID, g.Bezeichnung, g.Typ, g.Normbez, g.Herstellerbez, g.Pins, g.Raster, g.SMD, g.Foto_ID, g.Status, \
                    (SELECT COUNT(*) FROM bauteilvariante v WHERE v.Gehause_ID = g.ID) AS varianten FROM gehause g"
         .to_string();
@@ -106,7 +118,107 @@ pub async fn packages(db: &Db, q: Option<&str>) -> Result<Vec<Row>> {
         p = vec![super::like(q), super::like(q), super::like(q)];
     }
     sql.push_str(" ORDER BY g.Bezeichnung");
-    db.query(&sql, &p).await
+    let mut rows = db.query(&sql, &p).await?;
+    // Families are matched in Rust: segments are trimmed and compared with
+    // Unicode case folding (SQLite's LOWER only folds ASCII).
+    if let Some(f) = family {
+        let f = family_path(f);
+        if f.is_empty() {
+            // "" = packages without a family
+            rows.retain(|r| family_path(&r.text("typ").unwrap_or_default()).is_empty());
+        } else {
+            rows.retain(|r| in_family(&r.text("typ").unwrap_or_default(), &f));
+        }
+    }
+    Ok(rows)
+}
+
+/// A package family (node of the tree built from `gehause.Typ`).
+#[derive(Debug, Serialize)]
+pub struct Family {
+    /// Full path, e.g. "IC/DIP" (also the id in the GUI's tree).
+    pub id: String,
+    pub bezeichnung: String,
+    /// Packages directly in this family.
+    pub anzahl: i64,
+    /// Including sub-families.
+    pub anzahl_gesamt: i64,
+    pub children: Vec<Family>,
+}
+
+/// Family tree of the packages. Spelling of the first occurrence wins
+/// ("ic/dip" and "IC/DIP" are one family).
+pub async fn package_families(db: &Db) -> Result<Vec<Family>> {
+    let rows = db.query("SELECT Typ, COUNT(*) AS n FROM gehause GROUP BY Typ ORDER BY Typ", &[]).await?;
+    let mut root: Vec<Family> = Vec::new();
+    for r in rows {
+        let path = family_path(&r.text("typ").unwrap_or_default());
+        let n = r.int("n").unwrap_or(0);
+        let mut level = &mut root;
+        let mut id = String::new();
+        for (i, seg) in path.iter().enumerate() {
+            let pos = match level.iter().position(|f| f.bezeichnung.to_lowercase() == seg.to_lowercase()) {
+                Some(p) => p,
+                None => {
+                    let fid = if id.is_empty() { seg.clone() } else { format!("{id}/{seg}") };
+                    level.push(Family { id: fid, bezeichnung: seg.clone(), anzahl: 0, anzahl_gesamt: 0, children: vec![] });
+                    level.len() - 1
+                }
+            };
+            let node = &mut level[pos];
+            node.anzahl_gesamt += n;
+            if i + 1 == path.len() {
+                node.anzahl += n;
+            }
+            id = node.id.clone();
+            level = &mut node.children;
+        }
+    }
+    fn sort(v: &mut [Family]) {
+        v.sort_by_key(|f| f.bezeichnung.to_lowercase());
+        for f in v {
+            sort(&mut f.children);
+        }
+    }
+    sort(&mut root);
+    Ok(root)
+}
+
+/// Renames or moves a family: every package whose type is `from` or below it
+/// gets `to` instead of that prefix ("DIP" → "IC/DIP" moves DIP under IC;
+/// "" as `to` takes the family away). Returns the number of changed packages.
+pub async fn rename_package_family(db: &Db, actor: &Actor, from: &str, to: &str) -> Result<i64> {
+    let from_p = family_path(from);
+    let to_p = family_path(to);
+    if from_p.is_empty() {
+        return Err(invalid("Familie fehlt"));
+    }
+    if to_p.len() > from_p.len() && in_family(&to_p.join("/"), &from_p) {
+        return Err(invalid("Eine Familie kann nicht unter sich selbst liegen"));
+    }
+    let mut tx = db.begin(&actor.user).await?;
+    let rows = tx.query("SELECT ID, Typ FROM gehause", &[]).await?;
+    let mut n = 0;
+    for r in rows {
+        let typ = r.text("typ").unwrap_or_default();
+        if !in_family(&typ, &from_p) {
+            continue;
+        }
+        let rest = &family_path(&typ)[from_p.len()..];
+        let new: Vec<String> = to_p.iter().chain(rest).cloned().collect();
+        let v = if new.is_empty() { tx.schema.coerce("gehause", "typ", Value::Null) } else { Value::Text(new.join("/")) };
+        if let Some((_, max)) = too_long(&tx.schema, "gehause", "typ", &v) {
+            return Err(invalid(format!("Typ '{}' wäre länger als {max} Zeichen", new.join("/"))));
+        }
+        let id = r.int("id").unwrap_or(0);
+        crud::update(&mut tx, "gehause", id, &crate::data! {"typ" => v}).await?;
+        n += 1;
+    }
+    if n == 0 {
+        return Err(not_found(format!("Familie '{}' gibt es nicht", from_p.join("/"))));
+    }
+    tx.commit().await?;
+    Ok(n)
 }
 
 pub async fn addresses(db: &Db, q: Option<&str>, role: Option<&str>) -> Result<Vec<Row>> {
@@ -641,5 +753,35 @@ mod adr_tests {
         let (_dir, db, actor) = setup().await;
         let e = generic_delete(&db, &actor, "kiste", 4711).await.unwrap_err();
         assert_eq!(e.to_string(), "kiste #4711 nicht gefunden");
+    }
+
+    #[tokio::test]
+    async fn package_families_tree_filter_rename() {
+        let (_dir, db, actor) = setup().await;
+        for (name, typ) in [("DIP8", Some("IC/DIP")), ("DIP14", Some("ic / dip")), ("SO8", Some("IC/SO")), ("LQFP", Some("IC")), ("DO-35", Some("Diode")), ("Lose", None)] {
+            let mut d = data! {"bezeichnung" => name};
+            if let Some(t) = typ {
+                d.insert("typ".into(), Value::Text(t.into()));
+            }
+            generic_save(&db, &actor, "gehause", None, d).await.unwrap();
+        }
+        let tree = package_families(&db).await.unwrap();
+        let names: Vec<&str> = tree.iter().map(|f| f.bezeichnung.as_str()).collect();
+        assert_eq!(names, vec!["Diode", "IC"]);
+        let ic = &tree[1];
+        assert_eq!((ic.anzahl, ic.anzahl_gesamt), (1, 4));
+        assert_eq!(ic.children.iter().map(|f| (f.id.as_str(), f.anzahl)).collect::<Vec<_>>(), vec![("IC/DIP", 2), ("IC/SO", 1)]);
+        let n = |r: Vec<Row>| r.len();
+        assert_eq!(n(packages(&db, None, Some("IC")).await.unwrap()), 4);
+        assert_eq!(n(packages(&db, None, Some("ic/dip")).await.unwrap()), 2);
+        assert_eq!(n(packages(&db, None, Some("")).await.unwrap()), 1);
+        assert_eq!(n(packages(&db, None, Some("IC/DI")).await.unwrap()), 0, "no prefix match inside a segment");
+        // move DIP out of IC, then refuse a loop and unknown families
+        assert_eq!(rename_package_family(&db, &actor, "IC/DIP", "THT/DIP").await.unwrap(), 2);
+        assert_eq!(n(packages(&db, None, Some("THT")).await.unwrap()), 2);
+        assert!(rename_package_family(&db, &actor, "THT", "THT/x").await.is_err());
+        assert!(rename_package_family(&db, &actor, "Gibtsnicht", "X").await.is_err());
+        assert_eq!(rename_package_family(&db, &actor, "Diode", "").await.unwrap(), 1);
+        assert_eq!(n(packages(&db, None, Some("")).await.unwrap()), 2);
     }
 }

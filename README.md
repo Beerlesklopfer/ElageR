@@ -69,15 +69,15 @@ Fremde Webseiten haben keinen Zugriff: `/api` und `/mcp` lehnen Anfragen mit fre
 
 ## Oberfläche
 
-Übersicht, Bauteile (Typbaum, Varianten, Lagerplätze, Lieferanten, Bewegungen, Verwendung, Änderungsprotokoll), Lager (Kisten mit Fächer-Raster), Bestellungen (nach Lieferant gruppiert, Einlagern mit VPE und gewichtetem Einkaufspreis), Projekte (Stückliste, Verfügbarkeitsprüfung, Produktion buchen, Fehlteile bestellen, Stückliste direkt aus dem KiCad-Schaltplan oder per BOM-Export, Dokumente, Bilder, Projektordner mit PDF-/KiCad-/Gerber-Filter und ZIP-Download), Adressen, Gehäuse, Wissen. Bilder (Reiter „Bilder“ im Bauteil, je Variante, und im Gehäuse-Dialog) lassen sich per Datei, Ziehen oder Strg+V aus der Zwischenablage hinzufügen, als Hauptbild setzen und löschen.
+Übersicht, Bauteile (Typbaum, Varianten, Lagerplätze, Lieferanten, Bewegungen, Verwendung, Änderungsprotokoll), Lager (Kisten mit Fächer-Raster), Bestellungen (nach Lieferant gruppiert, Einlagern mit VPE und gewichtetem Einkaufspreis), Projekte (Stückliste, Verfügbarkeitsprüfung, Produktion buchen, Fehlteile bestellen, Stückliste direkt aus dem KiCad-Schaltplan oder per BOM-Export, Dokumente, Bilder, Projektordner mit PDF-/KiCad-/Gerber-Filter und ZIP-Download), Adressen, Gehäuse (mit Familienbaum aus dem Typ-Pfad, z. B. IC › DIP), Wissen. Bilder (Reiter „Bilder“ im Bauteil, je Variante, und im Gehäuse-Dialog) lassen sich per Datei, Ziehen oder Strg+V aus der Zwischenablage hinzufügen, als Hauptbild setzen und löschen.
 
 Sprachen: Englisch (Standard), Deutsch, Französisch, Spanisch, Portugiesisch.
 
 ## KI-Schnittstelle (MCP)
 
-ElageR spricht das Model Context Protocol – 44 Werkzeuge zum Suchen, Prüfen und (wenn erlaubt) Buchen, Bestellen und Pflegen der Stammdaten. Änderungen der KI werden unter eigenem Benutzernamen protokolliert.
+ElageR spricht das Model Context Protocol – 46 Werkzeuge zum Suchen, Prüfen und (wenn erlaubt) Buchen, Bestellen und Pflegen der Stammdaten. Änderungen der KI werden unter eigenem Benutzernamen protokolliert.
 
-**Stammdaten und Bilder:** `create_package`/`update_package` (Gehäuse), `update_part`, `update_variant` (nur übergebene Felder ändern sich, `null` leert ein Feld). `add_photo` speichert ein Bild (JPG, PNG, GIF, BMP, max. 10 MiB) zu Bauteil, Variante, Gehäuse, Kiste, Adresse, Projekt oder Kategorie: aus einer Datei auf dem Server (`path`), als Base64 (`data`) oder aus der Zwischenablage der Desktop-Sitzung des Servers (`clipboard: true`; Linux `wl-paste`/`xclip`, Windows PowerShell, macOS `pngpaste`). `list_photos`, `set_photo` (Hauptbild, auch ein Bild eines anderen Eintrags) und `delete_photo` ergänzen das.
+**Stammdaten und Bilder:** `create_package`/`update_package` (Gehäuse), `update_part`, `update_variant` (nur übergebene Felder ändern sich, `null` leert ein Feld). `add_photo` speichert ein Bild (JPG, PNG, GIF, BMP, max. 10 MiB) zu Bauteil, Variante, Gehäuse, Kiste, Adresse, Projekt oder Kategorie: aus einer Datei auf dem Server (`path`), als Base64 (`data`) oder aus der Zwischenablage der Desktop-Sitzung des Servers (`clipboard: true`; Linux `wl-paste`/`xclip`, Windows PowerShell, macOS `pngpaste`). `list_photos`, `set_photo` (Hauptbild, auch ein Bild eines anderen Eintrags) und `delete_photo` ergänzen das. Gehäuse-Familien stehen wie in EleLa als Pfad im Typ (`IC/DIP`): `list_package_families`, `list_packages` mit `family`, `rename_package_family`.
 
 **Netzwerk (Streamable HTTP):** `http://<host>:8484/mcp`
 

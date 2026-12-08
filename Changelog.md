@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-08 – Gehäuse-Familien als Baum (PR `feat/gehaeuse-familien`)
+
+- Gehäuse haben Familien, wie EleLa sie schon im Feld **Typ** führt: als Pfad mit „/“ (z. B. `IC/DIP` = Familie DIP unter IC). Kein Schemaeingriff, EleLa sieht dieselben Werte.
+- Seite **Gehäuse**: Familienbaum links mit Anzahl (inkl. Unterfamilien), „Alle Gehäuse“ und „Ohne Familie“; Auswahl filtert die Liste inkl. Unterfamilien, Brotkrümel über der Liste. Neue Gehäuse übernehmen die gewählte Familie. Im Dialog heißt das Feld „Familie (Typ)“ und schlägt vorhandene Pfade vor.
+- **Familie umbenennen …**: ändert den Typ aller Gehäuse der Familie und ihrer Unterfamilien; ein Pfad verschiebt sie (`DIP` → `IC/DIP`), leer entfernt die Familie. Schleifen (`IC` → `IC/x`) werden abgelehnt.
+- Schreibweisen werden zusammengefasst: `ic / dip` und `IC/DIP` sind dieselbe Familie (Segmente getrimmt, Groß-/Kleinschreibung mit Umlauten).
+- KI-Schnittstelle: `list_package_families` (Baum), `list_packages` mit `family` (inkl. Unterfamilien, `""` = ohne Familie), `rename_package_family`. REST: `GET /api/packages/families`, `GET /api/packages?family=`, `POST /api/packages/families/rename`.
+
 ### 2026-12-08 – Gehäuse, Bauteile und Varianten per KI pflegen, Bilder auch aus der Zwischenablage (PR `feat/mcp-gehaeuse-fotos`)
 
 - KI-Schnittstelle: neue Werkzeuge `create_package` und `update_package` (Name, Typ, Normbezeichnung, Herstellerbezeichnung, Pins, Raster in mm, SMD, Bibliothek, Gewicht, Datenblatt, Info, Bemerkung, Hauptbild), `update_part` und `update_variant`. Nur übergebene Felder ändern sich; `null` oder ein leerer Text leert ein Feld, Name und Kategorie eines Bauteils lassen sich nicht leeren. Verweise (Kategorie, Gehäuse, Hersteller, Bild) werden geprüft („Gehäuse #999 nicht gefunden (Parameter package_id)“), Typen und Textlängen ebenso; Spalten, die ältere Schemata nicht haben, werden mit Meldung abgelehnt.
