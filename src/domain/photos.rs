@@ -1,0 +1,430 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Pictures (EleLa table `foto`): store, assign as main picture, delete.
+//!
+//! EleLa's convention, the same for every owner table: the main picture of a
+//! row is its `Foto_ID` and has `ID_ID` NULL; further pictures of that row
+//! point to the main picture (`ID_ID` = main picture's `ID`, not the row's).
+//! `Tabelle` names the owner kind (EleLa's short names, e.g. `bvari`).
+
+use super::{invalid, not_found, Actor};
+use anyhow::Result;
+use crate::db::{crud, Db, RowExt, Value};
+
+/// Largest picture accepted (bytes).
+pub const MAX_BYTES: usize = 10 * 1024 * 1024;
+
+/// What a picture can belong to: API name, table, `foto.Tabelle`, German label.
+pub const KINDS: &[(&str, &str, &str, &str)] = &[
+    ("part", "bauteil", "bauteil", "Bauteil"),
+    ("variant", "bauteilvariante", "bvari", "Variante"),
+    ("package", "gehause", "gehause", "Gehäuse"),
+    ("box", "kiste", "kiste", "Kiste"),
+    ("address", "adr", "adr", "Adresse"),
+    ("project", "projekt", "projekt", "Projekt"),
+    ("category", "tree_typ", "tree_Typ", "Kategorie"),
+];
+
+
+pub fn kind(name: &str) -> Result<(&'static str, &'static str, &'static str)> {
+    KINDS
+        .iter()
+        .find(|k| k.0 == name)
+        .map(|k| (k.1, k.2, k.3))
+        .ok_or_else(|| invalid(format!("Unbekannte Art '{name}' (erlaubt: {})", KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))))
+}
+
+/// EleLa's `BildTyp` from the file content. Only formats EleLa can show.
+pub fn sniff(b: &[u8]) -> Result<&'static str> {
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Ok("JPG")
+    } else if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Ok("PNG")
+    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        Ok("GIF")
+    } else if b.starts_with(b"BM") && b.len() > 26 {
+        Ok("BMP")
+    } else {
+        Err(invalid("Kein Bild im Format JPG, PNG, GIF oder BMP (andere Formate kann EleLa nicht anzeigen)"))
+    }
+}
+
+/// A new picture.
+#[derive(Default)]
+pub struct NewPhoto {
+    pub bytes: Vec<u8>,
+    /// Caption (`Bezeichnung`).
+    pub name: Option<String>,
+    /// Original file name (`BildDatei`).
+    pub file: Option<String>,
+    /// Make it the main picture; `None` = only if the row has none yet.
+    pub main: Option<bool>,
+}
+
+/// Main picture of a row, if any.
+fn main_of(row: &crate::db::Row) -> Option<i64> {
+    row.int("foto_id").filter(|f| *f > 0)
+}
+
+/// Makes `new` the head of the picture group of `old` (EleLa: further
+/// pictures point to the main picture): `old` and its other pictures then
+/// point to `new`, `new` itself to nothing.
+async fn rehang(tx: &mut crate::db::Tx, old: Option<i64>, new: i64) -> Result<()> {
+    if let Some(old) = old.filter(|o| *o != new) {
+        let ids: Vec<i64> = tx
+            .query("SELECT ID FROM foto WHERE (ID_ID = ? OR ID = ?) AND ID <> ?", &[Value::Int(old), Value::Int(old), Value::Int(new)])
+            .await?
+            .iter()
+            .filter_map(|r| r.int("id"))
+            .collect();
+        for i in ids {
+            crud::update(tx, "foto", i, &crate::data! {"id_id" => new}).await?;
+        }
+    }
+    let null = tx.schema.coerce("foto", "id_id", Value::Null);
+    crud::update(tx, "foto", new, &crate::data! {"id_id" => null}).await?;
+    Ok(())
+}
+
+/// Stores a picture for row `id` of `kind`. Returns the picture id.
+pub async fn add(db: &Db, actor: &Actor, kind_name: &str, id: i64, p: NewPhoto) -> Result<i64> {
+    let (table, tabelle, label) = kind(kind_name)?;
+    if p.bytes.is_empty() {
+        return Err(invalid("Das Bild ist leer"));
+    }
+    if p.bytes.len() > MAX_BYTES {
+        return Err(invalid(format!("Bild ist zu groß ({} KiB, max. {} MiB)", p.bytes.len() / 1024, MAX_BYTES >> 20)));
+    }
+    let typ = sniff(&p.bytes)?;
+    let mut tx = db.begin(&actor.user).await?;
+    let row = crud::lock_row(&mut tx, table, id)
+        .await?
+        .ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
+    let current = main_of(&row);
+    let main = current.is_none() || p.main.unwrap_or(false);
+    let mut d = crate::data! {
+        "tabelle" => tabelle,
+        "bildtyp" => typ,
+        "bild" => Value::Blob(p.bytes),
+    };
+    if let (Some(c), false) = (current, main) {
+        d.insert("id_id".into(), Value::Int(c));
+    }
+    for (col, v) in [("bezeichnung", p.name), ("bilddatei", p.file)] {
+        if let Some(s) = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            d.insert(col.into(), Value::Text(s));
+        }
+    }
+    if let Some(col) = d.iter().find_map(|(k, v)| super::misc::too_long(&tx.schema, "foto", k, v)) {
+        return Err(invalid(format!("Feld {}: höchstens {} Zeichen", col.0, col.1)));
+    }
+    let fid = crud::insert(&mut tx, "foto", &d).await?;
+    if main {
+        rehang(&mut tx, current, fid).await?;
+        crud::update(&mut tx, table, id, &crate::data! {"foto_id" => fid}).await?;
+    }
+    tx.commit().await?;
+    Ok(fid)
+}
+
+/// Sets (or with `None` removes) the main picture of row `id` of `kind`.
+/// A further picture of the row becomes its main picture (the group is
+/// re-hung). A picture of another row is copied into this row's group:
+/// pictures are never shared, so one row's change never moves another
+/// row's pictures (EleLa's data shares none either).
+pub async fn assign(db: &Db, actor: &Actor, kind_name: &str, id: i64, photo: Option<i64>) -> Result<()> {
+    let (table, tabelle, label) = kind(kind_name)?;
+    let mut tx = db.begin(&actor.user).await?;
+    assign_in_tx(&mut tx, table, tabelle, label, id, photo).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn assign_in_tx(tx: &mut crate::db::Tx, table: &str, tabelle: &str, label: &str, id: i64, photo: Option<i64>) -> Result<()> {
+    let row = crud::lock_row(tx, table, id)
+        .await?
+        .ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
+    let current = main_of(&row);
+    let v = match photo {
+        Some(f) if Some(f) == current => return Ok(()),
+        Some(f) => {
+            let r = tx
+                .query_one("SELECT ID, ID_ID, Tabelle FROM foto WHERE ID = ?", &[Value::Int(f)])
+                .await?
+                .ok_or_else(|| not_found(format!("Bild #{f} nicht gefunden")))?;
+            let own = (current.is_some() && r.int("id_id") == current) || orphan(tx, &r, tabelle).await?;
+            let new = if own {
+                f
+            } else {
+                // picture of another row: a copy of its own for this row
+                let src = crud::get_tx(tx, "foto", f).await?.ok_or_else(|| not_found(format!("Bild #{f} nicht gefunden")))?;
+                let mut d = crate::data! {"tabelle" => tabelle};
+                for c in ["bildtyp", "bild", "bezeichnung", "bilddatei"] {
+                    if let Some(v) = src.get(c).filter(|v| !matches!(v, Value::Null | Value::NullOf(_))) {
+                        d.insert(c.into(), v.clone());
+                    }
+                }
+                crud::insert(tx, "foto", &d).await?
+            };
+            rehang(tx, current, new).await?;
+            Value::Int(new)
+        }
+        None => {
+            if let Some(c) = current {
+                let n = tx.scalar("SELECT COUNT(*) AS n FROM foto WHERE ID_ID = ?", &[Value::Int(c)]).await?.as_i64().unwrap_or(0);
+                if n > 0 {
+                    return Err(invalid(format!(
+                        "{label} hat noch {n} weitere(s) Bild(er) – erst ein anderes Hauptbild wählen oder das Bild löschen"
+                    )));
+                }
+            }
+            tx.schema.coerce(table, "foto_id", Value::Null)
+        }
+    };
+    crud::update(tx, table, id, &crate::data! {"foto_id" => v}).await?;
+    Ok(())
+}
+
+/// Checks a planned [`assign`] before anything else of the row is written, so a
+/// combined change (fields and picture) does not stop halfway: the picture
+/// exists, and removing the main picture is refused while further ones hang on it.
+/// `id` None: a row about to be created.
+pub async fn precheck(db: &Db, kind_name: &str, id: Option<i64>, photo: Option<i64>) -> Result<()> {
+    let (table, _, label) = kind(kind_name)?;
+    match (photo, id) {
+        (Some(f), _) => {
+            if crud::get(db, "foto", f).await?.is_none() {
+                return Err(not_found(format!("Bild #{f} nicht gefunden")));
+            }
+        }
+        (None, Some(id)) => {
+            let row = crud::get(db, table, id).await?.ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
+            if let Some(c) = main_of(&row) {
+                let n = db.scalar("SELECT COUNT(*) AS n FROM foto WHERE ID_ID = ?", &[Value::Int(c)]).await?.as_i64().unwrap_or(0);
+                if n > 0 {
+                    return Err(invalid(format!(
+                        "{label} hat noch {n} weitere(s) Bild(er) – erst ein anderes Hauptbild wählen oder das Bild löschen"
+                    )));
+                }
+            }
+        }
+        (None, None) => {}
+    }
+    Ok(())
+}
+
+/// A main picture of this kind that no row uses any more (e.g. after its row
+/// removed it): taken over instead of copied, so such pictures do not pile up.
+async fn orphan(tx: &mut crate::db::Tx, r: &crate::db::Row, tabelle: &str) -> Result<bool> {
+    if r.int("id_id").is_some() || !r.text("tabelle").is_some_and(|t| t.eq_ignore_ascii_case(tabelle)) {
+        return Ok(false);
+    }
+    let Some(f) = r.int("id") else { return Ok(false) };
+    let tables: Vec<String> = tx.schema.tables.iter().filter(|(_, ti)| ti.has("foto_id")).map(|(n, _)| n.clone()).collect();
+    for t in &tables {
+        if tx.query_one(&format!("SELECT ID FROM {t} WHERE Foto_ID = ?"), &[Value::Int(f)]).await?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Deletes a picture. If it heads a group, its oldest further picture
+/// becomes the main picture; otherwise rows using it lose their picture.
+pub async fn delete(db: &Db, actor: &Actor, photo: i64) -> Result<()> {
+    let mut tx = db.begin(&actor.user).await?;
+    if tx.query_one("SELECT ID FROM foto WHERE ID = ?", &[Value::Int(photo)]).await?.is_none() {
+        return Err(not_found(format!("Bild #{photo} nicht gefunden")));
+    }
+    crud::lock_row(&mut tx, "foto", photo).await?;
+    let next = tx
+        .query_one("SELECT MIN(ID) AS id FROM foto WHERE ID_ID = ?", &[Value::Int(photo)])
+        .await?
+        .and_then(|r| r.int("id"));
+    if let Some(n) = next {
+        rehang(&mut tx, Some(photo), n).await?;
+    }
+    // every table with a Foto_ID column (EleLa has more than the photo kinds)
+    let tables: Vec<String> = tx.schema.tables.iter().filter(|(_, ti)| ti.has("foto_id")).map(|(n, _)| n.clone()).collect();
+    for t in &tables {
+        let t = t.as_str();
+        let ids: Vec<i64> = tx
+            .query(&format!("SELECT ID FROM {t} WHERE Foto_ID = ?"), &[Value::Int(photo)])
+            .await?
+            .iter()
+            .filter_map(|r| r.int("id"))
+            .collect();
+        let v = match next {
+            Some(n) => Value::Int(n),
+            None => tx.schema.coerce(t, "foto_id", Value::Null),
+        };
+        for i in ids {
+            // crud::update stamps AendDatum/IDGUIDT like every other change
+            crud::update(&mut tx, t, i, &crate::data! {"foto_id" => v.clone()}).await?;
+        }
+    }
+    crud::delete(&mut tx, "foto", photo).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Pictures of a row (main picture first), without the image data.
+pub async fn list(db: &Db, kind_name: &str, id: i64) -> Result<Vec<crate::db::Row>> {
+    let (table, _, label) = kind(kind_name)?;
+    let row = crud::get(db, table, id)
+        .await?
+        .ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
+    let Some(main) = main_of(&row) else { return Ok(vec![]) };
+    let mut rows = db
+        .query(
+            "SELECT ID, Bezeichnung, BildTyp, BildDatei FROM foto WHERE ID = ? OR ID_ID = ? ORDER BY ID",
+            &[Value::Int(main), Value::Int(main)],
+        )
+        .await?;
+    rows.sort_by_key(|r| r.int("id") != Some(main));
+    for r in &mut rows {
+        let is_main = r.int("id") == Some(main);
+        r.insert("main".into(), Value::Bool(is_main));
+    }
+    Ok(rows)
+}
+
+/// Image from the clipboard of the server's desktop session as PNG (or the
+/// format the clipboard offers). Errors in German if there is none.
+pub async fn from_clipboard() -> Result<Vec<u8>> {
+    use tokio::process::Command;
+    let mut tries: Vec<(&str, Vec<&str>)> = Vec::new();
+    if cfg!(windows) {
+        tries.push((
+            "powershell",
+            vec![
+                "-NoProfile",
+                "-STA",
+                "-Command",
+                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+                 $i=[Windows.Forms.Clipboard]::GetImage(); if($i -eq $null){exit 3}; \
+                 $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Png); \
+                 $o=[Console]::OpenStandardOutput(); $o.Write($m.ToArray(),0,$m.Length); $o.Flush()",
+            ],
+        ));
+    } else {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            tries.push(("wl-paste", vec!["--no-newline", "--type", "image/png"]));
+        }
+        if std::env::var_os("DISPLAY").is_some() {
+            tries.push(("xclip", vec!["-selection", "clipboard", "-target", "image/png", "-out"]));
+        }
+        if cfg!(target_os = "macos") {
+            tries.push(("pngpaste", vec!["-"]));
+        }
+    }
+    if tries.is_empty() {
+        return Err(invalid(
+            "Keine Zwischenablage erreichbar: der Server läuft ohne grafische Sitzung. Bild stattdessen im Browser mit Strg+V einfügen oder als Datei angeben",
+        ));
+    }
+    let mut last = String::new();
+    for (cmd, args) in tries {
+        let mut c = Command::new(cmd);
+        c.args(&args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        // no console window flashing up from the detached server
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let out = c.output();
+        match tokio::time::timeout(std::time::Duration::from_secs(5), out).await {
+            Ok(Ok(o)) if o.status.success() && !o.stdout.is_empty() => {
+                if o.stdout.len() > MAX_BYTES {
+                    return Err(invalid(format!("Bild in der Zwischenablage ist zu groß (max. {} MiB)", MAX_BYTES >> 20)));
+                }
+                return Ok(o.stdout);
+            }
+            Ok(Ok(_)) => last = "Die Zwischenablage enthält kein Bild".into(),
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => last = format!("{cmd} ist nicht installiert"),
+            Ok(Err(e)) => last = format!("{cmd}: {e}"),
+            Err(_) => last = format!("{cmd} antwortet nicht"),
+        }
+    }
+    Err(invalid(last))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\0\0\0\0IEND\xaeB`\x82";
+
+    #[tokio::test]
+    async fn add_assign_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("tester");
+        let tt = super::super::misc::generic_save(&db, &actor, "tree_typ", None, crate::data! {"bezeichnung" => "Fotos"}).await.unwrap();
+        let part = super::super::parts::create_part(&db, &actor, crate::data! {"bezeichnung" => "Foto-Test", "tree_typ_id" => tt})
+            .await
+            .unwrap();
+        // first picture becomes the main picture
+        let f1 = add(&db, &actor, "part", part, NewPhoto { bytes: PNG.to_vec(), name: Some("vorne".into()), ..Default::default() }).await.unwrap();
+        let row = crud::get(&db, "bauteil", part).await.unwrap().unwrap();
+        assert_eq!(row.int("foto_id"), Some(f1));
+        // a second one does not replace it unless asked
+        let f2 = add(&db, &actor, "part", part, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        assert_eq!(crud::get(&db, "bauteil", part).await.unwrap().unwrap().int("foto_id"), Some(f1));
+        let l = list(&db, "part", part).await.unwrap();
+        assert_eq!(l.iter().map(|r| r.int("id").unwrap()).collect::<Vec<_>>(), vec![f1, f2]);
+        assert_eq!(super::super::misc::photo(&db, f2).await.unwrap().unwrap().1, "image/png");
+        // EleLa: the main picture has no ID_ID, further ones point to it
+        let id_id = |f: i64| {
+            let db = db.clone();
+            async move { crud::get(&db, "foto", f).await.unwrap().unwrap().int("id_id") }
+        };
+        assert_eq!(id_id(f1).await, None);
+        assert_eq!(id_id(f2).await, Some(f1));
+        // making the further picture the main picture re-hangs the group
+        assign(&db, &actor, "part", part, Some(f2)).await.unwrap();
+        assert_eq!((id_id(f2).await, id_id(f1).await), (None, Some(f2)));
+        assert_eq!(list(&db, "part", part).await.unwrap().len(), 2);
+        assert!(assign(&db, &actor, "part", part, None).await.is_err(), "further pictures left");
+        assert!(assign(&db, &actor, "part", part, Some(999_999)).await.is_err());
+        // a new main picture takes over the group
+        let f3 = add(&db, &actor, "part", part, NewPhoto { bytes: PNG.to_vec(), main: Some(true), ..Default::default() }).await.unwrap();
+        assert_eq!((id_id(f3).await, id_id(f2).await, id_id(f1).await), (None, Some(f3), Some(f3)));
+        // deleting the main picture promotes the oldest further one
+        delete(&db, &actor, f3).await.unwrap();
+        assert_eq!(crud::get(&db, "bauteil", part).await.unwrap().unwrap().int("foto_id"), Some(f1));
+        assert_eq!((id_id(f1).await, id_id(f2).await), (None, Some(f1)));
+        delete(&db, &actor, f2).await.unwrap();
+        assign(&db, &actor, "part", part, None).await.unwrap();
+        assert_eq!(crud::get(&db, "bauteil", part).await.unwrap().unwrap().int("foto_id"), None);
+        assert!(list(&db, "part", part).await.unwrap().is_empty());
+        // another row choosing one of this row's pictures gets a copy: this
+        // row's group stays as it is
+        let g1 = add(&db, &actor, "part", part, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        let g2 = add(&db, &actor, "part", part, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        let other = super::super::parts::create_part(&db, &actor, crate::data! {"bezeichnung" => "Anderes", "tree_typ_id" => tt}).await.unwrap();
+        assign(&db, &actor, "part", other, Some(g1)).await.unwrap();
+        let copy = crud::get(&db, "bauteil", other).await.unwrap().unwrap().int("foto_id").unwrap();
+        assert_ne!(copy, g1);
+        let o2 = add(&db, &actor, "part", other, NewPhoto { bytes: PNG.to_vec(), main: Some(true), ..Default::default() }).await.unwrap();
+        assert_eq!(list(&db, "part", part).await.unwrap().len(), 2, "untouched by the other row");
+        assert_eq!(list(&db, "part", other).await.unwrap().iter().map(|r| r.int("id").unwrap()).collect::<Vec<_>>(), vec![o2, copy]);
+        // a Foto_ID in a table that is no photo kind is cleared too
+        db.execute_raw(&format!("INSERT INTO wissen (ID, Bezeichnung, Foto_ID) VALUES (9, 'Notiz', {g2})")).await.unwrap();
+        delete(&db, &actor, g2).await.unwrap();
+        assert_eq!(crud::get(&db, "wissen", 9).await.unwrap().unwrap().int("foto_id"), None);
+        // projects follow the same rule
+        db.execute_raw("INSERT INTO projekt (ID, Bezeichnung) VALUES (77, 'Foto-Projekt')").await.unwrap();
+        {
+            let p1 = add(&db, &actor, "project", 77, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+            let p2 = add(&db, &actor, "project", 77, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+            let p3 = add(&db, &actor, "project", 77, NewPhoto { bytes: PNG.to_vec(), main: Some(true), ..Default::default() }).await.unwrap();
+            let ids: Vec<i64> = list(&db, "project", 77).await.unwrap().iter().map(|r| r.int("id").unwrap()).collect();
+            assert_eq!(ids, vec![p3, p1, p2]);
+            let fotos = crate::domain::projects::detail(&db, 77).await.unwrap().fotos;
+            assert_eq!(fotos.len(), 3);
+        }
+        // not a picture, unknown kind, unknown row
+        assert!(add(&db, &actor, "part", part, NewPhoto { bytes: b"<svg/>".to_vec(), ..Default::default() }).await.is_err());
+        assert!(add(&db, &actor, "kunde", part, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.is_err());
+        assert!(add(&db, &actor, "package", 999_999, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.is_err());
+    }
+}

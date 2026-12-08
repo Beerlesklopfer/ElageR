@@ -18,6 +18,7 @@
   import { shopUrl } from '../lib/shop.js';
   import PathField from '../components/PathField.svelte';
   import CadVariant from '../components/CadVariant.svelte';
+  import PhotoManager from '../components/PhotoManager.svelte';
 
   let { id, onchange, onclose = null } = $props();
   let d = $state(null);
@@ -197,8 +198,8 @@
     stockMode = mode; stockEntry = entry; stockVariant = variant; stockOpen = true;
   }
 
-  const tabs = ['variants', 'storage', 'suppliers', 'movements', 'usage', 'history'];
-  const count = (k) => ({ variants: d?.varianten.length, storage: d?.lager.length, suppliers: d?.lieferanten.length, movements: d?.bewegungen.length, usage: (d?.projekte.length ?? 0) + (d?.bestellungen.length ?? 0) })[k];
+  const tabs = ['variants', 'storage', 'suppliers', 'movements', 'usage', 'photos', 'history'];
+  const count = (k) => ({ variants: d?.varianten.length, storage: d?.lager.length, suppliers: d?.lieferanten.length, movements: d?.bewegungen.length, usage: (d?.projekte.length ?? 0) + (d?.bestellungen.length ?? 0), photos: d?.fotos.length })[k];
   const statusClass = (s) => (s === 0 || s === 1 ? 'ok' : s >= 6 ? 'bad' : s === 2 || s === 3 || s === 4 ? 'warn' : '');
 </script>
 
@@ -288,6 +289,14 @@
           <p class="empty">{t('part.no_variants')}</p>
         {/if}
         <div><button class="btn" onclick={newVariant}>{t('part.new_variant')}</button></div>
+
+      {:else if tab === 'photos'}
+        <div class="photostab">
+          <PhotoManager kind="part" {id} label={t('photos.part')} onchange={refresh} />
+          {#each d.varianten as v (v.id)}
+            <PhotoManager kind="variant" id={v.id} label={t('photos.variant', { name: vlabel(v) })} onchange={refresh} />
+          {/each}
+        </div>
 
       {:else if tab === 'storage'}
         {#if d.lager.length}
@@ -414,6 +423,7 @@
   .gallery { display: flex; gap: var(--s2); flex-wrap: wrap; }
   .withpic { display: flex; gap: var(--s2); align-items: flex-start; }
   .cadrow > td { background: var(--silk); border-top: 0; }
+  .photostab { display: grid; gap: 10px; }
   .photo { width: 88px; height: 88px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: var(--r-s); }
   .edit { display: grid; gap: 4px; max-width: 80ch; }
   .edit input, .edit textarea, .edit select { border: 1px solid transparent; background: transparent; border-radius: var(--r-s); padding: 2px var(--s2); margin-left: calc(-1 * var(--s2)); font: inherit; color: inherit; }
