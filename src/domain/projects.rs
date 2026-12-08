@@ -148,7 +148,9 @@ async fn ancestors(db: &Db, mut parent: Option<i64>) -> Result<Vec<Row>> {
 /// an original (no version copy), is in the same tree (EleLa: projects and devices,
 /// `Typ`) and is neither the project itself nor one of its sub-projects.
 async fn check_parent(tx: &mut crate::db::Tx, id: Option<i64>, typ: Option<i64>, parent: i64) -> Result<()> {
-    let p = crud::get_tx(tx, "projekt", parent).await?.ok_or_else(|| not_found(format!("Übergeordnetes Projekt #{parent} nicht gefunden")))?;
+    // ancestors are locked: two crossing moves (A under B, B under A) cannot
+    // both pass on PostgreSQL/MySQL; one waits or is rolled back
+    let p = crud::lock_row(tx, "projekt", parent).await?.ok_or_else(|| not_found(format!("Übergeordnetes Projekt #{parent} nicht gefunden")))?;
     if p.int("id_id_version").is_some() {
         return Err(invalid(format!("Projekt #{parent} ist ein älterer Versionsstand und kann keine Unterprojekte haben")));
     }
@@ -166,7 +168,7 @@ async fn check_parent(tx: &mut crate::db::Tx, id: Option<i64>, typ: Option<i64>,
         if seen > MAX_DEPTH {
             return Err(invalid("Projektbaum ist zu tief oder enthält einen Kreis"));
         }
-        cur = crud::get_tx(tx, "projekt", c).await?.and_then(|r| r.int("id_id"));
+        cur = crud::lock_row(tx, "projekt", c).await?.and_then(|r| r.int("id_id")).filter(|p| *p > 0);
     }
     Ok(())
 }
@@ -174,6 +176,8 @@ async fn check_parent(tx: &mut crate::db::Tx, id: Option<i64>, typ: Option<i64>,
 /// Moves project `id` under `parent` (None = top level). Organises only, so
 /// frozen projects can be moved too (EleLa: drag & drop in the project tree).
 pub async fn move_to(db: &Db, actor: &Actor, id: i64, parent: Option<i64>) -> Result<()> {
+    // EleLa stores the top level as NULL or 0
+    let parent = parent.filter(|p| *p != 0);
     let mut tx = db.begin(&actor.user).await?;
     move_in_tx(&mut tx, id, parent).await?;
     tx.commit().await?;
@@ -191,8 +195,35 @@ async fn move_in_tx(tx: &mut crate::db::Tx, id: i64, parent: Option<i64>) -> Res
     if let Some(parent) = parent {
         check_parent(tx, Some(id), p.int("typ"), parent).await?;
     }
-    crud::update(tx, "projekt", id, &crate::data! {"id_id" => parent}).await?;
+    let v = match parent {
+        Some(p) => Value::Int(p),
+        None => tx.schema.coerce("projekt", "id_id", Value::Null),
+    };
+    crud::update(tx, "projekt", id, &crate::data! {"id_id" => v.clone()}).await?;
+    // version copies keep the tree position of their project
+    let copies: Vec<i64> = tx
+        .query("SELECT ID FROM projekt WHERE ID_ID_Version = ?", &[Value::Int(id)])
+        .await?
+        .iter()
+        .filter_map(|r| r.int("id"))
+        .collect();
+    for c in copies {
+        crud::update(tx, "projekt", c, &crate::data! {"id_id" => v.clone()}).await?;
+    }
     Ok(())
+}
+
+/// Parent given in `id_id`: NULL or 0 = top level (EleLa stores both), a
+/// number = that project, anything else is refused.
+fn parent_arg(v: &Value) -> Result<Option<i64>> {
+    match v {
+        Value::Null | Value::NullOf(_) => Ok(None),
+        v => match v.as_i64() {
+            Some(0) => Ok(None),
+            Some(p) if p > 0 => Ok(Some(p)),
+            _ => Err(invalid("Übergeordnetes Projekt (id_id) muss eine Projektnummer oder leer sein")),
+        },
+    }
 }
 
 /// One line of the availability check, aggregated per variant.
@@ -637,9 +668,20 @@ pub async fn create(db: &Db, actor: &Actor, mut data: Data) -> Result<i64> {
     for k in ["id_id_version", "projektversion_id"] {
         data.shift_remove(k);
     }
+    let parent = match data.shift_remove("id_id") {
+        Some(v) => parent_arg(&v)?,
+        None => None,
+    };
     let mut tx = db.begin(&actor.user).await?;
-    if let Some(parent) = data.get("id_id").and_then(Value::as_i64) {
+    if let Some(parent) = parent {
+        // a sub-project without its own type joins the parent's tree
+        if !data.contains_key("typ") {
+            if let Some(t) = crud::get_tx(&mut tx, "projekt", parent).await?.and_then(|r| r.int("typ")) {
+                data.insert("typ".into(), Value::Int(t));
+            }
+        }
         check_parent(&mut tx, None, data.get("typ").and_then(Value::as_i64), parent).await?;
+        data.insert("id_id".into(), Value::Int(parent));
     }
     let id = crud::insert(&mut tx, "projekt", &data).await?;
     tx.commit().await?;
@@ -652,10 +694,20 @@ pub async fn update(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Result<(
         data.shift_remove(k);
     }
     // the tree position is organisation, not content: allowed when frozen
-    let parent = data.shift_remove("id_id");
+    let parent = match data.shift_remove("id_id") {
+        Some(v) => Some(parent_arg(&v)?),
+        None => None,
+    };
     let mut tx = db.begin(&actor.user).await?;
+    if let Some(t) = data.get("typ") {
+        // the type decides the tree (projects / devices): changed only with EleLa
+        let stored = crud::get_tx(&mut tx, "projekt", id).await?.and_then(|r| r.int("typ")).unwrap_or(0);
+        if t.as_i64().unwrap_or(0) != stored {
+            return Err(invalid("Der Typ eines Projekts lässt sich hier nicht ändern"));
+        }
+    }
     if let Some(parent) = parent {
-        move_in_tx(&mut tx, id, parent.as_i64()).await?;
+        move_in_tx(&mut tx, id, parent).await?;
     }
     if !data.is_empty() {
         super::revisions::ensure_editable(&mut tx, id).await?;
@@ -928,6 +980,15 @@ mod tests {
         let mini = create(&db, &a, data! {"bezeichnung" => "Mini"}).await.unwrap();
         let dev = create(&db, &a, data! {"bezeichnung" => "Gerät", "typ" => 1}).await.unwrap();
         assert!(create(&db, &a, data! {"bezeichnung" => "X", "id_id" => 999}).await.is_err());
+        assert!(create(&db, &a, data! {"bezeichnung" => "Y", "id_id" => "abc"}).await.is_err());
+        // id_id 0 = top level, as EleLa stores it
+        let top = create(&db, &a, data! {"bezeichnung" => "Oben", "id_id" => 0}).await.unwrap();
+        assert_eq!(crud::get(&db, "projekt", top).await.unwrap().unwrap().int("id_id"), None);
+        assert!(update(&db, &a, top, data! {"id_id" => "abc"}).await.is_err());
+        // a sub-project of a device becomes a device (same tree)
+        let dev = create(&db, &a, data! {"bezeichnung" => "Gerät", "typ" => 1}).await.unwrap();
+        let sub = create(&db, &a, data! {"bezeichnung" => "Gerät-Teil", "id_id" => dev}).await.unwrap();
+        assert_eq!(crud::get(&db, "projekt", sub).await.unwrap().unwrap().int("typ"), Some(1));
 
         move_to(&db, &a, mini, Some(s3)).await.unwrap();
         let d = detail(&db, mini).await.unwrap();

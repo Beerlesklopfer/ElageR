@@ -71,13 +71,14 @@
     if (add.length) { const n = new Set(openNodes); add.forEach((x) => n.add(x)); openNodes = n; }
   });
   // projects a project may move under: not itself, not its sub-projects, same type (EleLa: separate device tree)
-  function parentOptions(self) {
+  // `forTyp`: tree of a new project (sub-project of a device = device tree)
+  function parentOptions(self, forTyp = null) {
     const banned = new Set();
     if (self) {
-      const walk = (id) => { banned.add(id); (kids.get(id) ?? []).forEach((c) => walk(c.id)); };
+      const walk = (id) => { if (banned.has(id)) return; banned.add(id); (kids.get(id) ?? []).forEach((c) => walk(c.id)); };
       walk(self);
     }
-    const typ = self ? (byId.get(self)?.typ ?? 0) : 0;
+    const typ = forTyp ?? (self ? (byId.get(self)?.typ ?? 0) : 0);
     const out = [];
     const add = (pid, depth) => {
       for (const c of kids.get(pid) ?? []) {
@@ -153,14 +154,15 @@
 
   const projFields = $derived([
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
-    { key: 'id_id', label: t('projects.parent'), type: 'select', options: parentOptions(projId), numeric: true, wide: true, hint: t('projects.parent_hint') },
+    { key: 'id_id', label: t('projects.parent'), type: 'select', options: parentOptions(projId, projId ? null : newTyp), numeric: true, wide: true, hint: t('projects.parent_hint') },
     { key: 'adr_id', label: t('projects.customer'), type: 'select', options: opts(lookups.addresses), numeric: true, add: () => createAddress({ kunde: 1 }), addLabel: t('addresses.new') },
     { key: 'termin', label: t('projects.due') },
     { key: 'auftrag', label: t('orders.order_no') },
     { key: 'handbuch', label: t('projects.folder'), type: 'dir', wide: true, hint: t('projects.folder_hint') },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
   ]);
-  function newProject(parent = null) { projId = null; projValues = parent ? { id_id: parent } : {}; projOpen = true; }
+  let newTyp = $state(0);
+  function newProject(parent = null) { projId = null; newTyp = parent ? (byId.get(parent)?.typ ?? 0) : 0; projValues = parent ? { id_id: parent } : {}; projOpen = true; }
   const moveFields = $derived([{ key: 'id_id', label: t('projects.parent'), type: 'select', options: parentOptions(sel), numeric: true, wide: true, hint: t('projects.move_hint') }]);
   async function moveProject(v) {
     try { await api.put(`/projects/${sel}/parent`, { parent_id: v.id_id ?? null }); toast(t('projects.moved')); refresh(); } catch (e) { fail(e); throw e; }
