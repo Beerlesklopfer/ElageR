@@ -201,6 +201,21 @@ pub fn clean(v: &J) -> J {
         let val = match o.get(*k) {
             Some(J::String(t)) => J::String(t.chars().filter(|c| !c.is_control()).take(200).collect()),
             Some(x @ (J::Number(_) | J::Bool(_))) => x.clone(),
+            // the page's query parameters: flat text pairs only
+            Some(J::Object(q)) if *k == "query" => J::Object(
+                q.iter()
+                    .take(10)
+                    .filter_map(|(qk, qv)| {
+                        let qv = match qv {
+                            J::String(t) => t.clone(),
+                            J::Number(n) => n.to_string(),
+                            _ => return None,
+                        };
+                        let short = |t: &str| t.chars().filter(|c| !c.is_control()).take(100).collect::<String>();
+                        Some((short(qk), J::String(short(&qv))))
+                    })
+                    .collect(),
+            ),
             _ => continue,
         };
         out.insert((*k).to_string(), val);
@@ -282,7 +297,8 @@ pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
                             if let Some(cmd) = m["id"].as_u64() {
                                 let answer = match m["ok"].as_bool() {
                                     Some(true) => Ok(clean(&m["data"])),
-                                    _ => Err(m["error"].as_str().unwrap_or("Fehler").chars().take(500).collect()),
+                                    // the reason reaches the AI as well: short, one line
+                                    _ => Err(m["error"].as_str().unwrap_or("Fehler").chars().filter(|c| !c.is_control()).take(200).collect()),
                                 };
                                 st.ui.resolve(id, cmd, answer);
                             }
