@@ -13,7 +13,8 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - docs/DATENMODELL.md: `bauteil.tree_typ_ID` als NOT NULL dokumentiert.
 - Neue Seite **Kategorien** im Menü: Typ-Baum mit Filter und Bauteilzahl. Rechts die Details zum gewählten Typ: Pfad, Bauteile direkt und mit Unterkategorien, Unterkategorien. Dort lassen sich Kategorien anlegen (oben oder darunter), umbenennen, verschieben und löschen. Gelöscht wird nur, wenn kein Bauteil und keine Unterkategorie mehr darauf verweist. „Bauteile anzeigen“ öffnet die Bauteilliste, gefiltert auf diesen Typ (`#/parts?typ=<id>`).
 - Kategorien, Adressen und Kisten lassen sich nicht unter sich selbst oder einen eigenen Untereintrag verschieben; ein unbekannter übergeordneter Eintrag wird abgelehnt.
-- Dialoge setzen den Fokus beim Öffnen ins erste Feld statt auf den Schließen-Knopf.
+- Dialoge setzen den Fokus beim Öffnen ins erste Textfeld statt auf den Schließen-Knopf. Kontrollkästchen und Dateiauswahl bekommen ihn nie, damit Leertaste oder Enter nichts auslösen. Auf Touch-Geräten wird gar nicht fokussiert, damit die Tastatur nicht aufspringt.
+- Nach Review: Der Platzhalter „bitte wählen“ ist jetzt sichtbar (vorher war das Feld leer). `#/parts?typ=` und `#/addresses/<id>` ändern die Adresse so, dass die Sperre gegen ungespeicherte Änderungen den Stand kennt. Die Baumtiefe beim Verschieben ist auf die angezeigten 32 Ebenen begrenzt. `create_part` nennt `type_id` als Pflicht.
 
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 

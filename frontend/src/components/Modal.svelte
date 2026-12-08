@@ -8,9 +8,13 @@
     if (!dlg) return;
     if (open && !dlg.open) {
       dlg.showModal();
-      // start in the first field instead of on the close button (an [autofocus] field wins)
-      const first = dlg.querySelector('.body [autofocus], .body :is(input, select, textarea):not([disabled]):not([type=hidden])');
-      first?.focus();
+      // start in the first text field instead of on the close button; an [autofocus] field wins.
+      // Never a checkbox or file input (Space/Enter would toggle or open them), and not on
+      // touch screens, where focusing pops up the keyboard.
+      if (!matchMedia('(pointer: coarse)').matches) {
+        const text = ':is(input:not([type]), input[type=text], input[type=search], input[type=number], input[type=email], input[type=url], input[type=tel], textarea, select):not([disabled])';
+        (dlg.querySelector('.body [autofocus]') ?? dlg.querySelector(`.body ${text}`))?.focus();
+      }
     }
     if (!open && dlg.open) dlg.close();
   });

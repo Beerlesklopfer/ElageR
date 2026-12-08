@@ -222,7 +222,8 @@ async fn check_parent(tx: &mut crate::db::Tx, table: &str, id: Option<i64>, data
         return Ok(());
     };
     let mut cur = Some(parent);
-    for _ in 0..64 {
+    // same depth the category tree shows (parts::type_tree)
+    for _ in 0..32 {
         let Some(p) = cur else { return Ok(()) };
         if Some(p) == id {
             return Err(invalid("Ein Eintrag kann nicht unter sich selbst oder einem seiner Untereinträge liegen"));

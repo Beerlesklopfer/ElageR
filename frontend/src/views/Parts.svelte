@@ -4,7 +4,7 @@
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { qty } from '../lib/format.js';
-  import { route, go } from '../lib/router.svelte.js';
+  import { route, go, replaceHash } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import TypeTree from '../components/TypeTree.svelte';
@@ -27,7 +27,7 @@
   $effect(() => {
     if (route.query.typ && /^\d+$/.test(route.query.typ)) {
       typ = Number(route.query.typ);
-      history.replaceState(null, '', '#/parts');
+      replaceHash('#/parts');
     }
   });
 

@@ -83,7 +83,7 @@
             <span class="pick">
               <select bind:value={v[f.key]} required={f.required}>
                 <!-- a required choice starts empty: the browser asks for it instead of saving the first entry unseen -->
-                {#if f.required}<option value="" disabled>{t('common.choose')}</option>{:else}<option value={null}>—</option>{/if}
+                {#if f.required}<option value={null} disabled>{t('common.choose')}</option>{:else}<option value={null}>—</option>{/if}
                 {#each f.options as o}<option value={o.value}>{o.label}</option>{/each}
               </select>
               {#if f.add}<button class="btn small" type="button" title={f.addLabel} aria-label={f.addLabel} onclick={() => addEntry(f)}>+</button>{/if}
