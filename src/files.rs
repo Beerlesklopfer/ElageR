@@ -19,6 +19,9 @@ pub struct FileAccess {
     pub roots: Vec<PathBuf>,
     /// Prefix rewrites, normalised to `/` and sorted longest first.
     pub maps: Vec<(String, String)>,
+    /// Read-only copies of released project revisions (ElageR's cache), served
+    /// like a document root but not offered as one.
+    pub snapshots: Option<PathBuf>,
 }
 
 /// Directory placeholders EleLa uses at the start of a path.
@@ -68,6 +71,14 @@ impl FileAccess {
         !self.roots.is_empty()
     }
 
+    /// Enables the revision copies below `dir` (created if missing).
+    pub fn with_snapshots(mut self, dir: &Path) -> FileAccess {
+        if std::fs::create_dir_all(dir).is_ok() {
+            self.snapshots = std::fs::canonicalize(dir).ok();
+        }
+        self
+    }
+
     /// Turns an EleLa path into a local path (no access check yet).
     pub fn translate(&self, raw: &str, ph: &Placeholders) -> Option<PathBuf> {
         let mut s = raw.trim().trim_matches('"').to_string();
@@ -114,7 +125,7 @@ impl FileAccess {
         if hidden_on_windows(canonical) {
             return false;
         }
-        self.roots.iter().any(|r| {
+        self.roots.iter().chain(self.snapshots.iter()).any(|r| {
             canonical.strip_prefix(r).is_ok_and(|rest| {
                 !rest.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
             })
@@ -331,6 +342,7 @@ mod tests {
         let fa = FileAccess {
             roots: vec![],
             maps: vec![("//PDC/Users".into(), "/srv/pdc".into()), ("H:".into(), "/mnt/h".into())],
+            ..Default::default()
         };
         let ph = Placeholders { projekt: Some(r"\\PDC\Users\joerg\Projekte".into()), bauteil: None };
         assert_eq!(
@@ -349,7 +361,7 @@ mod tests {
         // folder boundary
         assert_eq!(fa.translate(r"\\PDC\UsersOld\a.pdf", &ph), Some(PathBuf::from("//PDC/UsersOld/a.pdf")));
         // ($P) without value, but mapped
-        let fb = FileAccess { roots: vec![], maps: vec![("($P)".into(), "/srv/proj".into())] };
+        let fb = FileAccess { roots: vec![], maps: vec![("($P)".into(), "/srv/proj".into())], ..Default::default() };
         assert_eq!(fb.translate(r"($P)\X\a.pdf", &Placeholders::default()), Some(PathBuf::from("/srv/proj/X/a.pdf")));
     }
 

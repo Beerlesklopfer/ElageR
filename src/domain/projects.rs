@@ -17,12 +17,13 @@ use std::collections::BTreeMap;
 pub async fn list(db: &Db, query: Option<&str>) -> Result<Vec<Row>> {
     let mut sql = "SELECT p.ID, p.ID_ID, p.Bezeichnung, p.Beschreibung, p.Termin, p.MengeFertig, p.MengeOffen, \
                    p.Status, p.Auftrag, p.Foto_ID, p.AendDatum, a.Bezeichnung AS kunde, \
-                   (SELECT COUNT(*) FROM projektpos pp WHERE pp.Projekt_ID = p.ID) AS positionen \
-                   FROM projekt p LEFT JOIN adr a ON a.ID = p.Adr_ID"
+                   p.ProjektVersion_ID, \
+                   (SELECT COUNT(*) FROM projektpos pp WHERE pp.Projekt_ID = p.ID AND pp.ID_ID_Version IS NULL AND COALESCE(pp.Geloescht, 0) = 0) AS positionen \
+                   FROM projekt p LEFT JOIN adr a ON a.ID = p.Adr_ID WHERE p.ID_ID_Version IS NULL"
         .to_string();
     let mut params = Vec::new();
     if let Some(q) = query.filter(|q| !q.trim().is_empty()) {
-        sql.push_str(" WHERE LOWER(p.Bezeichnung) LIKE ? OR LOWER(p.Beschreibung) LIKE ? OR LOWER(p.Auftrag) LIKE ?");
+        sql.push_str(" AND (LOWER(p.Bezeichnung) LIKE ? OR LOWER(p.Beschreibung) LIKE ? OR LOWER(p.Auftrag) LIKE ?)");
         for _ in 0..3 {
             params.push(super::like(q));
         }
@@ -39,6 +40,8 @@ pub struct ProjectDetail {
     pub dokumente: Vec<Row>,
     /// Photos of the project itself (metadata only, image via /api/photos/{id}).
     pub fotos: Vec<Row>,
+    /// Set while the project is frozen as a version (no changes possible).
+    pub frozen: Option<super::revisions::Frozen>,
 }
 
 /// Directory placeholders `($P)`/`($B)` from `param` (VerzProjekt / VerzBauteil).
@@ -77,8 +80,9 @@ pub async fn detail(db: &Db, id: i64) -> Result<ProjectDetail> {
                  LEFT JOIN bauteil b ON b.ID = pp.Bauteil_ID \
                  LEFT JOIN bauteilvariante v ON v.ID = pp.BauteilVariante_ID \
                  LEFT JOIN gehause g ON g.ID = v.Gehause_ID \
-                 WHERE pp.Projekt_ID = ? ORDER BY pp.Kennz, pp.Symbol, pp.ID",
-                avail_sql("pp.BauteilVariante_ID")
+                 WHERE pp.Projekt_ID = ? AND {} ORDER BY pp.Kennz, pp.Symbol, pp.ID",
+                avail_sql("pp.BauteilVariante_ID"),
+                super::revisions::CURRENT_POS
             ),
             &[Value::Int(id)],
         )
@@ -104,7 +108,8 @@ pub async fn detail(db: &Db, id: i64) -> Result<ProjectDetail> {
         }
         None => vec![],
     };
-    Ok(ProjectDetail { projekt, positionen, dokumente, fotos })
+    let frozen = super::revisions::frozen(db, &projekt).await?;
+    Ok(ProjectDetail { projekt, positionen, dokumente, fotos, frozen })
 }
 
 /// One line of the availability check, aggregated per variant.
@@ -149,7 +154,8 @@ pub async fn availability(db: &Db, id: i64, quantity: f64) -> Result<Availabilit
                  FROM projektpos pp \
                  LEFT JOIN bauteil b ON b.ID = pp.Bauteil_ID \
                  LEFT JOIN bauteilvariante v ON v.ID = pp.BauteilVariante_ID \
-                 WHERE pp.Projekt_ID = ? AND (pp.Status IS NULL OR pp.Status NOT IN {})",
+                 WHERE pp.Projekt_ID = ? AND {} AND (pp.Status IS NULL OR pp.Status NOT IN {})",
+                super::revisions::CURRENT_POS,
                 codes::PPOS_OHNE_BEDARF
             ),
             &[Value::Int(id)],
@@ -272,7 +278,10 @@ pub async fn summary(db: &Db, id: i64, quantity: f64) -> Result<Summary> {
     let avail = availability(db, id, quantity).await?;
     // values per variant from the positions
     let pos = db
-        .query("SELECT BauteilVariante_ID, Wert FROM projektpos WHERE Projekt_ID = ?", &[Value::Int(id)])
+        .query(
+            &format!("SELECT pp.BauteilVariante_ID, pp.Wert FROM projektpos pp WHERE pp.Projekt_ID = ? AND {}", super::revisions::CURRENT_POS),
+            &[Value::Int(id)],
+        )
         .await?;
     let mut werte: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     for p in &pos {
@@ -538,7 +547,11 @@ pub async fn order_missing(db: &Db, actor: &Actor, id: i64, quantity: f64) -> Re
     Ok(created)
 }
 
-pub async fn create(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
+pub async fn create(db: &Db, actor: &Actor, mut data: Data) -> Result<i64> {
+    // versioning columns only change through freezing/unfreezing
+    for k in ["id_id_version", "projektversion_id"] {
+        data.shift_remove(k);
+    }
     if data.get("bezeichnung").and_then(Value::to_text).map(|s| s.trim().is_empty()).unwrap_or(true) {
         return Err(invalid("Bezeichnung fehlt"));
     }
@@ -548,14 +561,22 @@ pub async fn create(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
     Ok(id)
 }
 
-pub async fn update(db: &Db, actor: &Actor, id: i64, data: Data) -> Result<()> {
+pub async fn update(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Result<()> {
+    // versioning columns only change through freezing/unfreezing
+    for k in ["id_id_version", "projektversion_id"] {
+        data.shift_remove(k);
+    }
     let mut tx = db.begin(&actor.user).await?;
+    super::revisions::ensure_editable(&mut tx, id).await?;
     crud::update(&mut tx, "projekt", id, &data).await?;
     tx.commit().await?;
     Ok(())
 }
 
 pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: Data) -> Result<i64> {
+    for k in ["id_id_version", "projektversion_id", "geloescht"] {
+        data.shift_remove(k);
+    }
     let mut tx = db.begin(&actor.user).await?;
     // Fill Bauteil_ID from the variant so EleLa's joins work.
     if let Some(vid) = data.get("bauteilvariante_id").and_then(Value::as_i64) {
@@ -567,13 +588,18 @@ pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
     }
     let id = match id {
         Some(id) => {
-            crud::update(&mut tx, "projektpos", id, &data).await?;
+            let pp = super::revisions::editable_position(&mut tx, id).await?;
+            if data.get("projekt_id").and_then(Value::as_i64).is_some_and(|p| Some(p) != pp.int("projekt_id")) {
+                return Err(invalid("Eine Position kann nicht in ein anderes Projekt verschoben werden"));
+            }
+            super::revisions::update_position(&mut tx, &pp, data).await?;
             id
         }
         None => {
-            if data.get("projekt_id").and_then(Value::as_i64).is_none() {
+            let Some(pid) = data.get("projekt_id").and_then(Value::as_i64) else {
                 return Err(invalid("projekt_id fehlt"));
-            }
+            };
+            super::revisions::ensure_editable(&mut tx, pid).await?;
             data.entry("verwandt".into()).or_insert(Value::Int(1));
             data.entry("menge".into()).or_insert(Value::Float(1.0));
             crud::insert(&mut tx, "projektpos", &data).await?
@@ -585,7 +611,8 @@ pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
 
 pub async fn delete_position(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     let mut tx = db.begin(&actor.user).await?;
-    crud::delete(&mut tx, "projektpos", id).await?;
+    let pp = super::revisions::editable_position(&mut tx, id).await?;
+    super::revisions::retire_position(&mut tx, &pp).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -751,8 +778,17 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
         return Ok(BomResult { warnings: vec![], lines, imported: 0, matched });
     }
     let mut tx = db.begin(&actor.user).await?;
+    super::revisions::ensure_editable(&mut tx, id).await?;
     if imp.replace {
-        tx.execute("DELETE FROM projektpos WHERE Projekt_ID = ?", &[Value::Int(id)]).await?;
+        let current = tx
+            .query(
+                &format!("SELECT * FROM projektpos pp WHERE pp.Projekt_ID = ? AND {}", super::revisions::CURRENT_POS),
+                &[Value::Int(id)],
+            )
+            .await?;
+        for pp in &current {
+            super::revisions::retire_position(&mut tx, pp).await?;
+        }
     }
     for (i, l) in lines.iter().enumerate() {
         let mut d = crate::data! {
