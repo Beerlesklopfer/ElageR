@@ -12,6 +12,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Oberfläche: Reiter **Bilder** im Bauteil (Bauteil und jede Variante) und Bilder im Gehäuse-Dialog. Hinzufügen per Dateiauswahl, Ziehen oder **Strg+V aus der Zwischenablage** (in einem Textfeld nur, wenn die Zwischenablage keinen Text enthält), auf HTTPS/localhost zusätzlich per Knopf „Aus Zwischenablage“. Formate, die EleLa nicht anzeigen kann (WebP, AVIF …), wandelt der Browser in PNG um. Hauptbild setzen, Bild löschen.
 - REST: `GET`/`POST /api/photos/{kind}/{id}` (Liste, Hochladen der Bilddaten als Body), `PUT /api/photos/{kind}/{id}/main`, `DELETE /api/photos/{id}`.
 - Zwischenablage des Servers: Linux `wl-paste` bzw. `xclip`, Windows PowerShell (ungetestet), macOS `pngpaste`. Läuft der Server ohne grafische Sitzung (z. B. als Systemdienst), meldet `add_photo` das und verweist auf Strg+V im Browser.
+- Nach Review: Bilder folgen jetzt EleLas tatsächlicher Ablage (in der Demo-Datenbank geprüft): Das Hauptbild hat `ID_ID` leer, weitere Bilder zeigen mit `ID_ID` auf das Hauptbild – für alle Tabellen, nicht nur Projekte. Ein neues Hauptbild übernimmt die ganze Gruppe; wird das Hauptbild gelöscht, rückt das älteste weitere Bild nach. Vorher wurden ältere Projektbilder nach einem Hauptbildwechsel unsichtbar und blieben nach dem Löschen verwaist zurück. Auch die Bildliste im Bauteil liest weitere Bilder jetzt so (vorher über die Bauteil-ID).
+- `set_photo` mit `null` lehnt ab, solange es weitere Bilder gibt; beim Löschen werden `Foto_ID`-Verweise über `crud::update` geändert (Änderungsdatum wie bei jeder Änderung).
+- Pflichtfelder (Name und Kategorie des Bauteils, SMD und Status der Variante, Name des Gehäuses) lassen sich nicht leeren („Parameter name darf nicht leer sein“ statt SQL-Fehler); Zahlen müssen endlich sein (kein NaN/inf), ganze Zahlen im sicheren Bereich.
+- `POST /mcp` nimmt bis 16 MiB an, damit `add_photo` mit `data` die vollen 10 MiB schafft (vorher brach HTTP bei etwa 1,5 MB ab).
+- `clipboard: true` nur, wenn ElageR lokal läuft (`--bind` auf Loopback): Ein KI-Client im Netzwerk liest nicht die Zwischenablage am Server-Rechner. Unter Windows ohne aufblitzendes Konsolenfenster.
+- Der Lese-Token in der URL öffnet nur Bilddaten (`/api/photos/{id}`), nicht die Bildlisten.
+- Oberfläche: Nach dem Schließen des Gehäuse-Dialogs nimmt Strg+V keine Bilder mehr für dieses Gehäuse an; ein Einfügen in einen anderen offenen Dialog (z. B. Einbuchen) landet nicht in den Bildern. Die Rückfrage beim Löschen sagt, dass das Bild auch anderswo verschwindet.
+- Bekannt, nicht Teil dieses PRs: Der Integrationstest `concurrent_starts_upgrade_once` schlägt selten fehl (Upgrade-Marker, auch ohne diese Änderungen); der Typ von `foto.Bild` unter MySQL (BLOB = 64 KiB?) ist ungeprüft.
 
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 

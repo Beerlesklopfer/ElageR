@@ -91,7 +91,7 @@ export default {
   'photos.hint': 'ou colar com Ctrl+V ou arrastar para aqui',
   'photos.main': 'Imagem principal',
   'photos.make_main': 'Tornar principal',
-  'photos.delete_confirm': 'Eliminar imagem?',
+  'photos.delete_confirm': 'Eliminar imagem? Também desaparece em todos os outros sítios onde é usada.',
   'photos.added': '{n} imagem(ns) guardada(s)',
   'photos.not_image': 'Não é uma imagem',
   'photos.clipboard_empty': 'A área de transferência não contém imagem',

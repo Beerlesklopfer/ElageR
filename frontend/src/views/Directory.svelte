@@ -165,7 +165,7 @@
 {#if kind === 'addresses'}
   <AddressDialog bind:open={adrOpen} id={editId} defaults={presets[role] ?? {}} onsaved={adrDone} ondeleted={adrDone} />
 {:else}
-  <FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} extra={kind === 'packages' && editId ? pics : null} />
+  <FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} extra={kind === 'packages' && editId && open ? pics : null} />
   {#snippet pics()}<PhotoManager kind="package" id={editId} label={t('photos.title')} onchange={load} />{/snippet}
 {/if}
 

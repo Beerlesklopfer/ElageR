@@ -91,7 +91,7 @@ export default {
   'photos.hint': 'or paste with Ctrl+V or drop here',
   'photos.main': 'Main picture',
   'photos.make_main': 'Make main',
-  'photos.delete_confirm': 'Delete picture?',
+  'photos.delete_confirm': 'Delete picture? It also disappears wherever else it is used.',
   'photos.added': '{n} picture(s) saved',
   'photos.not_image': 'Not a picture',
   'photos.clipboard_empty': 'The clipboard holds no picture',

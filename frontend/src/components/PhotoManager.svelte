@@ -22,6 +22,7 @@
   let busy = $state(false);
   let over = $state(false);
   let fileEl = $state();
+  let root = $state();
   const me = {};
   // navigator.clipboard.read needs HTTPS or localhost; Ctrl+V works everywhere
   const canRead = typeof navigator !== 'undefined' && !!navigator.clipboard?.read && window.isSecureContext;
@@ -49,13 +50,14 @@
     const list = [...blobs].filter((b) => b && (b.type?.startsWith('image/') || !b.type));
     if (!list.length) { toast(t('photos.not_image')); return; }
     busy = true;
+    const key = `${kind}/${id}`;
     try {
       for (const b of list) {
         const data = await asStorable(b);
         const file = b.name && b.name !== 'image.png' ? b.name : '';
         const q = file ? `?file=${encodeURIComponent(file)}` : '';
-        const r = await api.upload(`/photos/${kind}/${id}${q}`, data);
-        photos = r.photos;
+        const r = await api.upload(`/photos/${key}${q}`, data);
+        if (key === `${kind}/${id}`) photos = r.photos;
       }
       toast(t('photos.added', { n: list.length }));
       onchange?.();
@@ -97,6 +99,9 @@
       const target = last && mounted.includes(last) ? last : mounted[0];
       if (target !== me) return;
       const el = document.activeElement;
+      // a paste into another dialog (stock booking …) is not meant for these pictures
+      const dlg = el?.closest?.('dialog[open]');
+      if (dlg && !dlg.contains(root)) return;
       // in a text field only a picture without text (e.g. a screenshot), text pastes normally
       const typing = el && (el.isContentEditable || (el.matches?.('input, textarea, select') && !el.matches('[type=checkbox], [type=radio], [type=file], [type=button]')));
       if (typing && [...(e.clipboardData?.types ?? [])].includes('text/plain')) return;
@@ -127,6 +132,7 @@
 </script>
 
 <section
+  bind:this={root}
   class="photos"
   class:over
   aria-label={label || t('photos.title')}

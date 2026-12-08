@@ -91,7 +91,7 @@ export default {
   'photos.hint': 'oder mit Strg+V einfügen bzw. hierher ziehen',
   'photos.main': 'Hauptbild',
   'photos.make_main': 'Als Hauptbild',
-  'photos.delete_confirm': 'Bild löschen?',
+  'photos.delete_confirm': 'Bild löschen? Es verschwindet auch überall sonst, wo es verwendet wird.',
   'photos.added': '{n} Bild(er) gespeichert',
   'photos.not_image': 'Kein Bild',
   'photos.clipboard_empty': 'Die Zwischenablage enthält kein Bild',

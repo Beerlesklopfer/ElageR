@@ -91,7 +91,7 @@ export default {
   'photos.hint': 'ou coller avec Ctrl+V ou déposer ici',
   'photos.main': 'Image principale',
   'photos.make_main': 'Définir comme principale',
-  'photos.delete_confirm': "Supprimer l'image ?",
+  'photos.delete_confirm': "Supprimer l'image ? Elle disparaît aussi partout où elle est utilisée.",
   'photos.added': '{n} image(s) enregistrée(s)',
   'photos.not_image': "Ce n'est pas une image",
   'photos.clipboard_empty': 'Le presse-papiers ne contient pas d’image',

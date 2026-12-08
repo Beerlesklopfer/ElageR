@@ -297,6 +297,21 @@ fn variant_create_props() -> J {
     p
 }
 
+/// Columns EleLa declares NOT NULL: never cleared through the tools.
+const NOT_NULL: &[(&str, &str)] = &[
+    ("bauteil", "bezeichnung"),
+    ("bauteil", "tree_typ_id"),
+    ("bauteilvariante", "smd"),
+    ("bauteilvariante", "status"),
+    ("gehause", "bezeichnung"),
+    ("gehause", "status"),
+];
+
+/// Number argument: finite, `None` if missing or not a number.
+fn finite(a: &J, k: &str) -> Option<f64> {
+    arg_f(a, k).filter(|f| f.is_finite())
+}
+
 /// Given fields of `a` as columns of `table`: checked types, lengths and
 /// references. null or "" clears a field.
 async fn field_data(db: &crate::db::Db, table: &str, fields: &[Field], a: &J) -> Result<crate::db::crud::Data> {
@@ -314,10 +329,10 @@ async fn field_data(db: &crate::db::Db, table: &str, fields: &[Field], a: &J) ->
             (F::Text, J::String(s)) => Value::Text(s.trim().to_string()),
             (F::Text, J::Number(n)) => Value::Text(n.to_string()),
             (F::Text, _) => return Err(bad("Text")),
-            (F::Float, _) => Value::Float(arg_f(a, k).ok_or_else(|| bad("eine Zahl"))?),
+            (F::Float, _) => Value::Float(finite(a, k).ok_or_else(|| bad("eine Zahl"))?),
             (F::Int | F::Ref(..), _) => {
-                let f = arg_f(a, k).ok_or_else(|| bad("eine ganze Zahl"))?;
-                if f.fract() != 0.0 {
+                let f = finite(a, k).ok_or_else(|| bad("eine ganze Zahl"))?;
+                if f.fract() != 0.0 || f.abs() > 9.0e15 {
                     return Err(bad("eine ganze Zahl"));
                 }
                 Value::Int(f as i64)
@@ -326,8 +341,11 @@ async fn field_data(db: &crate::db::Db, table: &str, fields: &[Field], a: &J) ->
             (F::Flag, J::Number(n)) if matches!(n.as_i64(), Some(0 | 1)) => Value::Int(n.as_i64().unwrap_or(0)),
             (F::Flag, _) => return Err(bad("true/false")),
         };
+        if matches!(val, Value::Null) && NOT_NULL.contains(&(table, col)) {
+            return Err(domain::invalid(format!("Parameter {k} darf nicht leer sein")));
+        }
         if let (F::Ref(t, label), Value::Int(id)) = (kind, &val) {
-            if crate::db::crud::get(db, t, *id).await?.is_none() {
+            if db.query_one(&format!("SELECT ID FROM {t} WHERE ID = ?"), &[Value::Int(*id)]).await?.is_none() {
                 return Err(domain::not_found(format!("{label} #{id} nicht gefunden (Parameter {k})")));
             }
         }
@@ -368,6 +386,10 @@ async fn photo_source(st: &Shared, a: &J) -> Result<(Vec<u8>, Option<String>)> {
                 .map_err(|_| domain::invalid("data ist kein gültiges Base64"))?;
             Ok((bytes, None))
         }
+        // the server's desktop clipboard belongs to whoever sits at that machine
+        (None, None, true) if !st.loopback_only => Err(domain::invalid(
+            "Die Zwischenablage des Servers ist nur erreichbar, wenn ElageR lokal läuft (nicht im Netzwerk)",
+        )),
         (None, None, true) => Ok((domain::photos::from_clipboard().await?, None)),
         (None, None, false) => Err(domain::invalid("Bildquelle fehlt: path, data oder clipboard: true angeben")),
         _ => Err(domain::invalid("Nur eine Bildquelle angeben: path, data oder clipboard")),
@@ -535,9 +557,6 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             let d = field_data(db, "bauteil", PART_FIELDS, a).await?;
             if d.is_empty() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
-            }
-            if matches!(d.get("tree_typ_id"), Some(Value::Null | Value::NullOf(_))) {
-                return Err(domain::invalid("Die Kategorie (type_id) ist Pflicht"));
             }
             if crate::db::crud::get(db, "bauteil", id).await?.is_none() {
                 return Err(domain::not_found(format!("Bauteil #{id} nicht gefunden")));

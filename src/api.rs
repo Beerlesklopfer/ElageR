@@ -127,7 +127,12 @@ fn photo_token_ok(state: &AppState, req: &axum::extract::Request) -> bool {
     }
     let t = &state.read_token;
     let path = req.uri().path();
-    if req.method() != axum::http::Method::GET || !(path.starts_with("/photos/") || path.starts_with("/api/photos/") || path == "/files" || path == "/api/files" || path == "/files/zip" || path == "/api/files/zip" || path == "/files/sc/thumb" || path == "/api/files/sc/thumb") {
+    // picture data only (`/photos/{id}`), not the lists `/photos/{kind}/{id}`
+    let picture = path
+        .strip_prefix("/api/photos/")
+        .or_else(|| path.strip_prefix("/photos/"))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    if req.method() != axum::http::Method::GET || !(picture || path == "/files" || path == "/api/files" || path == "/files/zip" || path == "/api/files/zip" || path == "/files/sc/thumb" || path == "/api/files/sc/thumb") {
         return false;
     }
     req.uri()
@@ -269,7 +274,11 @@ pub fn router(state: Shared) -> Router {
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .nest("/api", api)
-        .route("/mcp", post(crate::mcp::http_handler).get(crate::mcp::http_get))
+        // add_photo sends pictures as base64 (10 MiB → about 13.4 MiB)
+        .route(
+            "/mcp",
+            post(crate::mcp::http_handler).get(crate::mcp::http_get).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .fallback(crate::web::static_handler)
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)

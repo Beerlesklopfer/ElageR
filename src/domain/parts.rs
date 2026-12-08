@@ -293,18 +293,26 @@ pub async fn part_detail(db: &Db, id: i64) -> Result<PartDetail> {
             &p,
         )
         .await?;
-    let variant_ids: Vec<i64> = varianten.iter().filter_map(|v| v.int("id")).collect();
-    let mut foto_sql =
-        "SELECT ID, ID_ID, Bezeichnung, Tabelle, BildTyp, BildDatei FROM foto WHERE (LOWER(Tabelle) = 'bauteil' AND ID_ID = ?)"
-            .to_string();
-    if !variant_ids.is_empty() {
-        foto_sql.push_str(&format!(
-            " OR (LOWER(Tabelle) = 'bvari' AND ID_ID IN ({}))",
-            variant_ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
-        ));
-    }
-    let mut fotos = db.query(&format!("{foto_sql} ORDER BY ID"), &p).await?;
-    // Hauptbild und Gehäusebilder voranstellen, falls nicht über ID_ID verknüpft.
+    // EleLa: further pictures point to the main picture (ID_ID = its ID).
+    let mains: Vec<String> = std::iter::once(bauteil.int("foto_id"))
+        .chain(varianten.iter().map(|v| v.int("foto_id")))
+        .flatten()
+        .filter(|i| *i > 0)
+        .map(|i| i.to_string())
+        .collect();
+    let mut fotos = if mains.is_empty() {
+        vec![]
+    } else {
+        db.query(
+            &format!(
+                "SELECT ID, ID_ID, Bezeichnung, Tabelle, BildTyp, BildDatei FROM foto WHERE ID_ID IN ({}) ORDER BY ID",
+                mains.join(",")
+            ),
+            &[],
+        )
+        .await?
+    };
+    // Main pictures of part and variants and the package pictures first.
     let mut extra: Vec<i64> = Vec::new();
     if let Some(f) = bauteil.int("foto_id") {
         extra.push(f);

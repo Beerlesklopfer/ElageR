@@ -91,7 +91,7 @@ export default {
   'photos.hint': 'o pegar con Ctrl+V o arrastrar aquí',
   'photos.main': 'Imagen principal',
   'photos.make_main': 'Hacer principal',
-  'photos.delete_confirm': '¿Eliminar imagen?',
+  'photos.delete_confirm': '¿Eliminar imagen? También desaparece en todos los demás lugares donde se usa.',
   'photos.added': '{n} imagen(es) guardada(s)',
   'photos.not_image': 'No es una imagen',
   'photos.clipboard_empty': 'El portapapeles no contiene ninguna imagen',
