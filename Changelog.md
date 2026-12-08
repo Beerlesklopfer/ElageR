@@ -15,6 +15,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Kategorien, Adressen und Kisten lassen sich nicht unter sich selbst oder einen eigenen Untereintrag verschieben; ein unbekannter übergeordneter Eintrag wird abgelehnt.
 - Dialoge setzen den Fokus beim Öffnen ins erste Textfeld statt auf den Schließen-Knopf. Kontrollkästchen und Dateiauswahl bekommen ihn nie, damit Leertaste oder Enter nichts auslösen. Auf Touch-Geräten wird gar nicht fokussiert, damit die Tastatur nicht aufspringt.
 - Nach Review: Der Platzhalter „bitte wählen“ ist jetzt sichtbar (vorher war das Feld leer). `#/parts?typ=` und `#/addresses/<id>` ändern die Adresse so, dass die Sperre gegen ungespeicherte Änderungen den Stand kennt. Die Baumtiefe beim Verschieben ist auf die angezeigten 32 Ebenen begrenzt. `create_part` nennt `type_id` als Pflicht.
+- Nach Fable-Review: Typ und übergeordneter Eintrag werden beim Prüfen gesperrt (PostgreSQL/MySQL): Sie können nicht gelöscht werden, bevor das Bauteil bzw. der Eintrag gespeichert ist, und zwei gegenläufige Verschiebungen bilden keinen Kreis. Übergeordneter Eintrag und Typ müssen ganze Zahlen sein und werden so gespeichert, wie sie geprüft wurden. Kategorien: Beim Filtern sind alle Treffer aufgeklappt; eine gewählte Kategorie (Brotkrümel, Unterkategorie, neu angelegt, `#/parts?typ=`) wird im Baum aufgeklappt sichtbar; Fehler erscheinen im Dialog statt hinter ihm.
 
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 

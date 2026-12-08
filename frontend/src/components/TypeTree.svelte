@@ -1,9 +1,24 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  import { untrack } from 'svelte';
   import TypeTree from './TypeTree.svelte';
-  let { nodes, selected, onselect, depth = 0 } = $props();
+  // expandAll: everything open (e.g. while a filter is active)
+  let { nodes, selected, onselect, depth = 0, expandAll = false } = $props();
   let openIds = $state(new Set());
+  const holds = (n, id) => n.children.some((c) => c.id === id || holds(c, id));
+  // the selected node becomes visible: its ancestors open once per selection
+  // (also when the node only appears after a reload), later closing stays
+  let handledFor;
+  $effect(() => {
+    const sel = selected;
+    if (sel === null || sel === undefined || sel === '' || sel === handledFor) return;
+    if (!nodes.some((n) => n.id === sel || holds(n, sel))) return;
+    handledFor = sel;
+    const add = nodes.filter((n) => holds(n, sel) && !untrack(() => openIds).has(n.id));
+    if (add.length) openIds = new Set([...untrack(() => openIds), ...add.map((n) => n.id)]);
+  });
+  const isOpen = (id) => expandAll || openIds.has(id);
   const toggle = (id) => {
     const s = new Set(openIds);
     s.has(id) ? s.delete(id) : s.add(id);
@@ -16,15 +31,15 @@
     <li>
       <div class="node" class:sel={selected === n.id} style:padding-left={`${depth * 14 + 4}px`}>
         {#if n.children.length}
-          <button class="tw" onclick={() => toggle(n.id)} aria-label="toggle" aria-expanded={openIds.has(n.id)}>{openIds.has(n.id) ? '▾' : '▸'}</button>
+          <button class="tw" onclick={() => toggle(n.id)} aria-label="toggle" aria-expanded={isOpen(n.id)}>{isOpen(n.id) ? '▾' : '▸'}</button>
         {:else}<span class="tw"></span>{/if}
         <button class="label" onclick={() => onselect(n.id)}>
           <span class="grow">{n.bezeichnung}</span>
           <span class="n muted">{n.anzahl_gesamt}</span>
         </button>
       </div>
-      {#if n.children.length && openIds.has(n.id)}
-        <TypeTree nodes={n.children} {selected} {onselect} depth={depth + 1} />
+      {#if n.children.length && isOpen(n.id)}
+        <TypeTree nodes={n.children} {selected} {onselect} {expandAll} depth={depth + 1} />
       {/if}
     </li>
   {/each}

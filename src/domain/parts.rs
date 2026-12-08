@@ -409,18 +409,31 @@ pub async fn create_part(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
 }
 
 /// The category exists (`bauteil.tree_typ_ID` is NOT NULL and must name a `tree_typ` row).
+/// Whole number of a value (integer, or text/float without fraction).
+pub fn whole(v: &Value) -> Option<i64> {
+    match v {
+        Value::Float(f) if f.fract() != 0.0 => None,
+        Value::Text(t) if t.trim().parse::<i64>().is_err() => None,
+        Value::Bool(_) => None,
+        v => v.as_i64(),
+    }
+}
+
 async fn check_type(tx: &mut crate::db::Tx, typ: i64) -> Result<()> {
-    if crud::get_tx(tx, "tree_typ", typ).await?.is_none() {
+    // share-locked: the category cannot be deleted before this part is saved
+    if crud::lock_ref(tx, "tree_typ", typ).await?.is_none() {
         return Err(invalid(format!("Typ #{typ} gibt es nicht – einen Typ aus dem Typ-Baum wählen")));
     }
     Ok(())
 }
 
-pub async fn update_part(db: &Db, actor: &Actor, id: i64, data: Data) -> Result<()> {
+pub async fn update_part(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Result<()> {
     let mut tx = db.begin(&actor.user).await?;
     if let Some(v) = data.get("tree_typ_id") {
-        let typ = v.as_i64().ok_or_else(|| invalid("Typ darf nicht leer sein – jedes Bauteil braucht einen Typ"))?;
+        let typ = whole(v).ok_or_else(|| invalid("Typ darf nicht leer sein – jedes Bauteil braucht einen Typ (ganze Zahl)"))?;
         check_type(&mut tx, typ).await?;
+        // stored as checked (not 2.7 when 2 was checked)
+        data.insert("tree_typ_id".into(), Value::Int(typ));
     }
     if let Some(b) = data.get("bezeichnung").and_then(Value::to_text) {
         if b.trim().is_empty() {

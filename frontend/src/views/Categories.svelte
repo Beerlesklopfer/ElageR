@@ -1,6 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  import { untrack } from 'svelte';
   // Category tree (tree_typ): every part needs one; here it is created, renamed, moved and deleted.
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
@@ -80,7 +81,7 @@
       else sel = (await api.post('/t/tree_typ', v)).id;
       toast(t('common.saved'));
       await load();
-    } catch (e) { fail(e); throw e; }
+    } catch (e) { dlgError = e.message; throw e; }
   }
   async function del() {
     if (!confirm(t('common.confirm_delete', { name: values.bezeichnung }))) return;
@@ -90,8 +91,11 @@
       open = false;
       sel = null;
       await load();
-    } catch (e) { fail(e); }
+    } catch (e) { dlgError = e.message; }
   }
+  // errors show inside the open dialog (a toast would sit behind its backdrop)
+  let dlgError = $state(null);
+  $effect(() => { if (open) untrack(() => (dlgError = null)); });
 </script>
 
 <div class="layout">
@@ -103,7 +107,7 @@
     <input type="search" bind:value={q} placeholder={t('common.filter')} aria-label={t('common.filter')} />
     <div class="scroll">
       {#if shown.length}
-        {#key q}<TypeTree nodes={shown} selected={sel} onselect={(id) => (sel = id)} />{/key}
+        <TypeTree nodes={shown} selected={sel} onselect={(id) => (sel = id)} expandAll={!!q.trim()} />
       {:else}
         <p class="empty">{count ? t('common.nothing') : t('categories.empty')}</p>
       {/if}
@@ -143,7 +147,7 @@
   </section>
 </div>
 
-<FormDialog bind:open title={editId ? t('common.edit') : t('categories.new')} {fields} {values} onsave={save} ondelete={editId ? del : null} />
+<FormDialog bind:open title={editId ? t('common.edit') : t('categories.new')} {fields} {values} onsave={save} ondelete={editId ? del : null} error={dlgError} />
 
 <style>
   .layout { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; height: 100%; min-height: 0; }
