@@ -40,6 +40,8 @@ pub struct AppState {
     pub elager_ini: std::path::PathBuf,
     /// Settings files may not be written (read-only mode), with the reason.
     pub settings_locked: Option<String>,
+    /// Open GUI tabs the AI may steer (`/api/ui/ws`, `ui_*` tools).
+    pub ui: Arc<crate::uihub::UiHub>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -53,6 +55,16 @@ pub struct ApiError(anyhow::Error);
 impl<E: Into<anyhow::Error>> From<E> for ApiError {
     fn from(e: E) -> Self {
         ApiError(e.into())
+    }
+}
+
+impl ApiError {
+    pub fn into_inner(self) -> anyhow::Error {
+        self.0
+    }
+    /// Message as the user sees it.
+    pub fn message(self) -> String {
+        crate::db::user_error(self.0).to_string()
     }
 }
 
@@ -176,6 +188,16 @@ pub fn origin_allowed(headers: &HeaderMap, loopback_only: bool) -> bool {
     authority.eq_ignore_ascii_case(host) || (loopback_only && is_loopback(host_name(authority)))
 }
 
+/// Origin present and naming exactly the host the request was sent to.
+pub fn same_origin(headers: &HeaderMap) -> bool {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|o| o.strip_prefix("http://").or_else(|| o.strip_prefix("https://")))
+        .is_some_and(|a| !host.is_empty() && a.trim_end_matches('/').eq_ignore_ascii_case(host))
+}
+
 async fn guard(State(st): State<Shared>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let path = req.uri().path();
     if (path.starts_with("/api") || path.starts_with("/mcp")) && !origin_allowed(req.headers(), st.loopback_only) {
@@ -184,7 +206,7 @@ async fn guard(State(st): State<Shared>, req: axum::extract::Request, next: axum
     next.run(req).await
 }
 
-fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+pub fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -235,6 +257,13 @@ pub fn router(state: Shared) -> Router {
         .route("/projects/{id}/summary", get(project_summary))
         .route("/projects/{id}/produce", post(project_produce))
         .route("/projects/{id}/order-missing", post(project_order_missing))
+        .route("/projects/{id}/revisions", get(project_revisions).post(project_release))
+        .route("/projects/{id}/revisions/unfreeze", post(project_unfreeze))
+        .route("/projects/{id}/revisions/{vid}/positions", get(project_revision_positions))
+        .route("/projects/{id}/revisions/{vid}/archive", get(project_revision_archive))
+        .route("/projects/{id}/revisions/{vid}/snapshot", post(project_revision_snapshot))
+        .route("/projects/{id}/repo", post(project_repo_init))
+        .route("/projects/{id}/parent", put(project_move))
         .route("/open-kicad", post(open_kicad))
         .route("/open-gerbview", post(open_gerbview))
         .route("/open-solidcraft", post(open_solidcraft))
@@ -282,6 +311,9 @@ pub fn router(state: Shared) -> Router {
             "/mcp",
             post(crate::mcp::http_handler).get(crate::mcp::http_get).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
+        // WebSockets: the GUI tab (auth in its first message) and MCP for AI clients
+        .route("/api/ui/ws", get(ui_ws))
+        .route("/mcp/ws", get(crate::mcp::ws_handler))
         .fallback(crate::web::static_handler)
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -290,6 +322,16 @@ pub fn router(state: Shared) -> Router {
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
+
+/// GUI tab for the AI's remote control; the token comes in the first message.
+async fn ui_ws(State(st): State<Shared>, headers: HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+    // Browser tabs only, and only from the page this instance serves itself:
+    // the loopback leniency of `origin_allowed` would let any local web page in.
+    if !same_origin(&headers) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "Fernsteuerung nur von der eigenen Oberfläche"}))).into_response();
+    }
+    ws.max_message_size(64 * 1024).on_upgrade(move |socket| crate::uihub::serve_tab(st, socket))
+}
 
 async fn info(State(st): State<Shared>) -> R<J> {
     let s = st.db.schema().await;
@@ -1024,6 +1066,115 @@ async fn project_dir(st: &AppState, raw: &str) -> Result<std::path::PathBuf, Api
     Ok(resolve_blocking(st, raw)
         .await?
         .ok_or_else(|| DomainError::NotFound("Projektordner nicht gefunden oder nicht freigegeben".into()))?)
+}
+
+/// Folder of project `id`: None when none is stored, an error when it cannot be used.
+pub async fn project_folder(st: &AppState, id: i64) -> Result<Option<std::path::PathBuf>, ApiError> {
+    use crate::db::RowExt;
+    let p = crate::db::crud::get(&st.db, "projekt", id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound(format!("Projekt #{id} nicht gefunden")))?;
+    let Some(raw) = p.text("handbuch").filter(|h| !h.trim().is_empty()) else { return Ok(None) };
+    let dir = project_dir(st, &raw).await?;
+    if !dir.is_dir() {
+        return Err(DomainError::NotFound(format!("Projektordner {raw} ist kein Ordner")).into());
+    }
+    Ok(Some(dir))
+}
+
+async fn project_revisions(State(st): State<Shared>, Path(id): Path<i64>) -> R<domain::revisions::Overview> {
+    let dir = project_folder(&st, id).await.map_err(ApiError::message);
+    Ok(Json(domain::revisions::overview(&st.db, id, dir).await?))
+}
+
+async fn project_release(
+    State(st): State<Shared>,
+    User(a): User,
+    Path(id): Path<i64>,
+    Json(b): Json<domain::revisions::NewRevision>,
+) -> R<domain::revisions::Released> {
+    let dir = if b.ohne_tag { None } else { project_folder(&st, id).await? };
+    Ok(Json(domain::revisions::release(&st.db, &a, id, &b, dir).await?))
+}
+
+async fn project_unfreeze(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    let copy = domain::revisions::unfreeze(&st.db, &a, id).await?;
+    Ok(Json(json!({"ok": true, "copy_id": copy})))
+}
+
+async fn project_revision_positions(State(st): State<Shared>, Path((id, vid)): Path<(i64, i64)>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(domain::revisions::positions_at(&st.db, id, vid).await?))
+}
+
+/// Read-only copy of a released version's files: its path is used like the project folder.
+async fn project_revision_snapshot(State(st): State<Shared>, Path((id, vid)): Path<(i64, i64)>) -> R<J> {
+    let dir = project_folder(&st, id)
+        .await?
+        .ok_or_else(|| DomainError::Conflict("Für dieses Projekt ist kein Projektordner eingetragen".into()))?;
+    let cache = st.files.snapshots.clone().ok_or_else(|| DomainError::Conflict("Dateizugriff ist nicht eingerichtet".into()))?;
+    let path = domain::revisions::snapshot(&st.db, id, vid, &dir, &cache).await?;
+    Ok(Json(json!({"path": path.display().to_string()})))
+}
+
+/// Files of a released revision as ZIP (`git archive` of its tag).
+async fn project_revision_archive(State(st): State<Shared>, Path((id, vid)): Path<(i64, i64)>) -> Result<Response, ApiError> {
+    use crate::db::RowExt;
+    let v = crate::db::crud::get(&st.db, "projektversion", vid)
+        .await?
+        .filter(|v| v.int("projekt_id") == Some(id))
+        .ok_or_else(|| DomainError::NotFound(format!("Version #{vid} nicht gefunden")))?;
+    let tag = domain::revisions::git_ref(&v)
+        .map(|g| g.0)
+        .ok_or_else(|| DomainError::Conflict("Diese Version hat keinen Git-Tag".into()))?;
+    let dir = project_folder(&st, id)
+        .await?
+        .ok_or_else(|| DomainError::Conflict("Für dieses Projekt ist kein Projektordner eingetragen".into()))?;
+    let base = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "projekt".into());
+    let prefix = format!("{base}-{tag}");
+    static ZIPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = ZIPS.acquire().await.map_err(anyhow::Error::from)?;
+    let bytes = crate::gitrepo::archive_zip(&dir, &tag, &prefix).await.map_err(|e| DomainError::Conflict(e.to_string()))?;
+    let enc = percent_encoding::utf8_percent_encode(&format!("{prefix}.zip"), percent_encoding::NON_ALPHANUMERIC).to_string();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{enc}")),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::REFERRER_POLICY, "no-referrer".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct MoveQ {
+    parent_id: Option<i64>,
+}
+
+async fn project_move(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<MoveQ>) -> R<J> {
+    projects::move_to(&st.db, &a, id, b.parent_id).await?;
+    Ok(ok())
+}
+
+/// A whole document root (e.g. the home folder) is never put under version control.
+pub fn refuse_doc_root(st: &AppState, dir: &std::path::Path) -> Result<(), ApiError> {
+    if st.files.roots.iter().any(|r| std::fs::canonicalize(dir).is_ok_and(|d| &d == r)) {
+        return Err(DomainError::Conflict(
+            "Der Projektordner ist ein ganzer freigegebener Dokumentordner – ein Repository legt ElageR nur in einem Projektordner an".into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+async fn project_repo_init(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    let dir = project_folder(&st, id)
+        .await?
+        .ok_or_else(|| DomainError::Conflict("Für dieses Projekt ist kein Projektordner eingetragen".into()))?;
+    refuse_doc_root(&st, &dir)?;
+    let commit = domain::revisions::init_repo(&st.db, &a, id, &dir).await?;
+    Ok(Json(json!({"ok": true, "commit": commit, "folder": dir.display().to_string()})))
 }
 
 /// 3D model of the project's board as GLB (exported by kicad-cli, cached until the board changes).

@@ -373,6 +373,16 @@ Los clientes envían
 Muy recomendable cuando se escucha en la red.
 Entorno:
 .BR ELAGER_TOKEN .
+.TP
+.BI \-\-tls\-cert " archivo" ", \-\-tls\-key " archivo
+HTTPS y WSS en lugar de HTTP: cadena de certificados y clave privada, ambas
+en PEM (clave PKCS#8, RSA o EC).
+Solo las dos juntas.
+Recomendado en cuanto ElageR sea accesible desde la red; si no, el token
+viaja en texto claro.
+Las peticiones HTTP simples a ese puerto no reciben respuesta.
+Entorno:
+.BR ELAGER_TLS_CERT ", " ELAGER_TLS_KEY .
 .SS Acceso a documentos
 EleLa guarda las rutas tal como las veía el cliente de Windows
 .RB ( \(rs\(rsPDC\(rsUsers\(rs... ,
@@ -451,6 +461,10 @@ Equivale a
 Equivale a
 .BR \-\-token .
 .TP
+.BR ELAGER_TLS_CERT ", " ELAGER_TLS_KEY
+Igual que
+.BR \-\-tls\-cert " y " \-\-tls\-key .
+.TP
 .B ELAGER_AI_USER
 Equivale a
 .BR \-\-ai\-user .
@@ -460,6 +474,9 @@ El programa KiCad que inicia «Abrir en KiCad» (por defecto: \fBkicad\fR en el 
 .TP
 .B ELAGER_KICAD_CLI
 El programa kicad-cli para la vista 3D (búsqueda como en \fBELAGER_KICAD\fR).
+.TP
+.B ELAGER_GIT
+El programa git para las revisiones de proyecto (por defecto: \fBgit\fR del \fBPATH\fR). Una revisión es una etiqueta anotada \fBv\fR\fIVersión\fR\fB-\fR\fIRevisión\fR en el repositorio propio de la carpeta del proyecto; los hooks y el monitor del sistema de archivos se desactivan en cada llamada.
 .TP
 .B ELAGER_GERBVIEW
 El programa GerbView para «Abrir en GerbView» (búsqueda como en \fBELAGER_KICAD\fR).
@@ -890,6 +907,32 @@ p.\ ej.\&
 .IB token \(dq
 para
 .BR "claude mcp add" .
+.SS WebSocket y control remoto de la interfaz
+Los clientes de IA también pueden hablar MCP por un WebSocket:
+.B ws://\fIhost\fP:8484/mcp/ws
+(con
+.BR \-\-tls\-cert :
+.BR wss:// ),
+un mensaje JSON-RPC o un lote por trama de texto, el token en la cabecera
+.B "\%Authorization: Bearer"
+de la petición de actualización.
+.PP
+Cada pestaña abierta de la interfaz mantiene un WebSocket con el servidor
+.RB ( /api/ui/ws ,
+token en su primer mensaje) e informa de la página que muestra.
+Las herramientas
+.BR ui_status ", " ui_navigate ", " ui_open ", " ui_search " y " ui_notify
+permiten a la IA mostrar una página, abrir un componente, proyecto, caja o
+dirección, escribir en la búsqueda global y mostrar un mensaje; por defecto
+en la última pestaña usada por el usuario para quien trabaja la IA
+(\fB\-\-user\fR del cliente MCP, si no el usuario de la instancia;
+\fIuser\fR elige otro, \fB*\fR cualquiera, \fIclient_id\fR una pestaña).
+No modifican datos y no abandonan una página con datos sin guardar.
+Cada usuario puede desactivar el control remoto para su navegador en los
+ajustes.
+En la red (fuera de loopback), ambos WebSockets y las herramientas
+.B ui_*
+requieren un token configurado.
 .SH SEGURIDAD
 .TP
 .B Bucle local por omisión

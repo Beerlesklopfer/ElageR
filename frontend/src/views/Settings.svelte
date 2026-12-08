@@ -4,11 +4,12 @@
   import { t, languages } from '../lib/i18n.svelte.js';
   import { session, saveSession } from '../lib/session.svelte.js';
   import { app } from '../lib/app.svelte.js';
+  import { remote } from '../lib/remote.svelte.js';
   import AuditTable from '../components/AuditTable.svelte';
   import IniEditor from '../components/IniEditor.svelte';
   import { api } from '../lib/api.js';
   import { setLeaveGuard } from '../lib/router.svelte.js';
-  $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; saveSession(); });
+  $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; session.remote; saveSession(); });
 
   const tabs = ['general', 'elager', 'elela'];
   let tab = $state('general');
@@ -63,6 +64,10 @@
     <label class="field">{t('settings.token')}
       <input type="text" bind:value={session.token} autocomplete="off" />
       <span class="hint">{t('settings.token_hint')}</span>
+    </label>
+    <label class="field check">
+      <span><input type="checkbox" bind:checked={session.remote} /> {t('remote.allow')}</span>
+      <span class="hint">{remote.error ? remote.error : remote.connected ? t('remote.connected_hint') : t('remote.allow_hint')}</span>
     </label>
     <label class="field">{t('settings.ini')}
       <input type="text" class="mono" bind:value={session.ini} placeholder={app.info?.ini_path ?? '/path/to/EleLa.ini'} spellcheck="false" />

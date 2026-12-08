@@ -7,7 +7,7 @@
   import { t } from '../lib/i18n.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { loadLookups } from '../lib/lookups.svelte.js';
-  import { route } from '../lib/router.svelte.js';
+  import { route, replaceHash } from '../lib/router.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
   import AddressDialog from '../components/AddressDialog.svelte';
   import Photo from '../components/Photo.svelte';
@@ -203,7 +203,7 @@
     if (kind === 'addresses' && route.id && /^\d+$/.test(route.id)) {
       edit({ id: Number(route.id) });
       // back to the plain list address, so the same hit can be opened again
-      history.replaceState(null, '', '#/addresses');
+      replaceHash('#/addresses');
     }
   });
   const adrDone = () => load();

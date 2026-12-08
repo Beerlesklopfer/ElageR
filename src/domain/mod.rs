@@ -14,6 +14,7 @@ pub mod orders;
 pub mod parts;
 pub mod photos;
 pub mod projects;
+pub mod revisions;
 pub mod search;
 pub mod stock;
 

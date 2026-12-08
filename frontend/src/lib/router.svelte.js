@@ -20,6 +20,11 @@ export function setLeaveGuard(fn) {
   return () => { if (leaveGuard === fn) leaveGuard = null; };
 }
 
+/** True if a page holds unsaved input (asks nobody). */
+export function hasUnsaved() {
+  return !!leaveGuard;
+}
+
 /** True if nothing unsaved holds the user back (asks if something does). */
 export function mayLeave() {
   return !leaveGuard || leaveGuard();
@@ -34,6 +39,12 @@ window.addEventListener('hashchange', () => {
   current = location.hash;
   Object.assign(route, { id: null, sub: null, query: {} }, parse());
 });
+
+/** Changes the address without a new history entry or hashchange (keeps the leave guard's view in step). */
+export function replaceHash(h) {
+  history.replaceState(null, '', h);
+  current = location.hash;
+}
 
 export function go(view, id = null, query = null) {
   let h = `#/${view}`;
