@@ -244,6 +244,7 @@ pub fn router(state: Shared) -> Router {
         .route("/projects/{id}/revisions/unfreeze", post(project_unfreeze))
         .route("/projects/{id}/revisions/{vid}/positions", get(project_revision_positions))
         .route("/projects/{id}/revisions/{vid}/archive", get(project_revision_archive))
+        .route("/projects/{id}/revisions/{vid}/snapshot", post(project_revision_snapshot))
         .route("/projects/{id}/repo", post(project_repo_init))
         .route("/open-kicad", post(open_kicad))
         .route("/open-gerbview", post(open_gerbview))
@@ -988,6 +989,16 @@ async fn project_unfreeze(State(st): State<Shared>, User(a): User, Path(id): Pat
 
 async fn project_revision_positions(State(st): State<Shared>, Path((id, vid)): Path<(i64, i64)>) -> R<Vec<crate::db::Row>> {
     Ok(Json(domain::revisions::positions_at(&st.db, id, vid).await?))
+}
+
+/// Read-only copy of a released version's files: its path is used like the project folder.
+async fn project_revision_snapshot(State(st): State<Shared>, Path((id, vid)): Path<(i64, i64)>) -> R<J> {
+    let dir = project_folder(&st, id)
+        .await?
+        .ok_or_else(|| DomainError::Conflict("Für dieses Projekt ist kein Projektordner eingetragen".into()))?;
+    let cache = st.files.snapshots.clone().ok_or_else(|| DomainError::Conflict("Dateizugriff ist nicht eingerichtet".into()))?;
+    let path = domain::revisions::snapshot(&st.db, id, vid, &dir, &cache).await?;
+    Ok(Json(json!({"path": path.display().to_string()})))
 }
 
 /// Files of a released revision as ZIP (`git archive` of its tag).

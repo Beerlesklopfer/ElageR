@@ -386,7 +386,10 @@ async fn run(mut cli: Cli) -> Result<()> {
         }
     };
 
-    let files = files::FileAccess::new(&cli.doc_root, &cli.path_map)?;
+    let mut files = files::FileAccess::new(&cli.doc_root, &cli.path_map)?;
+    if files.enabled() {
+        files = files.with_snapshots(&kicadapp::cache_dir().join("revisions"));
+    }
     let settings_locked = cli_readonly.then(|| "Schreibgeschützter Betrieb (--readonly): Einstellungen nicht änderbar".to_string());
     match cli.cmd.expect("set by apply_elager_ini") {
         Cmd::Serve => {

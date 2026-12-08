@@ -18,6 +18,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Das Revisions-ZIP lässt dieselben Dateien weg, die ElageR nie ausliefert (versteckte Ordner wie `.ssh/`, `.env`, `*.ini`, `*.sq3`, `*.db`, `*.pem` …); die Standard-`.gitignore` schließt sie aus. Ein ganzer freigegebener Dokumentordner wird nie zum Repository.
 - „Ohne Git-Tag einfrieren“ (MCP: `without_tag`), wenn der Projektordner nicht erreichbar oder kein Repository ist. Freigeben stempelt die eingefrorenen Positionen (`IDGUIDT`/`AendDatum`) wie jede Änderung. Speichern einer unveränderten Position legt keine Versionskopie an. Ein abgebrochenes „Repository anlegen“ hinterlässt kein halbes Repository. Tags in SHA-256-Repositories werden richtig gelesen.
 - Globale Suche und Übersicht zählen Versionskopien von Projekten nicht mehr mit.
+- Auswahl **Version** in der Projektansicht (Tag = Version): „In KiCad öffnen“, 3D-Ansicht, Gerber und Projektordner zeigen wahlweise den Arbeitsstand oder eine freigegebene Version. Deren Dateien entpackt ElageR einmal je Commit schreibgeschützt in seinen Cache (`~/.cache/elager/revisions`, aus dem Tag per `git archive`, ohne gesperrte Dateien); das Repository bleibt unberührt. KI-Schnittstelle: `project_files` mit `version_id`.
 
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 

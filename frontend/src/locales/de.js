@@ -669,4 +669,7 @@ export default {
   'revisions.foreign_hint': "Diese Tags gehören zu keiner Version in der Datenbank.",
   'revisions.without_tag': "Ohne Git-Tag einfrieren",
   'revisions.without_tag_hint': "Friert Projekt und Stückliste nur in der Datenbank ein (wie EleLa), ohne Tag im Repository.",
+  'revisions.working_copy': "Arbeitsstand",
+  'revisions.preparing': "Version wird bereitgestellt …",
+  'revisions.viewing': "Angezeigt wird die freigegebene Version {v} (schreibgeschützte Kopie, nicht der Arbeitsstand).",
 };
