@@ -249,6 +249,7 @@ pub fn router(state: Shared) -> Router {
         .route("/packages", get(packages))
         .route("/packages/families", get(package_families))
         .route("/packages/families/rename", post(package_family_rename))
+        .route("/packages/family", post(package_family_set))
         .route("/addresses", get(addresses))
         .route("/knowledge", get(knowledge))
         .route("/t/{table}", post(generic_create))
@@ -660,6 +661,17 @@ async fn package_families(State(st): State<Shared>) -> R<Vec<misc::Family>> {
 struct FamilyRenameB {
     from: String,
     to: String,
+}
+
+#[derive(Deserialize)]
+struct FamilySetB {
+    ids: Vec<i64>,
+    family: String,
+}
+
+async fn package_family_set(State(st): State<Shared>, User(a): User, Json(b): Json<FamilySetB>) -> R<J> {
+    let n = misc::set_package_family(&st.db, &a, &b.ids, &b.family).await?;
+    Ok(Json(json!({"changed": n})))
 }
 
 async fn package_family_rename(State(st): State<Shared>, User(a): User, Json(b): Json<FamilyRenameB>) -> R<J> {

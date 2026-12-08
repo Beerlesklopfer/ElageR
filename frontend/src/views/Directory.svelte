@@ -26,6 +26,29 @@
   let family = $state(null);
   let families = $state([]);
   let renameOpen = $state(false);
+  // packages ticked for "assign family" / dragging onto the tree
+  let picked = $state(new Set());
+  let assignOpen = $state(false);
+  const pkg = $derived(kind === 'packages');
+  function pick(id, on) { const s = new Set(picked); on ? s.add(id) : s.delete(id); picked = s; }
+  const allPicked = $derived(rows.length > 0 && rows.every((r) => picked.has(r.id)));
+  async function assignFamily(fam, ids = [...picked]) {
+    try {
+      const r = await api.post('/packages/family', { ids, family: fam ?? '' });
+      toast(t('packages.family_assigned', { n: r.changed, family: fam || t('packages.no_family') }));
+      picked = new Set();
+      await loadFamilies(); load();
+    } catch (e) { fail(e); throw e; }
+  }
+  function dragRow(e, r) {
+    const ids = picked.has(r.id) ? [...picked] : [r.id];
+    e.dataTransfer.setData('application/x-elager-packages', JSON.stringify(ids));
+    e.dataTransfer.effectAllowed = 'move';
+  }
+  function dropOn(fam, e) {
+    const raw = e.dataTransfer.getData('application/x-elager-packages');
+    if (raw) assignFamily(fam, JSON.parse(raw)).catch(() => {});
+  }
   const familyPaths = $derived.by(() => {
     const out = [];
     const walk = (ns) => { for (const n of ns) { out.push(n.id); walk(n.children); } };
@@ -112,7 +135,7 @@
     } catch (e) { fail(e); }
   }
   // reset first: effects run in order, so the load below sees the reset values
-  $effect(() => { kind; untrack(() => { q = ''; role = ''; family = null; }); });
+  $effect(() => { kind; untrack(() => { q = ''; role = ''; family = null; picked = new Set(); }); });
   $effect(() => { kind; role; family; untrack(load); });
   $effect(() => { if (kind === 'packages') loadFamilies(); });
   function onQ() { clearTimeout(timer); timer = setTimeout(load, 200); }
@@ -180,8 +203,10 @@
 {#if kind === 'packages'}
   <aside class="tree scroll" aria-label={t('packages.families')}>
     <button class="all" class:sel={family === null} onclick={() => (family = null)}>{t('packages.all')}</button>
-    <TypeTree nodes={families} selected={family} onselect={(id) => (family = id)} />
-    <button class="all" class:sel={family === ''} onclick={() => (family = '')}>{t('packages.no_family')}</button>
+    <TypeTree nodes={families} selected={family} onselect={(id) => (family = id)} ondropnode={dropOn} />
+    <button class="all" class:sel={family === ''} onclick={() => (family = '')}
+      ondragover={(e) => e.preventDefault()} ondrop={(e) => { e.preventDefault(); dropOn('', e); }}>{t('packages.no_family')}</button>
+    <p class="small muted dndhint">{t('packages.drag_hint')}</p>
   </aside>
 {/if}
 <div class="page">
@@ -195,6 +220,7 @@
       </div>
     {/if}
     <input type="search" class="grow" bind:value={q} oninput={onQ} placeholder={t('common.filter')} aria-label={t('common.filter')} />
+    {#if pkg && picked.size}<button class="btn primary" onclick={() => (assignOpen = true)}>{t('packages.family_assign', { n: picked.size })}</button>{/if}
     {#if kind === 'packages' && family}<button class="btn" onclick={() => (renameOpen = true)}>{t('packages.family_rename')}</button>{/if}
     <button class="btn primary" onclick={create}>{t('common.new')}</button>
   </header>
@@ -203,10 +229,16 @@
   {#if rows.length}
     <div class="panel scroll">
       <table class="data">
-        <thead><tr>{#each cfg.cols as c}<th class:num={c.num}>{c.label}</th>{/each}</tr></thead>
+        <thead><tr>
+          {#if pkg}<th class="pick"><input type="checkbox" checked={allPicked} aria-label={t('common.all')}
+            onchange={(e) => (picked = e.currentTarget.checked ? new Set(rows.map((r) => r.id)) : new Set())} /></th>{/if}
+          {#each cfg.cols as c}<th class:num={c.num}>{c.label}</th>{/each}</tr></thead>
         <tbody>
           {#each rows as r (r.id)}
-            <tr class="click" onclick={() => edit(r)} class:blocked={r.gesperrt}>
+            <tr class="click" onclick={() => edit(r)} class:blocked={r.gesperrt} class:picked={picked.has(r.id)}
+              draggable={pkg ? 'true' : undefined} ondragstart={pkg ? (e) => dragRow(e, r) : null}>
+              {#if pkg}<td class="pick" onclick={(e) => e.stopPropagation()}><input type="checkbox" checked={picked.has(r.id)}
+                aria-label={r.bezeichnung} onchange={(e) => pick(r.id, e.currentTarget.checked)} /></td>{/if}
               {#each cfg.cols as c}
                 <td class:num={c.num} class:clip={c.clip}>
                   {#if c.link && r[c.key]}<a href={c.link(r[c.key])} target="_blank" rel="noopener" onclick={(e) => e.stopPropagation()}>{r[c.key]}</a>
@@ -235,6 +267,8 @@
 {:else}
   <FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} extra={kind === 'packages' && editId && open ? pics : null} />
   {#if kind === 'packages'}
+    <FormDialog bind:open={assignOpen} title={t('packages.family_assign', { n: picked.size })} values={{ family: family || '' }} saveLabel={t('packages.family_assign_do')}
+      fields={[{ key: 'family', label: t('packages.family'), wide: true, suggest: familyPaths, hint: t('packages.family_assign_hint') }]} onsave={(v) => assignFamily(v.family)} />
     <FormDialog bind:open={renameOpen} title={t('packages.family_rename')} values={{ to: family }} saveLabel={t('packages.family_rename_do')}
       fields={[{ key: 'to', label: t('packages.family_new_path'), wide: true, suggest: familyPaths, hint: t('packages.family_rename_hint') }]} onsave={renameFamily} />
   {/if}
@@ -247,6 +281,9 @@
   .tree { padding: var(--s3) var(--s2); border-right: 1px solid var(--line); background: var(--silk); }
   .all { width: 100%; text-align: left; border: 0; background: none; padding: 4px var(--s2) 4px 22px; border-radius: var(--r-s); cursor: pointer; }
   .all.sel { background: var(--copper-tint); font-weight: 700; }
+  th.pick, td.pick { width: 28px; }
+  tr.picked td { background: var(--copper-tint); }
+  .dndhint { margin: var(--s3) var(--s2) 0; }
   .crumbs { margin: calc(-1 * var(--s3)) 0 0; }
   @media (max-width: 900px) { .wrap.withtree { grid-template-columns: 1fr; } .tree { display: none; } }
   .page { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; max-width: 1400px; }

@@ -184,6 +184,37 @@ pub async fn package_families(db: &Db) -> Result<Vec<Family>> {
     Ok(root)
 }
 
+/// Puts packages `ids` into family `family` (path like "Bedrahtet/DIP"; ""
+/// = without family). Creates the family if new. Returns the number changed.
+pub async fn set_package_family(db: &Db, actor: &Actor, ids: &[i64], family: &str) -> Result<i64> {
+    if ids.is_empty() {
+        return Err(invalid("Keine Gehäuse ausgewählt"));
+    }
+    let path = family_path(family).join("/");
+    let mut tx = db.begin(&actor.user).await?;
+    let v = if path.is_empty() { tx.schema.coerce("gehause", "typ", Value::Null) } else { Value::Text(path.clone()) };
+    if let Some((_, max)) = too_long(&tx.schema, "gehause", "typ", &v) {
+        return Err(invalid(format!("Familie '{path}' ist länger als {max} Zeichen")));
+    }
+    let mut n = 0;
+    for r in crud::lock_ids(&mut tx, "gehause", ids).await? {
+        let id = r.int("id").unwrap_or(0);
+        // unchanged rows keep their change date
+        let cur = r.text("typ").unwrap_or_default();
+        if cur == path || (path.is_empty() && cur.trim().is_empty()) {
+            continue;
+        }
+        crud::update(&mut tx, "gehause", id, &crate::data! {"typ" => v.clone()}).await?;
+        n += 1;
+    }
+    let found = crud::lock_ids(&mut tx, "gehause", ids).await?.len();
+    if found < ids.len() {
+        return Err(not_found(format!("{} der {} Gehäuse gibt es nicht", ids.len() - found, ids.len())));
+    }
+    tx.commit().await?;
+    Ok(n)
+}
+
 /// Renames or moves a family: every package whose type is `from` or below it
 /// gets `to` instead of that prefix ("DIP" → "IC/DIP" moves DIP under IC;
 /// "" as `to` takes the family away). Returns the number of changed packages.
@@ -788,6 +819,15 @@ mod adr_tests {
         assert_eq!(n(packages(&db, None, Some("THT")).await.unwrap()), 2);
         assert!(rename_package_family(&db, &actor, "THT", "THT/x").await.is_err());
         assert!(rename_package_family(&db, &actor, "Gibtsnicht", "X").await.is_err());
+        // several packages into a (new) family at once
+        let dip8 = crud::get(&db, "gehause", 1).await.unwrap().unwrap().int("id").unwrap();
+        assert_eq!(set_package_family(&db, &actor, &[dip8], " Bedrahtet / DIP ").await.unwrap(), 1);
+        assert_eq!(crud::get(&db, "gehause", dip8).await.unwrap().unwrap().text("typ").as_deref(), Some("Bedrahtet/DIP"));
+        assert_eq!(set_package_family(&db, &actor, &[dip8], "Bedrahtet/DIP").await.unwrap(), 0, "unchanged");
+        assert!(set_package_family(&db, &actor, &[dip8, 99_999], "X").await.is_err());
+        assert_eq!(crud::get(&db, "gehause", dip8).await.unwrap().unwrap().text("typ").as_deref(), Some("Bedrahtet/DIP"), "all or nothing");
+        assert!(set_package_family(&db, &actor, &[], "X").await.is_err());
+        set_package_family(&db, &actor, &[dip8], "THT/DIP").await.unwrap();
         // nothing to change: no stamps, 0 changed
         let before = crud::get(&db, "gehause", 1).await.unwrap().unwrap().text("aenddatum");
         assert_eq!(rename_package_family(&db, &actor, "THT/DIP", "THT/DIP").await.unwrap(), 0);

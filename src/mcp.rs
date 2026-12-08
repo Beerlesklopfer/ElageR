@@ -54,6 +54,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "recent_movements", description: "Latest stock movements of all parts.", schema: || obj(json!({"limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
         Tool { name: "list_packages", description: "Packages/footprints (gehause). Optional family filter (path as in list_package_families, sub-families included; empty string = packages without family).", schema: || obj(json!({"query": {"type": "string"}, "family": {"type": "string", "description": "e.g. IC or IC/DIP"}}), &[]), read_only: true, destructive: false },
         Tool { name: "list_package_families", description: "Package families as a tree with package counts. A family is the package's type field as a path separated by '/' (EleLa convention, e.g. 'IC/DIP' = family DIP under IC); set it with create_package/update_package type.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "set_package_family", description: "Put several packages into a family at once (path like 'Bedrahtet/DIP', created if new; '' = without family), e.g. all DIP packages under Bedrahtet/DIP. Returns the number of changed packages.", schema: || obj(json!({"package_ids": {"type": "array", "items": {"type": "integer"}}, "family": {"type": "string"}}), &["package_ids", "family"]), read_only: false, destructive: false },
         Tool { name: "rename_package_family", description: "Rename or move a package family: every package in it (and its sub-families) gets the new path instead, e.g. from 'DIP' to 'IC/DIP' moves DIP under IC; to '' removes the family from these packages (its sub-families move up one level). Sub-families landing on existing families are merged with them; merging or removing cannot be undone. Returns the number of changed packages.", schema: || obj(json!({"from": {"type": "string"}, "to": {"type": "string"}}), &["from", "to"]), read_only: false, destructive: true },
         Tool { name: "list_addresses", description: "Suppliers, manufacturers, customers (without stored passwords).", schema: || obj(json!({"query": {"type": "string"}, "role": {"type": "string", "enum": ["lieferant", "hersteller", "kunde"]}}), &[]), read_only: true, destructive: false },
         Tool { name: "create_address", description: "Create an address (supplier, manufacturer and/or customer; set the role flags). Name (Bezeichnung) is required and must be unique. Logins and bank details cannot be set here.", schema: || obj(adr_props(false), &["name"]), read_only: false, destructive: false },
@@ -511,6 +512,11 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             rows(misc::packages(db, arg_s(a, "query").as_deref(), family).await?)
         }
         "list_package_families" => serde_json::to_value(misc::package_families(db).await?)?,
+        "set_package_family" => {
+            let ids: Vec<i64> = a.get("package_ids").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+            let family = a.get("family").and_then(|v| v.as_str()).ok_or_else(|| domain::invalid("Parameter family fehlt"))?;
+            json!({"changed": misc::set_package_family(db, &actor, &ids, family).await?, "families": misc::package_families(db).await?})
+        }
         "rename_package_family" => {
             let from = arg_s(a, "from").ok_or_else(|| domain::invalid("Parameter from fehlt"))?;
             let to = a.get("to").and_then(|v| v.as_str()).ok_or_else(|| domain::invalid("Parameter to fehlt"))?;
