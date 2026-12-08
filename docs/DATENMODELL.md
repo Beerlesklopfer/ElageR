@@ -171,6 +171,15 @@ Bestand wird **pro Variante und Lagerplatz** in `bauteilkiste` geführt. Jede Me
 | `projektdoku`, `doku` | Dokumente zum Projekt bzw. allgemeine Dokumente | `Thema`, `Version`, `Revision`, `Handbuch`, `HandbuchPDF`, `Status` |
 | `opl` | Offene-Punkte-Liste | `Nummer`, `Termin`, `BStatus`, `BFortschritt`, `Bearbeiter` |
 
+**Versionierung** (EleLa-Hilfe „Projekt Version“; ElageR seit PR `feat/projekt-revisionen`)
+
+- Einfrieren: neue Zeile in `projektversion`, deren ID in `projekt.ProjektVersion_ID`; Positionen mit `ProjektVersion_ID IS NULL` bekommen sie. Ein eingefrorenes Projekt und seine Positionen sind nicht änderbar.
+- „Version ändern“: Die Projektzeile wird kopiert (Kopie: `ID_ID_Version` = Original-ID), im Original wird `ProjektVersion_ID` NULL. Das Original ist immer die Zeile mit `ID_ID_Version IS NULL`.
+- Positionen werden erst beim Ändern kopiert: Die Kopie behält die alte `ProjektVersion_ID` und bekommt `ID_ID_Version` = Original-ID, das Original die Änderung und `ProjektVersion_ID` NULL. Löschen setzt `Geloescht` = 1 (nie versionierte Positionen ohne Kopien werden wirklich gelöscht). `projektpos.Projekt_ID` zeigt immer auf das Original.
+- Aktuelle Positionen: `ID_ID_Version IS NULL AND COALESCE(Geloescht, 0) = 0`. Stand der Version V: je Kette `COALESCE(ID_ID_Version, ID)` die Zeile mit der größten `ProjektVersion_ID` ≤ V, sofern nicht gelöscht.
+- ElageR setzt beim Freigeben zusätzlich den Git-Tag `v<Version>-<Revision>` im Repository des Projektordners und schreibt `git <Tag> <Commit>` in `projektversion.Info`.
+- `projektversion.Status`: 0 NF nicht freigegeben, 1 FA Freigabe aktiv, 2 F Freigabe erteilt, 3 P Prototyp, 4 S storniert, 5 G gesperrt (Reihenfolge der Schaltflächen, noch gegen eine echte EleLa-Datenbank zu prüfen).
+
 **Bedarfsrechnung** (EleLa „Prüfe Menge für Produktion“)
 
 - Bedarf je Variante = Σ `projektpos.Menge` × Anzahl Geräte, ohne Positionen mit `Status IN (3,5,6)`.

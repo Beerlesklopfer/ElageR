@@ -58,7 +58,7 @@ pub async fn overview(db: &Db) -> Result<Overview> {
         lagerwert: n("SELECT COALESCE(SUM(v.EPreis * k.Menge), 0) FROM bauteilkiste k JOIN bauteilvariante v ON v.ID = k.BauteilVariante_ID").await?,
         unter_mindestmenge: n("SELECT COUNT(*) FROM bauteilkiste WHERE MengeMin > 0 AND MengeMin >= COALESCE(Menge, 0)").await? as i64,
         bestellungen_offen: n("SELECT COUNT(*) FROM bestellen WHERE Status IN (0,1,2,5) AND (Archiv = 0 OR Archiv IS NULL)").await? as i64,
-        projekte: n("SELECT COUNT(*) FROM projekt").await? as i64,
+        projekte: n("SELECT COUNT(*) FROM projekt WHERE ID_ID_Version IS NULL").await? as i64,
         kisten: n("SELECT COUNT(*) FROM kiste").await? as i64,
         letzte_bewegungen: super::stock::recent_movements(db, 10).await?,
     })

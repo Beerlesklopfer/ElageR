@@ -339,7 +339,8 @@ pub async fn part_detail(db: &Db, id: i64) -> Result<PartDetail> {
         .query(
             "SELECT p.ID, p.Bezeichnung, COUNT(*) AS positionen, SUM(pp.Menge) AS menge \
              FROM projektpos pp JOIN projekt p ON p.ID = pp.Projekt_ID \
-             WHERE pp.Bauteil_ID = ? GROUP BY p.ID, p.Bezeichnung ORDER BY p.Bezeichnung",
+             WHERE pp.Bauteil_ID = ? AND pp.ID_ID_Version IS NULL AND COALESCE(pp.Geloescht, 0) = 0 \
+             GROUP BY p.ID, p.Bezeichnung ORDER BY p.Bezeichnung",
             &p,
         )
         .await?;

@@ -113,7 +113,7 @@ pub async fn search(db: &Db, q: &str, limit: i64) -> Result<Vec<Hit>> {
 
     for (kind, sql, subcol) in [
         ("kiste", "SELECT ID, Bezeichnung, Lagerort AS sub FROM kiste WHERE LOWER(Bezeichnung) LIKE ? OR LOWER(Lagerort) LIKE ? OR LOWER(Barcode) LIKE ?", 3),
-        ("projekt", "SELECT ID, Bezeichnung, Auftrag AS sub FROM projekt WHERE LOWER(Bezeichnung) LIKE ? OR LOWER(Auftrag) LIKE ? OR LOWER(SNr) LIKE ?", 3),
+        ("projekt", "SELECT ID, Bezeichnung, Auftrag AS sub FROM projekt WHERE ID_ID_Version IS NULL AND (LOWER(Bezeichnung) LIKE ? OR LOWER(Auftrag) LIKE ? OR LOWER(SNr) LIKE ?)", 3),
         ("adresse", "SELECT ID, Bezeichnung, Firma AS sub FROM adr WHERE LOWER(Bezeichnung) LIKE ? OR LOWER(Firma) LIKE ? OR LOWER(Name) LIKE ?", 3),
         ("gehaeuse", "SELECT ID, Bezeichnung, Typ AS sub FROM gehause WHERE LOWER(Bezeichnung) LIKE ? OR LOWER(Normbez) LIKE ? OR LOWER(Herstellerbez) LIKE ?", 3),
         ("wissen", "SELECT ID, Bezeichnung, Thema AS sub FROM wissen WHERE LOWER(Bezeichnung) LIKE ? OR LOWER(Thema) LIKE ? OR LOWER(Beschreibung) LIKE ?", 3),
