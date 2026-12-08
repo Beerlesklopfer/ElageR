@@ -149,10 +149,10 @@ async fn assign_in_tx(tx: &mut crate::db::Tx, table: &str, tabelle: &str, label:
         Some(f) if Some(f) == current => return Ok(()),
         Some(f) => {
             let r = tx
-                .query_one("SELECT ID, ID_ID FROM foto WHERE ID = ?", &[Value::Int(f)])
+                .query_one("SELECT ID, ID_ID, Tabelle FROM foto WHERE ID = ?", &[Value::Int(f)])
                 .await?
                 .ok_or_else(|| not_found(format!("Bild #{f} nicht gefunden")))?;
-            let own = current.is_some() && r.int("id_id") == current;
+            let own = (current.is_some() && r.int("id_id") == current) || orphan(tx, &r, tabelle).await?;
             let new = if own {
                 f
             } else {
@@ -183,6 +183,50 @@ async fn assign_in_tx(tx: &mut crate::db::Tx, table: &str, tabelle: &str, label:
     };
     crud::update(tx, table, id, &crate::data! {"foto_id" => v}).await?;
     Ok(())
+}
+
+/// Checks a planned [`assign`] before anything else of the row is written, so a
+/// combined change (fields and picture) does not stop halfway: the picture
+/// exists, and removing the main picture is refused while further ones hang on it.
+/// `id` None: a row about to be created.
+pub async fn precheck(db: &Db, kind_name: &str, id: Option<i64>, photo: Option<i64>) -> Result<()> {
+    let (table, _, label) = kind(kind_name)?;
+    match (photo, id) {
+        (Some(f), _) => {
+            if crud::get(db, "foto", f).await?.is_none() {
+                return Err(not_found(format!("Bild #{f} nicht gefunden")));
+            }
+        }
+        (None, Some(id)) => {
+            let row = crud::get(db, table, id).await?.ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
+            if let Some(c) = main_of(&row) {
+                let n = db.scalar("SELECT COUNT(*) AS n FROM foto WHERE ID_ID = ?", &[Value::Int(c)]).await?.as_i64().unwrap_or(0);
+                if n > 0 {
+                    return Err(invalid(format!(
+                        "{label} hat noch {n} weitere(s) Bild(er) – erst ein anderes Hauptbild wählen oder das Bild löschen"
+                    )));
+                }
+            }
+        }
+        (None, None) => {}
+    }
+    Ok(())
+}
+
+/// A main picture of this kind that no row uses any more (e.g. after its row
+/// removed it): taken over instead of copied, so such pictures do not pile up.
+async fn orphan(tx: &mut crate::db::Tx, r: &crate::db::Row, tabelle: &str) -> Result<bool> {
+    if r.int("id_id").is_some() || !r.text("tabelle").is_some_and(|t| t.eq_ignore_ascii_case(tabelle)) {
+        return Ok(false);
+    }
+    let Some(f) = r.int("id") else { return Ok(false) };
+    let tables: Vec<String> = tx.schema.tables.iter().filter(|(_, ti)| ti.has("foto_id")).map(|(n, _)| n.clone()).collect();
+    for t in &tables {
+        if tx.query_one(&format!("SELECT ID FROM {t} WHERE Foto_ID = ?"), &[Value::Int(f)]).await?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Deletes a picture. If it heads a group, its oldest further picture
