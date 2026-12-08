@@ -72,7 +72,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "read_file", description: "Text content of a document file (KiCad schematic/PCB, Gerber, CSV, TXT …) by path as returned by project_files or stored in EleLa. Max 512 KiB; binary files (PDF, images) are refused.", schema: || obj(json!({"path": {"type": "string"}}), &["path"]), read_only: true, destructive: false },
         Tool { name: "get_project", description: "Project with its BOM positions and available stock per position.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "project_revisions", description: "Revisions of a project (EleLa projektversion, each tagged v<Version>-<Revision> in the project folder's git repository): versions with status, tag and commit, the repository state (branch, uncommitted changes, tags) and whether the project is frozen. With version_id: the BOM positions as frozen in that version.", schema: || obj(json!({"project_id": {"type": "integer"}, "version_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
-        Tool { name: "release_project_revision", description: "Release a revision: requires a clean git working tree in the project folder; creates the annotated tag v<version>-<revision>, a projektversion row and freezes the project and its BOM (no changes until start_new_revision). Projects without a folder are frozen without a tag. Ask the user before calling. Status: 0 not released, 1 release active, 2 released (default), 3 prototype, 4 cancelled, 5 locked.", schema: || obj(json!({"project_id": {"type": "integer"}, "version": {"type": "string", "description": "e.g. 1.0"}, "revision": {"type": "string", "description": "e.g. A"}, "name": {"type": "string"}, "description": {"type": "string"}, "editor": {"type": "string"}, "status": {"type": "integer"}}), &["project_id", "version", "revision"]), read_only: false, destructive: false },
+        Tool { name: "release_project_revision", description: "Release a revision: requires a clean git working tree (without_tag: freeze without tag) in the project folder; creates the annotated tag v<version>-<revision>, a projektversion row and freezes the project and its BOM (no changes until start_new_revision). Projects without a folder are frozen without a tag. Ask the user before calling. Status: 0 not released, 1 release active, 2 released (default), 3 prototype, 4 cancelled, 5 locked.", schema: || obj(json!({"project_id": {"type": "integer"}, "version": {"type": "string", "description": "e.g. 1.0"}, "revision": {"type": "string", "description": "e.g. A"}, "name": {"type": "string"}, "description": {"type": "string"}, "editor": {"type": "string"}, "status": {"type": "integer"}, "without_tag": {"type": "boolean", "description": "freeze in the database only, without git tag (only when the user agreed)"}}), &["project_id", "version", "revision"]), read_only: false, destructive: false },
         Tool { name: "start_new_revision", description: "Make a frozen project editable again (EleLa \"Version ändern\"); the released state stays available as version. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: false, destructive: false },
         Tool { name: "init_project_repo", description: "Create a git repository in the project folder (KiCad .gitignore, all files in a first commit). Refused when the folder already is or lies in a repository. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: false, destructive: false },
         Tool { name: "project_summary", description: "Summed bill of materials (Summenstückliste) for N boards: one line per part variant with designators, values, package, quantity per board and total, stock, shortfall, cheapest supplier offer (supplier, order number, piece price, order quantity, cost) and the total cost of the missing parts.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number", "default": 1}}), &["project_id"]), read_only: true, destructive: false },
@@ -511,8 +511,9 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 beschreibung: arg_s(a, "description"),
                 bearbeiter: arg_s(a, "editor"),
                 status: arg_i(a, "status"),
+                ohne_tag: arg_b(a, "without_tag").unwrap_or(false),
             };
-            let dir = crate::api::project_folder(st, id).await.map_err(|e| e.into_inner())?;
+            let dir = if r.ohne_tag { None } else { crate::api::project_folder(st, id).await.map_err(|e| e.into_inner())? };
             serde_json::to_value(domain::revisions::release(db, &actor, id, &r, dir).await?)?
         }
         "start_new_revision" => {
@@ -525,6 +526,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 .await
                 .map_err(|e| e.into_inner())?
                 .ok_or_else(|| domain::invalid("Für dieses Projekt ist kein Projektordner eingetragen"))?;
+            crate::api::refuse_doc_root(st, &dir).map_err(|e| e.into_inner())?;
             json!({"commit": domain::revisions::init_repo(db, &actor, id, &dir).await?, "folder": dir.display().to_string()})
         }
         "project_summary" => serde_json::to_value(projects::summary(db, need_i(a, "project_id")?, arg_f(a, "quantity").unwrap_or(1.0)).await?)?,

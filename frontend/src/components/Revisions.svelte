@@ -19,8 +19,11 @@
   let bom = $state(null);
   let bomOpen = $state(false);
 
+  // answers for a project that is no longer shown are dropped
+  let seq = 0;
   async function load() {
-    try { ov = await api.get(`/projects/${projectId}/revisions`); } catch (e) { fail(e); }
+    const n = ++seq, id = projectId;
+    try { const r = await api.get(`/projects/${id}/revisions`); if (n === seq) ov = r; } catch (e) { if (n === seq) fail(e); }
   }
   $effect(() => { projectId; ov = null; load(); });
 
@@ -42,15 +45,19 @@
     { key: 'status', label: t('common.status'), type: 'select', options: statusOpts, numeric: true },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
   ]);
-  function openRelease() {
+  // a folder without usable repository: freezing without tag stays possible (EleLa way)
+  const noTag = $derived(!!ov?.folder && (!!ov?.repo_error || !ov?.repo?.repo));
+  let withoutTag = $state(false);
+  function openRelease(without = false) {
     relError = null;
+    withoutTag = without;
     relValues = { ...suggest(), status: 2 };
     relOpen = true;
   }
   async function release(v) {
     relError = null;
     try {
-      const r = await api.post(`/projects/${projectId}/revisions`, { ...relValues, ...v });
+      const r = await api.post(`/projects/${projectId}/revisions`, { ...relValues, ...v, ohne_tag: withoutTag });
       toast(r.tag ? t('revisions.released_tag', { tag: r.tag }) : t('revisions.released'));
       await load(); onchange();
     } catch (e) { relError = e.message; throw e; }
@@ -91,7 +98,10 @@
     {#if ov.frozen}
       <button class="btn" onclick={unfreeze} disabled={busy}>{t('revisions.unfreeze')}</button>
     {:else}
-      <button class="btn primary" onclick={openRelease} disabled={busy || (repo && repo.changes.length > 0) || (!!ov.folder && !repo)}>{t('revisions.release')}</button>
+      {#if noTag}
+        <button class="btn" onclick={() => openRelease(true)} disabled={busy} title={t('revisions.without_tag_hint')}>{t('revisions.without_tag')}</button>
+      {/if}
+      <button class="btn primary" onclick={() => openRelease(false)} disabled={busy || noTag || (repo && repo.changes.length > 0)}>{t('revisions.release')}</button>
     {/if}
   </div>
 
@@ -164,7 +174,7 @@
   {/if}
 {/if}
 
-<FormDialog bind:open={relOpen} title={t('revisions.release')} fields={relFields} values={relValues} onsave={release} saveLabel={t('revisions.release')} error={relError} />
+<FormDialog bind:open={relOpen} title={withoutTag ? t('revisions.without_tag') : t('revisions.release')} fields={relFields} values={relValues} onsave={release} saveLabel={t('revisions.release')} error={relError} />
 
 {#if bom}
   <Modal bind:open={bomOpen} width={760} title={`${t('projects.bom')} ${bom.v.label}`}>

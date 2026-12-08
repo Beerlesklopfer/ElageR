@@ -14,6 +14,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Fehlerbehebung: Projektliste, Stückliste, Bedarfsrechnung, Summenstückliste, Fertigung und „verwendet in Projekten“ zählten in EleLa versionierte Projekte doppelt (Versionskopien von Projekt und Positionen sowie gelöschte Positionen). Sie zeigen jetzt nur den aktuellen Stand.
 - KI-Schnittstelle: neue Werkzeuge `project_revisions` (mit `version_id`: Stückliste dieser Version), `release_project_revision`, `start_new_revision`, `init_project_repo`.
 - git läuft als externes Programm (`ELAGER_GIT` überschreibt den Pfad) ohne Hooks und Dateisystem-Monitor; ohne eingerichtete Git-Identität werden Benutzer und Rechner von ElageR als Autor verwendet. Tags werden nicht gepusht.
+- Nach Review: Repositories, deren eigene Konfiguration Git-Filter (clean/smudge/process) definiert oder deren `.git` woanders liegt, werden abgelehnt – sonst könnte ein beschreibbarer Projektordner ElageR Programme ausführen lassen. Hooks sind über `core.hooksPath=/dev/null` (Windows `NUL`) abgeschaltet statt über einen Ordner im gemeinsamen Temp-Verzeichnis.
+- Das Revisions-ZIP lässt dieselben Dateien weg, die ElageR nie ausliefert (versteckte Ordner wie `.ssh/`, `.env`, `*.ini`, `*.sq3`, `*.db`, `*.pem` …); die Standard-`.gitignore` schließt sie aus. Ein ganzer freigegebener Dokumentordner wird nie zum Repository.
+- „Ohne Git-Tag einfrieren“ (MCP: `without_tag`), wenn der Projektordner nicht erreichbar oder kein Repository ist. Freigeben stempelt die eingefrorenen Positionen (`IDGUIDT`/`AendDatum`) wie jede Änderung. Speichern einer unveränderten Position legt keine Versionskopie an. Ein abgebrochenes „Repository anlegen“ hinterlässt kein halbes Repository. Tags in SHA-256-Repositories werden richtig gelesen.
+- Globale Suche und Übersicht zählen Versionskopien von Projekten nicht mehr mit.
 
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 

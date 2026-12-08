@@ -621,4 +621,6 @@ export default {
   'revisions.empty': "Aucune révision validée.",
   'revisions.foreign_tags': "Autres tags du dépôt",
   'revisions.foreign_hint': "Ces tags n'appartiennent à aucune version de la base de données.",
+  'revisions.without_tag': "Figer sans tag Git",
+  'revisions.without_tag_hint': "Fige le projet et la nomenclature uniquement dans la base de données (comme EleLa), sans tag dans le dépôt.",
 };

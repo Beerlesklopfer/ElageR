@@ -977,7 +977,7 @@ async fn project_release(
     Path(id): Path<i64>,
     Json(b): Json<domain::revisions::NewRevision>,
 ) -> R<domain::revisions::Released> {
-    let dir = project_folder(&st, id).await?;
+    let dir = if b.ohne_tag { None } else { project_folder(&st, id).await? };
     Ok(Json(domain::revisions::release(&st.db, &a, id, &b, dir).await?))
 }
 
@@ -1021,10 +1021,22 @@ async fn project_revision_archive(State(st): State<Shared>, Path((id, vid)): Pat
         .into_response())
 }
 
+/// A whole document root (e.g. the home folder) is never put under version control.
+pub fn refuse_doc_root(st: &AppState, dir: &std::path::Path) -> Result<(), ApiError> {
+    if st.files.roots.iter().any(|r| std::fs::canonicalize(dir).is_ok_and(|d| &d == r)) {
+        return Err(DomainError::Conflict(
+            "Der Projektordner ist ein ganzer freigegebener Dokumentordner – ein Repository legt ElageR nur in einem Projektordner an".into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
 async fn project_repo_init(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
     let dir = project_folder(&st, id)
         .await?
         .ok_or_else(|| DomainError::Conflict("Für dieses Projekt ist kein Projektordner eingetragen".into()))?;
+    refuse_doc_root(&st, &dir)?;
     let commit = domain::revisions::init_repo(&st.db, &a, id, &dir).await?;
     Ok(Json(json!({"ok": true, "commit": commit, "folder": dir.display().to_string()})))
 }

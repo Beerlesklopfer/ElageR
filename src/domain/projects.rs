@@ -547,7 +547,11 @@ pub async fn order_missing(db: &Db, actor: &Actor, id: i64, quantity: f64) -> Re
     Ok(created)
 }
 
-pub async fn create(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
+pub async fn create(db: &Db, actor: &Actor, mut data: Data) -> Result<i64> {
+    // versioning columns only change through freezing/unfreezing
+    for k in ["id_id_version", "projektversion_id"] {
+        data.shift_remove(k);
+    }
     if data.get("bezeichnung").and_then(Value::to_text).map(|s| s.trim().is_empty()).unwrap_or(true) {
         return Err(invalid("Bezeichnung fehlt"));
     }

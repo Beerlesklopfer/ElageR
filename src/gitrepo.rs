@@ -5,9 +5,11 @@
 //! `v<Version>-<Revision>` in the project's own repository.
 //!
 //! Runs the `git` program (Git for Windows on Windows; `ELAGER_GIT` overrides
-//! the path). Hooks and the file-system monitor are switched off for every
-//! call: the folder comes from the database, and a repository there must not
-//! make ElageR run programs it names.
+//! the path). The folder comes from the database and may be writable by others
+//! (shared or synced folders), so a repository there must not make ElageR run
+//! programs it names: hooks and the file-system monitor are switched off for
+//! every call, and repositories whose own configuration defines filter drivers
+//! (clean/smudge/process commands) or whose `.git` points elsewhere are refused.
 
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
@@ -15,8 +17,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-/// Longest a single git call may take (network shares can be slow).
+/// Longest a git call may take (network shares can be slow).
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// Longest for calls that read every file (`add -A`, `archive`).
+const TIMEOUT_LONG: Duration = Duration::from_secs(900);
 
 /// `.gitignore` written into a new repository: KiCad's local and generated files.
 pub const KICAD_GITIGNORE: &str = "\
@@ -35,6 +39,18 @@ fp-info-cache
 .history/
 # SolidCraft / FreeCAD backups
 *.FCBak
+# Never versioned (ElageR does not serve these files either)
+*.ini
+*.ini.bak
+*.sq3
+*.sqlite
+*.sqlite3
+*.db
+*.env
+*.pem
+.env
+.ssh/
+.gnupg/
 # Operating systems
 .DS_Store
 Thumbs.db
@@ -65,13 +81,21 @@ impl Out {
 
 /// Runs git in `dir`. `identity` supplies author/committer when the user has none configured.
 async fn run(dir: &Path, args: &[&str], identity: Option<&(String, String)>) -> Result<Out> {
+    run_t(dir, args, identity, TIMEOUT).await
+}
+
+/// Hooks directory nobody can create files in: no hook can run.
+#[cfg(not(windows))]
+const NO_HOOKS: &str = "/dev/null";
+#[cfg(windows)]
+const NO_HOOKS: &str = "NUL";
+
+async fn run_t(dir: &Path, args: &[&str], identity: Option<&(String, String)>, timeout: Duration) -> Result<Out> {
     let mut cmd = tokio::process::Command::new(program());
-    // A hooks directory that does not exist: no hook can run.
-    let no_hooks = std::env::temp_dir().join("elager-no-git-hooks");
     cmd.arg("-C")
         .arg(dir)
         .arg("-c")
-        .arg(format!("core.hooksPath={}", no_hooks.display()))
+        .arg(format!("core.hooksPath={NO_HOOKS}"))
         .args(["-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]);
     if let Some((name, mail)) = identity {
         cmd.arg("-c").arg(format!("user.name={name}")).arg("-c").arg(format!("user.email={mail}"));
@@ -89,8 +113,8 @@ async fn run(dir: &Path, args: &[&str], identity: Option<&(String, String)>) -> 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = match tokio::time::timeout(TIMEOUT, cmd.output()).await {
-        Err(_) => bail!("git hat nach {} Sekunden nicht geantwortet", TIMEOUT.as_secs()),
+    let out = match tokio::time::timeout(timeout, cmd.output()).await {
+        Err(_) => bail!("git hat nach {} Sekunden nicht geantwortet", timeout.as_secs()),
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             bail!("git nicht gefunden (Git installieren oder ELAGER_GIT auf das Programm setzen)")
         }
@@ -101,7 +125,11 @@ async fn run(dir: &Path, args: &[&str], identity: Option<&(String, String)>) -> 
 }
 
 async fn must(dir: &Path, args: &[&str], identity: Option<&(String, String)>) -> Result<Out> {
-    let o = run(dir, args, identity).await?;
+    must_t(dir, args, identity, TIMEOUT).await
+}
+
+async fn must_t(dir: &Path, args: &[&str], identity: Option<&(String, String)>, timeout: Duration) -> Result<Out> {
+    let o = run_t(dir, args, identity, timeout).await?;
     if !o.ok {
         bail!("git {}: {}", args.first().unwrap_or(&""), o.reason());
     }
@@ -181,6 +209,7 @@ pub async fn state(dir: &Path) -> Result<RepoState> {
         st.parent_repo = Some(top.display().to_string());
         return Ok(st);
     }
+    check_safe(dir).await?;
     st.repo = true;
     let b = run(dir, &["symbolic-ref", "--short", "-q", "HEAD"], None).await?;
     st.branch = b.ok.then(|| b.text()).filter(|s| !s.is_empty());
@@ -204,7 +233,7 @@ pub async fn tags(dir: &Path) -> Result<Vec<Tag>> {
         &[
             "for-each-ref",
             "--sort=-creatordate",
-            "--format=%(refname:short)%09%(*objectname)%(objectname)%09%(objecttype)%09%(creatordate:iso-strict)%09%(contents:subject)",
+            "--format=%(refname:short)%09%(*objectname)%09%(objectname)%09%(objecttype)%09%(creatordate:iso-strict)%09%(contents:subject)",
             "refs/tags/v*",
         ],
         None,
@@ -212,13 +241,13 @@ pub async fn tags(dir: &Path) -> Result<Vec<Tag>> {
     .await?;
     let mut out = Vec::new();
     for l in o.text().lines() {
-        let f: Vec<&str> = l.splitn(5, '\t').collect();
-        if f.len() < 5 {
+        let f: Vec<&str> = l.splitn(6, '\t').collect();
+        if f.len() < 6 {
             continue;
         }
-        // annotated: "%(*objectname)%(objectname)" = commit followed by the tag object's id
-        let commit = if f[2] == "tag" { f[1].get(..40).unwrap_or(f[1]) } else { f[1] };
-        out.push(Tag { name: f[0].into(), commit: commit.into(), date: f[3].into(), subject: f[4].into() });
+        // annotated tag: the peeled commit; lightweight: the object itself
+        let commit = if f[3] == "tag" { f[1] } else { f[2] };
+        out.push(Tag { name: f[0].into(), commit: commit.into(), date: f[4].into(), subject: f[5].into() });
     }
     Ok(out)
 }
@@ -250,13 +279,25 @@ pub async fn init(dir: &Path, user: &str, computer: &str, message: &str) -> Resu
     }
     must(dir, &["init", "-q", "-b", "main"], None).await?;
     let gi = dir.join(".gitignore");
-    if !gi.exists() {
-        tokio::fs::write(&gi, KICAD_GITIGNORE).await?;
+    let wrote_gi = !gi.exists();
+    let done = async {
+        if wrote_gi {
+            tokio::fs::write(&gi, KICAD_GITIGNORE).await?;
+        }
+        must_t(dir, &["add", "-A"], None, TIMEOUT_LONG).await?;
+        let id = identity_for(dir, user, computer).await?;
+        must_t(dir, &["commit", "-q", "--allow-empty", "-m", message], id.as_ref(), TIMEOUT_LONG).await?;
+        Ok::<_, anyhow::Error>(must(dir, &["rev-parse", "HEAD"], None).await?.text())
     }
-    must(dir, &["add", "-A"], None).await?;
-    let id = identity_for(dir, user, computer).await?;
-    must(dir, &["commit", "-q", "--allow-empty", "-m", message], id.as_ref()).await?;
-    Ok(must(dir, &["rev-parse", "HEAD"], None).await?.text())
+    .await;
+    if done.is_err() {
+        // leave the folder as it was: a half-made repository blocks the next attempt
+        let _ = tokio::fs::remove_dir_all(dir.join(".git")).await;
+        if wrote_gi {
+            let _ = tokio::fs::remove_file(&gi).await;
+        }
+    }
+    done
 }
 
 /// Tag name for a revision: `v<version>-<revision>`.
@@ -323,9 +364,60 @@ pub async fn archive_zip(dir: &Path, tag: &str, prefix: &str) -> Result<Vec<u8>>
     if tag_commit(dir, tag).await?.is_none() {
         bail!("Tag {tag} gibt es im Repository nicht");
     }
+    check_safe(dir).await?;
+    let rev = format!("refs/tags/{tag}");
+    // the same files ElageR never serves stay out of the archive
+    let files = must_t(dir, &["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", &rev], None, TIMEOUT_LONG).await?;
+    let hidden: Vec<String> = files
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|f| !f.is_empty())
+        .map(|f| String::from_utf8_lossy(f).into_owned())
+        .filter(|f| withheld(f))
+        .map(|f| format!(":(exclude,literal){f}"))
+        .collect();
     let pre = format!("--prefix={prefix}/");
-    let o = must(dir, &["archive", "--format=zip", &pre, &format!("refs/tags/{tag}")], None).await?;
+    let mut args = vec!["archive", "--format=zip", pre.as_str(), rev.as_str(), "--", "."];
+    args.extend(hidden.iter().map(String::as_str));
+    // many excludes would not fit on a command line
+    if hidden.len() > 2000 {
+        bail!("Revision enthält zu viele gesperrte Dateien für ein Archiv");
+    }
+    let o = must_t(dir, &args, None, TIMEOUT_LONG).await?;
     Ok(o.stdout)
+}
+
+/// A file of the repository ElageR does not hand out: hidden components
+/// (`.ssh/…`, `.env`; `.gitignore`/`.gitattributes` excepted) and sensitive names.
+fn withheld(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.iter().any(|c| c.starts_with('.') && !matches!(*c, ".gitignore" | ".gitattributes"))
+        || parts.last().is_some_and(|n| crate::files::sensitive_name(n))
+}
+
+/// Refuses repositories that could make git run programs or act on another
+/// repository: filter drivers in the repository's own configuration, a `.git`
+/// that is not the folder's own directory. The user's global configuration is trusted.
+async fn check_safe(dir: &Path) -> Result<()> {
+    let gd = must(dir, &["rev-parse", "--absolute-git-dir"], None).await?.text();
+    if !same_dir(Path::new(&gd), &dir.join(".git")) {
+        bail!("Das Repository des Projektordners liegt woanders ({gd}); ElageR arbeitet nur mit einem eigenen .git-Ordner");
+    }
+    let o = run(dir, &["config", "--show-scope", "--includes", "--name-only", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"], None).await?;
+    let local: Vec<String> = o
+        .text()
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(scope, _)| matches!(*scope, "local" | "worktree"))
+        .map(|(_, k)| k.to_string())
+        .collect();
+    if !local.is_empty() {
+        bail!(
+            "Das Repository definiert eigene Git-Filter ({}); aus Sicherheitsgründen arbeitet ElageR damit nicht",
+            local.join(", ")
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -387,6 +479,14 @@ mod tests {
         std::fs::remove_file(d.join("neu.txt")).unwrap();
         std::fs::remove_dir(&sub).unwrap();
 
+        // sensitive files committed by force never leave through the archive
+        std::fs::write(d.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(d.join("EleLa.ini"), "Password=x").unwrap();
+        must(&d, &["add", "-f", ".env", "EleLa.ini"], None).await.unwrap();
+        let id = Some(("T".to_string(), "t@pc".to_string()));
+        must(&d, &["commit", "-q", "-m", "secrets"], id.as_ref()).await.unwrap();
+        let first = must(&d, &["rev-parse", "HEAD"], None).await.unwrap().text();
+
         let c = create_tag(&d, "v1.0-A", "Rev A\n\nDetails", "T", "pc").await.unwrap();
         assert_eq!(c, first);
         assert!(create_tag(&d, "v1.0-A", "nochmal", "T", "pc").await.is_err());
@@ -399,7 +499,21 @@ mod tests {
         assert!(zip.starts_with(b"PK"));
         let want: &[u8] = b"Board-v1.0-A/Board.kicad_pro";
         assert!(zip.windows(want.len()).any(|w| w == want));
+        assert!(!zip.windows(4).any(|w| w == b".env") && !zip.windows(9).any(|w| w == b"EleLa.ini"), "sensitive files in archive");
+        let gi: &[u8] = b"Board-v1.0-A/.gitignore";
+        assert!(zip.windows(gi.len()).any(|w| w == gi));
         assert!(archive_zip(&d, "v9-Z", "x").await.is_err());
+
+        // a filter driver in the repository's own config: refused before git could run it
+        let marker = tmp.path().join("ran");
+        must(&d, &["config", "filter.x.clean", &format!("touch {}", marker.display())], None).await.unwrap();
+        std::fs::write(d.join(".gitattributes"), "* filter=x\n").unwrap();
+        let e = state(&d).await.unwrap_err().to_string();
+        assert!(e.contains("filter.x.clean"), "{e}");
+        assert!(archive_zip(&d, "v1.0-A", "x").await.is_err());
+        assert!(!marker.exists(), "filter ran");
+        must(&d, &["config", "--unset", "filter.x.clean"], None).await.unwrap();
+        std::fs::remove_file(d.join(".gitattributes")).unwrap();
 
         delete_tag(&d, "v1.0-A").await.unwrap();
         assert!(tags(&d).await.unwrap().is_empty());

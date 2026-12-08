@@ -667,4 +667,6 @@ export default {
   'revisions.empty': "No revision released yet.",
   'revisions.foreign_tags': "Other tags in the repository",
   'revisions.foreign_hint': "These tags belong to no version in the database.",
+  'revisions.without_tag': "Freeze without git tag",
+  'revisions.without_tag_hint': "Freezes project and BOM in the database only (as EleLa does), without a tag in the repository.",
 };

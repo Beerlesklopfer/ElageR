@@ -621,4 +621,6 @@ export default {
   'revisions.empty': "Nenhuma revisão liberada ainda.",
   'revisions.foreign_tags': "Outras tags no repositório",
   'revisions.foreign_hint': "Estas tags não pertencem a nenhuma versão do banco de dados.",
+  'revisions.without_tag': "Congelar sem tag Git",
+  'revisions.without_tag_hint': "Congela o projeto e a lista de materiais apenas no banco de dados (como o EleLa), sem tag no repositório.",
 };

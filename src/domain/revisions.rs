@@ -120,11 +120,31 @@ pub async fn update_position(tx: &mut Tx, pp: &Row, mut data: Data) -> Result<()
     if data.is_empty() {
         return Ok(());
     }
+    // saving without a real change must not add version copies
+    let changed = data.iter().any(|(k, v)| match pp.get(k) {
+        Some(old) => !same_value(old, v),
+        None => tx.schema.table("projektpos").is_some_and(|t| t.col(k).is_some()),
+    });
+    if !changed {
+        return Ok(());
+    }
     if let Some((k, v)) = preserve(tx, pp).await? {
         data.insert(k, v);
     }
     crud::update(tx, "projektpos", pp.int("id").unwrap_or(0), &data).await?;
     Ok(())
+}
+
+/// Stored value and new value mean the same (numbers by value, empty text = NULL).
+fn same_value(old: &Value, new: &Value) -> bool {
+    let empty = |v: &Value| matches!(v, Value::Null) || v.to_text().is_some_and(|t| t.is_empty());
+    if empty(old) && empty(new) {
+        return true;
+    }
+    if let (Some(a), Some(b)) = (old.as_f64(), new.as_f64()) {
+        return (a - b).abs() < 1e-12;
+    }
+    old.to_text() == new.to_text()
 }
 
 /// Removes a current position: deleted for good when no version knows it,
@@ -216,6 +236,9 @@ pub struct NewRevision {
     pub bearbeiter: Option<String>,
     /// `projektversion.Status`, default 2 (Freigabe erteilt).
     pub status: Option<i64>,
+    /// Freeze in the database only, without a git tag (folder unavailable or no repository).
+    #[serde(default)]
+    pub ohne_tag: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -234,9 +257,14 @@ pub async fn prepare(db: &Db, id: i64, r: &NewRevision) -> Result<String> {
             return Err(invalid(format!("Status {s} unbekannt (0–5)")));
         }
     }
-    let mut tx = db.begin("").await?;
-    ensure_editable(&mut tx, id).await?;
-    drop(tx);
+    // read-only pre-check; freeze() checks again under the row lock
+    let p = crud::get(db, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
+    if p.int("id_id_version").is_some() {
+        return Err(conflict(format!("Projekt #{id} ist ein älterer Versionsstand und kann nicht freigegeben werden")));
+    }
+    if let Some(f) = frozen(db, &p).await? {
+        return Err(conflict(format!("Projekt ist schon als Version {} eingefroren – erst „Neue Revision beginnen“", f.label)));
+    }
     let same = db
         .scalar(
             "SELECT COUNT(*) AS n FROM projektversion WHERE Projekt_ID = ? AND Version = ? AND Revision = ? AND COALESCE(Geloescht, 0) = 0",
@@ -286,13 +314,20 @@ pub async fn freeze(db: &Db, actor: &Actor, id: i64, r: &NewRevision, git: Optio
     }
     let vid = crud::insert(&mut tx, "projektversion", &d).await?;
     crud::update(&mut tx, "projekt", id, &crate::data! {"projektversion_id" => vid}).await?;
-    let n = tx
-        .execute(
-            "UPDATE projektpos SET ProjektVersion_ID = ? WHERE Projekt_ID = ? AND ProjektVersion_ID IS NULL AND ID_ID_Version IS NULL",
-            &[Value::Int(vid), Value::Int(id)],
+    // row by row, so IDGUIDT/AendDatum are stamped like any EleLa change
+    let ids: Vec<i64> = tx
+        .query(
+            "SELECT ID FROM projektpos WHERE Projekt_ID = ? AND ProjektVersion_ID IS NULL AND ID_ID_Version IS NULL ORDER BY ID",
+            &[Value::Int(id)],
         )
         .await?
-        .rows_affected;
+        .iter()
+        .filter_map(|r| r.int("id"))
+        .collect();
+    for pid in &ids {
+        crud::update(&mut tx, "projektpos", *pid, &crate::data! {"projektversion_id" => vid}).await?;
+    }
+    let n = ids.len() as u64;
     tx.commit().await?;
     Ok(Released { version_id: vid, tag: git.map(|g| g.0.to_string()), commit: git.map(|g| g.1.to_string()), positionen: n })
 }
@@ -403,7 +438,7 @@ pub async fn overview(db: &Db, id: i64, dir: std::result::Result<Option<std::pat
 /// database step removes the tag again.
 pub async fn release(db: &Db, actor: &Actor, id: i64, r: &NewRevision, dir: Option<std::path::PathBuf>) -> Result<Released> {
     let tag = prepare(db, id, r).await?;
-    let Some(dir) = dir else {
+    let Some(dir) = dir.filter(|_| !r.ohne_tag) else {
         return freeze(db, actor, id, r, None).await;
     };
     let p = crud::get(db, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
@@ -507,6 +542,13 @@ mod tests {
         let pp = editable_position(&mut tx, c2).await.unwrap();
         retire_position(&mut tx, &pp).await.unwrap();
         tx.commit().await.unwrap();
+        // saving C1 unchanged adds no further copy
+        let mut tx = db.begin("t").await.unwrap();
+        let pp = editable_position(&mut tx, c1).await.unwrap();
+        update_position(&mut tx, &pp, data! {"wert" => "10u", "symbol" => "C1"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let copies = db.scalar("SELECT COUNT(*) AS n FROM projektpos WHERE ID_ID_Version = ?", &[Value::Int(c1)]).await.unwrap().as_i64();
+        assert_eq!(copies, Some(1));
         let c3 = ins(&db, "projektpos", data! {"projekt_id" => pj, "symbol" => "C3", "wert" => "47n"}).await;
         assert_eq!(current(&db, pj).await, ["C1=10u", "C3=47n", "R1=10k"]);
 

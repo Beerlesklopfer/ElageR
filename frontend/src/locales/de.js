@@ -667,4 +667,6 @@ export default {
   'revisions.empty': "Noch keine Revision freigegeben.",
   'revisions.foreign_tags': "Weitere Tags im Repository",
   'revisions.foreign_hint': "Diese Tags gehören zu keiner Version in der Datenbank.",
+  'revisions.without_tag': "Ohne Git-Tag einfrieren",
+  'revisions.without_tag_hint': "Friert Projekt und Stückliste nur in der Datenbank ein (wie EleLa), ohne Tag im Repository.",
 };
