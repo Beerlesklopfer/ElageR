@@ -339,7 +339,8 @@ pub async fn part_detail(db: &Db, id: i64) -> Result<PartDetail> {
         .query(
             "SELECT p.ID, p.Bezeichnung, COUNT(*) AS positionen, SUM(pp.Menge) AS menge \
              FROM projektpos pp JOIN projekt p ON p.ID = pp.Projekt_ID \
-             WHERE pp.Bauteil_ID = ? GROUP BY p.ID, p.Bezeichnung ORDER BY p.Bezeichnung",
+             WHERE pp.Bauteil_ID = ? AND pp.ID_ID_Version IS NULL AND COALESCE(pp.Geloescht, 0) = 0 \
+             GROUP BY p.ID, p.Bezeichnung ORDER BY p.Bezeichnung",
             &p,
         )
         .await?;
@@ -397,18 +398,44 @@ fn require_text(d: &Data, key: &str, what: &str) -> Result<String> {
 /// Legt ein Bauteil an. Pflicht: `bezeichnung`, `tree_typ_id`.
 pub async fn create_part(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
     let bez = require_text(&data, "bezeichnung", "Bezeichnung")?;
-    if data.get("tree_typ_id").and_then(Value::as_i64).is_none() {
-        return Err(invalid("Typ (tree_typ_id) fehlt"));
-    }
+    let Some(typ) = data.get("tree_typ_id").and_then(Value::as_i64) else {
+        return Err(invalid("Typ (tree_typ_id) fehlt – jedes Bauteil braucht einen Typ aus dem Typ-Baum"));
+    };
     let mut tx = db.begin(&actor.user).await?;
+    check_type(&mut tx, typ).await?;
     ensure_unique(&mut tx, "bauteil", &bez, None).await?;
     let id = crud::insert(&mut tx, "bauteil", &data).await?;
     tx.commit().await?;
     Ok(id)
 }
 
-pub async fn update_part(db: &Db, actor: &Actor, id: i64, data: Data) -> Result<()> {
+/// Whole number of a value (integer, or text/float without fraction).
+pub fn whole(v: &Value) -> Option<i64> {
+    match v {
+        Value::Float(f) if f.fract() != 0.0 => None,
+        Value::Text(t) if t.trim().parse::<i64>().is_err() => None,
+        Value::Bool(_) => None,
+        v => v.as_i64(),
+    }
+}
+
+/// The category exists (`bauteil.tree_typ_ID` is NOT NULL and must name a `tree_typ` row).
+async fn check_type(tx: &mut crate::db::Tx, typ: i64) -> Result<()> {
+    // share-locked: the category cannot be deleted before this part is saved
+    if crud::lock_ref(tx, "tree_typ", typ).await?.is_none() {
+        return Err(invalid(format!("Typ #{typ} gibt es nicht – einen Typ aus dem Typ-Baum wählen")));
+    }
+    Ok(())
+}
+
+pub async fn update_part(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Result<()> {
     let mut tx = db.begin(&actor.user).await?;
+    if let Some(v) = data.get("tree_typ_id") {
+        let typ = whole(v).ok_or_else(|| invalid("Typ darf nicht leer sein – jedes Bauteil braucht einen Typ (ganze Zahl)"))?;
+        check_type(&mut tx, typ).await?;
+        // stored as checked (not 2.7 when 2 was checked)
+        data.insert("tree_typ_id".into(), Value::Int(typ));
+    }
     if let Some(b) = data.get("bezeichnung").and_then(Value::to_text) {
         if b.trim().is_empty() {
             return Err(invalid("Bezeichnung darf nicht leer sein"));

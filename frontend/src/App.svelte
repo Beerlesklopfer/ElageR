@@ -20,6 +20,7 @@
   import Orders from './views/Orders.svelte';
   import Projects from './views/Projects.svelte';
   import Directory from './views/Directory.svelte';
+  import Categories from './views/Categories.svelte';
   import AiInterface from './views/AiInterface.svelte';
   import Settings from './views/Settings.svelte';
   import AddressDialog from './components/AddressDialog.svelte';
@@ -37,6 +38,7 @@
     { view: 'orders', icon: 'M3 5h2l2.5 10h11L21 8H7M9 20a1 1 0 1 0 0-.01M18 20a1 1 0 1 0 0-.01' },
     { view: 'projects', icon: 'M4 4h16v16H4zM8 8h3v3H8zM14 13h2v3h-2zM11 9.5h5M9.5 11v3.5h4.5' },
     { view: 'addresses', icon: 'M4 20c0-4 4-6 8-6s8 2 8 6M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z' },
+    { view: 'categories', icon: 'M4 4h6v5H4zM14 4h6v5h-6zM14 15h6v5h-6zM7 9v8.5h7M7 12.5h3.5V9' },
     { view: 'packages', icon: 'M6 6h12v12H6zM2 9h4M2 15h4M18 9h4M18 15h4M9 2v4M15 2v4M9 18v4M15 18v4' },
     { view: 'knowledge', icon: 'M5 4h11l3 3v13H5zM8 10h8M8 14h8M8 18h5' },
   ];
@@ -129,6 +131,7 @@
       {:else if route.view === 'storage'}<Storage />
       {:else if route.view === 'orders'}<Orders />
       {:else if route.view === 'projects'}<Projects />
+      {:else if route.view === 'categories'}<Categories />
       {:else if route.view === 'addresses' || route.view === 'packages' || route.view === 'knowledge'}<Directory kind={route.view} />
       {:else if route.view === 'ai'}<AiInterface />
       {:else if route.view === 'settings'}<Settings />

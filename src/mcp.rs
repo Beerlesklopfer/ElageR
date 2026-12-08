@@ -64,17 +64,22 @@ fn tools() -> Vec<Tool> {
         Tool { name: "book_stock", description: "Book stock in (+) or out (-) in pieces. Identify the place by bauteilkiste_id, or by variant_id (+ optional box_id). Writes a movement journal entry.", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "variant_id": {"type": "integer"}, "box_id": {"type": "integer"}, "quantity": {"type": "number", "description": "pieces, negative = withdrawal"}, "reason": {"type": "string"}, "project_id": {"type": "integer"}}), &["quantity"]), read_only: false, destructive: false },
         Tool { name: "set_stock_count", description: "Stocktaking: set the counted quantity of a storage entry (books the difference).", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "quantity": {"type": "number"}, "reason": {"type": "string"}}), &["bauteilkiste_id", "quantity"]), read_only: false, destructive: false },
         Tool { name: "transfer_stock", description: "Move pieces from one storage entry into another box (optional compartment).", schema: || obj(json!({"from_bauteilkiste_id": {"type": "integer"}, "to_box_id": {"type": "integer"}, "quantity": {"type": "number"}, "to_compartment": {"type": "string"}}), &["from_bauteilkiste_id", "to_box_id", "quantity"]), read_only: false, destructive: false },
-        Tool { name: "create_part", description: "Create a part (name must be unique) in a category.", schema: || obj(json!({"name": {"type": "string"}, "type_id": {"type": "integer"}, "description": {"type": "string"}, "datasheet": {"type": "string", "description": "path or URL"}}), &["name", "type_id"]), read_only: false, destructive: false },
+        Tool { name: "create_part", description: "Create a part (name must be unique). type_id is required: an existing category from list_types.", schema: || obj(json!({"name": {"type": "string"}, "type_id": {"type": "integer"}, "description": {"type": "string"}, "datasheet": {"type": "string", "description": "path or URL"}}), &["name", "type_id"]), read_only: false, destructive: false },
         Tool { name: "create_variant", description: "Create a variant of a part; optional initial stock in a box.", schema: || obj(json!({"part_id": {"type": "integer"}, "name": {"type": "string"}, "package_id": {"type": "integer"}, "manufacturer_id": {"type": "integer"}, "article_no": {"type": "string"}, "smd": {"type": "boolean"}, "unit_price": {"type": "number"}, "quantity": {"type": "number"}, "box_id": {"type": "integer"}, "min_quantity": {"type": "number"}}), &["part_id"]), read_only: false, destructive: false },
         Tool { name: "add_supplier_offer", description: "Add a supplier offer (order number, unit price per pack, pack size, price break quantity) to a variant.", schema: || obj(json!({"variant_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "order_no": {"type": "string"}, "unit_price": {"type": "number"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number"}}), &["variant_id", "supplier_id"]), read_only: false, destructive: false },
         Tool { name: "list_orders", description: "Order list (suggestions and open orders) or archive. Status codes: 0 open, 1 ordered, 2 delivered, 3 stored, 4 later, 5 partial delivery, 6 cancelled.", schema: || obj(json!({"archive": {"type": "boolean"}, "status": {"type": "array", "items": {"type": "integer"}}, "supplier_id": {"type": "integer"}, "project_id": {"type": "integer"}, "query": {"type": "string"}}), &[]), read_only: true, destructive: false },
         Tool { name: "create_order", description: "Put a variant on the order list (status open). Picks the cheapest supplier offer for the quantity (packs).", schema: || obj(json!({"variant_id": {"type": "integer"}, "quantity": {"type": "number", "description": "packs (VPE)"}, "project_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "note": {"type": "string"}, "allow_duplicate": {"type": "boolean"}}), &["variant_id"]), read_only: false, destructive: false },
         Tool { name: "set_order_status", description: "Change the status of an order line.", schema: || obj(json!({"order_id": {"type": "integer"}, "status": {"type": "integer"}}), &["order_id", "status"]), read_only: false, destructive: false },
         Tool { name: "receive_order", description: "Book a delivered order line into stock (pieces = packs × pack size); updates the weighted purchase price.", schema: || obj(json!({"order_id": {"type": "integer"}, "quantity": {"type": "number", "description": "packs received; default = rest"}, "bauteilkiste_id": {"type": "integer"}, "box_id": {"type": "integer"}}), &["order_id"]), read_only: false, destructive: false },
-        Tool { name: "list_projects", description: "Projects/devices with number of BOM positions.", schema: || obj(json!({"query": {"type": "string"}}), &[]), read_only: true, destructive: false },
-        Tool { name: "project_files", description: "Files in the project folder (projekt.Handbuch), recursive, each with kind pdf|kicad|gerber|image|cad|doc|archive|other. Optional kind filter. Needs a server started with --doc-root.", schema: || obj(json!({"project_id": {"type": "integer"}, "kind": {"type": "string", "enum": ["pdf", "kicad", "gerber", "image", "cad", "doc", "archive", "other"]}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "list_projects", description: "Projects/devices with number of BOM positions; id_id is the parent in the project tree (null = top level), projektversion_id is set while the project is frozen as a revision.", schema: || obj(json!({"query": {"type": "string"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "move_project", description: "Move a project in the project tree (EleLa projekt.ID_ID) under another project, e.g. all ESP32 boards under a project \"ESP32\"; parent_id null or omitted = top level. Organises only, so frozen projects can be moved too. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}, "parent_id": {"type": ["integer", "null"]}}), &["project_id"]), read_only: false, destructive: false },
+        Tool { name: "project_files", description: "Files in the project folder (projekt.Handbuch), recursive, each with kind pdf|kicad|gerber|image|cad|doc|archive|other. Optional kind filter. With version_id (from project_revisions): the files of that released version (its git tag) from a read-only copy, so read_file reads the released state. Needs a server started with --doc-root.", schema: || obj(json!({"project_id": {"type": "integer"}, "version_id": {"type": "integer"}, "kind": {"type": "string", "enum": ["pdf", "kicad", "gerber", "image", "cad", "doc", "archive", "other"]}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "read_file", description: "Text content of a document file (KiCad schematic/PCB, Gerber, CSV, TXT …) by path as returned by project_files or stored in EleLa. Max 512 KiB; binary files (PDF, images) are refused.", schema: || obj(json!({"path": {"type": "string"}}), &["path"]), read_only: true, destructive: false },
-        Tool { name: "get_project", description: "Project with its BOM positions and available stock per position.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "get_project", description: "Project with its BOM positions and available stock per position, its path in the project tree (pfad, root first), its direct sub-projects (kinder) and whether it is frozen.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "project_revisions", description: "Revisions of a project (EleLa projektversion, each tagged v<Version>-<Revision> in the project folder's git repository): versions with status, tag and commit, the repository state (branch, uncommitted changes, tags) and whether the project is frozen. With version_id: the BOM positions as frozen in that version.", schema: || obj(json!({"project_id": {"type": "integer"}, "version_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "release_project_revision", description: "Release a revision: requires a clean git working tree (without_tag: freeze without tag) in the project folder; creates the annotated tag v<version>-<revision>, a projektversion row and freezes the project and its BOM (no changes until start_new_revision). Projects without a folder are frozen without a tag. Ask the user before calling. Status: 0 not released, 1 release active, 2 released (default), 3 prototype, 4 cancelled, 5 locked.", schema: || obj(json!({"project_id": {"type": "integer"}, "version": {"type": "string", "description": "e.g. 1.0"}, "revision": {"type": "string", "description": "e.g. A"}, "name": {"type": "string"}, "description": {"type": "string"}, "editor": {"type": "string"}, "status": {"type": "integer"}, "without_tag": {"type": "boolean", "description": "freeze in the database only, without git tag (only when the user agreed)"}}), &["project_id", "version", "revision"]), read_only: false, destructive: false },
+        Tool { name: "start_new_revision", description: "Make a frozen project editable again (EleLa \"Version ändern\"); the released state stays available as version. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: false, destructive: false },
+        Tool { name: "init_project_repo", description: "Create a git repository in the project folder (KiCad .gitignore, all files in a first commit). Refused when the folder already is or lies in a repository. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: false, destructive: false },
         Tool { name: "project_summary", description: "Summed bill of materials (Summenstückliste) for N boards: one line per part variant with designators, values, package, quantity per board and total, stock, shortfall, cheapest supplier offer (supplier, order number, piece price, order quantity, cost) and the total cost of the missing parts.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number", "default": 1}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "project_availability", description: "Can we build N boards? Need vs. available stock per variant, incl. related (interchangeable) variants.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number", "default": 1}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "produce_project", description: "Book all parts for N boards out of stock (fails without change if anything is missing).", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number"}, "use_related": {"type": "boolean"}}), &["project_id", "quantity"]), read_only: false, destructive: true },
@@ -461,6 +466,11 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             .await?,
         )?,
         "list_projects" => rows(projects::list(db, arg_s(a, "query").as_deref()).await?),
+        "move_project" => {
+            let id = need_i(a, "project_id")?;
+            projects::move_to(db, &actor, id, arg_i(a, "parent_id")).await?;
+            serde_json::to_value(projects::detail(db, id).await?)?
+        }
         "get_project" => serde_json::to_value(projects::detail(db, need_i(a, "project_id")?).await?)?,
         "project_files" => {
             if !st.files.enabled() {
@@ -469,8 +479,12 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             let d = projects::detail(db, need_i(a, "project_id")?).await?;
             let folder = d.projekt.text("handbuch").filter(|h| !h.trim().is_empty())
                 .ok_or_else(|| domain::invalid("Für dieses Projekt ist kein Projektordner eingetragen"))?;
-            let dir = crate::api::resolve_blocking(st, &folder).await?.filter(|p| p.is_dir())
+            let mut dir = crate::api::resolve_blocking(st, &folder).await?.filter(|p| p.is_dir())
                 .ok_or_else(|| domain::not_found(format!("Projektordner {folder} nicht gefunden oder nicht freigegeben")))?;
+            if let Some(vid) = arg_i(a, "version_id") {
+                let cache = st.files.snapshots.clone().ok_or_else(|| domain::conflict("Dateizugriff ist nicht eingerichtet"))?;
+                dir = domain::revisions::snapshot(db, d.projekt.int("id").unwrap_or(0), vid, &dir, &cache).await?;
+            }
             let kind = arg_s(a, "kind");
             let fa = st.files.clone();
             let d2 = dir.clone();
@@ -499,6 +513,43 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             let bytes = tokio::fs::read(&p).await?;
             let text = String::from_utf8(bytes).map_err(|_| domain::invalid("Binärdatei – Inhalt nur über die GUI abrufbar"))?;
             json!({"path": p.display().to_string(), "kind": crate::files::classify(&p.to_string_lossy()), "content": text})
+        }
+        "project_revisions" => {
+            let id = need_i(a, "project_id")?;
+            match arg_i(a, "version_id") {
+                Some(vid) => rows(domain::revisions::positions_at(db, id, vid).await?),
+                None => {
+                    let dir = crate::api::project_folder(st, id).await.map_err(|e| e.message());
+                    serde_json::to_value(domain::revisions::overview(db, id, dir).await?)?
+                }
+            }
+        }
+        "release_project_revision" => {
+            let id = need_i(a, "project_id")?;
+            let r = domain::revisions::NewRevision {
+                version: arg_s(a, "version").unwrap_or_default(),
+                revision: arg_s(a, "revision").unwrap_or_default(),
+                bezeichnung: arg_s(a, "name"),
+                beschreibung: arg_s(a, "description"),
+                bearbeiter: arg_s(a, "editor"),
+                status: arg_i(a, "status"),
+                ohne_tag: arg_b(a, "without_tag").unwrap_or(false),
+            };
+            let dir = if r.ohne_tag { None } else { crate::api::project_folder(st, id).await.map_err(|e| e.into_inner())? };
+            serde_json::to_value(domain::revisions::release(db, &actor, id, &r, dir).await?)?
+        }
+        "start_new_revision" => {
+            let id = need_i(a, "project_id")?;
+            json!({"ok": true, "copy_id": domain::revisions::unfreeze(db, &actor, id).await?})
+        }
+        "init_project_repo" => {
+            let id = need_i(a, "project_id")?;
+            let dir = crate::api::project_folder(st, id)
+                .await
+                .map_err(|e| e.into_inner())?
+                .ok_or_else(|| domain::invalid("Für dieses Projekt ist kein Projektordner eingetragen"))?;
+            crate::api::refuse_doc_root(st, &dir).map_err(|e| e.into_inner())?;
+            json!({"commit": domain::revisions::init_repo(db, &actor, id, &dir).await?, "folder": dir.display().to_string()})
         }
         "project_summary" => serde_json::to_value(projects::summary(db, need_i(a, "project_id")?, arg_f(a, "quantity").unwrap_or(1.0)).await?)?,
         "project_availability" => serde_json::to_value(

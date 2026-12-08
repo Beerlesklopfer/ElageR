@@ -17,12 +17,13 @@ use std::collections::BTreeMap;
 pub async fn list(db: &Db, query: Option<&str>) -> Result<Vec<Row>> {
     let mut sql = "SELECT p.ID, p.ID_ID, p.Bezeichnung, p.Beschreibung, p.Termin, p.MengeFertig, p.MengeOffen, \
                    p.Status, p.Auftrag, p.Foto_ID, p.AendDatum, a.Bezeichnung AS kunde, \
-                   (SELECT COUNT(*) FROM projektpos pp WHERE pp.Projekt_ID = p.ID) AS positionen \
-                   FROM projekt p LEFT JOIN adr a ON a.ID = p.Adr_ID"
+                   p.ProjektVersion_ID, p.Typ, \
+                   (SELECT COUNT(*) FROM projektpos pp WHERE pp.Projekt_ID = p.ID AND pp.ID_ID_Version IS NULL AND COALESCE(pp.Geloescht, 0) = 0) AS positionen \
+                   FROM projekt p LEFT JOIN adr a ON a.ID = p.Adr_ID WHERE p.ID_ID_Version IS NULL"
         .to_string();
     let mut params = Vec::new();
     if let Some(q) = query.filter(|q| !q.trim().is_empty()) {
-        sql.push_str(" WHERE LOWER(p.Bezeichnung) LIKE ? OR LOWER(p.Beschreibung) LIKE ? OR LOWER(p.Auftrag) LIKE ?");
+        sql.push_str(" AND (LOWER(p.Bezeichnung) LIKE ? OR LOWER(p.Beschreibung) LIKE ? OR LOWER(p.Auftrag) LIKE ?)");
         for _ in 0..3 {
             params.push(super::like(q));
         }
@@ -39,6 +40,12 @@ pub struct ProjectDetail {
     pub dokumente: Vec<Row>,
     /// Photos of the project itself (metadata only, image via /api/photos/{id}).
     pub fotos: Vec<Row>,
+    /// Set while the project is frozen as a version (no changes possible).
+    pub frozen: Option<super::revisions::Frozen>,
+    /// Parent projects from the root down (project tree, `projekt.ID_ID`).
+    pub pfad: Vec<Row>,
+    /// Direct sub-projects.
+    pub kinder: Vec<Row>,
 }
 
 /// Directory placeholders `($P)`/`($B)` from `param` (VerzProjekt / VerzBauteil).
@@ -77,8 +84,9 @@ pub async fn detail(db: &Db, id: i64) -> Result<ProjectDetail> {
                  LEFT JOIN bauteil b ON b.ID = pp.Bauteil_ID \
                  LEFT JOIN bauteilvariante v ON v.ID = pp.BauteilVariante_ID \
                  LEFT JOIN gehause g ON g.ID = v.Gehause_ID \
-                 WHERE pp.Projekt_ID = ? ORDER BY pp.Kennz, pp.Symbol, pp.ID",
-                avail_sql("pp.BauteilVariante_ID")
+                 WHERE pp.Projekt_ID = ? AND {} ORDER BY pp.Kennz, pp.Symbol, pp.ID",
+                avail_sql("pp.BauteilVariante_ID"),
+                super::revisions::CURRENT_POS
             ),
             &[Value::Int(id)],
         )
@@ -104,7 +112,127 @@ pub async fn detail(db: &Db, id: i64) -> Result<ProjectDetail> {
         }
         None => vec![],
     };
-    Ok(ProjectDetail { projekt, positionen, dokumente, fotos })
+    let frozen = super::revisions::frozen(db, &projekt).await?;
+    let pfad = ancestors(db, projekt.int("id_id")).await?;
+    let kinder = db
+        .query(
+            "SELECT p.ID, p.Bezeichnung, p.Beschreibung, p.ProjektVersion_ID, \
+             (SELECT COUNT(*) FROM projekt c WHERE c.ID_ID = p.ID AND c.ID_ID_Version IS NULL) AS kinder, \
+             (SELECT COUNT(*) FROM projektpos pp WHERE pp.Projekt_ID = p.ID AND pp.ID_ID_Version IS NULL AND COALESCE(pp.Geloescht, 0) = 0) AS positionen \
+             FROM projekt p WHERE p.ID_ID = ? AND p.ID_ID_Version IS NULL ORDER BY p.Bezeichnung",
+            &[Value::Int(id)],
+        )
+        .await?;
+    Ok(ProjectDetail { projekt, positionen, dokumente, fotos, frozen, pfad, kinder })
+}
+
+/// Deepest project tree EleLa data is followed into (guards against cycles in the data).
+const MAX_DEPTH: usize = 64;
+
+/// Projects from the root down to `parent` (inclusive).
+async fn ancestors(db: &Db, mut parent: Option<i64>) -> Result<Vec<Row>> {
+    let mut out = Vec::new();
+    while let Some(pid) = parent {
+        if out.len() >= MAX_DEPTH || out.iter().any(|r: &Row| r.int("id") == Some(pid)) {
+            break;
+        }
+        let Some(r) = db.query_one("SELECT ID, ID_ID, Bezeichnung FROM projekt WHERE ID = ?", &[Value::Int(pid)]).await? else { break };
+        parent = r.int("id_id");
+        out.push(r);
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// Checks that `parent` can take project `id` (None = new project): it exists, is
+/// an original (no version copy), is in the same tree (EleLa: projects and devices,
+/// `Typ`) and is neither the project itself nor one of its sub-projects.
+async fn check_parent(tx: &mut crate::db::Tx, id: Option<i64>, typ: Option<i64>, parent: i64) -> Result<()> {
+    // ancestors are locked: two crossing moves (A under B, B under A) cannot
+    // both pass on PostgreSQL/MySQL; one waits or is rolled back
+    let p = crud::lock_row(tx, "projekt", parent).await?.ok_or_else(|| not_found(format!("Übergeordnetes Projekt #{parent} nicht gefunden")))?;
+    if p.int("id_id_version").is_some() {
+        return Err(invalid(format!("Projekt #{parent} ist ein älterer Versionsstand und kann keine Unterprojekte haben")));
+    }
+    if p.int("typ").unwrap_or(0) != typ.unwrap_or(0) {
+        return Err(invalid("Projekte und Geräte haben getrennte Bäume: das übergeordnete Projekt muss vom selben Typ sein"));
+    }
+    let Some(id) = id else { return Ok(()) };
+    let mut cur = Some(parent);
+    let mut seen = 0;
+    while let Some(c) = cur {
+        if c == id {
+            return Err(invalid("Ein Projekt kann nicht unter sich selbst oder eines seiner Unterprojekte verschoben werden"));
+        }
+        seen += 1;
+        if seen > MAX_DEPTH {
+            return Err(invalid("Projektbaum ist zu tief oder enthält einen Kreis"));
+        }
+        cur = crud::lock_row(tx, "projekt", c).await?.and_then(|r| r.int("id_id")).filter(|p| *p > 0);
+    }
+    Ok(())
+}
+
+/// Moves project `id` under `parent` (None = top level). Organises only, so
+/// frozen projects can be moved too (EleLa: drag & drop in the project tree).
+pub async fn move_to(db: &Db, actor: &Actor, id: i64, parent: Option<i64>) -> Result<()> {
+    // EleLa stores the top level as NULL or 0
+    let parent = parent.filter(|p| *p != 0);
+    let mut tx = db.begin(&actor.user).await?;
+    move_in_tx(&mut tx, id, parent).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn move_in_tx(tx: &mut crate::db::Tx, id: i64, parent: Option<i64>) -> Result<()> {
+    let p = crud::lock_row(tx, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
+    if p.int("id_id_version").is_some() {
+        return Err(conflict(format!("Projekt #{id} ist ein älterer Versionsstand und wird mit seinem Projekt verschoben")));
+    }
+    if p.int("id_id") == parent {
+        return Ok(());
+    }
+    if let Some(parent) = parent {
+        check_parent(tx, Some(id), p.int("typ"), parent).await?;
+    }
+    let v = match parent {
+        Some(p) => Value::Int(p),
+        None => tx.schema.coerce("projekt", "id_id", Value::Null),
+    };
+    crud::update(tx, "projekt", id, &crate::data! {"id_id" => v.clone()}).await?;
+    // version copies keep the tree position of their project
+    let copies: Vec<i64> = tx
+        .query("SELECT ID FROM projekt WHERE ID_ID_Version = ?", &[Value::Int(id)])
+        .await?
+        .iter()
+        .filter_map(|r| r.int("id"))
+        .collect();
+    for c in copies {
+        crud::update(tx, "projekt", c, &crate::data! {"id_id" => v.clone()}).await?;
+    }
+    Ok(())
+}
+
+/// Parent given in `id_id`: NULL or 0 = top level (EleLa stores both), a
+/// number = that project, anything else is refused.
+fn whole_number(v: &Value) -> Option<i64> {
+    match v {
+        Value::Int(_) | Value::Text(_) => v.as_i64(),
+        Value::Float(f) if f.fract() == 0.0 && f.abs() < 9e15 => Some(*f as i64),
+        _ => None,
+    }
+}
+
+fn parent_arg(v: &Value) -> Result<Option<i64>> {
+    match v {
+        Value::Null | Value::NullOf(_) => Ok(None),
+        // whole numbers only: 2.7 or true are no project number
+        v => match whole_number(v) {
+            Some(0) => Ok(None),
+            Some(p) if p > 0 => Ok(Some(p)),
+            _ => Err(invalid("Übergeordnetes Projekt (id_id) muss eine Projektnummer oder leer sein")),
+        },
+    }
 }
 
 /// One line of the availability check, aggregated per variant.
@@ -149,7 +277,8 @@ pub async fn availability(db: &Db, id: i64, quantity: f64) -> Result<Availabilit
                  FROM projektpos pp \
                  LEFT JOIN bauteil b ON b.ID = pp.Bauteil_ID \
                  LEFT JOIN bauteilvariante v ON v.ID = pp.BauteilVariante_ID \
-                 WHERE pp.Projekt_ID = ? AND (pp.Status IS NULL OR pp.Status NOT IN {})",
+                 WHERE pp.Projekt_ID = ? AND {} AND (pp.Status IS NULL OR pp.Status NOT IN {})",
+                super::revisions::CURRENT_POS,
                 codes::PPOS_OHNE_BEDARF
             ),
             &[Value::Int(id)],
@@ -272,7 +401,10 @@ pub async fn summary(db: &Db, id: i64, quantity: f64) -> Result<Summary> {
     let avail = availability(db, id, quantity).await?;
     // values per variant from the positions
     let pos = db
-        .query("SELECT BauteilVariante_ID, Wert FROM projektpos WHERE Projekt_ID = ?", &[Value::Int(id)])
+        .query(
+            &format!("SELECT pp.BauteilVariante_ID, pp.Wert FROM projektpos pp WHERE pp.Projekt_ID = ? AND {}", super::revisions::CURRENT_POS),
+            &[Value::Int(id)],
+        )
         .await?;
     let mut werte: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     for p in &pos {
@@ -538,24 +670,66 @@ pub async fn order_missing(db: &Db, actor: &Actor, id: i64, quantity: f64) -> Re
     Ok(created)
 }
 
-pub async fn create(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
+pub async fn create(db: &Db, actor: &Actor, mut data: Data) -> Result<i64> {
     if data.get("bezeichnung").and_then(Value::to_text).map(|s| s.trim().is_empty()).unwrap_or(true) {
         return Err(invalid("Bezeichnung fehlt"));
     }
+    for k in ["id_id_version", "projektversion_id"] {
+        data.shift_remove(k);
+    }
+    let parent = match data.shift_remove("id_id") {
+        Some(v) => parent_arg(&v)?,
+        None => None,
+    };
     let mut tx = db.begin(&actor.user).await?;
+    if let Some(parent) = parent {
+        // a sub-project without its own type joins the parent's tree
+        if !data.contains_key("typ") {
+            if let Some(t) = crud::get_tx(&mut tx, "projekt", parent).await?.and_then(|r| r.int("typ")) {
+                data.insert("typ".into(), Value::Int(t));
+            }
+        }
+        check_parent(&mut tx, None, data.get("typ").and_then(Value::as_i64), parent).await?;
+        data.insert("id_id".into(), Value::Int(parent));
+    }
     let id = crud::insert(&mut tx, "projekt", &data).await?;
     tx.commit().await?;
     Ok(id)
 }
 
-pub async fn update(db: &Db, actor: &Actor, id: i64, data: Data) -> Result<()> {
+pub async fn update(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Result<()> {
+    // versioning columns only change through freezing/unfreezing
+    for k in ["id_id_version", "projektversion_id"] {
+        data.shift_remove(k);
+    }
+    // the tree position is organisation, not content: allowed when frozen
+    let parent = match data.shift_remove("id_id") {
+        Some(v) => Some(parent_arg(&v)?),
+        None => None,
+    };
     let mut tx = db.begin(&actor.user).await?;
-    crud::update(&mut tx, "projekt", id, &data).await?;
+    if let Some(t) = data.get("typ") {
+        // the type decides the tree (projects / devices): changed only with EleLa
+        let stored = crud::get_tx(&mut tx, "projekt", id).await?.and_then(|r| r.int("typ")).unwrap_or(0);
+        if t.as_i64().unwrap_or(0) != stored {
+            return Err(invalid("Der Typ eines Projekts lässt sich hier nicht ändern"));
+        }
+    }
+    if let Some(parent) = parent {
+        move_in_tx(&mut tx, id, parent).await?;
+    }
+    if !data.is_empty() {
+        super::revisions::ensure_editable(&mut tx, id).await?;
+        crud::update(&mut tx, "projekt", id, &data).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
 
 pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: Data) -> Result<i64> {
+    for k in ["id_id_version", "projektversion_id", "geloescht"] {
+        data.shift_remove(k);
+    }
     let mut tx = db.begin(&actor.user).await?;
     // Fill Bauteil_ID from the variant so EleLa's joins work.
     if let Some(vid) = data.get("bauteilvariante_id").and_then(Value::as_i64) {
@@ -567,13 +741,18 @@ pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
     }
     let id = match id {
         Some(id) => {
-            crud::update(&mut tx, "projektpos", id, &data).await?;
+            let pp = super::revisions::editable_position(&mut tx, id).await?;
+            if data.get("projekt_id").and_then(Value::as_i64).is_some_and(|p| Some(p) != pp.int("projekt_id")) {
+                return Err(invalid("Eine Position kann nicht in ein anderes Projekt verschoben werden"));
+            }
+            super::revisions::update_position(&mut tx, &pp, data).await?;
             id
         }
         None => {
-            if data.get("projekt_id").and_then(Value::as_i64).is_none() {
+            let Some(pid) = data.get("projekt_id").and_then(Value::as_i64) else {
                 return Err(invalid("projekt_id fehlt"));
-            }
+            };
+            super::revisions::ensure_editable(&mut tx, pid).await?;
             data.entry("verwandt".into()).or_insert(Value::Int(1));
             data.entry("menge".into()).or_insert(Value::Float(1.0));
             crud::insert(&mut tx, "projektpos", &data).await?
@@ -585,7 +764,8 @@ pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
 
 pub async fn delete_position(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     let mut tx = db.begin(&actor.user).await?;
-    crud::delete(&mut tx, "projektpos", id).await?;
+    let pp = super::revisions::editable_position(&mut tx, id).await?;
+    super::revisions::retire_position(&mut tx, &pp).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -751,8 +931,17 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
         return Ok(BomResult { warnings: vec![], lines, imported: 0, matched });
     }
     let mut tx = db.begin(&actor.user).await?;
+    super::revisions::ensure_editable(&mut tx, id).await?;
     if imp.replace {
-        tx.execute("DELETE FROM projektpos WHERE Projekt_ID = ?", &[Value::Int(id)]).await?;
+        let current = tx
+            .query(
+                &format!("SELECT * FROM projektpos pp WHERE pp.Projekt_ID = ? AND {}", super::revisions::CURRENT_POS),
+                &[Value::Int(id)],
+            )
+            .await?;
+        for pp in &current {
+            super::revisions::retire_position(&mut tx, pp).await?;
+        }
     }
     for (i, l) in lines.iter().enumerate() {
         let mut d = crate::data! {
@@ -787,6 +976,67 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
 #[cfg(test)]
 mod tests {
     use super::split_refs;
+
+    #[tokio::test]
+    async fn tree() {
+        use super::*;
+        use crate::data;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("tester");
+        let esp = create(&db, &a, data! {"bezeichnung" => "ESP32"}).await.unwrap();
+        let s3 = create(&db, &a, data! {"bezeichnung" => "S3-Board", "id_id" => esp}).await.unwrap();
+        let mini = create(&db, &a, data! {"bezeichnung" => "Mini"}).await.unwrap();
+        let dev = create(&db, &a, data! {"bezeichnung" => "Gerät", "typ" => 1}).await.unwrap();
+        assert!(create(&db, &a, data! {"bezeichnung" => "X", "id_id" => 999}).await.is_err());
+        assert!(create(&db, &a, data! {"bezeichnung" => "Y", "id_id" => "abc"}).await.is_err());
+        // id_id 0 = top level, as EleLa stores it
+        let top = create(&db, &a, data! {"bezeichnung" => "Oben", "id_id" => 0}).await.unwrap();
+        assert_eq!(crud::get(&db, "projekt", top).await.unwrap().unwrap().int("id_id"), None);
+        assert!(update(&db, &a, top, data! {"id_id" => "abc"}).await.is_err());
+        // a sub-project of a device becomes a device (same tree)
+        let dev = create(&db, &a, data! {"bezeichnung" => "Gerät", "typ" => 1}).await.unwrap();
+        let sub = create(&db, &a, data! {"bezeichnung" => "Gerät-Teil", "id_id" => dev}).await.unwrap();
+        assert_eq!(crud::get(&db, "projekt", sub).await.unwrap().unwrap().int("typ"), Some(1));
+
+        move_to(&db, &a, mini, Some(s3)).await.unwrap();
+        let d = detail(&db, mini).await.unwrap();
+        let path: Vec<_> = d.pfad.iter().map(|r| r.text("bezeichnung").unwrap()).collect();
+        assert_eq!(path, ["ESP32", "S3-Board"]);
+        assert_eq!(detail(&db, esp).await.unwrap().kinder.len(), 1);
+        assert_eq!(detail(&db, s3).await.unwrap().kinder[0].int("id"), Some(mini));
+
+        // no cycles, no other tree
+        assert!(move_to(&db, &a, esp, Some(mini)).await.unwrap_err().to_string().contains("Unterprojekte"));
+        assert!(move_to(&db, &a, esp, Some(esp)).await.is_err());
+        assert!(move_to(&db, &a, mini, Some(dev)).await.unwrap_err().to_string().contains("Typ"));
+
+        // frozen projects can be moved, but not edited
+        super::super::revisions::freeze(&db, &a, mini, &super::super::revisions::NewRevision { version: "1".into(), revision: "A".into(), ..Default::default() }, None).await.unwrap();
+        move_to(&db, &a, mini, None).await.unwrap();
+        update(&db, &a, mini, data! {"id_id" => esp}).await.unwrap();
+        assert!(update(&db, &a, mini, data! {"beschreibung" => "x"}).await.is_err());
+        assert_eq!(crud::get(&db, "projekt", mini).await.unwrap().unwrap().int("id_id"), Some(esp));
+
+        // version copies are not listed and cannot be parents
+        let copy = super::super::revisions::unfreeze(&db, &a, mini).await.unwrap();
+        assert!(list(&db, None).await.unwrap().iter().all(|r| r.int("id") != Some(copy)));
+        assert!(move_to(&db, &a, s3, Some(copy)).await.is_err());
+        assert!(move_to(&db, &a, copy, None).await.is_err());
+    }
+
+    #[test]
+    fn parent_numbers() {
+        use super::parent_arg;
+        use crate::db::Value;
+        assert_eq!(parent_arg(&Value::Int(3)).unwrap(), Some(3));
+        assert_eq!(parent_arg(&Value::Float(4.0)).unwrap(), Some(4));
+        assert_eq!(parent_arg(&Value::Int(0)).unwrap(), None);
+        assert_eq!(parent_arg(&Value::Null).unwrap(), None);
+        assert!(parent_arg(&Value::Float(2.7)).is_err());
+        assert!(parent_arg(&Value::Bool(true)).is_err());
+        assert!(parent_arg(&Value::Int(-1)).is_err());
+    }
 
     #[test]
     fn refs() {

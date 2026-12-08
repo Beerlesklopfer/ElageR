@@ -18,6 +18,7 @@
   import SumBom from '../components/SumBom.svelte';
   import Board3D from '../components/Board3D.svelte';
   import GerberView from '../components/GerberView.svelte';
+  import Revisions from '../components/Revisions.svelte';
   import { app } from '../lib/app.svelte.js';
 
   let list = $state([]);
@@ -39,6 +40,81 @@
   let docValues = $state({});
   let docId = $state(null);
   let timer;
+  let moveOpen = $state(false);
+
+  // project tree (EleLa projekt.ID_ID); open nodes are remembered in the browser
+  const OPEN_KEY = 'elager.projects.open';
+  let openNodes = $state(new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? '[]')));
+  function toggle(id) {
+    const n = new Set(openNodes);
+    n.has(id) ? n.delete(id) : n.add(id);
+    openNodes = n;
+    localStorage.setItem(OPEN_KEY, JSON.stringify([...n]));
+  }
+  const byId = $derived(new Map(list.map((p) => [p.id, p])));
+  // children per parent; a parent missing from the list (filtered, deleted) puts its children at the top
+  const kids = $derived.by(() => {
+    const m = new Map();
+    for (const p of list) {
+      const k = p.id_id != null && byId.has(p.id_id) ? p.id_id : 0;
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(p);
+    }
+    return m;
+  });
+  const treeMode = $derived(!q.trim());
+  // the selected project's parents are opened
+  $effect(() => {
+    if (!sel || !list.length) return;
+    let p = byId.get(sel), add = [];
+    for (let i = 0; p && p.id_id != null && i < 64; i++) { if (!openNodes.has(p.id_id)) add.push(p.id_id); p = byId.get(p.id_id); }
+    if (add.length) { const n = new Set(openNodes); add.forEach((x) => n.add(x)); openNodes = n; }
+  });
+  // projects a project may move under: not itself, not its sub-projects, same type (EleLa: separate device tree)
+  // `forTyp`: tree of a new project (sub-project of a device = device tree)
+  function parentOptions(self, forTyp = null) {
+    const banned = new Set();
+    if (self) {
+      const walk = (id) => { if (banned.has(id)) return; banned.add(id); (kids.get(id) ?? []).forEach((c) => walk(c.id)); };
+      walk(self);
+    }
+    const typ = forTyp ?? (self ? (byId.get(self)?.typ ?? 0) : 0);
+    const out = [];
+    const add = (pid, depth) => {
+      for (const c of kids.get(pid) ?? []) {
+        if (banned.has(c.id)) continue;
+        if ((c.typ ?? 0) === typ) out.push({ value: c.id, label: `${'\u00a0\u00a0'.repeat(depth)}${c.bezeichnung}` });
+        add(c.id, depth + 1);
+      }
+    };
+    add(0, 0);
+    return out;
+  }
+  // shown state: '' = working copy, else a released version (its git tag), opened from a read-only copy
+  let tagged = $state([]);
+  let ver = $state('');
+  let verPath = $state(null);
+  let verBusy = $state(false);
+  async function loadVersions() {
+    // a refresh of the same project keeps the chosen version while it still exists
+    if (!sel || !d?.projekt.handbuch) { tagged = []; ver = ''; verPath = null; return; }
+    const id = sel;
+    try {
+      const r = await api.get(`/projects/${id}/revisions`);
+      if (id !== sel) return;
+      tagged = r.versions.filter((v) => v.commit && v.tag_present && !v.tag_moved);
+    } catch { tagged = []; /* no repository: working copy only */ }
+    if (ver && !tagged.some((v) => v.row.id === ver)) { ver = ''; verPath = null; }
+  }
+  async function pickVersion(v) {
+    ver = v; verPath = null;
+    if (!v) return;
+    verBusy = true;
+    try { const r = await api.post(`/projects/${sel}/revisions/${v}/snapshot`); if (ver === v) verPath = r.path; }
+    catch (e) { fail(e); ver = ''; } finally { verBusy = false; }
+  }
+  // folder the views and "open in KiCad" work on
+  const viewPath = $derived(ver ? verPath : d?.projekt.handbuch);
 
   const sel = $derived(route.id ? Number(route.id) : null);
 
@@ -48,10 +124,10 @@
   async function loadDetail() {
     avail = null;
     if (!sel) { d = null; return; }
-    try { d = await api.get(`/projects/${sel}`); } catch (e) { fail(e); }
+    try { d = await api.get(`/projects/${sel}`); loadVersions(); } catch (e) { fail(e); }
   }
   $effect(() => { loadList(); if (!lookups.addresses.length) loadLookups().catch(() => {}); });
-  $effect(() => { sel; tab = 'bom'; loadDetail(); });
+  $effect(() => { sel; tab = 'bom'; ver = ''; verPath = null; tagged = []; loadDetail(); });
   function onQ() { clearTimeout(timer); timer = setTimeout(loadList, 200); }
   const refresh = () => { loadList(); loadDetail(); };
 
@@ -78,17 +154,23 @@
 
   const projFields = $derived([
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+    { key: 'id_id', label: t('projects.parent'), type: 'select', options: parentOptions(projId, projId ? null : newTyp), numeric: true, wide: true, hint: t('projects.parent_hint') },
     { key: 'adr_id', label: t('projects.customer'), type: 'select', options: opts(lookups.addresses), numeric: true, add: () => createAddress({ kunde: 1 }), addLabel: t('addresses.new') },
     { key: 'termin', label: t('projects.due') },
     { key: 'auftrag', label: t('orders.order_no') },
     { key: 'handbuch', label: t('projects.folder'), type: 'dir', wide: true, hint: t('projects.folder_hint') },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
   ]);
-  function newProject() { projId = null; projValues = {}; projOpen = true; }
+  let newTyp = $state(0);
+  function newProject(parent = null) { projId = null; newTyp = parent ? (byId.get(parent)?.typ ?? 0) : 0; projValues = parent ? { id_id: parent } : {}; projOpen = true; }
+  const moveFields = $derived([{ key: 'id_id', label: t('projects.parent'), type: 'select', options: parentOptions(sel), numeric: true, wide: true, hint: t('projects.move_hint') }]);
+  async function moveProject(v) {
+    try { await api.put(`/projects/${sel}/parent`, { parent_id: v.id_id ?? null }); toast(t('projects.moved')); refresh(); } catch (e) { fail(e); throw e; }
+  }
   function editProject() { projId = sel; projValues = { ...d.projekt }; projOpen = true; }
   // KiCad opens on the machine ElageR runs on: only offered when that is this one (loopback)
   async function openKicad() {
-    try { const r = await api.post('/open-kicad', { path: d.projekt.handbuch }); toast(t('projects.kicad_opened', { file: r.opened })); } catch (e) { fail(e); }
+    try { const r = await api.post('/open-kicad', { path: viewPath }); toast(t('projects.kicad_opened', { file: r.opened })); } catch (e) { fail(e); }
   }
   async function saveProject(v) {
     try {
@@ -145,7 +227,9 @@
     try { await api.del(`/t/projektdoku/${docId}`); toast(t('common.deleted')); docOpen = false; loadDetail(); } catch (e) { fail(e); }
   }
   const fotos = $derived(d ? d.fotos.filter((f) => f.hat_bild) : []);
-  const tabs = ['bom', 'sum', 'docs', 'pictures', 'board3d', 'gerber', 'folder'];
+  const tabs = ['bom', 'sum', 'revisions', 'docs', 'pictures', 'board3d', 'gerber', 'folder'];
+  // frozen as a version: project and BOM cannot change (EleLa)
+  const locked = $derived(!!d?.frozen);
   const count = (k) => (k === 'bom' ? d?.positionen.length : k === 'docs' ? d?.dokumente.length : k === 'pictures' ? fotos.length : 0);
   const short = $derived(avail ? avail.lines.filter((l) => l.missing > 0).length : 0);
 </script>
@@ -154,15 +238,27 @@
   <aside class="list">
     <div class="tools">
       <input type="search" class="grow" bind:value={q} oninput={onQ} placeholder={t('common.filter')} aria-label={t('common.filter')} />
-      <button class="btn" onclick={newProject}>{t('projects.new')}</button>
+      <button class="btn" onclick={() => newProject()}>{t('projects.new')}</button>
     </div>
     <div class="scroll">
-      {#each list as p (p.id)}
-        <button class="prow" class:sel={p.id === sel} onclick={() => go('projects', p.id)}>
-          <strong>{p.bezeichnung}</strong>
-          <span class="muted small">{p.kunde ?? ''}{#if p.termin} · {date(p.termin)}{/if}</span>
-          <span class="muted small">{p.positionen} {t('projects.positions')}</span>
-        </button>
+      {#snippet row(p, depth)}
+        {@const ch = treeMode ? (kids.get(p.id) ?? []) : []}
+        <div class="node" style:--depth={depth}>
+          {#if ch.length}
+            <button class="tog" onclick={() => toggle(p.id)} aria-expanded={openNodes.has(p.id)} aria-label={openNodes.has(p.id) ? t('projects.collapse') : t('projects.expand')}>{openNodes.has(p.id) ? '▾' : '▸'}</button>
+          {:else}<span class="tog"></span>{/if}
+          <button class="prow" class:sel={p.id === sel} onclick={() => go('projects', p.id)}>
+            <strong>{p.bezeichnung}{#if p.projektversion_id}<span class="lock" title={t('revisions.locked')}> 🔒</span>{/if}</strong>
+            <span class="muted small">{p.kunde ?? ''}{#if p.termin} · {date(p.termin)}{/if}</span>
+            <span class="muted small">{p.positionen} {t('projects.positions')}{#if ch.length} · {t('projects.subprojects_n', { n: ch.length })}{/if}</span>
+          </button>
+        </div>
+        {#if ch.length && openNodes.has(p.id)}
+          {#each ch as c (c.id)}{@render row(c, depth + 1)}{/each}
+        {/if}
+      {/snippet}
+      {#each treeMode ? (kids.get(0) ?? []) : list as p (p.id)}
+        {@render row(p, 0)}
       {:else}
         <p class="empty">{t('projects.empty')}</p>
       {/each}
@@ -175,15 +271,38 @@
     {:else if d}
       <header class="head">
         <div class="grow">
+          {#if d.pfad.length}<nav class="crumbs small" aria-label={t('projects.parent')}>{#each d.pfad as a (a.id)}<a href={`#/projects/${a.id}`}>{a.bezeichnung}</a> › {/each}</nav>{/if}
           {#if d.projekt.kunde}<p class="muted small">{d.projekt.kunde}</p>{/if}
           <h1>{d.projekt.bezeichnung}</h1>
           {#if d.projekt.beschreibung}<p class="desc">{d.projekt.beschreibung}</p>{/if}
+          {#if d.frozen}<p class="frozen small">{t('revisions.frozen', { v: d.frozen.label })}</p>{/if}
         </div>
-        {#if app.info?.local && d.projekt.handbuch}
+        {#if tagged.length}
+          <label class="row small vsel">{t('revisions.version')}
+            <select value={ver} onchange={(e) => pickVersion(e.currentTarget.value === '' ? '' : Number(e.currentTarget.value))} disabled={verBusy}>
+              <option value="">{t('revisions.working_copy')}</option>
+              {#each tagged as v (v.row.id)}<option value={v.row.id}>{v.label} · {v.tag}</option>{/each}
+            </select>
+          </label>
+        {/if}
+        {#if app.info?.local && viewPath}
           <button class="btn" onclick={openKicad}>{t('projects.open_kicad')}</button>
         {/if}
-        <button class="btn" onclick={editProject}>{t('common.edit')}</button>
+        <button class="btn" onclick={() => (moveOpen = true)}>{t('projects.move')}</button>
+        <button class="btn" onclick={() => newProject(sel)}>{t('projects.new_sub')}</button>
+        <button class="btn" onclick={editProject} disabled={locked} title={locked ? t('revisions.locked') : ''}>{t('common.edit')}</button>
       </header>
+
+      {#if d.kinder.length}
+        <section class="subs">
+          <h2>{t('projects.subprojects')} <span class="muted small">{d.kinder.length}</span></h2>
+          <ul>
+            {#each d.kinder as c (c.id)}
+              <li><a href={`#/projects/${c.id}`}>{c.bezeichnung}</a>{#if c.projektversion_id} 🔒{/if} <span class="muted small">{c.positionen} {t('projects.positions')}{#if c.kinder} · {t('projects.subprojects_n', { n: c.kinder })}{/if}</span></li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
 
       <section class="panel check">
         <div class="row wrap">
@@ -232,8 +351,8 @@
       {#if tab === 'bom'}
       <div class="row">
         <h2 class="grow">{t('projects.bom')} <span class="muted small">{d.positionen.length}</span></h2>
-        <button class="btn" onclick={() => (importOpen = true)}>{t('projects.import_bom')}</button>
-        <button class="btn" onclick={newPos}>{t('projects.new_position')}</button>
+        <button class="btn" onclick={() => (importOpen = true)} disabled={locked}>{t('projects.import_bom')}</button>
+        <button class="btn" onclick={newPos} disabled={locked}>{t('projects.new_position')}</button>
       </div>
       {#if d.positionen.length}
         <table class="data">
@@ -248,8 +367,10 @@
                 <td class="num mono">{qty(p.menge)}</td>
                 <td class="num mono" class:miss={p.bauteilvariante_id && (p.verfuegbar ?? 0) < (p.menge ?? 0) * boards}>{p.bauteilvariante_id ? qty(p.verfuegbar) : ''}</td>
                 <td class="num rowbtns">
+                  {#if !locked}
                   <button class="btn small quiet" onclick={() => editPos(p)}>{t('common.edit')}</button>
                   <button class="btn small quiet danger" onclick={() => deletePos(p)} aria-label={t('common.delete')}>✕</button>
+                  {/if}
                 </td>
               </tr>
             {/each}
@@ -261,6 +382,9 @@
 
       {:else if tab === 'sum'}
         <SumBom projectId={sel} {boards} name={d.projekt.bezeichnung} />
+
+      {:else if tab === 'revisions'}
+        <Revisions projectId={sel} name={d.projekt.bezeichnung} onchange={refresh} />
 
       {:else if tab === 'docs'}
         <div class="row">
@@ -302,23 +426,25 @@
           <p class="empty">{t('projects.no_pictures')}</p>
         {/if}
 
-      {:else if tab === 'board3d' || tab === 'gerber'}
-        {#if !d.projekt.handbuch}
-          <p class="empty">{t('files.no_folder')}</p>
+      {:else if tab === 'board3d' || tab === 'gerber' || tab === 'folder'}
+        {#if ver}<p class="verbanner small">{verBusy ? t('revisions.preparing') : t('revisions.viewing', { v: tagged.find((x) => x.row.id === ver)?.tag ?? '' })}</p>{/if}
+        {#if !viewPath}
+          {#if !ver}<p class="empty">{t('files.no_folder')}</p>{/if}
         {:else if tab === 'board3d'}
-          <Board3D path={d.projekt.handbuch} />
+          {#key viewPath}<Board3D path={viewPath} />{/key}
+        {:else if tab === 'gerber'}
+          {#key viewPath}<GerberView path={viewPath} />{/key}
         {:else}
-          <GerberView path={d.projekt.handbuch} />
+          <p class="muted small mono">{viewPath}</p>
+          {#key viewPath}<FileBrowser root={viewPath} />{/key}
         {/if}
-      {:else if tab === 'folder'}
-        <p class="muted small mono">{d.projekt.handbuch ?? ''}</p>
-        <FileBrowser root={d.projekt.handbuch} />
       {/if}
     {/if}
   </section>
 </div>
 
 <FormDialog bind:open={projOpen} title={projId ? t('common.edit') : t('projects.new')} fields={projFields} values={projValues} onsave={saveProject} />
+<FormDialog bind:open={moveOpen} title={t('projects.move')} fields={moveFields} values={{ id_id: d?.projekt.id_id ?? null }} onsave={moveProject} saveLabel={t('projects.move')} />
 <FormDialog bind:open={posOpen} title={posId ? t('common.edit') : t('projects.new_position')} fields={posFields} values={posValues} onsave={savePos} />
 <FormDialog bind:open={docOpen} title={docId ? t('common.edit') : t('docs.new')} fields={docFields} values={docValues} onsave={saveDoc} ondelete={docId ? deleteDoc : null} />
 <BomImport bind:open={importOpen} projectId={sel} folder={d?.projekt.handbuch} ondone={loadDetail} />
@@ -327,7 +453,11 @@
   .layout { display: grid; grid-template-columns: 300px 1fr; height: 100%; min-height: 0; }
   .list { display: grid; grid-template-rows: auto 1fr; min-height: 0; border-right: 1px solid var(--line); background: var(--silk); }
   .tools { display: flex; gap: var(--s2); padding: var(--s3); border-bottom: 1px solid var(--line); }
-  .prow { display: grid; width: 100%; text-align: left; border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; border-left: 3px solid transparent; border-bottom: 1px solid var(--line); }
+  .node { display: flex; align-items: stretch; padding-left: calc(var(--depth) * 14px); border-bottom: 1px solid var(--line); }
+  .tog { flex: 0 0 22px; border: 0; background: none; cursor: pointer; color: var(--ink-3); padding: 0; }
+  .crumbs a { color: var(--ink-2); }
+  .subs ul { margin: 0; padding-left: 1.2em; display: grid; gap: 2px; }
+  .prow { display: grid; flex: 1; min-width: 0; width: 100%; text-align: left; border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; border-left: 3px solid transparent; }
   .prow:hover { background: #eef2f0; }
   .prow.sel { background: var(--copper-tint); border-left-color: var(--copper); }
   .detail { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }
@@ -349,6 +479,10 @@
   .files { display: grid; gap: 2px; }
   .pre { white-space: pre-line; }
   .withpic { display: flex; gap: var(--s2); align-items: center; }
+  .frozen { display: inline-block; margin-top: var(--s2); padding: 2px var(--s2); border-left: 3px solid var(--copper); background: var(--copper-tint); }
+  .lock { font-weight: 400; font-size: 0.85em; }
+  .vsel { gap: var(--s2); align-self: center; }
+  .verbanner { padding: var(--s2) var(--s3); border-left: 3px solid var(--copper); background: var(--copper-tint); }
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }
     .layout.has-detail .list { display: none; }

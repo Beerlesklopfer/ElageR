@@ -230,6 +230,19 @@ pub async fn lock_box(tx: &mut Tx, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Reads a record that a new or changed row is about to point to (category,
+/// parent) and keeps it from being deleted until the transaction ends (share
+/// lock like [`lock_box`]): deleting it locks it exclusively first.
+pub async fn lock_ref(tx: &mut Tx, table: &str, id: i64) -> Result<Option<Row>> {
+    check_ident(table)?;
+    let lock = match tx.backend {
+        Backend::Sqlite => "",
+        Backend::Postgres => " FOR KEY SHARE",
+        Backend::MySql => " LOCK IN SHARE MODE",
+    };
+    Ok(tx.query(&format!("SELECT * FROM {table} WHERE ID = ?{lock}"), &[Value::Int(id)]).await?.into_iter().next())
+}
+
 /// Reads a record for a read → check → write sequence and locks it until the
 /// end of the transaction (locking read, see [`Tx::for_update`]).
 pub async fn lock_row(tx: &mut Tx, table: &str, id: i64) -> Result<Option<Row>> {
