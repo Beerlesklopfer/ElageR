@@ -183,6 +183,7 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
         return Err(invalid(format!("Feld {}: höchstens {} Zeichen", col.0, col.1)));
     }
     check_unique_name(&mut tx, table, required, id, &data).await?;
+    check_parent(&mut tx, table, id, &data).await?;
     let saved = async {
         let id = match id {
             Some(id) => {
@@ -208,6 +209,34 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
         }
         false => e,
     })
+}
+
+/// Self-referencing trees (`ID_ID`: categories, addresses, boxes): a new
+/// parent must exist and must not be the entry itself or one below it.
+/// NULL or 0 means top level.
+async fn check_parent(tx: &mut crate::db::Tx, table: &str, id: Option<i64>, data: &Data) -> Result<()> {
+    if !matches!(table, "tree_typ" | "adr" | "kiste") {
+        return Ok(());
+    }
+    let Some(parent) = data.get("id_id").and_then(Value::as_i64).filter(|p| *p != 0) else {
+        return Ok(());
+    };
+    let mut cur = Some(parent);
+    for _ in 0..64 {
+        let Some(p) = cur else { return Ok(()) };
+        if Some(p) == id {
+            return Err(invalid("Ein Eintrag kann nicht unter sich selbst oder einem seiner Untereinträge liegen"));
+        }
+        let Some(row) = crud::get_tx(tx, table, p).await? else {
+            if p == parent {
+                return Err(invalid(format!("Übergeordneter Eintrag #{parent} gibt es nicht")));
+            }
+            // a dangling parent further up ends the chain (shown at the top)
+            return Ok(());
+        };
+        cur = row.get("id_id").and_then(Value::as_i64).filter(|x| *x != 0 && *x != p);
+    }
+    Err(invalid("Baum zu tief oder mit Kreis – übergeordneten Eintrag prüfen"))
 }
 
 /// Column name and limit if text `v` is longer than column `col` of `table`
@@ -548,6 +577,25 @@ mod adr_tests {
         db.reload_schema().await.unwrap();
         let id = generic_save(&db, &actor, "adr", None, data! {"bezeichnung" => "Alt"}).await.unwrap();
         generic_delete(&db, &actor, "adr", id).await.unwrap();
+    }
+
+    /// Moving a category below itself or one of its children, or below an
+    /// unknown one, is refused; top level (NULL/0) is fine.
+    #[tokio::test]
+    async fn category_parent_checked() {
+        let (_dir, db, actor) = setup().await;
+        let a = generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "A"}).await.unwrap();
+        let b = generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "B", "id_id" => a}).await.unwrap();
+        let c = generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "C", "id_id" => b}).await.unwrap();
+        for p in [a, c] {
+            let e = generic_save(&db, &actor, "tree_typ", Some(a), data! {"id_id" => p}).await.unwrap_err();
+            assert!(e.to_string().contains("unter sich selbst"), "{e}");
+        }
+        let e = generic_save(&db, &actor, "tree_typ", None, data! {"bezeichnung" => "D", "id_id" => 9999}).await.unwrap_err();
+        assert!(e.to_string().contains("gibt es nicht"), "{e}");
+        generic_save(&db, &actor, "tree_typ", Some(c), data! {"id_id" => a}).await.unwrap();
+        generic_save(&db, &actor, "tree_typ", Some(b), data! {"id_id" => Value::Null}).await.unwrap();
+        generic_save(&db, &actor, "tree_typ", Some(c), data! {"id_id" => 0}).await.unwrap();
     }
 
     #[tokio::test]

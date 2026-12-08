@@ -23,6 +23,14 @@
 
   const selected = $derived(route.id ? Number(route.id) : null);
 
+  // #/parts?typ=<id> (e.g. from the category page) preselects that category
+  $effect(() => {
+    if (route.query.typ && /^\d+$/.test(route.query.typ)) {
+      typ = Number(route.query.typ);
+      history.replaceState(null, '', '#/parts');
+    }
+  });
+
   // the part opens as a full-screen popup over the list; closing goes back to #/parts
   // (the leave guard of unsaved changes may keep it open)
   const closeRoutePart = () => go('parts');

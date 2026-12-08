@@ -11,6 +11,9 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Neues Bauteil (REST und KI-Werkzeug `create_part`): Ohne Typ meldet ElageR „Typ (tree_typ_id) fehlt – jedes Bauteil braucht einen Typ aus dem Typ-Baum“. Ein unbekannter Typ wird mit eigener Meldung abgelehnt. Ein Bearbeiten darf den Typ nicht leeren.
 - Pflicht-Auswahlfelder starten mit „Bitte wählen“ statt still den ersten Eintrag vorzubelegen; der Browser verlangt eine Auswahl. Neben der Kategorie legt „+“ einen neuen Typ an (unter dem gewählten Typ oder oben) und wählt ihn aus.
 - docs/DATENMODELL.md: `bauteil.tree_typ_ID` als NOT NULL dokumentiert.
+- Neue Seite **Kategorien** im Menü: Typ-Baum mit Filter und Bauteilzahl. Rechts die Details zum gewählten Typ: Pfad, Bauteile direkt und mit Unterkategorien, Unterkategorien. Dort lassen sich Kategorien anlegen (oben oder darunter), umbenennen, verschieben und löschen. Gelöscht wird nur, wenn kein Bauteil und keine Unterkategorie mehr darauf verweist. „Bauteile anzeigen“ öffnet die Bauteilliste, gefiltert auf diesen Typ (`#/parts?typ=<id>`).
+- Kategorien, Adressen und Kisten lassen sich nicht unter sich selbst oder einen eigenen Untereintrag verschieben; ein unbekannter übergeordneter Eintrag wird abgelehnt.
+- Dialoge setzen den Fokus beim Öffnen ins erste Feld statt auf den Schließen-Knopf.
 
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 

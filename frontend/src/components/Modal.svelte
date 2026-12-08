@@ -6,7 +6,12 @@
   let dlg;
   $effect(() => {
     if (!dlg) return;
-    if (open && !dlg.open) dlg.showModal();
+    if (open && !dlg.open) {
+      dlg.showModal();
+      // start in the first field instead of on the close button (an [autofocus] field wins)
+      const first = dlg.querySelector('.body [autofocus], .body :is(input, select, textarea):not([disabled]):not([type=hidden])');
+      first?.focus();
+    }
     if (!open && dlg.open) dlg.close();
   });
 </script>
