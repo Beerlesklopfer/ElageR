@@ -631,4 +631,9 @@ export default {
   'projects.subprojects_n': "{n} subproyectos",
   'projects.collapse': "Contraer",
   'projects.expand': "Expandir",
+  'revisions.without_tag': "Congelar sin etiqueta Git",
+  'revisions.without_tag_hint': "Congela el proyecto y la lista de materiales solo en la base de datos (como EleLa), sin etiqueta en el repositorio.",
+  'revisions.working_copy': "Copia de trabajo",
+  'revisions.preparing': "Preparando la versión …",
+  'revisions.viewing': "Se muestra la versión liberada {v} (copia de solo lectura, no la copia de trabajo).",
 };

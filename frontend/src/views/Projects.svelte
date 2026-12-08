@@ -89,6 +89,31 @@
     add(0, 0);
     return out;
   }
+  // shown state: '' = working copy, else a released version (its git tag), opened from a read-only copy
+  let tagged = $state([]);
+  let ver = $state('');
+  let verPath = $state(null);
+  let verBusy = $state(false);
+  async function loadVersions() {
+    // a refresh of the same project keeps the chosen version while it still exists
+    if (!sel || !d?.projekt.handbuch) { tagged = []; ver = ''; verPath = null; return; }
+    const id = sel;
+    try {
+      const r = await api.get(`/projects/${id}/revisions`);
+      if (id !== sel) return;
+      tagged = r.versions.filter((v) => v.commit && v.tag_present && !v.tag_moved);
+    } catch { tagged = []; /* no repository: working copy only */ }
+    if (ver && !tagged.some((v) => v.row.id === ver)) { ver = ''; verPath = null; }
+  }
+  async function pickVersion(v) {
+    ver = v; verPath = null;
+    if (!v) return;
+    verBusy = true;
+    try { const r = await api.post(`/projects/${sel}/revisions/${v}/snapshot`); if (ver === v) verPath = r.path; }
+    catch (e) { fail(e); ver = ''; } finally { verBusy = false; }
+  }
+  // folder the views and "open in KiCad" work on
+  const viewPath = $derived(ver ? verPath : d?.projekt.handbuch);
 
   const sel = $derived(route.id ? Number(route.id) : null);
 
@@ -98,10 +123,10 @@
   async function loadDetail() {
     avail = null;
     if (!sel) { d = null; return; }
-    try { d = await api.get(`/projects/${sel}`); } catch (e) { fail(e); }
+    try { d = await api.get(`/projects/${sel}`); loadVersions(); } catch (e) { fail(e); }
   }
   $effect(() => { loadList(); if (!lookups.addresses.length) loadLookups().catch(() => {}); });
-  $effect(() => { sel; tab = 'bom'; loadDetail(); });
+  $effect(() => { sel; tab = 'bom'; ver = ''; verPath = null; tagged = []; loadDetail(); });
   function onQ() { clearTimeout(timer); timer = setTimeout(loadList, 200); }
   const refresh = () => { loadList(); loadDetail(); };
 
@@ -143,7 +168,7 @@
   function editProject() { projId = sel; projValues = { ...d.projekt }; projOpen = true; }
   // KiCad opens on the machine ElageR runs on: only offered when that is this one (loopback)
   async function openKicad() {
-    try { const r = await api.post('/open-kicad', { path: d.projekt.handbuch }); toast(t('projects.kicad_opened', { file: r.opened })); } catch (e) { fail(e); }
+    try { const r = await api.post('/open-kicad', { path: viewPath }); toast(t('projects.kicad_opened', { file: r.opened })); } catch (e) { fail(e); }
   }
   async function saveProject(v) {
     try {
@@ -250,7 +275,15 @@
           {#if d.projekt.beschreibung}<p class="desc">{d.projekt.beschreibung}</p>{/if}
           {#if d.frozen}<p class="frozen small">{t('revisions.frozen', { v: d.frozen.label })}</p>{/if}
         </div>
-        {#if app.info?.local && d.projekt.handbuch}
+        {#if tagged.length}
+          <label class="row small vsel">{t('revisions.version')}
+            <select value={ver} onchange={(e) => pickVersion(e.currentTarget.value === '' ? '' : Number(e.currentTarget.value))} disabled={verBusy}>
+              <option value="">{t('revisions.working_copy')}</option>
+              {#each tagged as v (v.row.id)}<option value={v.row.id}>{v.label} · {v.tag}</option>{/each}
+            </select>
+          </label>
+        {/if}
+        {#if app.info?.local && viewPath}
           <button class="btn" onclick={openKicad}>{t('projects.open_kicad')}</button>
         {/if}
         <button class="btn" onclick={() => (moveOpen = true)}>{t('projects.move')}</button>
@@ -391,17 +424,18 @@
           <p class="empty">{t('projects.no_pictures')}</p>
         {/if}
 
-      {:else if tab === 'board3d' || tab === 'gerber'}
-        {#if !d.projekt.handbuch}
-          <p class="empty">{t('files.no_folder')}</p>
+      {:else if tab === 'board3d' || tab === 'gerber' || tab === 'folder'}
+        {#if ver}<p class="verbanner small">{verBusy ? t('revisions.preparing') : t('revisions.viewing', { v: tagged.find((x) => x.row.id === ver)?.tag ?? '' })}</p>{/if}
+        {#if !viewPath}
+          {#if !ver}<p class="empty">{t('files.no_folder')}</p>{/if}
         {:else if tab === 'board3d'}
-          <Board3D path={d.projekt.handbuch} />
+          {#key viewPath}<Board3D path={viewPath} />{/key}
+        {:else if tab === 'gerber'}
+          {#key viewPath}<GerberView path={viewPath} />{/key}
         {:else}
-          <GerberView path={d.projekt.handbuch} />
+          <p class="muted small mono">{viewPath}</p>
+          {#key viewPath}<FileBrowser root={viewPath} />{/key}
         {/if}
-      {:else if tab === 'folder'}
-        <p class="muted small mono">{d.projekt.handbuch ?? ''}</p>
-        <FileBrowser root={d.projekt.handbuch} />
       {/if}
     {/if}
   </section>
@@ -445,6 +479,8 @@
   .withpic { display: flex; gap: var(--s2); align-items: center; }
   .frozen { display: inline-block; margin-top: var(--s2); padding: 2px var(--s2); border-left: 3px solid var(--copper); background: var(--copper-tint); }
   .lock { font-weight: 400; font-size: 0.85em; }
+  .vsel { gap: var(--s2); align-self: center; }
+  .verbanner { padding: var(--s2) var(--s3); border-left: 3px solid var(--copper); background: var(--copper-tint); }
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }
     .layout.has-detail .list { display: none; }

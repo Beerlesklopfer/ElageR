@@ -677,4 +677,9 @@ export default {
   'projects.subprojects_n': "{n} sub-projects",
   'projects.collapse': "Collapse",
   'projects.expand': "Expand",
+  'revisions.without_tag': "Freeze without git tag",
+  'revisions.without_tag_hint': "Freezes project and BOM in the database only (as EleLa does), without a tag in the repository.",
+  'revisions.working_copy': "Working copy",
+  'revisions.preparing': "Preparing version …",
+  'revisions.viewing': "Showing the released version {v} (read-only copy, not the working copy).",
 };

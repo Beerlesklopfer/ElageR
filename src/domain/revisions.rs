@@ -120,11 +120,31 @@ pub async fn update_position(tx: &mut Tx, pp: &Row, mut data: Data) -> Result<()
     if data.is_empty() {
         return Ok(());
     }
+    // saving without a real change must not add version copies
+    let changed = data.iter().any(|(k, v)| match pp.get(k) {
+        Some(old) => !same_value(old, v),
+        None => tx.schema.table("projektpos").is_some_and(|t| t.col(k).is_some()),
+    });
+    if !changed {
+        return Ok(());
+    }
     if let Some((k, v)) = preserve(tx, pp).await? {
         data.insert(k, v);
     }
     crud::update(tx, "projektpos", pp.int("id").unwrap_or(0), &data).await?;
     Ok(())
+}
+
+/// Stored value and new value mean the same (numbers by value, empty text = NULL).
+fn same_value(old: &Value, new: &Value) -> bool {
+    let empty = |v: &Value| matches!(v, Value::Null) || v.to_text().is_some_and(|t| t.is_empty());
+    if empty(old) && empty(new) {
+        return true;
+    }
+    if let (Some(a), Some(b)) = (old.as_f64(), new.as_f64()) {
+        return (a - b).abs() < 1e-12;
+    }
+    old.to_text() == new.to_text()
 }
 
 /// Removes a current position: deleted for good when no version knows it,
@@ -216,6 +236,9 @@ pub struct NewRevision {
     pub bearbeiter: Option<String>,
     /// `projektversion.Status`, default 2 (Freigabe erteilt).
     pub status: Option<i64>,
+    /// Freeze in the database only, without a git tag (folder unavailable or no repository).
+    #[serde(default)]
+    pub ohne_tag: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -234,9 +257,14 @@ pub async fn prepare(db: &Db, id: i64, r: &NewRevision) -> Result<String> {
             return Err(invalid(format!("Status {s} unbekannt (0–5)")));
         }
     }
-    let mut tx = db.begin("").await?;
-    ensure_editable(&mut tx, id).await?;
-    drop(tx);
+    // read-only pre-check; freeze() checks again under the row lock
+    let p = crud::get(db, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
+    if p.int("id_id_version").is_some() {
+        return Err(conflict(format!("Projekt #{id} ist ein älterer Versionsstand und kann nicht freigegeben werden")));
+    }
+    if let Some(f) = frozen(db, &p).await? {
+        return Err(conflict(format!("Projekt ist schon als Version {} eingefroren – erst „Neue Revision beginnen“", f.label)));
+    }
     let same = db
         .scalar(
             "SELECT COUNT(*) AS n FROM projektversion WHERE Projekt_ID = ? AND Version = ? AND Revision = ? AND COALESCE(Geloescht, 0) = 0",
@@ -286,13 +314,20 @@ pub async fn freeze(db: &Db, actor: &Actor, id: i64, r: &NewRevision, git: Optio
     }
     let vid = crud::insert(&mut tx, "projektversion", &d).await?;
     crud::update(&mut tx, "projekt", id, &crate::data! {"projektversion_id" => vid}).await?;
-    let n = tx
-        .execute(
-            "UPDATE projektpos SET ProjektVersion_ID = ? WHERE Projekt_ID = ? AND ProjektVersion_ID IS NULL AND ID_ID_Version IS NULL",
-            &[Value::Int(vid), Value::Int(id)],
+    // row by row, so IDGUIDT/AendDatum are stamped like any EleLa change
+    let ids: Vec<i64> = tx
+        .query(
+            "SELECT ID FROM projektpos WHERE Projekt_ID = ? AND ProjektVersion_ID IS NULL AND ID_ID_Version IS NULL ORDER BY ID",
+            &[Value::Int(id)],
         )
         .await?
-        .rows_affected;
+        .iter()
+        .filter_map(|r| r.int("id"))
+        .collect();
+    for pid in &ids {
+        crud::update(&mut tx, "projektpos", *pid, &crate::data! {"projektversion_id" => vid}).await?;
+    }
+    let n = ids.len() as u64;
     tx.commit().await?;
     Ok(Released { version_id: vid, tag: git.map(|g| g.0.to_string()), commit: git.map(|g| g.1.to_string()), positionen: n })
 }
@@ -403,7 +438,7 @@ pub async fn overview(db: &Db, id: i64, dir: std::result::Result<Option<std::pat
 /// database step removes the tag again.
 pub async fn release(db: &Db, actor: &Actor, id: i64, r: &NewRevision, dir: Option<std::path::PathBuf>) -> Result<Released> {
     let tag = prepare(db, id, r).await?;
-    let Some(dir) = dir else {
+    let Some(dir) = dir.filter(|_| !r.ohne_tag) else {
         return freeze(db, actor, id, r, None).await;
     };
     let p = crud::get(db, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
@@ -436,6 +471,99 @@ pub async fn init_repo(db: &Db, actor: &Actor, id: i64, dir: &std::path::Path) -
     let p = crud::get(db, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
     let msg = format!("Ausgangsstand {} (ElageR, Projekt #{id})", p.text("bezeichnung").unwrap_or_default());
     crate::gitrepo::init(dir, &actor.user, &actor.computer, &msg).await.map_err(|e| conflict(e.to_string()))
+}
+
+/// Read-only copy of the files of version `vid` (its git tag) below `cache`,
+/// for opening a released state in KiCad, the 3D view or the Gerber view.
+/// Built once per commit with `git archive`, never touching the repository.
+pub async fn snapshot(db: &Db, id: i64, vid: i64, dir: &std::path::Path, cache: &std::path::Path) -> Result<std::path::PathBuf> {
+    let v = crud::get(db, "projektversion", vid)
+        .await?
+        .filter(|v| v.int("projekt_id") == Some(id))
+        .ok_or_else(|| not_found(format!("Version #{vid} nicht gefunden")))?;
+    let (tag, stored) = git_ref(&v).ok_or_else(|| conflict(format!("Version {} hat keinen Git-Tag", label(&v))))?;
+    let commit = crate::gitrepo::tag_commit(dir, &tag)
+        .await
+        .map_err(|e| conflict(e.to_string()))?
+        .ok_or_else(|| conflict(format!("Tag {tag} gibt es im Repository nicht mehr")))?;
+    if stored.as_ref().is_some_and(|c| c != &commit) {
+        return Err(conflict(format!("Tag {tag} zeigt nicht mehr auf den freigegebenen Commit")));
+    }
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "projekt".into());
+    let key = format!("{}-{}", &commit[..commit.len().min(16)], tag);
+    let base = cache.join(&key);
+    let target = base.join(&name);
+    if base.join("fertig").is_file() && target.is_dir() {
+        return Ok(target);
+    }
+    let zip = crate::gitrepo::archive_zip(dir, &tag, &name).await.map_err(|e| conflict(e.to_string()))?;
+    let tmp = cache.join(format!("{key}.tmp-{}", std::process::id()));
+    let (tmp2, base2) = (tmp.clone(), base.clone());
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let _ = std::fs::remove_dir_all(&tmp2);
+        std::fs::create_dir_all(&tmp2)?;
+        let mut ar = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
+        for i in 0..ar.len() {
+            let mut f = ar.by_index(i)?;
+            // names come from git archive; still never outside the target
+            let Some(rel) = f.enclosed_name() else { continue };
+            let out = tmp2.join(rel);
+            if f.is_dir() {
+                std::fs::create_dir_all(&out)?;
+                continue;
+            }
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut w = std::fs::File::create(&out)?;
+            std::io::copy(&mut f, &mut w)?;
+            drop(w);
+            // a released state is not edited by accident
+            let mut perm = std::fs::metadata(&out)?.permissions();
+            perm.set_readonly(true);
+            std::fs::set_permissions(&out, perm)?;
+        }
+        std::fs::write(tmp2.join("fertig"), b"")?;
+        let _ = remove_tree(&base2);
+        std::fs::rename(&tmp2, &base2)?;
+        Ok(())
+    })
+    .await??;
+    Ok(target)
+}
+
+/// Removes a snapshot folder whose files are read-only.
+fn remove_tree(p: &std::path::Path) -> std::io::Result<()> {
+    if !p.exists() {
+        return Ok(());
+    }
+    for e in walkdir_files(p) {
+        if let Ok(m) = std::fs::metadata(&e) {
+            let mut perm = m.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(&e, perm);
+        }
+    }
+    std::fs::remove_dir_all(p)
+}
+
+fn walkdir_files(p: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let path = e.path();
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    stack.push(path);
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -507,6 +635,13 @@ mod tests {
         let pp = editable_position(&mut tx, c2).await.unwrap();
         retire_position(&mut tx, &pp).await.unwrap();
         tx.commit().await.unwrap();
+        // saving C1 unchanged adds no further copy
+        let mut tx = db.begin("t").await.unwrap();
+        let pp = editable_position(&mut tx, c1).await.unwrap();
+        update_position(&mut tx, &pp, data! {"wert" => "10u", "symbol" => "C1"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let copies = db.scalar("SELECT COUNT(*) AS n FROM projektpos WHERE ID_ID_Version = ?", &[Value::Int(c1)]).await.unwrap().as_i64();
+        assert_eq!(copies, Some(1));
         let c3 = ins(&db, "projektpos", data! {"projekt_id" => pj, "symbol" => "C3", "wert" => "47n"}).await;
         assert_eq!(current(&db, pj).await, ["C1=10u", "C3=47n", "R1=10k"]);
 
@@ -531,6 +666,35 @@ mod tests {
         // a version copy is never editable
         let mut tx = db.begin("t").await.unwrap();
         assert!(ensure_editable(&mut tx, copy).await.unwrap_err().to_string().contains("älterer"));
+    }
+
+    #[tokio::test]
+    async fn snapshot_of_a_version() {
+        if !std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        let (d, db, a) = setup().await;
+        let dir = d.path().join("Board");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("Board.kicad_sch"), "rev A").unwrap();
+        let pj = ins(&db, "projekt", data! {"bezeichnung" => "Board"}).await;
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        let mut actor = a.clone();
+        actor.computer = "pc".into();
+        init_repo(&db, &actor, pj, &dir).await.unwrap();
+        let v1 = release(&db, &actor, pj, &rev("1.0", "A"), Some(dir.clone())).await.unwrap();
+        // work goes on in the folder
+        std::fs::write(dir.join("Board.kicad_sch"), "rev B").unwrap();
+        let cache = d.path().join("cache");
+        let snap = snapshot(&db, pj, v1.version_id, &dir, &cache).await.unwrap();
+        assert_eq!(std::fs::read_to_string(snap.join("Board.kicad_sch")).unwrap(), "rev A");
+        assert!(std::fs::metadata(snap.join("Board.kicad_sch")).unwrap().permissions().readonly());
+        assert_eq!(snapshot(&db, pj, v1.version_id, &dir, &cache).await.unwrap(), snap, "reused");
+        // a version without tag has no files to show
+        unfreeze(&db, &a, pj).await.unwrap();
+        let v2 = freeze(&db, &a, pj, &rev("1.0", "B"), None).await.unwrap();
+        assert!(snapshot(&db, pj, v2.version_id, &dir, &cache).await.is_err());
+        remove_tree(&cache).unwrap();
     }
 
     #[tokio::test]

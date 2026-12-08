@@ -244,6 +244,7 @@ pub fn router(state: Shared) -> Router {
         .route("/projects/{id}/revisions/unfreeze", post(project_unfreeze))
         .route("/projects/{id}/revisions/{vid}/positions", get(project_revision_positions))
         .route("/projects/{id}/revisions/{vid}/archive", get(project_revision_archive))
+        .route("/projects/{id}/revisions/{vid}/snapshot", post(project_revision_snapshot))
         .route("/projects/{id}/repo", post(project_repo_init))
         .route("/projects/{id}/parent", put(project_move))
         .route("/open-kicad", post(open_kicad))
@@ -978,7 +979,7 @@ async fn project_release(
     Path(id): Path<i64>,
     Json(b): Json<domain::revisions::NewRevision>,
 ) -> R<domain::revisions::Released> {
-    let dir = project_folder(&st, id).await?;
+    let dir = if b.ohne_tag { None } else { project_folder(&st, id).await? };
     Ok(Json(domain::revisions::release(&st.db, &a, id, &b, dir).await?))
 }
 
@@ -989,6 +990,16 @@ async fn project_unfreeze(State(st): State<Shared>, User(a): User, Path(id): Pat
 
 async fn project_revision_positions(State(st): State<Shared>, Path((id, vid)): Path<(i64, i64)>) -> R<Vec<crate::db::Row>> {
     Ok(Json(domain::revisions::positions_at(&st.db, id, vid).await?))
+}
+
+/// Read-only copy of a released version's files: its path is used like the project folder.
+async fn project_revision_snapshot(State(st): State<Shared>, Path((id, vid)): Path<(i64, i64)>) -> R<J> {
+    let dir = project_folder(&st, id)
+        .await?
+        .ok_or_else(|| DomainError::Conflict("Für dieses Projekt ist kein Projektordner eingetragen".into()))?;
+    let cache = st.files.snapshots.clone().ok_or_else(|| DomainError::Conflict("Dateizugriff ist nicht eingerichtet".into()))?;
+    let path = domain::revisions::snapshot(&st.db, id, vid, &dir, &cache).await?;
+    Ok(Json(json!({"path": path.display().to_string()})))
 }
 
 /// Files of a released revision as ZIP (`git archive` of its tag).
@@ -1032,10 +1043,22 @@ async fn project_move(State(st): State<Shared>, User(a): User, Path(id): Path<i6
     Ok(ok())
 }
 
+/// A whole document root (e.g. the home folder) is never put under version control.
+pub fn refuse_doc_root(st: &AppState, dir: &std::path::Path) -> Result<(), ApiError> {
+    if st.files.roots.iter().any(|r| std::fs::canonicalize(dir).is_ok_and(|d| &d == r)) {
+        return Err(DomainError::Conflict(
+            "Der Projektordner ist ein ganzer freigegebener Dokumentordner – ein Repository legt ElageR nur in einem Projektordner an".into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
 async fn project_repo_init(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
     let dir = project_folder(&st, id)
         .await?
         .ok_or_else(|| DomainError::Conflict("Für dieses Projekt ist kein Projektordner eingetragen".into()))?;
+    refuse_doc_root(&st, &dir)?;
     let commit = domain::revisions::init_repo(&st.db, &a, id, &dir).await?;
     Ok(Json(json!({"ok": true, "commit": commit, "folder": dir.display().to_string()})))
 }

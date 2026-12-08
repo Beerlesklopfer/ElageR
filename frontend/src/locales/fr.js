@@ -631,4 +631,9 @@ export default {
   'projects.subprojects_n': "{n} sous-projets",
   'projects.collapse': "Replier",
   'projects.expand': "Déplier",
+  'revisions.without_tag': "Figer sans tag Git",
+  'revisions.without_tag_hint': "Fige le projet et la nomenclature uniquement dans la base de données (comme EleLa), sans tag dans le dépôt.",
+  'revisions.working_copy': "Version de travail",
+  'revisions.preparing': "Préparation de la version …",
+  'revisions.viewing': "Affichage de la version validée {v} (copie en lecture seule, pas la version de travail).",
 };
