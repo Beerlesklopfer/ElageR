@@ -35,6 +35,7 @@ Wichtige Optionen von `elager serve`:
 | `--config DATEI` | eigene Einstellungsdatei `ElageR.ini` (Standard: neben dem Programm, falls vorhanden, sonst Linux `~/.config/elager/ElageR.ini`, macOS `~/Library/Application Support/ElageR/ElageR.ini`, Windows `%APPDATA%\ElageR\ElageR.ini`) |
 | `--bind 0.0.0.0:8484` | im Netz erreichbar machen (dann unbedingt `--token` setzen) |
 | `--token GEHEIM` | Bearer-Token für `/api` und `/mcp` |
+| `--tls-cert DATEI --tls-key DATEI` | HTTPS und WSS statt HTTP (PEM); im Netz empfohlen, sonst geht das Token im Klartext durchs Netz |
 | `--user NAME` | Standard-Benutzername für Buchungen (sonst OS-Benutzer) |
 | `--readonly` | Datenbank nur lesen |
 | `--ai-readonly` | KI darf nur lesen |
@@ -75,7 +76,7 @@ Sprachen: Englisch (Standard), Deutsch, Französisch, Spanisch, Portugiesisch.
 
 ## KI-Schnittstelle (MCP)
 
-ElageR spricht das Model Context Protocol – 44 Werkzeuge zum Suchen, Prüfen und (wenn erlaubt) Buchen, Bestellen und Pflegen der Stammdaten. Änderungen der KI werden unter eigenem Benutzernamen protokolliert.
+ElageR spricht das Model Context Protocol – 54 Werkzeuge zum Suchen, Prüfen und (wenn erlaubt) Buchen, Bestellen und Pflegen der Stammdaten. Änderungen der KI werden unter eigenem Benutzernamen protokolliert.
 
 **Stammdaten und Bilder:** `create_package`/`update_package` (Gehäuse), `update_part`, `update_variant` (nur übergebene Felder ändern sich, `null` leert ein Feld). `add_photo` speichert ein Bild (JPG, PNG, GIF, BMP, max. 10 MiB) zu Bauteil, Variante, Gehäuse, Kiste, Adresse, Projekt oder Kategorie: aus einer Datei auf dem Server (`path`), als Base64 (`data`) oder aus der Zwischenablage der Desktop-Sitzung des Servers (`clipboard: true`; Linux `wl-paste`/`xclip`, Windows PowerShell, macOS `pngpaste`). `list_photos`, `set_photo` (Hauptbild, auch ein Bild eines anderen Eintrags) und `delete_photo` ergänzen das.
 
@@ -84,6 +85,10 @@ ElageR spricht das Model Context Protocol – 44 Werkzeuge zum Suchen, Prüfen u
 ```sh
 claude mcp add --transport http elager http://127.0.0.1:8484/mcp
 ```
+
+**WebSocket:** `ws://<host>:8484/mcp/ws` (mit `--tls-cert`: `wss://`), eine JSON-RPC-Nachricht je Textrahmen, Token als `Authorization: Bearer` der Upgrade-Anfrage.
+
+**Fernsteuerung der Oberfläche:** Jeder offene Browser-Tab hält einen WebSocket zur Instanz (`/api/ui/ws`) und meldet, welche Seite er zeigt. Mit `ui_status`, `ui_navigate`, `ui_open`, `ui_search` und `ui_notify` zeigt die KI eine Seite, öffnet ein Bauteil, Projekt, eine Kiste oder Adresse, tippt in die Suche und zeigt Meldungen an, standardmäßig im zuletzt benutzten Tab des eigenen Benutzers (`--user` des MCP-Clients, sonst der Benutzer der Instanz; `user` wählt einen anderen, `"*"` jeden, `client_id` genau einen Tab). Daten ändern diese Werkzeuge nicht; eine Seite mit ungespeicherten Eingaben oder offenem Dialog wird nicht verlassen. Was ein Tab zurückmeldet, erreicht die KI nur als bekannte Felder mit kurzen Texten. Abschaltbar je Browser in den Einstellungen; im Netz nur mit Token.
 
 **Lokal (stdio)**, z. B. Claude Code oder Claude Desktop. `-m`/`--mcp` öffnet die Datenbank nicht selbst, sondern reicht stdin/stdout an die laufende ElageR-Instanz dieser Datenbank weiter (IPC). Läuft keine, startet es `elager serve` im Hintergrund (ohne Browser, nur mit den neutralen Optionen `--config`, `--ini`, `--db`, `--doc-root`, `--path-map`, `--bind`, `--log`, `--user`, `--token`, `--ai-user`) und verbindet sich dann; die Instanz läuft danach weiter. `--readonly`/`--ai-readonly` am Client schränken nur dessen Sitzung ein. Endet die Instanz, bekommen offene Anfragen einen JSON-RPC-Fehler (bei Werkzeugaufrufen „Ergebnis unbekannt – vor Wiederholung prüfen“); der Client startet dann selbst keine Instanz, sondern verbindet sich neu, sobald wieder eine läuft, und wiederholt den MCP-Handshake (Einzelheiten oben unter „Eine Instanz pro Datenbank und pro Port“). (`ELAGER_MCP_STANDALONE=1` stellt das alte Verhalten mit eigener Datenbankverbindung her – nur für Tests.)
 

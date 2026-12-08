@@ -26,7 +26,7 @@ const fn c(code: i64, kurz: &'static str, text: &'static str) -> Code {
         gesichert: true,
     }
 }
-const fn u(code: i64, kurz: &'static str, text: &'static str) -> Code {
+pub const fn u(code: i64, kurz: &'static str, text: &'static str) -> Code {
     Code {
         code,
         kurz,

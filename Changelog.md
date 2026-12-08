@@ -22,6 +22,82 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Nach Fable-Review: Bilder werden nie zwischen Einträgen geteilt. Wählt man ein Bild eines anderen Eintrags als Hauptbild (`set_photo`, `photo_id`), bekommt der Eintrag eine Kopie in seine eigene Gruppe. Vorher konnte ein Hauptbildwechsel bei einem Eintrag die Bilder eines anderen in dessen Gruppe ziehen. `photo_id` in `create_*`/`update_*` läuft über dieselbe Gruppenlogik wie `set_photo` (vorher blieben weitere Bilder unsichtbar zurück). Beim Löschen eines Bildes werden alle Tabellen mit `Foto_ID` berücksichtigt (z. B. auch Wissen, Bestellungen, Historie), nicht nur die Bild-Arten. `POST /mcp` prüft das Token, bevor es den Body liest.
 - Bekannt, nicht Teil dieses PRs: Der Integrationstest `concurrent_starts_upgrade_once` schlägt selten fehl (Upgrade-Marker, auch ohne diese Änderungen); der Typ von `foto.Bild` unter MySQL (BLOB = 64 KiB?) ist ungeprüft.
 - Nach zweitem Review: `create_*`/`update_*` mit `photo_id` prüfen die Bildänderung, bevor sie Felder schreiben – eine abgelehnte Bildänderung lässt den Datensatz unverändert. Scheitert das Bild nach einem Anlegen, nennt der Fehler die neue Nummer. Ein Hauptbild, das sein Datensatz abgegeben hat und das niemand mehr nutzt, wird beim erneuten Zuweisen wieder übernommen statt kopiert.
+### 2026-12-08 – KI steuert die Oberfläche über WebSocket, HTTPS/WSS (PR `feat/ki-fernsteuerung`)
+
+- **Fernsteuerung:** Jeder offene Browser-Tab hält einen WebSocket zur Instanz (`/api/ui/ws`, unter HTTPS `wss://`; Token in der ersten Nachricht, nicht in der URL) und meldet Seite, geöffneten Datensatz, Titel und ob er sichtbar ist. Neue MCP-Werkzeuge:
+  - `ui_status`: verbundene Tabs, zuletzt benutzter zuerst.
+  - `ui_navigate`: Seite zeigen, optional mit Datensatz.
+  - `ui_open`: Bauteil, Projekt, Kiste oder Adresse öffnen.
+  - `ui_search`: Text in die globale Suche tippen und die Treffer zeigen.
+  - `ui_notify`: Meldung „KI: …“ anzeigen.
+  
+  Ziel ist standardmäßig der zuletzt benutzte sichtbare Tab, sonst der mit `client_id` angegebene. Die Werkzeuge ändern keine Daten. Eine Seite mit ungespeicherten Eingaben verlässt die KI nicht; sie bekommt den Grund als Fehler. Antwortet ein Tab nicht binnen 10 s oder wird er geschlossen, meldet das Werkzeug das.
+- **Anzeige und Schalter:** Im Kopf erscheint „KI verbunden“, während die KI etwas tut „KI steuert“. In den Einstellungen (Allgemein) lässt sich „KI darf diese Oberfläche steuern“ je Browser abschalten.
+- **MCP über WebSocket:** `/mcp/ws` (`wss://` mit TLS), eine JSON-RPC-Nachricht oder ein Batch je Textrahmen, Token als `Authorization: Bearer` der Upgrade-Anfrage.
+- **Absicherung:** Beide WebSockets prüfen die Herkunft (fremde Webseiten werden abgelehnt). Im Netzwerk (nicht Loopback) sind WebSockets und `ui_*`-Werkzeuge nur mit eingestelltem Token nutzbar. Nachrichten eines Tabs sind auf 64 KB begrenzt, und ein Tab kann nur Befehle beantworten, die er selbst bekommen hat.
+- **HTTPS/WSS:** `--tls-cert`/`--tls-key` (PEM, auch `[Server] TlsCert`/`TlsKey` in der ElageR.ini, `ELAGER_TLS_CERT`/`ELAGER_TLS_KEY`) schalten den Server auf HTTPS (rustls). Handshakes laufen parallel und mit Zeitlimit. URLs und Startmeldungen zeigen `https://`. Die Prüfung „läuft ElageR schon auf dem Port?“ erkennt auch eine Instanz mit TLS. Ohne TLS im Netz warnt ElageR beim Start, ohne Token zusätzlich, dass die Fernsteuerung gesperrt ist.
+- Man-Seiten (5 Sprachen) und README beschreiben WebSocket, Fernsteuerung und TLS.
+- Nach Review:
+  - Nach einer Suche der KI lässt sich wieder selbst ins Suchfeld tippen (vorher setzte jeder Tastendruck den Text der KI zurück).
+  - Ziel ohne `client_id` ist nur noch ein gerade sichtbarer Tab (sonst der zuletzt sichtbare); ein Hintergrund-Tab, der sich nach einem Neustart zuletzt verbindet, wird nicht mehr gewählt.
+  - Alle `ui_*`-Werkzeuge nehmen `user`: dann nur Tabs dieses Benutzers. Wer das Token hat, gilt als vertrauenswürdig; jeder kann die Fernsteuerung für seinen Browser abschalten.
+  - TLS: höchstens 8 gleichzeitige Handshakes je Adresse (zusammen 256), Zeitlimit 5 s. Ein Client, der Verbindungen offen hält, sperrt die anderen nicht mehr aus.
+  - Begrenzt sind außerdem 64 Tabs und 32 wartende Befehle je Tab. Ping-Rahmen vor dem `hello` werden übersprungen.
+  - Die Verbindung wird erst aufgebaut, wenn die Token-Eingabe ruht, nicht bei jedem Tastendruck.
+- Nach Fable-Review:
+  - **Sicherheit:** `/mcp/ws` lehnt jede Anfrage mit `Origin`-Kopf ab, denn KI-Clients senden keinen, Browser immer. Vorher bekam jede Webseite auf einem Loopback-Ursprung (z. B. ein anderer lokaler Dienst) Schreibzugriff über MCP. `/api/ui/ws` verlangt, dass `Origin` genau dem `Host` entspricht.
+  - Der Server sendet alle 25 s einen Ping. Ein Tab, von dem 60 s nichts kommt, wird abgemeldet. Jede Sendung an einen Tab hat ein Zeitlimit von 10 s.
+  - Die KI wechselt weder Seite noch Suche, während ein Dialog offen ist oder der Benutzer in einem Feld tippt; sie bekommt den Grund als Fehler.
+  - Ablehnungen tragen einen Code. Nur bei falschem Token oder fehlendem Token im Netzwerk hört der Tab auf, neu zu verbinden; sonst (z. B. zu viele Tabs) versucht er es mit wachsendem Abstand wieder.
+  - TLS: Die Grenze je Adresse gilt bei IPv6 für das ganze /64-Netz.
+  - Ein abgebrochener Werkzeugaufruf hinterlässt keinen wartenden Befehl mehr.
+  - Der Vite-Entwicklungsserver leitet auch den WebSocket `/api/ui/ws` weiter.
+  - Ohne Angabe steuert die KI nur Tabs des Benutzers, für den sie arbeitet: `--user` des MCP-Clients, sonst der Benutzer der Instanz. `user` wählt einen anderen Benutzer, `"*"` jeden, `client_id` genau einen Tab. Findet sie keinen Tab, nennt der Fehler die verbundenen Benutzer. `ui_status` zeigt weiter alle Tabs.
+  - Was ein Tab meldet (Zustand und Antworten), erreicht die KI nur noch als bekannte Felder (Seite, Datensatz, Pfad, Titel, sichtbar …) mit kurzen Texten ohne Steuerzeichen. Ein gefälschter Tab kann keine beliebigen Texte mehr in den Kontext der KI schieben. Auch die Fehlermeldung eines Tabs ist auf eine Zeile mit 200 Zeichen gekürzt; Suchparameter der Seite kommen als kurze Textpaare an.
+### 2026-12-08 – Typ-Baum aus EleLa, Typ beim Anlegen Pflicht (PR `fix/typbaum`)
+
+- Fehler: Eine mit `elager new-db` angelegte Datenbank hatte keinen Typ-Baum (`tree_typ` leer). Da `bauteil.tree_typ_ID` NOT NULL ist, scheiterte jedes neue Bauteil mit einer Datenbank-Ausnahme.
+- `new-db` übernimmt jetzt den Typ-Baum aus EleLa (100 Kategorien: Batterie, Diode, IC, Kondensator, Transistor …, mit Original-IDs und GUIDs; Quelle `reference/elela_v4_tree_typ.sql`).
+- Neues Bauteil (REST und KI-Werkzeug `create_part`): Ohne Typ meldet ElageR „Typ (tree_typ_id) fehlt – jedes Bauteil braucht einen Typ aus dem Typ-Baum“. Ein unbekannter Typ wird mit eigener Meldung abgelehnt. Ein Bearbeiten darf den Typ nicht leeren.
+- Pflicht-Auswahlfelder starten mit „Bitte wählen“ statt still den ersten Eintrag vorzubelegen; der Browser verlangt eine Auswahl. Neben der Kategorie legt „+“ einen neuen Typ an (unter dem gewählten Typ oder oben) und wählt ihn aus.
+- docs/DATENMODELL.md: `bauteil.tree_typ_ID` als NOT NULL dokumentiert.
+- Neue Seite **Kategorien** im Menü: Typ-Baum mit Filter und Bauteilzahl. Rechts die Details zum gewählten Typ: Pfad, Bauteile direkt und mit Unterkategorien, Unterkategorien. Dort lassen sich Kategorien anlegen (oben oder darunter), umbenennen, verschieben und löschen. Gelöscht wird nur, wenn kein Bauteil und keine Unterkategorie mehr darauf verweist. „Bauteile anzeigen“ öffnet die Bauteilliste, gefiltert auf diesen Typ (`#/parts?typ=<id>`).
+- Kategorien, Adressen und Kisten lassen sich nicht unter sich selbst oder einen eigenen Untereintrag verschieben; ein unbekannter übergeordneter Eintrag wird abgelehnt.
+- Dialoge setzen den Fokus beim Öffnen ins erste Textfeld statt auf den Schließen-Knopf. Kontrollkästchen und Dateiauswahl bekommen ihn nie, damit Leertaste oder Enter nichts auslösen. Auf Touch-Geräten wird gar nicht fokussiert, damit die Tastatur nicht aufspringt.
+- Nach Review: Der Platzhalter „bitte wählen“ ist jetzt sichtbar (vorher war das Feld leer). `#/parts?typ=` und `#/addresses/<id>` ändern die Adresse so, dass die Sperre gegen ungespeicherte Änderungen den Stand kennt. Die Baumtiefe beim Verschieben ist auf die angezeigten 32 Ebenen begrenzt. `create_part` nennt `type_id` als Pflicht.
+- Nach Fable-Review: Typ und übergeordneter Eintrag werden beim Prüfen gesperrt (PostgreSQL/MySQL): Sie können nicht gelöscht werden, bevor das Bauteil bzw. der Eintrag gespeichert ist, und zwei gegenläufige Verschiebungen bilden keinen Kreis. Übergeordneter Eintrag und Typ müssen ganze Zahlen sein und werden so gespeichert, wie sie geprüft wurden. Kategorien: Beim Filtern sind alle Treffer aufgeklappt; eine gewählte Kategorie (Brotkrümel, Unterkategorie, neu angelegt, `#/parts?typ=`) wird im Baum aufgeklappt sichtbar; Fehler erscheinen im Dialog statt hinter ihm.
+- Nach zweitem Review: Beim Verschieben (Typ, Adresse, Kiste) wird auch der direkte neue Elterneintrag exklusiv gesperrt. Auf PostgreSQL konnten zwei gegenläufige Kisten-Verschiebungen sonst beide durchgehen und einen Kreis bilden.
+### 2026-12-08 – Projektbaum: Projekte unter Elternprojekten ordnen (PR `feat/projekt-baum`)
+
+- Die Projektliste zeigt den EleLa-Projektbaum (`projekt.ID_ID`): auf- und zuklappbar, beliebig tief, z. B. alle ESP32-Platinen unter „ESP32“. Geöffnete Knoten merkt sich der Browser; der Weg zum gewählten Projekt wird aufgeklappt. Mit Suchbegriff erscheint die Liste flach.
+- Projektansicht: Pfad der Elternprojekte (verlinkt), Liste der Unterprojekte, „Neues Unterprojekt“ und „Verschieben“. Das Projektformular hat das Feld „Übergeordnetes Projekt“.
+- Verschieben ordnet nur und geht daher auch bei eingefrorenen Projekten (EleLa: Strg + Drag & Drop im Baum). Abgelehnt werden das Projekt selbst und seine Unterprojekte als Ziel (kein Kreis), Versionskopien und Ziele aus dem anderen Baum (EleLa trennt Projekte und Geräte über `Typ`).
+- KI-Schnittstelle: neues Werkzeug `move_project`; `get_project` liefert Pfad (`pfad`) und Unterprojekte (`kinder`), `list_projects` das Elternprojekt (`id_id`).
+- Nach Fable-Review: Die Projektansicht hängt nicht mehr, wenn ein Projekt in einem Elternkreis steckt (EleLa-Daten). „Neues Unterprojekt“ unter einem Gerät legt ein Gerät an (Typ vom Elternprojekt). Verschieben sperrt die Elternkette, sodass zwei gegenläufige Verschiebungen auf PostgreSQL/MySQL keinen Kreis bilden. Versionsstände wandern mit ihrem Projekt mit. `id_id` 0 heißt oberste Ebene wie in EleLa, ungültige Werte werden abgelehnt statt still nach oben zu verschieben; der Typ eines Projekts lässt sich hier nicht ändern.
+- Nach zweitem Review: Das übergeordnete Projekt muss eine ganze Zahl sein (2.7 wurde vorher als 2 genommen).
+
+### 2026-12-08 – Projektrevisionen mit Git-Tags (PR `feat/projekt-revisionen`)
+
+- Neuer Reiter **Revisionen** im Projekt: Versionen mit Status, Datum, Bearbeiter, Git-Tag und Commit; Stückliste jedes freigegebenen Stands; die Dateien einer Revision als ZIP (`git archive` des Tags).
+- **Revision freigeben**: verlangt einen sauberen Arbeitsbaum im Projektordner, setzt den annotierten Tag `v<Version>-<Revision>` (z. B. `v1.0-A`), legt die EleLa-Version (`projektversion`) an und friert Projekt und Stückliste ein. Scheitert der Datenbankschritt, wird der Tag wieder entfernt. Projekte ohne Projektordner werden ohne Tag eingefroren.
+- **Neue Revision beginnen** macht ein eingefrorenes Projekt wieder bearbeitbar (EleLa „Version ändern“); der freigegebene Stand bleibt erhalten.
+- **Repository anlegen**: `git init` im Projektordner mit KiCad-`.gitignore` (Sperr-, Backup- und lokale Zustandsdateien) und erstem Commit. Ordner, die schon in einem Repository liegen, werden abgelehnt; Revisionen brauchen ein eigenes Repository je Projekt.
+- EleLa-kompatible Versionierung: Ändern und Löschen von Positionen nach einer Freigabe kopiert die versionierte Zeile (Copy-on-Write), gelöschte versionierte Positionen werden nur markiert. Eingefrorene Projekte lehnen Änderungen am Projekt, an Positionen und den Stücklisten-Import ab (HTTP 409).
+- Fehlerbehebung: Projektliste, Stückliste, Bedarfsrechnung, Summenstückliste, Fertigung und „verwendet in Projekten“ zählten in EleLa versionierte Projekte doppelt (Versionskopien von Projekt und Positionen sowie gelöschte Positionen). Sie zeigen jetzt nur den aktuellen Stand.
+- KI-Schnittstelle: neue Werkzeuge `project_revisions` (mit `version_id`: Stückliste dieser Version), `release_project_revision`, `start_new_revision`, `init_project_repo`.
+- git läuft als externes Programm (`ELAGER_GIT` überschreibt den Pfad) ohne Hooks und Dateisystem-Monitor; ohne eingerichtete Git-Identität werden Benutzer und Rechner von ElageR als Autor verwendet. Tags werden nicht gepusht.
+- Nach Review: Repositories, deren eigene Konfiguration Git-Filter (clean/smudge/process) definiert oder deren `.git` woanders liegt, werden abgelehnt – sonst könnte ein beschreibbarer Projektordner ElageR Programme ausführen lassen. Hooks sind über `core.hooksPath=/dev/null` (Windows `NUL`) abgeschaltet statt über einen Ordner im gemeinsamen Temp-Verzeichnis.
+- Nach Fable-Review:
+  - **Datenverlust:** „Repository anlegen“ verweigert einen Ordner, in dem schon `.git` liegt, das Git nicht als Repository erkennt (beschädigt, halb synchronisiert). Vorher konnte ein Fehler beim ersten Commit das vorhandene `.git` samt Geschichte löschen.
+  - **Sicherheit:** `git status` steigt nicht mehr in verschachtelte Repositories und Submodule ab (`--ignore-submodules=all`, `diff.ignoreSubmodules=all`, `submodule.recurse=false`). Dort definierte Git-Filter konnten sonst beim Öffnen der Projektseite Programme starten.
+  - Eine schreibgeschützte Instanz (`--readonly`) legt weder Repository noch Tag an.
+  - Die Version darf mit führendem `v` höchstens 30 Zeichen haben (so lang ist die Spalte).
+  - Gleichzeitige Abrufe desselben Revisionsstands (Doppelklick) stören sich nicht mehr; eine fertige Kopie bleibt bestehen.
+- Nach zweitem Review: Revisionsstände werden nacheinander aufgebaut; eine fertige, vielleicht in KiCad geöffnete Kopie wird nicht mehr ersetzt. Ein abgebrochener Aufbau hinterlässt keinen Temp-Ordner.
+- Das Revisions-ZIP lässt dieselben Dateien weg, die ElageR nie ausliefert (versteckte Ordner wie `.ssh/`, `.env`, `*.ini`, `*.sq3`, `*.db`, `*.pem` …); die Standard-`.gitignore` schließt sie aus. Ein ganzer freigegebener Dokumentordner wird nie zum Repository.
+- „Ohne Git-Tag einfrieren“ (MCP: `without_tag`), wenn der Projektordner nicht erreichbar oder kein Repository ist. Freigeben stempelt die eingefrorenen Positionen (`IDGUIDT`/`AendDatum`) wie jede Änderung. Speichern einer unveränderten Position legt keine Versionskopie an. Ein abgebrochenes „Repository anlegen“ hinterlässt kein halbes Repository. Tags in SHA-256-Repositories werden richtig gelesen.
+- Globale Suche und Übersicht zählen Versionskopien von Projekten nicht mehr mit.
+- Auswahl **Version** in der Projektansicht (Tag = Version): „In KiCad öffnen“, 3D-Ansicht, Gerber und Projektordner zeigen wahlweise den Arbeitsstand oder eine freigegebene Version. Deren Dateien entpackt ElageR einmal je Commit schreibgeschützt in seinen Cache (`~/.cache/elager/revisions`, aus dem Tag per `git archive`, ohne gesperrte Dateien); das Repository bleibt unberührt. KI-Schnittstelle: `project_files` mit `version_id`.
 
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 

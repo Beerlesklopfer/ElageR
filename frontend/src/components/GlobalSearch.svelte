@@ -4,6 +4,8 @@
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { go } from '../lib/router.svelte.js';
+  import { remoteSearch } from '../lib/remote.svelte.js';
+  import { untrack } from 'svelte';
 
   let q = $state('');
   let hits = $state([]);
@@ -22,6 +24,17 @@
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+  });
+
+  // the AI types into the search (ui_search)
+  $effect(() => {
+    if (!remoteSearch.n) return;
+    // only the AI's request counts, not the user typing afterwards
+    untrack(() => {
+      q = remoteSearch.text;
+      input?.focus();
+      onInput();
+    });
   });
 
   function onInput() {

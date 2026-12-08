@@ -33,7 +33,7 @@
 //!
 //! Protocol: newline-delimited JSON. The client's first line is the request:
 //! `{"op":"hello"}` → one line with [`Hello`];
-//! `{"op":"mcp","readonly":bool,"ai_user":"…"}` → `{"ok":true}` (or
+//! `{"op":"mcp","readonly":bool,"ai_user":"…","user":"…"}` → `{"ok":true}` (or
 //! `{"error":"…"}`), then the connection is an MCP JSON-RPC stream (one
 //! message per line, as stdio MCP) served by the instance's MCP handler.
 
@@ -884,6 +884,7 @@ async fn handle_conn<S: Io + 'static>(s: S, ctx: Arc<Ctx>) {
             let session = crate::mcp::Session {
                 readonly: req.get("readonly").and_then(|v| v.as_bool()).unwrap_or(false),
                 ai_user: req.get("ai_user").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(String::from),
+                user: req.get("user").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(String::from),
             };
             if write_line(&mut w, &json!({"ok": true})).await.is_err() {
                 return;
@@ -906,6 +907,8 @@ pub struct ProxyOpts {
     /// Session restriction asked by the client (`--readonly`/`--ai-readonly`).
     pub readonly: bool,
     pub ai_user: Option<String>,
+    /// Whose GUI tabs the AI steers (`--user`); None: the instance's user.
+    pub user: Option<String>,
     /// Neutral options for a server started on demand; secrets in `envs`.
     pub args: Vec<std::ffi::OsString>,
     pub envs: Vec<(&'static str, String)>,
@@ -957,6 +960,9 @@ async fn open_session(endpoint: &str, o: &ProxyOpts) -> Result<(Rx, Tx)> {
     let mut req = json!({"op": "mcp", "readonly": o.readonly});
     if let Some(u) = &o.ai_user {
         req["ai_user"] = J::String(u.clone());
+    }
+    if let Some(u) = &o.user {
+        req["user"] = J::String(u.clone());
     }
     write_line(&mut w, &req).await.context("Anfrage an die ElageR-Instanz fehlgeschlagen")?;
     // the instance may still be opening its database
