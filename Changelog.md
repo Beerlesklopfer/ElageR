@@ -4,6 +4,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-08 – Gehäuse, Bauteile und Varianten per KI pflegen, Bilder auch aus der Zwischenablage (PR `feat/mcp-gehaeuse-fotos`)
+
+- KI-Schnittstelle: neue Werkzeuge `create_package` und `update_package` (Name, Typ, Normbezeichnung, Herstellerbezeichnung, Pins, Raster in mm, SMD, Bibliothek, Gewicht, Datenblatt, Info, Bemerkung, Hauptbild), `update_part` und `update_variant`. Nur übergebene Felder ändern sich; `null` oder ein leerer Text leert ein Feld, Name und Kategorie eines Bauteils lassen sich nicht leeren. Verweise (Kategorie, Gehäuse, Hersteller, Bild) werden geprüft („Gehäuse #999 nicht gefunden (Parameter package_id)“), Typen und Textlängen ebenso; Spalten, die ältere Schemata nicht haben, werden mit Meldung abgelehnt.
+- `create_part` und `create_variant` nehmen dieselben Felder an wie die Update-Werkzeuge (u. a. `photo_id`, SMD-Kennzeichnung, EAN, Pinout).
+- Bilder: `add_photo` speichert ein Bild (JPG, PNG, GIF oder BMP – was EleLa anzeigen kann, max. 10 MiB) zu Bauteil, Variante, Gehäuse, Kiste, Adresse, Projekt oder Kategorie, aus einer freigegebenen Datei (`path`), als Base64 (`data`, auch als `data:`-URL) oder aus der Zwischenablage der Desktop-Sitzung des Servers (`clipboard: true`). Das erste Bild wird Hauptbild (`Foto_ID`), `main: true` macht ein späteres dazu. `list_photos`, `set_photo` (Hauptbild setzen oder entfernen, auch ein Bild eines anderen Eintrags) und `delete_photo` (leert alle `Foto_ID`, die darauf zeigen). Gespeichert wird wie in EleLa (`foto.Tabelle` = `bauteil`, `bvari`, `gehause`, `kiste`, `adr`, `projekt`, `tree_Typ`; weitere Projektbilder hängen am Hauptbild).
+- Oberfläche: Reiter **Bilder** im Bauteil (Bauteil und jede Variante) und Bilder im Gehäuse-Dialog. Hinzufügen per Dateiauswahl, Ziehen oder **Strg+V aus der Zwischenablage** (in einem Textfeld nur, wenn die Zwischenablage keinen Text enthält), auf HTTPS/localhost zusätzlich per Knopf „Aus Zwischenablage“. Formate, die EleLa nicht anzeigen kann (WebP, AVIF …), wandelt der Browser in PNG um. Hauptbild setzen, Bild löschen.
+- REST: `GET`/`POST /api/photos/{kind}/{id}` (Liste, Hochladen der Bilddaten als Body), `PUT /api/photos/{kind}/{id}/main`, `DELETE /api/photos/{id}`.
+- Zwischenablage des Servers: Linux `wl-paste` bzw. `xclip`, Windows PowerShell (ungetestet), macOS `pngpaste`. Läuft der Server ohne grafische Sitzung (z. B. als Systemdienst), meldet `add_photo` das und verweist auf Strg+V im Browser.
+
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 
 - Seite **Adressen**: Liste mit Suche und Rollenfilter (Lieferanten, Hersteller, Kunden, alle), Spalten Name, Firma, Ort, Land, Rollen, Telefon, E-Mail, Website. Eigener Dialog zum Anlegen und Bearbeiten mit allen Feldern (u. a. Telefon 2, Mobil, Fax, E-Mail 2, USt-IdNr., Rabatt, Bewertung, Gesperrt). Gesendet werden nur geänderte Felder. Neue Adressen übernehmen die Rolle des gewählten Filters.

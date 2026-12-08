@@ -246,7 +246,12 @@ pub fn router(state: Shared) -> Router {
         .route("/knowledge", get(knowledge))
         .route("/t/{table}", post(generic_create))
         .route("/t/{table}/{id}", get(generic_get).put(generic_update).delete(generic_delete))
-        .route("/photos/{id}", get(photo))
+        .route("/photos/{id}", get(photo).delete(photo_delete))
+        .route(
+            "/photos/{kind}/{id}",
+            get(photo_list).post(photo_add).layer(axum::extract::DefaultBodyLimit::max(domain::photos::MAX_BYTES + 64 * 1024)),
+        )
+        .route("/photos/{kind}/{id}/main", put(photo_main))
         .route("/files", get(files))
         .route("/files/zip", get(files_zip))
         .route("/files/model", get(files_model))
@@ -671,6 +676,45 @@ async fn photo(State(st): State<Shared>, Path(id): Path<i64>) -> Result<Response
             .into_response()),
         None => Ok(StatusCode::NOT_FOUND.into_response()),
     }
+}
+
+#[derive(Deserialize)]
+struct PhotoAddQ {
+    name: Option<String>,
+    file: Option<String>,
+    main: Option<bool>,
+}
+
+/// Upload of a picture: the raw image bytes as request body.
+async fn photo_add(
+    State(st): State<Shared>,
+    User(a): User,
+    Path((kind, id)): Path<(String, i64)>,
+    Query(q): Query<PhotoAddQ>,
+    body: axum::body::Bytes,
+) -> R<J> {
+    let p = domain::photos::NewPhoto { bytes: body.to_vec(), name: q.name, file: q.file, main: q.main };
+    let fid = domain::photos::add(&st.db, &a, &kind, id, p).await?;
+    Ok(Json(json!({"photo_id": fid, "photos": domain::photos::list(&st.db, &kind, id).await?})))
+}
+
+async fn photo_list(State(st): State<Shared>, Path((kind, id)): Path<(String, i64)>) -> R<J> {
+    Ok(Json(serde_json::to_value(domain::photos::list(&st.db, &kind, id).await?)?))
+}
+
+#[derive(Deserialize)]
+struct PhotoMainB {
+    photo_id: Option<i64>,
+}
+
+async fn photo_main(State(st): State<Shared>, User(a): User, Path((kind, id)): Path<(String, i64)>, Json(b): Json<PhotoMainB>) -> R<J> {
+    domain::photos::assign(&st.db, &a, &kind, id, b.photo_id).await?;
+    Ok(Json(serde_json::to_value(domain::photos::list(&st.db, &kind, id).await?)?))
+}
+
+async fn photo_delete(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    domain::photos::delete(&st.db, &a, id).await?;
+    Ok(ok())
 }
 
 #[derive(Deserialize)]

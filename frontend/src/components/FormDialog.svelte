@@ -10,7 +10,7 @@
   import { t } from '../lib/i18n.svelte.js';
   // `error`: message shown inside the dialog (toasts sit behind the modal backdrop).
   // A text field may carry `max` (column length, e.g. VARCHAR(50)): the input takes no more.
-  let { open = $bindable(false), title, fields, values = {}, onsave, saveLabel, ondelete = null, error = null } = $props();
+  let { open = $bindable(false), title, fields, values = {}, onsave, saveLabel, ondelete = null, error = null, extra = null } = $props();
   // several dialogs live on one page: the save button must name its own form
   const uid = $props.id();
   const formId = `form-dialog-${uid}`;
@@ -99,6 +99,7 @@
       {/if}
     {/each}
   </form>
+  {#if extra}{@render extra()}{/if}
   {#if error}<p class="error" role="alert" bind:this={errorEl}>{error}</p>{/if}
   {#snippet actions()}
     {#if ondelete}<button class="btn quiet danger" type="button" style="margin-right: auto" onclick={ondelete}>{t('common.delete')}</button>{/if}

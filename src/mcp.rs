@@ -60,8 +60,16 @@ fn tools() -> Vec<Tool> {
         Tool { name: "book_stock", description: "Book stock in (+) or out (-) in pieces. Identify the place by bauteilkiste_id, or by variant_id (+ optional box_id). Writes a movement journal entry.", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "variant_id": {"type": "integer"}, "box_id": {"type": "integer"}, "quantity": {"type": "number", "description": "pieces, negative = withdrawal"}, "reason": {"type": "string"}, "project_id": {"type": "integer"}}), &["quantity"]), read_only: false, destructive: false },
         Tool { name: "set_stock_count", description: "Stocktaking: set the counted quantity of a storage entry (books the difference).", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "quantity": {"type": "number"}, "reason": {"type": "string"}}), &["bauteilkiste_id", "quantity"]), read_only: false, destructive: false },
         Tool { name: "transfer_stock", description: "Move pieces from one storage entry into another box (optional compartment).", schema: || obj(json!({"from_bauteilkiste_id": {"type": "integer"}, "to_box_id": {"type": "integer"}, "quantity": {"type": "number"}, "to_compartment": {"type": "string"}}), &["from_bauteilkiste_id", "to_box_id", "quantity"]), read_only: false, destructive: false },
-        Tool { name: "create_part", description: "Create a part (name must be unique) in a category.", schema: || obj(json!({"name": {"type": "string"}, "type_id": {"type": "integer"}, "description": {"type": "string"}, "datasheet": {"type": "string", "description": "path or URL"}}), &["name", "type_id"]), read_only: false, destructive: false },
-        Tool { name: "create_variant", description: "Create a variant of a part; optional initial stock in a box.", schema: || obj(json!({"part_id": {"type": "integer"}, "name": {"type": "string"}, "package_id": {"type": "integer"}, "manufacturer_id": {"type": "integer"}, "article_no": {"type": "string"}, "smd": {"type": "boolean"}, "unit_price": {"type": "number"}, "quantity": {"type": "number"}, "box_id": {"type": "integer"}, "min_quantity": {"type": "number"}}), &["part_id"]), read_only: false, destructive: false },
+        Tool { name: "create_part", description: "Create a part (name must be unique) in a category (type_id, required).", schema: || obj(field_props(PART_FIELDS, None), &["name", "type_id"]), read_only: false, destructive: false },
+        Tool { name: "update_part", description: "Change fields of a part by id; only the given fields change (null or an empty string clears a text field; name and type_id cannot be cleared).", schema: || obj(field_props(PART_FIELDS, Some("part_id")), &["part_id"]), read_only: false, destructive: false },
+        Tool { name: "create_variant", description: "Create a variant of a part; optional initial stock in a box.", schema: || obj(variant_create_props(), &["part_id"]), read_only: false, destructive: false },
+        Tool { name: "update_variant", description: "Change fields of a variant by id; only the given fields change (null or an empty string clears a field). Stock is changed with book_stock, not here.", schema: || obj(field_props(VARIANT_FIELDS, Some("variant_id")), &["variant_id"]), read_only: false, destructive: false },
+        Tool { name: "create_package", description: "Create a package/footprint (gehause), e.g. DIP 8, SOIC-8, TO-220. Name must be unique (see list_packages).", schema: || obj(field_props(PACKAGE_FIELDS, None), &["name"]), read_only: false, destructive: false },
+        Tool { name: "update_package", description: "Change fields of a package by id; only the given fields change (null or an empty string clears a field; the name cannot be cleared).", schema: || obj(field_props(PACKAGE_FIELDS, Some("package_id")), &["package_id"]), read_only: false, destructive: false },
+        Tool { name: "add_photo", description: "Store a picture (JPG, PNG, GIF or BMP, max. 10 MiB) for a part, variant, package, box, address, project or category. Exactly one source: path (file on the server, as for read_file), data (base64) or clipboard: true (the clipboard of the server's desktop session, e.g. after the user copied a picture). The first picture becomes the main picture; main: true makes a later one the main picture. Returns the photo id.", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}, "path": {"type": "string"}, "data": {"type": "string", "description": "base64, optionally as data: URL"}, "clipboard": {"type": "boolean"}, "name": {"type": "string", "description": "caption"}, "main": {"type": "boolean"}}), &["kind", "id"]), read_only: false, destructive: false },
+        Tool { name: "list_photos", description: "Pictures of a part, variant, package, box, address, project or category (id, caption, type, main flag; no image data).", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}}), &["kind", "id"]), read_only: true, destructive: false },
+        Tool { name: "set_photo", description: "Make an existing picture (photo_id from add_photo or list_photos, any owner) the main picture of a row; photo_id null removes the main picture (the picture itself stays).", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}, "photo_id": {"type": ["integer", "null"]}}), &["kind", "id", "photo_id"]), read_only: false, destructive: false },
+        Tool { name: "delete_photo", description: "Delete a picture; rows that use it as main picture lose it.", schema: || obj(json!({"photo_id": {"type": "integer"}}), &["photo_id"]), read_only: false, destructive: true },
         Tool { name: "add_supplier_offer", description: "Add a supplier offer (order number, unit price per pack, pack size, price break quantity) to a variant.", schema: || obj(json!({"variant_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "order_no": {"type": "string"}, "unit_price": {"type": "number"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number"}}), &["variant_id", "supplier_id"]), read_only: false, destructive: false },
         Tool { name: "list_orders", description: "Order list (suggestions and open orders) or archive. Status codes: 0 open, 1 ordered, 2 delivered, 3 stored, 4 later, 5 partial delivery, 6 cancelled.", schema: || obj(json!({"archive": {"type": "boolean"}, "status": {"type": "array", "items": {"type": "integer"}}, "supplier_id": {"type": "integer"}, "project_id": {"type": "integer"}, "query": {"type": "string"}}), &[]), read_only: true, destructive: false },
         Tool { name: "create_order", description: "Put a variant on the order list (status open). Picks the cheapest supplier offer for the quantity (packs).", schema: || obj(json!({"variant_id": {"type": "integer"}, "quantity": {"type": "number", "description": "packs (VPE)"}, "project_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "note": {"type": "string"}, "allow_duplicate": {"type": "boolean"}}), &["variant_id"]), read_only: false, destructive: false },
@@ -192,6 +200,178 @@ async fn check_adr_lengths(db: &crate::db::Db, d: &crate::db::crud::Data) -> Res
         }
     }
     Ok(())
+}
+
+/// Kind of an editable field of create/update tools.
+#[derive(Clone, Copy)]
+enum F {
+    Text,
+    Int,
+    Float,
+    Flag,
+    /// Id of a row of this table (checked), German label.
+    Ref(&'static str, &'static str),
+}
+
+/// Argument, column, kind, description.
+type Field = (&'static str, &'static str, F, &'static str);
+
+const PART_FIELDS: &[Field] = &[
+    ("name", "bezeichnung", F::Text, "name (Bezeichnung), unique, e.g. 'OSC 20.0000'"),
+    ("type_id", "tree_typ_id", F::Ref("tree_typ", "Kategorie"), "category (list_types)"),
+    ("description", "beschreibung", F::Text, ""),
+    ("datasheet", "handbuch", F::Text, "path or URL"),
+    ("library", "library", F::Text, "CAD symbol library"),
+    ("info", "info", F::Text, "short info"),
+    ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos)"),
+];
+
+const VARIANT_FIELDS: &[Field] = &[
+    ("name", "bezeichnung", F::Text, "variant name, e.g. value or package"),
+    ("package_id", "gehause_id", F::Ref("gehause", "Gehäuse"), "package (list_packages, create_package)"),
+    ("manufacturer_id", "adr_id", F::Ref("adr", "Hersteller"), "manufacturer address (list_addresses role hersteller)"),
+    ("article_no", "artikelnr", F::Text, "manufacturer part number (MPN)"),
+    ("article_no2", "artikelnr2", F::Text, "second article number"),
+    ("smd", "smd", F::Flag, "surface mount"),
+    ("smd_marking", "smd_text", F::Text, "SMD marking code"),
+    ("unit_price", "epreis", F::Float, "price per piece"),
+    ("datasheet", "handbuch", F::Text, "path or URL"),
+    ("library", "library", F::Text, "CAD footprint library"),
+    ("pinout", "pinout", F::Text, ""),
+    ("barcode", "barcode", F::Text, ""),
+    ("ean", "ean", F::Text, "EAN/GTIN"),
+    ("unit", "einheit", F::Text, "unit, default pieces"),
+    ("weight", "gewicht", F::Float, "weight in g"),
+    ("status", "status", F::Int, "variant status (codes)"),
+    ("info", "info", F::Text, "short info"),
+    ("note", "bemerkung", F::Text, ""),
+    ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos)"),
+];
+
+const PACKAGE_FIELDS: &[Field] = &[
+    ("name", "bezeichnung", F::Text, "name (Bezeichnung), unique, e.g. 'DIP 8'"),
+    ("type", "typ", F::Text, "package family, e.g. DIP, SOIC, TO-220, QFN"),
+    ("norm_name", "normbez", F::Text, "standard designation (JEDEC, IEC …)"),
+    ("manufacturer_name", "herstellerbez", F::Text, "manufacturer's designation"),
+    ("pins", "pins", F::Int, "number of pins"),
+    ("pitch", "raster", F::Float, "pin pitch in mm, e.g. 2.54"),
+    ("smd", "smd", F::Flag, "surface mount"),
+    ("library", "library", F::Text, "CAD footprint, e.g. Package_DIP:DIP-8_W7.62mm"),
+    ("weight", "gewicht", F::Float, "weight in g"),
+    ("datasheet", "handbuch", F::Text, "path or URL of a drawing"),
+    ("info", "info", F::Text, "short info"),
+    ("note", "bemerkung", F::Text, ""),
+    ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos)"),
+];
+
+fn photo_kinds() -> Vec<&'static str> {
+    domain::photos::KINDS.iter().map(|k| k.0).collect()
+}
+
+fn field_props(fields: &[Field], id: Option<&str>) -> J {
+    let mut p = serde_json::Map::new();
+    if let Some(id) = id {
+        p.insert(id.into(), json!({"type": "integer"}));
+    }
+    for (k, _, kind, desc) in fields {
+        let t = match kind {
+            F::Text => "string",
+            F::Int | F::Ref(..) => "integer",
+            F::Float => "number",
+            F::Flag => "boolean",
+        };
+        let mut o = json!({"type": t});
+        if !desc.is_empty() {
+            o["description"] = json!(desc);
+        }
+        p.insert((*k).into(), o);
+    }
+    J::Object(p)
+}
+
+fn variant_create_props() -> J {
+    let mut p = field_props(VARIANT_FIELDS, Some("part_id"));
+    for (k, t, d) in [("quantity", "number", "initial stock in pieces"), ("box_id", "integer", "box of the initial storage entry"), ("min_quantity", "number", "minimum quantity of that entry")] {
+        p[k] = json!({"type": t, "description": d});
+    }
+    p
+}
+
+/// Given fields of `a` as columns of `table`: checked types, lengths and
+/// references. null or "" clears a field.
+async fn field_data(db: &crate::db::Db, table: &str, fields: &[Field], a: &J) -> Result<crate::db::crud::Data> {
+    let schema = db.schema().await;
+    let mut d = crate::db::crud::Data::new();
+    for (k, col, kind, _) in fields {
+        let Some(v) = a.get(*k) else { continue };
+        if !schema.has_col(table, col) {
+            return Err(domain::invalid(format!("Parameter {k}: diese Datenbank hat keine Spalte {col}")));
+        }
+        let bad = |what: &str| domain::invalid(format!("Parameter {k} muss {what} sein"));
+        let val = match (kind, v) {
+            (_, J::Null) => Value::Null,
+            (_, J::String(s)) if s.trim().is_empty() => Value::Null,
+            (F::Text, J::String(s)) => Value::Text(s.trim().to_string()),
+            (F::Text, J::Number(n)) => Value::Text(n.to_string()),
+            (F::Text, _) => return Err(bad("Text")),
+            (F::Float, _) => Value::Float(arg_f(a, k).ok_or_else(|| bad("eine Zahl"))?),
+            (F::Int | F::Ref(..), _) => {
+                let f = arg_f(a, k).ok_or_else(|| bad("eine ganze Zahl"))?;
+                if f.fract() != 0.0 {
+                    return Err(bad("eine ganze Zahl"));
+                }
+                Value::Int(f as i64)
+            }
+            (F::Flag, J::Bool(b)) => Value::Int(*b as i64),
+            (F::Flag, J::Number(n)) if matches!(n.as_i64(), Some(0 | 1)) => Value::Int(n.as_i64().unwrap_or(0)),
+            (F::Flag, _) => return Err(bad("true/false")),
+        };
+        if let (F::Ref(t, label), Value::Int(id)) = (kind, &val) {
+            if crate::db::crud::get(db, t, *id).await?.is_none() {
+                return Err(domain::not_found(format!("{label} #{id} nicht gefunden (Parameter {k})")));
+            }
+        }
+        if let Some((_, max)) = misc::too_long(&schema, table, col, &val) {
+            return Err(domain::invalid(format!("Parameter {k}: höchstens {max} Zeichen")));
+        }
+        let val = if matches!(val, Value::Null) { schema.coerce(table, col, Value::Null) } else { val };
+        d.insert((*col).into(), val);
+    }
+    Ok(d)
+}
+
+/// Picture bytes and file name from exactly one source of add_photo.
+async fn photo_source(st: &Shared, a: &J) -> Result<(Vec<u8>, Option<String>)> {
+    use base64::Engine;
+    let path = arg_s(a, "path");
+    let data = arg_s(a, "data");
+    let clip = arg_b(a, "clipboard").unwrap_or(false);
+    match (path, data, clip) {
+        (Some(path), None, false) => {
+            let p = crate::api::resolve_blocking(st, &path).await?.filter(|p| p.is_file())
+                .ok_or_else(|| domain::not_found("Datei nicht gefunden oder nicht freigegeben"))?;
+            let len = tokio::fs::metadata(&p).await?.len();
+            if len > domain::photos::MAX_BYTES as u64 {
+                return Err(domain::invalid(format!("Bild ist zu groß ({} KiB, max. {} MiB)", len / 1024, domain::photos::MAX_BYTES >> 20)));
+            }
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+            Ok((tokio::fs::read(&p).await?, name))
+        }
+        (None, Some(data), false) => {
+            let b64 = match data.split_once(";base64,") {
+                Some((head, rest)) if head.starts_with("data:") => rest,
+                _ => data.as_str(),
+            };
+            let clean: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(clean.trim_end_matches('=').to_string() + &"=".repeat((4 - clean.trim_end_matches('=').len() % 4) % 4))
+                .map_err(|_| domain::invalid("data ist kein gültiges Base64"))?;
+            Ok((bytes, None))
+        }
+        (None, None, true) => Ok((domain::photos::from_clipboard().await?, None)),
+        (None, None, false) => Err(domain::invalid("Bildquelle fehlt: path, data oder clipboard: true angeben")),
+        _ => Err(domain::invalid("Nur eine Bildquelle angeben: path, data oder clipboard")),
+    }
 }
 
 fn arg_i(a: &J, k: &str) -> Option<i64> {
@@ -347,39 +527,94 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             json!({"from": x, "to": y})
         }
         "create_part" => {
-            let mut d = crate::data! {
-                "bezeichnung" => arg_s(a, "name").unwrap_or_default(),
-                "tree_typ_id" => need_i(a, "type_id")?,
-            };
-            if let Some(s) = arg_s(a, "description") {
-                d.insert("beschreibung".into(), Value::Text(s));
-            }
-            if let Some(s) = arg_s(a, "datasheet") {
-                d.insert("handbuch".into(), Value::Text(s));
-            }
+            let d = field_data(db, "bauteil", PART_FIELDS, a).await?;
             json!({"id": parts::create_part(db, &actor, d).await?})
         }
+        "update_part" => {
+            let id = need_i(a, "part_id")?;
+            let d = field_data(db, "bauteil", PART_FIELDS, a).await?;
+            if d.is_empty() {
+                return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
+            }
+            if matches!(d.get("tree_typ_id"), Some(Value::Null | Value::NullOf(_))) {
+                return Err(domain::invalid("Die Kategorie (type_id) ist Pflicht"));
+            }
+            if crate::db::crud::get(db, "bauteil", id).await?.is_none() {
+                return Err(domain::not_found(format!("Bauteil #{id} nicht gefunden")));
+            }
+            parts::update_part(db, &actor, id, d).await?;
+            json!({"id": id, "part": crate::db::crud::get(db, "bauteil", id).await?})
+        }
         "create_variant" => {
-            let mut d = crate::data! {"bauteil_id" => need_i(a, "part_id")?};
-            for (k, col) in [("name", "bezeichnung"), ("article_no", "artikelnr")] {
-                if let Some(s) = arg_s(a, k) {
-                    d.insert(col.into(), Value::Text(s));
-                }
+            let mut d = field_data(db, "bauteilvariante", VARIANT_FIELDS, a).await?;
+            d.insert("bauteil_id".into(), Value::Int(need_i(a, "part_id")?));
+            if let Some(i) = arg_i(a, "box_id") {
+                d.insert("kiste_id".into(), Value::Int(i));
             }
-            for (k, col) in [("package_id", "gehause_id"), ("manufacturer_id", "adr_id"), ("box_id", "kiste_id")] {
-                if let Some(i) = arg_i(a, k) {
-                    d.insert(col.into(), Value::Int(i));
-                }
-            }
-            for (k, col) in [("unit_price", "epreis"), ("quantity", "menge"), ("min_quantity", "menge_min")] {
+            for (k, col) in [("quantity", "menge"), ("min_quantity", "menge_min")] {
                 if let Some(f) = arg_f(a, k) {
                     d.insert(col.into(), Value::Float(f));
                 }
             }
-            if let Some(b) = arg_b(a, "smd") {
-                d.insert("smd".into(), Value::Int(b as i64));
-            }
             json!({"id": parts::create_variant(db, &actor, d).await?})
+        }
+        "update_variant" => {
+            let id = need_i(a, "variant_id")?;
+            let d = field_data(db, "bauteilvariante", VARIANT_FIELDS, a).await?;
+            if d.is_empty() {
+                return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
+            }
+            if crate::db::crud::get(db, "bauteilvariante", id).await?.is_none() {
+                return Err(domain::not_found(format!("Variante #{id} nicht gefunden")));
+            }
+            parts::update_variant(db, &actor, id, d).await?;
+            json!({"id": id, "variant": crate::db::crud::get(db, "bauteilvariante", id).await?})
+        }
+        "create_package" => {
+            let d = field_data(db, "gehause", PACKAGE_FIELDS, a).await?;
+            let id = misc::generic_save(db, &actor, "gehause", None, d).await?;
+            json!({"id": id, "package": misc::generic_get(db, "gehause", id).await?})
+        }
+        "update_package" => {
+            let id = need_i(a, "package_id")?;
+            let d = field_data(db, "gehause", PACKAGE_FIELDS, a).await?;
+            if d.is_empty() {
+                return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
+            }
+            if crate::db::crud::get(db, "gehause", id).await?.is_none() {
+                return Err(domain::not_found(format!("Gehäuse #{id} nicht gefunden")));
+            }
+            misc::generic_save(db, &actor, "gehause", Some(id), d).await?;
+            json!({"id": id, "package": misc::generic_get(db, "gehause", id).await?})
+        }
+        "add_photo" => {
+            let kind = arg_s(a, "kind").ok_or_else(|| domain::invalid("Parameter kind fehlt"))?;
+            let id = need_i(a, "id")?;
+            domain::photos::kind(&kind)?;
+            let (bytes, file) = photo_source(st, a).await?;
+            let p = domain::photos::NewPhoto { bytes, name: arg_s(a, "name"), file, main: arg_b(a, "main") };
+            let fid = domain::photos::add(db, &actor, &kind, id, p).await?;
+            json!({"photo_id": fid, "photos": rows(domain::photos::list(db, &kind, id).await?)})
+        }
+        "list_photos" => {
+            let kind = arg_s(a, "kind").ok_or_else(|| domain::invalid("Parameter kind fehlt"))?;
+            rows(domain::photos::list(db, &kind, need_i(a, "id")?).await?)
+        }
+        "set_photo" => {
+            let kind = arg_s(a, "kind").ok_or_else(|| domain::invalid("Parameter kind fehlt"))?;
+            let id = need_i(a, "id")?;
+            let photo = match a.get("photo_id") {
+                None => return Err(domain::invalid("Parameter photo_id fehlt (null entfernt das Hauptbild)")),
+                Some(J::Null) => None,
+                Some(_) => Some(need_i(a, "photo_id")?),
+            };
+            domain::photos::assign(db, &actor, &kind, id, photo).await?;
+            json!({"id": id, "photos": rows(domain::photos::list(db, &kind, id).await?)})
+        }
+        "delete_photo" => {
+            let id = need_i(a, "photo_id")?;
+            domain::photos::delete(db, &actor, id).await?;
+            json!({"deleted": id})
         }
         "add_supplier_offer" => {
             let vid = need_i(a, "variant_id")?;
@@ -786,5 +1021,69 @@ mod tests {
         let r = handle(&st, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await.unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names.contains(&"list_addresses") && !names.contains(&"create_address") && !names.contains(&"update_address"));
+    }
+
+    /// Packages, part/variant updates and pictures, as the WaterCoolant session needed them.
+    #[tokio::test]
+    async fn packages_updates_and_photos() {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(crate::db::test_db(dir.path()).await, false);
+        let actor = Actor::new("tester");
+        let tt = misc::generic_save(&st.db, &actor, "tree_typ", None, crate::data! {"bezeichnung" => "Quarz"}).await.unwrap();
+
+        let (err, v) = call(&st, "create_package", json!({"name": "DIP 8", "type": "DIP", "pins": 8, "pitch": 2.54, "smd": false, "library": "Package_DIP:DIP-8_W7.62mm"})).await;
+        assert!(!err, "{v}");
+        let pkg = v["id"].as_i64().unwrap();
+        assert_eq!(v["package"]["pins"], 8);
+        let (err, v) = call(&st, "create_package", json!({"name": "dip 8 "})).await;
+        assert!(err && v.as_str().unwrap().contains("existiert bereits"), "{v}");
+        let (err, v) = call(&st, "update_package", json!({"package_id": pkg, "norm_name": "MS-001", "pins": "acht"})).await;
+        assert!(err && v.as_str().unwrap().contains("pins"), "{v}");
+        let (err, v) = call(&st, "update_package", json!({"package_id": pkg, "norm_name": "MS-001", "name": null})).await;
+        assert!(err, "name cannot be cleared: {v}");
+
+        let (err, v) = call(&st, "create_part", json!({"name": "OSC 20.0000", "type_id": tt})).await;
+        assert!(!err, "{v}");
+        let part = v["id"].as_i64().unwrap();
+        let (err, v) = call(&st, "create_variant", json!({"part_id": part, "name": "DIP 8", "package_id": 999})).await;
+        assert!(err && v.as_str().unwrap().contains("Gehäuse #999"), "{v}");
+        let (err, v) = call(&st, "create_variant", json!({"part_id": part, "name": "DIP 8", "package_id": pkg, "smd_marking": "X20"})).await;
+        assert!(!err, "{v}");
+        let var = v["id"].as_i64().unwrap();
+        let (err, v) = call(&st, "update_variant", json!({"variant_id": var, "article_no": "XO-20", "unit_price": "1,25", "smd_marking": ""})).await;
+        assert!(!err, "{v}");
+        assert_eq!(v["variant"]["artikelnr"], "XO-20");
+        assert_eq!(v["variant"]["epreis"], 1.25);
+        assert!(v["variant"]["smd_text"].is_null());
+        let (err, v) = call(&st, "update_part", json!({"part_id": part, "type_id": null})).await;
+        assert!(err, "{v}");
+        let (err, v) = call(&st, "update_part", json!({"part_id": part, "description": "Quarzoszillator 20 MHz"})).await;
+        assert!(!err && v["part"]["beschreibung"] == "Quarzoszillator 20 MHz", "{v}");
+
+        // pictures: data source, main picture, assignment to another row
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\0IEND\xaeB`\x82";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(png);
+        let (err, v) = call(&st, "add_photo", json!({"kind": "package", "id": pkg, "data": format!("data:image/png;base64,{b64}"), "name": "Draufsicht"})).await;
+        assert!(!err, "{v}");
+        let f1 = v["photo_id"].as_i64().unwrap();
+        assert_eq!(v["photos"][0]["main"], true);
+        let (err, v) = call(&st, "add_photo", json!({"kind": "package", "id": pkg})).await;
+        assert!(err && v.as_str().unwrap().contains("Bildquelle"), "{v}");
+        let (err, v) = call(&st, "add_photo", json!({"kind": "package", "id": pkg, "data": b64, "clipboard": true})).await;
+        assert!(err && v.as_str().unwrap().contains("Nur eine"), "{v}");
+        let (err, v) = call(&st, "add_photo", json!({"kind": "variant", "id": var, "data": "PHN2Zy8+"})).await;
+        assert!(err && v.as_str().unwrap().contains("JPG, PNG"), "{v}");
+        let (err, v) = call(&st, "set_photo", json!({"kind": "variant", "id": var, "photo_id": f1})).await;
+        assert!(!err, "{v}");
+        let (err, v) = call(&st, "update_part", json!({"part_id": part, "photo_id": f1})).await;
+        assert!(!err && v["part"]["foto_id"] == f1, "{v}");
+        let (_, v) = call(&st, "list_photos", json!({"kind": "package", "id": pkg})).await;
+        assert_eq!(v.as_array().unwrap().len(), 1);
+        let (err, v) = call(&st, "delete_photo", json!({"photo_id": f1})).await;
+        assert!(!err, "{v}");
+        for (t, id) in [("gehause", pkg), ("bauteilvariante", var), ("bauteil", part)] {
+            assert_eq!(crate::db::crud::get(&st.db, t, id).await.unwrap().unwrap().int("foto_id"), None, "{t}");
+        }
     }
 }

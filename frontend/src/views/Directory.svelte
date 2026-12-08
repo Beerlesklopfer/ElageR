@@ -10,6 +10,7 @@
   import FormDialog from '../components/FormDialog.svelte';
   import AddressDialog from '../components/AddressDialog.svelte';
   import Photo from '../components/Photo.svelte';
+  import PhotoManager from '../components/PhotoManager.svelte';
 
   let { kind } = $props();
   let q = $state('');
@@ -164,7 +165,8 @@
 {#if kind === 'addresses'}
   <AddressDialog bind:open={adrOpen} id={editId} defaults={presets[role] ?? {}} onsaved={adrDone} ondeleted={adrDone} />
 {:else}
-  <FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} />
+  <FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} extra={kind === 'packages' && editId ? pics : null} />
+  {#snippet pics()}<PhotoManager kind="package" id={editId} label={t('photos.title')} onchange={load} />{/snippet}
 {/if}
 
 <style>

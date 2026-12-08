@@ -43,6 +43,21 @@ export const api = {
   post: (p, b = {}) => request('POST', p, b),
   put: (p, b = {}) => request('PUT', p, b),
   del: (p) => request('DELETE', p),
+  // POST of raw bytes (a picture): body is a Blob/File, sent with its own type
+  upload: async (p, blob) => {
+    const headers = authHeaders();
+    headers['Content-Type'] = blob.type || 'application/octet-stream';
+    const res = await fetch(`/api${p}`, { method: 'POST', headers, body: blob });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!res.ok) {
+      const err = new Error((data && data.error) || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  },
   // GET for binary or plain-text answers: the Response itself (headers included)
   raw: async (p) => {
     const res = await fetch(`/api${p}`, { headers: authHeaders() });
