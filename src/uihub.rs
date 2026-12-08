@@ -144,6 +144,15 @@ impl UiHub {
                     .max_by_key(|(_, c)| rank(c))
                     .map(|(id, _)| *id)
                     .ok_or_else(|| match user {
+                        Some(u) if !g.clients.is_empty() => {
+                            let mut others: Vec<&str> = g.clients.values().map(|c| c.user.as_str()).collect();
+                            others.sort_unstable();
+                            others.dedup();
+                            anyhow::anyhow!(
+                                "Keine ElageR-Oberfläche von {u} verbunden (verbunden: {}) – mit user oder client_id eine andere wählen",
+                                others.join(", ")
+                            )
+                        }
                         Some(u) => anyhow::anyhow!("Keine ElageR-Oberfläche von {u} verbunden"),
                         None => anyhow::anyhow!("Keine ElageR-Oberfläche verbunden – ElageR im Browser öffnen"),
                     })?,
@@ -177,6 +186,26 @@ impl UiHub {
             Err(_) => Err(anyhow::anyhow!("Die Oberfläche antwortet nicht (nach {} s)", ANSWER_TIMEOUT.as_secs())),
         }
     }
+}
+
+/// Fields a tab may report (state) or answer with (result).
+const TAB_FIELDS: &[&str] = &["view", "id", "sub", "query", "path", "title", "visible", "focused", "shown"];
+
+/// What a tab says goes into the AI's context: only known fields with plain
+/// values, texts short and without control characters. A forged tab cannot
+/// push arbitrary text (instructions) into the conversation this way.
+pub fn clean(v: &J) -> J {
+    let Some(o) = v.as_object() else { return J::Null };
+    let mut out = serde_json::Map::new();
+    for k in TAB_FIELDS {
+        let val = match o.get(*k) {
+            Some(J::String(t)) => J::String(t.chars().filter(|c| !c.is_control()).take(200).collect()),
+            Some(x @ (J::Number(_) | J::Bool(_))) => x.clone(),
+            _ => continue,
+        };
+        out.insert((*k).to_string(), val);
+    }
+    J::Object(out)
 }
 
 fn is_visible(state: &J) -> bool {
@@ -224,7 +253,7 @@ pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
     }
     let user: String = hello["user"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(50).collect();
     let user = if user.is_empty() { st.default_user.clone() } else { user };
-    let Some((id, mut rx)) = st.ui.register(&user, hello["state"].clone()) else {
+    let Some((id, mut rx)) = st.ui.register(&user, clean(&hello["state"])) else {
         return close(ws, "busy", "Zu viele Oberflächen verbunden").await;
     };
     let welcome = json!({"type": "welcome", "client_id": id}).to_string();
@@ -248,11 +277,11 @@ pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
                     last_heard = tokio::time::Instant::now();
                     let Ok(m) = serde_json::from_str::<J>(&t) else { continue };
                     match m["type"].as_str() {
-                        Some("state") => st.ui.update(id, m["state"].clone()),
+                        Some("state") => st.ui.update(id, clean(&m["state"])),
                         Some("result") => {
                             if let Some(cmd) = m["id"].as_u64() {
                                 let answer = match m["ok"].as_bool() {
-                                    Some(true) => Ok(m.get("data").cloned().unwrap_or(J::Null)),
+                                    Some(true) => Ok(clean(&m["data"])),
                                     _ => Err(m["error"].as_str().unwrap_or("Fehler").chars().take(500).collect()),
                                 };
                                 st.ui.resolve(id, cmd, answer);

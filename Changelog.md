@@ -34,6 +34,8 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - TLS: Die Grenze je Adresse gilt bei IPv6 für das ganze /64-Netz.
   - Ein abgebrochener Werkzeugaufruf hinterlässt keinen wartenden Befehl mehr.
   - Der Vite-Entwicklungsserver leitet auch den WebSocket `/api/ui/ws` weiter.
+  - Ohne Angabe steuert die KI nur Tabs des Benutzers, für den sie arbeitet: `--user` des MCP-Clients, sonst der Benutzer der Instanz. `user` wählt einen anderen Benutzer, `"*"` jeden, `client_id` genau einen Tab. Findet sie keinen Tab, nennt der Fehler die verbundenen Benutzer. `ui_status` zeigt weiter alle Tabs.
+  - Was ein Tab meldet (Zustand und Antworten), erreicht die KI nur noch als bekannte Felder (Seite, Datensatz, Pfad, Titel, sichtbar …) mit kurzen Texten ohne Steuerzeichen. Ein gefälschter Tab kann keine beliebigen Texte mehr in den Kontext der KI schieben.
 
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 

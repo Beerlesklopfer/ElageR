@@ -905,7 +905,10 @@ token in its first message) and reports which page it shows.
 The tools
 .BR ui_status ", " ui_navigate ", " ui_open ", " ui_search " and " ui_notify
 let the AI show a page, open a part, project, box or address, type into the
-global search and show a message; by default in the tab used last.
+global search and show a message; by default in the tab used last by the
+user the AI works for
+(\fB\-\-user\fR of the MCP client, otherwise the instance's user;
+\fIuser\fR picks another one, \fB*\fR anyone's, \fIclient_id\fR one tab).
 They change no data and refuse to leave a page with unsaved input.
 Each user can switch remote control off for their browser on the settings
 page.

@@ -295,6 +295,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             kind,
             readonly: cli.readonly || cli.ai_readonly,
             ai_user: explicit_ai_user,
+            user: cli.user.clone(),
             args: passthrough.0,
             envs: passthrough.1,
             log: log_file.clone(),
