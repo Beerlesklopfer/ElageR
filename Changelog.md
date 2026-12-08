@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-08 – Projektbaum: Projekte unter Elternprojekten ordnen (PR `feat/projekt-baum`)
+
+- Die Projektliste zeigt den EleLa-Projektbaum (`projekt.ID_ID`): auf- und zuklappbar, beliebig tief, z. B. alle ESP32-Platinen unter „ESP32“. Geöffnete Knoten merkt sich der Browser; der Weg zum gewählten Projekt wird aufgeklappt. Mit Suchbegriff erscheint die Liste flach.
+- Projektansicht: Pfad der Elternprojekte (verlinkt), Liste der Unterprojekte, „Neues Unterprojekt“ und „Verschieben“. Das Projektformular hat das Feld „Übergeordnetes Projekt“.
+- Verschieben ordnet nur und geht daher auch bei eingefrorenen Projekten (EleLa: Strg + Drag & Drop im Baum). Abgelehnt werden das Projekt selbst und seine Unterprojekte als Ziel (kein Kreis), Versionskopien und Ziele aus dem anderen Baum (EleLa trennt Projekte und Geräte über `Typ`).
+- KI-Schnittstelle: neues Werkzeug `move_project`; `get_project` liefert Pfad (`pfad`) und Unterprojekte (`kinder`), `list_projects` das Elternprojekt (`id_id`).
+
 ### 2026-12-08 – Projektrevisionen mit Git-Tags (PR `feat/projekt-revisionen`)
 
 - Neuer Reiter **Revisionen** im Projekt: Versionen mit Status, Datum, Bearbeiter, Git-Tag und Commit; Stückliste jedes freigegebenen Stands; die Dateien einer Revision als ZIP (`git archive` des Tags).

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 pub async fn list(db: &Db, query: Option<&str>) -> Result<Vec<Row>> {
     let mut sql = "SELECT p.ID, p.ID_ID, p.Bezeichnung, p.Beschreibung, p.Termin, p.MengeFertig, p.MengeOffen, \
                    p.Status, p.Auftrag, p.Foto_ID, p.AendDatum, a.Bezeichnung AS kunde, \
-                   p.ProjektVersion_ID, \
+                   p.ProjektVersion_ID, p.Typ, \
                    (SELECT COUNT(*) FROM projektpos pp WHERE pp.Projekt_ID = p.ID AND pp.ID_ID_Version IS NULL AND COALESCE(pp.Geloescht, 0) = 0) AS positionen \
                    FROM projekt p LEFT JOIN adr a ON a.ID = p.Adr_ID WHERE p.ID_ID_Version IS NULL"
         .to_string();
@@ -42,6 +42,10 @@ pub struct ProjectDetail {
     pub fotos: Vec<Row>,
     /// Set while the project is frozen as a version (no changes possible).
     pub frozen: Option<super::revisions::Frozen>,
+    /// Parent projects from the root down (project tree, `projekt.ID_ID`).
+    pub pfad: Vec<Row>,
+    /// Direct sub-projects.
+    pub kinder: Vec<Row>,
 }
 
 /// Directory placeholders `($P)`/`($B)` from `param` (VerzProjekt / VerzBauteil).
@@ -109,7 +113,86 @@ pub async fn detail(db: &Db, id: i64) -> Result<ProjectDetail> {
         None => vec![],
     };
     let frozen = super::revisions::frozen(db, &projekt).await?;
-    Ok(ProjectDetail { projekt, positionen, dokumente, fotos, frozen })
+    let pfad = ancestors(db, projekt.int("id_id")).await?;
+    let kinder = db
+        .query(
+            "SELECT p.ID, p.Bezeichnung, p.Beschreibung, p.ProjektVersion_ID, \
+             (SELECT COUNT(*) FROM projekt c WHERE c.ID_ID = p.ID AND c.ID_ID_Version IS NULL) AS kinder, \
+             (SELECT COUNT(*) FROM projektpos pp WHERE pp.Projekt_ID = p.ID AND pp.ID_ID_Version IS NULL AND COALESCE(pp.Geloescht, 0) = 0) AS positionen \
+             FROM projekt p WHERE p.ID_ID = ? AND p.ID_ID_Version IS NULL ORDER BY p.Bezeichnung",
+            &[Value::Int(id)],
+        )
+        .await?;
+    Ok(ProjectDetail { projekt, positionen, dokumente, fotos, frozen, pfad, kinder })
+}
+
+/// Deepest project tree EleLa data is followed into (guards against cycles in the data).
+const MAX_DEPTH: usize = 64;
+
+/// Projects from the root down to `parent` (inclusive).
+async fn ancestors(db: &Db, mut parent: Option<i64>) -> Result<Vec<Row>> {
+    let mut out = Vec::new();
+    while let Some(pid) = parent {
+        if out.len() >= MAX_DEPTH || out.iter().any(|r: &Row| r.int("id") == Some(pid)) {
+            break;
+        }
+        let Some(r) = db.query_one("SELECT ID, ID_ID, Bezeichnung FROM projekt WHERE ID = ?", &[Value::Int(pid)]).await? else { break };
+        parent = r.int("id_id");
+        out.push(r);
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// Checks that `parent` can take project `id` (None = new project): it exists, is
+/// an original (no version copy), is in the same tree (EleLa: projects and devices,
+/// `Typ`) and is neither the project itself nor one of its sub-projects.
+async fn check_parent(tx: &mut crate::db::Tx, id: Option<i64>, typ: Option<i64>, parent: i64) -> Result<()> {
+    let p = crud::get_tx(tx, "projekt", parent).await?.ok_or_else(|| not_found(format!("Übergeordnetes Projekt #{parent} nicht gefunden")))?;
+    if p.int("id_id_version").is_some() {
+        return Err(invalid(format!("Projekt #{parent} ist ein älterer Versionsstand und kann keine Unterprojekte haben")));
+    }
+    if p.int("typ").unwrap_or(0) != typ.unwrap_or(0) {
+        return Err(invalid("Projekte und Geräte haben getrennte Bäume: das übergeordnete Projekt muss vom selben Typ sein"));
+    }
+    let Some(id) = id else { return Ok(()) };
+    let mut cur = Some(parent);
+    let mut seen = 0;
+    while let Some(c) = cur {
+        if c == id {
+            return Err(invalid("Ein Projekt kann nicht unter sich selbst oder eines seiner Unterprojekte verschoben werden"));
+        }
+        seen += 1;
+        if seen > MAX_DEPTH {
+            return Err(invalid("Projektbaum ist zu tief oder enthält einen Kreis"));
+        }
+        cur = crud::get_tx(tx, "projekt", c).await?.and_then(|r| r.int("id_id"));
+    }
+    Ok(())
+}
+
+/// Moves project `id` under `parent` (None = top level). Organises only, so
+/// frozen projects can be moved too (EleLa: drag & drop in the project tree).
+pub async fn move_to(db: &Db, actor: &Actor, id: i64, parent: Option<i64>) -> Result<()> {
+    let mut tx = db.begin(&actor.user).await?;
+    move_in_tx(&mut tx, id, parent).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn move_in_tx(tx: &mut crate::db::Tx, id: i64, parent: Option<i64>) -> Result<()> {
+    let p = crud::lock_row(tx, "projekt", id).await?.ok_or_else(|| not_found(format!("Projekt #{id} nicht gefunden")))?;
+    if p.int("id_id_version").is_some() {
+        return Err(conflict(format!("Projekt #{id} ist ein älterer Versionsstand und wird mit seinem Projekt verschoben")));
+    }
+    if p.int("id_id") == parent {
+        return Ok(());
+    }
+    if let Some(parent) = parent {
+        check_parent(tx, Some(id), p.int("typ"), parent).await?;
+    }
+    crud::update(tx, "projekt", id, &crate::data! {"id_id" => parent}).await?;
+    Ok(())
 }
 
 /// One line of the availability check, aggregated per variant.
@@ -547,11 +630,17 @@ pub async fn order_missing(db: &Db, actor: &Actor, id: i64, quantity: f64) -> Re
     Ok(created)
 }
 
-pub async fn create(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
+pub async fn create(db: &Db, actor: &Actor, mut data: Data) -> Result<i64> {
     if data.get("bezeichnung").and_then(Value::to_text).map(|s| s.trim().is_empty()).unwrap_or(true) {
         return Err(invalid("Bezeichnung fehlt"));
     }
+    for k in ["id_id_version", "projektversion_id"] {
+        data.shift_remove(k);
+    }
     let mut tx = db.begin(&actor.user).await?;
+    if let Some(parent) = data.get("id_id").and_then(Value::as_i64) {
+        check_parent(&mut tx, None, data.get("typ").and_then(Value::as_i64), parent).await?;
+    }
     let id = crud::insert(&mut tx, "projekt", &data).await?;
     tx.commit().await?;
     Ok(id)
@@ -562,9 +651,16 @@ pub async fn update(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Result<(
     for k in ["id_id_version", "projektversion_id"] {
         data.shift_remove(k);
     }
+    // the tree position is organisation, not content: allowed when frozen
+    let parent = data.shift_remove("id_id");
     let mut tx = db.begin(&actor.user).await?;
-    super::revisions::ensure_editable(&mut tx, id).await?;
-    crud::update(&mut tx, "projekt", id, &data).await?;
+    if let Some(parent) = parent {
+        move_in_tx(&mut tx, id, parent.as_i64()).await?;
+    }
+    if !data.is_empty() {
+        super::revisions::ensure_editable(&mut tx, id).await?;
+        crud::update(&mut tx, "projekt", id, &data).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -819,6 +915,45 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
 #[cfg(test)]
 mod tests {
     use super::split_refs;
+
+    #[tokio::test]
+    async fn tree() {
+        use super::*;
+        use crate::data;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("tester");
+        let esp = create(&db, &a, data! {"bezeichnung" => "ESP32"}).await.unwrap();
+        let s3 = create(&db, &a, data! {"bezeichnung" => "S3-Board", "id_id" => esp}).await.unwrap();
+        let mini = create(&db, &a, data! {"bezeichnung" => "Mini"}).await.unwrap();
+        let dev = create(&db, &a, data! {"bezeichnung" => "Gerät", "typ" => 1}).await.unwrap();
+        assert!(create(&db, &a, data! {"bezeichnung" => "X", "id_id" => 999}).await.is_err());
+
+        move_to(&db, &a, mini, Some(s3)).await.unwrap();
+        let d = detail(&db, mini).await.unwrap();
+        let path: Vec<_> = d.pfad.iter().map(|r| r.text("bezeichnung").unwrap()).collect();
+        assert_eq!(path, ["ESP32", "S3-Board"]);
+        assert_eq!(detail(&db, esp).await.unwrap().kinder.len(), 1);
+        assert_eq!(detail(&db, s3).await.unwrap().kinder[0].int("id"), Some(mini));
+
+        // no cycles, no other tree
+        assert!(move_to(&db, &a, esp, Some(mini)).await.unwrap_err().to_string().contains("Unterprojekte"));
+        assert!(move_to(&db, &a, esp, Some(esp)).await.is_err());
+        assert!(move_to(&db, &a, mini, Some(dev)).await.unwrap_err().to_string().contains("Typ"));
+
+        // frozen projects can be moved, but not edited
+        super::super::revisions::freeze(&db, &a, mini, &super::super::revisions::NewRevision { version: "1".into(), revision: "A".into(), ..Default::default() }, None).await.unwrap();
+        move_to(&db, &a, mini, None).await.unwrap();
+        update(&db, &a, mini, data! {"id_id" => esp}).await.unwrap();
+        assert!(update(&db, &a, mini, data! {"beschreibung" => "x"}).await.is_err());
+        assert_eq!(crud::get(&db, "projekt", mini).await.unwrap().unwrap().int("id_id"), Some(esp));
+
+        // version copies are not listed and cannot be parents
+        let copy = super::super::revisions::unfreeze(&db, &a, mini).await.unwrap();
+        assert!(list(&db, None).await.unwrap().iter().all(|r| r.int("id") != Some(copy)));
+        assert!(move_to(&db, &a, s3, Some(copy)).await.is_err());
+        assert!(move_to(&db, &a, copy, None).await.is_err());
+    }
 
     #[test]
     fn refs() {
