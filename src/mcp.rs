@@ -56,7 +56,10 @@ fn tools() -> Vec<Tool> {
         Tool { name: "box_contents", description: "What lies in a box (0 = entries without box).", schema: || obj(json!({"box_id": {"type": "integer"}}), &["box_id"]), read_only: true, destructive: false },
         Tool { name: "below_minimum", description: "Storage entries whose quantity is at or below their minimum quantity, with quantity already on order.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "recent_movements", description: "Latest stock movements of all parts.", schema: || obj(json!({"limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
-        Tool { name: "list_packages", description: "Packages/footprints (gehause).", schema: || obj(json!({"query": {"type": "string"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "list_packages", description: "Packages/footprints (gehause). Optional family filter (path as in list_package_families, sub-families included; empty string = packages without family).", schema: || obj(json!({"query": {"type": "string"}, "family": {"type": "string", "description": "e.g. IC or IC/DIP"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "list_package_families", description: "Package families as a tree with package counts. A family is the package's type field as a path separated by '/' (EleLa convention, e.g. 'IC/DIP' = family DIP under IC); set it with create_package/update_package type.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "set_package_family", description: "Put several packages into a family at once (path like 'Bedrahtet/DIP', created if new; '' = without family), e.g. all DIP packages under Bedrahtet/DIP. Returns the number of changed packages.", schema: || obj(json!({"package_ids": {"type": "array", "items": {"type": "integer"}}, "family": {"type": "string"}}), &["package_ids", "family"]), read_only: false, destructive: false },
+        Tool { name: "rename_package_family", description: "Rename or move a package family: every package in it (and its sub-families) gets the new path instead, e.g. from 'DIP' to 'IC/DIP' moves DIP under IC; to '' removes the family from these packages (its sub-families move up one level). Sub-families landing on existing families are merged with them; merging or removing cannot be undone. Returns the number of changed packages.", schema: || obj(json!({"from": {"type": "string"}, "to": {"type": "string"}}), &["from", "to"]), read_only: false, destructive: true },
         Tool { name: "list_addresses", description: "Suppliers, manufacturers, customers (without stored passwords).", schema: || obj(json!({"query": {"type": "string"}, "role": {"type": "string", "enum": ["lieferant", "hersteller", "kunde"]}}), &[]), read_only: true, destructive: false },
         Tool { name: "create_address", description: "Create an address (supplier, manufacturer and/or customer; set the role flags). Name (Bezeichnung) is required and must be unique. Logins and bank details cannot be set here.", schema: || obj(adr_props(false), &["name"]), read_only: false, destructive: false },
         Tool { name: "update_address", description: "Change fields of an address by id; only the given fields change (null or an empty string clears a field; role flags also accept 1/0). Logins and bank details are never changed.", schema: || obj(adr_props(true), &["address_id"]), read_only: false, destructive: false },
@@ -264,7 +267,7 @@ const VARIANT_FIELDS: &[Field] = &[
 
 const PACKAGE_FIELDS: &[Field] = &[
     ("name", "bezeichnung", F::Text, "name (Bezeichnung), unique, e.g. 'DIP 8'"),
-    ("type", "typ", F::Text, "package family, e.g. DIP, SOIC, TO-220, QFN"),
+    ("type", "typ", F::Text, "family as path separated by '/', e.g. IC/DIP, IC/SO, TO, Diode (list_package_families)"),
     ("norm_name", "normbez", F::Text, "standard designation (JEDEC, IEC …)"),
     ("manufacturer_name", "herstellerbez", F::Text, "manufacturer's designation"),
     ("pins", "pins", F::Int, "number of pins"),
@@ -541,7 +544,26 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         }
         "below_minimum" => rows(stock::below_minimum(db).await?),
         "recent_movements" => rows(stock::recent_movements(db, arg_i(a, "limit").unwrap_or(50)).await?),
-        "list_packages" => rows(misc::packages(db, arg_s(a, "query").as_deref()).await?),
+        "list_packages" => {
+            // family "" (packages without family) is a valid filter, arg_s drops it
+            let family = a.get("family").and_then(|v| v.as_str());
+            rows(misc::packages(db, arg_s(a, "query").as_deref(), family).await?)
+        }
+        "list_package_families" => serde_json::to_value(misc::package_families(db).await?)?,
+        "set_package_family" => {
+            let list = a.get("package_ids").and_then(|v| v.as_array()).ok_or_else(|| domain::invalid("package_ids: Liste von Gehäusenummern"))?;
+            let ids = list
+                .iter()
+                .map(|x| x.as_i64().ok_or_else(|| domain::invalid(format!("package_ids: {x} ist keine Gehäusenummer"))))
+                .collect::<Result<Vec<i64>>>()?;
+            let family = a.get("family").and_then(|v| v.as_str()).ok_or_else(|| domain::invalid("Parameter family fehlt"))?;
+            json!({"changed": misc::set_package_family(db, &actor, &ids, family).await?, "families": misc::package_families(db).await?})
+        }
+        "rename_package_family" => {
+            let from = arg_s(a, "from").ok_or_else(|| domain::invalid("Parameter from fehlt"))?;
+            let to = a.get("to").and_then(|v| v.as_str()).ok_or_else(|| domain::invalid("Parameter to fehlt"))?;
+            json!({"changed": misc::rename_package_family(db, &actor, &from, to).await?, "families": misc::package_families(db).await?})
+        }
         "list_addresses" => rows(misc::addresses(db, arg_s(a, "query").as_deref(), arg_s(a, "role").as_deref()).await?),
         "create_address" => {
             // Role flags not given stay unset (NULL), as in EleLa.

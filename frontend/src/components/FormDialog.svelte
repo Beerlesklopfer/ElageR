@@ -92,6 +92,9 @@
             <input type="number" step="any" bind:value={v[f.key]} />
           {:else if f.type === 'int'}
             <input type="number" step="1" bind:value={v[f.key]} />
+          {:else if f.suggest}
+            <input type="text" bind:value={v[f.key]} required={f.required} maxlength={f.max} list={`${formId}-${f.key}-list`} />
+            <datalist id={`${formId}-${f.key}-list`}>{#each f.suggest as o}<option value={o}></option>{/each}</datalist>
           {:else}
             <input type="text" bind:value={v[f.key]} required={f.required} maxlength={f.max} />
           {/if}

@@ -4,7 +4,9 @@
   import { untrack } from 'svelte';
   import TypeTree from './TypeTree.svelte';
   // expandAll: everything open (e.g. while a filter is active)
-  let { nodes, selected, onselect, depth = 0, expandAll = false } = $props();
+  // ondropnode(id, event): something dropped on a node (package families)
+  let { nodes, selected, onselect, depth = 0, expandAll = false, ondropnode = null } = $props();
+  let over = $state(null);
   let openIds = $state(new Set());
   const holds = (n, id) => n.children.some((c) => c.id === id || holds(c, id));
   // the selected node becomes visible: its ancestors open once per selection
@@ -29,7 +31,11 @@
 <ul class:root={depth === 0}>
   {#each nodes as n (n.id)}
     <li>
-      <div class="node" class:sel={selected === n.id} style:padding-left={`${depth * 14 + 4}px`}>
+      <div class="node" class:sel={selected === n.id} class:over={over === n.id} style:padding-left={`${depth * 14 + 4}px`}
+        role="treeitem" aria-selected={selected === n.id}
+        ondragover={ondropnode ? (e) => { e.preventDefault(); over = n.id; } : null}
+        ondragleave={ondropnode ? () => (over = null) : null}
+        ondrop={ondropnode ? (e) => { e.preventDefault(); over = null; ondropnode(n.id, e); } : null}>
         {#if n.children.length}
           <button class="tw" onclick={() => toggle(n.id)} aria-label="toggle" aria-expanded={isOpen(n.id)}>{isOpen(n.id) ? '▾' : '▸'}</button>
         {:else}<span class="tw"></span>{/if}
@@ -39,7 +45,7 @@
         </button>
       </div>
       {#if n.children.length && isOpen(n.id)}
-        <TypeTree nodes={n.children} {selected} {onselect} {expandAll} depth={depth + 1} />
+        <TypeTree nodes={n.children} {selected} {onselect} {expandAll} {ondropnode} depth={depth + 1} />
       {/if}
     </li>
   {/each}
@@ -49,6 +55,7 @@
   ul { list-style: none; margin: 0; padding: 0; }
   .node { display: flex; align-items: center; border-radius: var(--r-s); }
   .node.sel { background: var(--copper-tint); }
+  .node.over { outline: 2px dashed var(--copper, #b8692e); outline-offset: -2px; }
   .node:hover { background: #eef2f0; }
   .node.sel:hover { background: var(--copper-tint); }
   .tw { width: 18px; flex: none; border: 0; background: none; color: var(--ink-3); cursor: pointer; padding: 0; font-size: 0.8rem; }
