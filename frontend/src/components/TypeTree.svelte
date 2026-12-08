@@ -9,7 +9,7 @@
   $effect(() => {
     if (typeof selected !== 'string') return;
     const sel = selected.toLowerCase();
-    const add = nodes.filter((n) => sel.startsWith(`${String(n.id).toLowerCase()}/`) && !untrack(() => openIds).has(n.id));
+    const add = untrack(() => nodes).filter((n) => sel.startsWith(`${String(n.id).toLowerCase()}/`) && !untrack(() => openIds).has(n.id));
     if (add.length) openIds = new Set([...untrack(() => openIds), ...add.map((n) => n.id)]);
   });
   const toggle = (id) => {

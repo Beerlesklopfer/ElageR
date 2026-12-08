@@ -111,8 +111,9 @@
       if (my === seq) rows = r;
     } catch (e) { fail(e); }
   }
+  // reset first: effects run in order, so the load below sees the reset values
+  $effect(() => { kind; untrack(() => { q = ''; role = ''; family = null; }); });
   $effect(() => { kind; role; family; untrack(load); });
-  $effect(() => { kind; q = ''; role = ''; family = null; });
   $effect(() => { if (kind === 'packages') loadFamilies(); });
   function onQ() { clearTimeout(timer); timer = setTimeout(load, 200); }
 
@@ -152,15 +153,24 @@
   }
   async function renameFamily(v) {
     const to = (v.to ?? '').split('/').map((x) => x.trim()).filter(Boolean).join('/');
-    const merge = to && treeId(to) && treeId(to) !== treeId(family);
+    // where each sub-family lands; landing on an existing family outside
+    // this one merges them (cannot be undone)
+    const from = treeId(family) ?? family;
+    const inside = (p) => p.toLowerCase() === from.toLowerCase() || p.toLowerCase().startsWith(`${from.toLowerCase()}/`);
+    const merges = familyPaths.filter(inside).map((p) => {
+      const rest = p.slice(from.length).replace(/^\//, '');
+      const dest = [to, rest].filter(Boolean).join('/');
+      return dest && treeId(dest) && !inside(treeId(dest)) ? treeId(dest) : null;
+    }).filter(Boolean);
     if (!to && !confirm(t('packages.family_remove_confirm', { name: family }))) throw new Error('cancelled');
-    if (merge && !confirm(t('packages.family_merge_confirm', { name: family, into: treeId(to) }))) throw new Error('cancelled');
+    if (merges.length && !confirm(t('packages.family_merge_confirm', { name: family, into: merges.join(', ') }))) throw new Error('cancelled');
     try {
       const r = await api.post('/packages/families/rename', { from: family, to });
       toast(t('packages.family_renamed', { n: r.changed }));
       families = await api.get('/packages/families');
       // removed: show the packages now without family; else the tree's spelling
       family = to ? (treeId(to) ?? null) : '';
+      load(); // also when the selection stays the same (spelling normalised)
       loadLookups().catch(() => {});
     } catch (e) { fail(e); throw e; }
   }
