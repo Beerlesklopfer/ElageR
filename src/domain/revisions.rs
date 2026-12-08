@@ -498,6 +498,13 @@ pub async fn snapshot(db: &Db, id: i64, vid: i64, dir: &std::path::Path, cache: 
     if base.join("fertig").is_file() && target.is_dir() {
         return Ok(target);
     }
+    // One snapshot is built at a time: a second request for the same state waits
+    // and then finds the finished copy instead of replacing it (it may be open).
+    static BUILD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _building = BUILD.lock().await;
+    if base.join("fertig").is_file() && target.is_dir() {
+        return Ok(target);
+    }
     let zip = crate::gitrepo::archive_zip(dir, &tag, &name).await.map_err(|e| conflict(e.to_string()))?;
     // unique per request: two requests for the same snapshot (double click) must not share it
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -505,38 +512,39 @@ pub async fn snapshot(db: &Db, id: i64, vid: i64, dir: &std::path::Path, cache: 
     let tmp = cache.join(format!("{key}.tmp-{}-{n}", std::process::id()));
     let (tmp2, base2) = (tmp.clone(), base.clone());
     tokio::task::spawn_blocking(move || -> Result<()> {
-        let _ = std::fs::remove_dir_all(&tmp2);
-        std::fs::create_dir_all(&tmp2)?;
-        let mut ar = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
-        for i in 0..ar.len() {
-            let mut f = ar.by_index(i)?;
-            // names come from git archive; still never outside the target
-            let Some(rel) = f.enclosed_name() else { continue };
-            let out = tmp2.join(rel);
-            if f.is_dir() {
-                std::fs::create_dir_all(&out)?;
-                continue;
+        let built = (|| -> Result<()> {
+            std::fs::create_dir_all(&tmp2)?;
+            let mut ar = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
+            for i in 0..ar.len() {
+                let mut f = ar.by_index(i)?;
+                // names come from git archive; still never outside the target
+                let Some(rel) = f.enclosed_name() else { continue };
+                let out = tmp2.join(rel);
+                if f.is_dir() {
+                    std::fs::create_dir_all(&out)?;
+                    continue;
+                }
+                if let Some(parent) = out.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut w = std::fs::File::create(&out)?;
+                std::io::copy(&mut f, &mut w)?;
+                drop(w);
+                // a released state is not edited by accident
+                let mut perm = std::fs::metadata(&out)?.permissions();
+                perm.set_readonly(true);
+                std::fs::set_permissions(&out, perm)?;
             }
-            if let Some(parent) = out.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut w = std::fs::File::create(&out)?;
-            std::io::copy(&mut f, &mut w)?;
-            drop(w);
-            // a released state is not edited by accident
-            let mut perm = std::fs::metadata(&out)?.permissions();
-            perm.set_readonly(true);
-            std::fs::set_permissions(&out, perm)?;
-        }
-        std::fs::write(tmp2.join("fertig"), b"")?;
-        if base2.join("fertig").is_file() {
-            // another request finished first: keep its copy, it may be in use
+            std::fs::write(tmp2.join("fertig"), b"")?;
+            let _ = remove_tree(&base2);
+            std::fs::rename(&tmp2, &base2)?;
+            Ok(())
+        })();
+        if built.is_err() {
+            // a failed attempt leaves nothing behind
             let _ = remove_tree(&tmp2);
-            return Ok(());
         }
-        let _ = remove_tree(&base2);
-        std::fs::rename(&tmp2, &base2)?;
-        Ok(())
+        built
     })
     .await??;
     Ok(target)

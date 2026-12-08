@@ -21,6 +21,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - Eine schreibgeschützte Instanz (`--readonly`) legt weder Repository noch Tag an.
   - Die Version darf mit führendem `v` höchstens 30 Zeichen haben (so lang ist die Spalte).
   - Gleichzeitige Abrufe desselben Revisionsstands (Doppelklick) stören sich nicht mehr; eine fertige Kopie bleibt bestehen.
+- Nach zweitem Review: Revisionsstände werden nacheinander aufgebaut; eine fertige, vielleicht in KiCad geöffnete Kopie wird nicht mehr ersetzt. Ein abgebrochener Aufbau hinterlässt keinen Temp-Ordner.
 - Das Revisions-ZIP lässt dieselben Dateien weg, die ElageR nie ausliefert (versteckte Ordner wie `.ssh/`, `.env`, `*.ini`, `*.sq3`, `*.db`, `*.pem` …); die Standard-`.gitignore` schließt sie aus. Ein ganzer freigegebener Dokumentordner wird nie zum Repository.
 - „Ohne Git-Tag einfrieren“ (MCP: `without_tag`), wenn der Projektordner nicht erreichbar oder kein Repository ist. Freigeben stempelt die eingefrorenen Positionen (`IDGUIDT`/`AendDatum`) wie jede Änderung. Speichern einer unveränderten Position legt keine Versionskopie an. Ein abgebrochenes „Repository anlegen“ hinterlässt kein halbes Repository. Tags in SHA-256-Repositories werden richtig gelesen.
 - Globale Suche und Übersicht zählen Versionskopien von Projekten nicht mehr mit.
