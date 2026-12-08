@@ -45,7 +45,11 @@ function connect() {
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.type === 'welcome') { Object.assign(remote, { connected: true, clientId: m.client_id, error: '' }); retry = 1000; }
-    else if (m.type === 'error') { remote.error = m.error; stopped = true; } // e.g. wrong token: wait for new settings
+    else if (m.type === 'error') {
+      remote.error = m.error;
+      // wrong token / not allowed in the network: only new settings help; anything else may retry
+      if (m.code === 'token' || m.code === 'network') stopped = true;
+    }
     else if (m.type === 'cmd') run(m);
   };
   sock.onclose = () => {
@@ -70,18 +74,32 @@ async function run(m) {
   }
 }
 
+/** Why the AI must not take over the screen now, or ''. */
+function busy() {
+  if (hasUnsaved()) return 'Die Seite hat ungespeicherte Änderungen – nicht gewechselt';
+  if (document.querySelector('dialog[open]')) return 'Ein Dialog ist geöffnet – nicht gewechselt';
+  const el = document.activeElement;
+  if (el && !el.closest('.search') && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)))
+    return 'Der Benutzer tippt gerade in einem Feld – nicht gewechselt';
+  return '';
+}
+
 async function exec(cmd, a) {
   switch (cmd) {
     case 'navigate': {
-      if (hasUnsaved()) throw new Error('Die Seite hat ungespeicherte Änderungen – nicht gewechselt');
+      const why = busy();
+      if (why) throw new Error(why);
       go(a.view, a.id ?? null);
       await new Promise((r) => setTimeout(r, 100)); // let the page render its title
       return where();
     }
-    case 'search':
+    case 'search': {
+      const why = busy();
+      if (why) throw new Error(why);
       remoteSearch.text = String(a.text ?? '');
       remoteSearch.n++;
       return { shown: true };
+    }
     case 'notify':
       toast(t('remote.from_ai', { text: String(a.text ?? '') }), 'ok', 8000);
       return { shown: true };

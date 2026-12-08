@@ -26,6 +26,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - TLS: höchstens 8 gleichzeitige Handshakes je Adresse (zusammen 256), Zeitlimit 5 s. Ein Client, der Verbindungen offen hält, sperrt die anderen nicht mehr aus.
   - Begrenzt sind außerdem 64 Tabs und 32 wartende Befehle je Tab. Ping-Rahmen vor dem `hello` werden übersprungen.
   - Die Verbindung wird erst aufgebaut, wenn die Token-Eingabe ruht, nicht bei jedem Tastendruck.
+- Nach Fable-Review:
+  - **Sicherheit:** `/mcp/ws` lehnt jede Anfrage mit `Origin`-Kopf ab, denn KI-Clients senden keinen, Browser immer. Vorher bekam jede Webseite auf einem Loopback-Ursprung (z. B. ein anderer lokaler Dienst) Schreibzugriff über MCP. `/api/ui/ws` verlangt, dass `Origin` genau dem `Host` entspricht.
+  - Der Server sendet alle 25 s einen Ping. Ein Tab, von dem 60 s nichts kommt, wird abgemeldet. Jede Sendung an einen Tab hat ein Zeitlimit von 10 s.
+  - Die KI wechselt weder Seite noch Suche, während ein Dialog offen ist oder der Benutzer in einem Feld tippt; sie bekommt den Grund als Fehler.
+  - Ablehnungen tragen einen Code. Nur bei falschem Token oder fehlendem Token im Netzwerk hört der Tab auf, neu zu verbinden; sonst (z. B. zu viele Tabs) versucht er es mit wachsendem Abstand wieder.
+  - TLS: Die Grenze je Adresse gilt bei IPv6 für das ganze /64-Netz.
+  - Ein abgebrochener Werkzeugaufruf hinterlässt keinen wartenden Befehl mehr.
+  - Der Vite-Entwicklungsserver leitet auch den WebSocket `/api/ui/ws` weiter.
 
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 

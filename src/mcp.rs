@@ -682,6 +682,11 @@ pub async fn handle_text(st: &Shared, sess: &Session, text: &str) -> Option<J> {
 /// only with a configured token.
 pub async fn ws_handler(State(st): State<Shared>, headers: HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
     use axum::extract::ws::Message;
+    // AI clients send no Origin; a browser always does. Without this any web page
+    // on a loopback origin would get write access to the inventory.
+    if headers.contains_key(axum::http::header::ORIGIN) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "MCP über WebSocket nicht aus dem Browser"}))).into_response();
+    }
     if let Err(e) = crate::uihub::allowed(&st) {
         return (StatusCode::FORBIDDEN, Json(json!({"error": e}))).into_response();
     }
@@ -887,19 +892,33 @@ mod tests {
         tokio::spawn(async move { axum::serve(tcp, app).await });
         let next = |m: Option<Result<Message, _>>| -> J { serde_json::from_str(m.unwrap().unwrap().to_text().unwrap()).unwrap() };
 
-        // tab with a wrong token is turned away
-        let (mut tab, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/ui/ws")).await.unwrap();
+        // a tab comes from the page this instance serves: Origin == Host
+        let tab_req = |origin: &str| {
+            let mut req = format!("ws://{addr}/api/ui/ws").into_client_request().unwrap();
+            req.headers_mut().insert("Origin", origin.parse().unwrap());
+            req
+        };
+        let own = format!("http://{addr}");
+        // tab with a wrong token is turned away, with a code that stops its retries
+        let (mut tab, _) = tokio_tungstenite::connect_async(tab_req(&own)).await.unwrap();
         tab.send(Message::text(json!({"type": "hello", "token": "falsch"}).to_string())).await.unwrap();
-        assert!(next(tab.next().await)["error"].as_str().unwrap().contains("Token"));
-        // a foreign web page may not open the tab socket at all
-        let mut req = format!("ws://{addr}/api/ui/ws").into_client_request().unwrap();
-        req.headers_mut().insert("Origin", "http://evil.example".parse().unwrap());
-        assert!(tokio_tungstenite::connect_async(req).await.is_err());
+        let e = next(tab.next().await);
+        assert!(e["error"].as_str().unwrap().contains("Token") && e["code"] == "token", "{e}");
+        // a foreign web page may not open the tab socket at all, nor a local page on another port,
+        // nor a client without Origin
+        assert!(tokio_tungstenite::connect_async(tab_req("http://evil.example")).await.is_err());
+        assert!(tokio_tungstenite::connect_async(tab_req("http://127.0.0.1:1")).await.is_err());
+        assert!(tokio_tungstenite::connect_async(format!("ws://{addr}/api/ui/ws")).await.is_err());
         // the right token: welcome
-        let (mut tab, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/ui/ws")).await.unwrap();
+        let (mut tab, _) = tokio_tungstenite::connect_async(tab_req(&own)).await.unwrap();
         tab.send(Message::text(json!({"type": "hello", "token": "geheim", "user": "anna", "state": {"view": "overview", "visible": true}}).to_string())).await.unwrap();
         assert_eq!(next(tab.next().await)["type"], "welcome");
 
+        // a browser page never gets MCP over WebSocket, even with the token
+        let mut req = format!("ws://{addr}/mcp/ws").into_client_request().unwrap();
+        req.headers_mut().insert("Authorization", "Bearer geheim".parse().unwrap());
+        req.headers_mut().insert("Origin", "http://127.0.0.1:5173".parse().unwrap());
+        assert!(tokio_tungstenite::connect_async(req).await.is_err());
         // AI client: without bearer token no upgrade
         assert!(tokio_tungstenite::connect_async(format!("ws://{addr}/mcp/ws")).await.is_err());
         let mut req = format!("ws://{addr}/mcp/ws").into_client_request().unwrap();

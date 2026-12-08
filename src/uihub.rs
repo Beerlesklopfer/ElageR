@@ -26,6 +26,12 @@ pub const MAX_MESSAGE: usize = 64 * 1024;
 const MAX_TABS: usize = 64;
 /// Messages queued for one tab; a tab that does not read gets no more commands.
 const QUEUE: usize = 32;
+/// Server ping interval; keeps proxies from cutting the line and finds dead tabs.
+const PING_EVERY: Duration = Duration::from_secs(25);
+/// A tab that sends nothing (not even a pong) this long is gone.
+const IDLE_LIMIT: Duration = Duration::from_secs(60);
+/// Longest wait for one send to a tab.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Client {
     user: String,
@@ -155,8 +161,15 @@ impl UiHub {
             g.pending.insert(cmd_id, (client, tx));
             (rx, cmd_id)
         };
+        // Removes the entry also when the caller is dropped mid-wait (MCP request cancelled).
+        struct Forget<'a>(&'a UiHub, u64);
+        impl Drop for Forget<'_> {
+            fn drop(&mut self) {
+                self.0.lock().pending.remove(&self.1);
+            }
+        }
+        let _forget = Forget(self, cmd_id);
         let answer = tokio::time::timeout(ANSWER_TIMEOUT, rx).await;
-        self.lock().pending.remove(&cmd_id);
         match answer {
             Ok(Ok(Ok(v))) => Ok(v),
             Ok(Ok(Err(e))) => Err(anyhow::anyhow!("Oberfläche: {e}")),
@@ -198,31 +211,41 @@ pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
     };
     let hello = tokio::time::timeout(HELLO_TIMEOUT, first_text).await.ok().flatten();
     let Some(hello) = hello.filter(|h| h["type"] == "hello") else {
-        return close(ws, "hello erwartet").await;
+        return close(ws, "hello", "hello erwartet").await;
     };
     if let Err(e) = allowed(&st) {
-        return close(ws, e).await;
+        return close(ws, "network", e).await;
     }
     if let Some(t) = &st.token {
         let given = hello["token"].as_str().unwrap_or("");
         if !crate::api::constant_eq(given.as_bytes(), t.as_bytes()) {
-            return close(ws, "Anmeldung erforderlich (Token)").await;
+            return close(ws, "token", "Anmeldung erforderlich (Token)").await;
         }
     }
     let user: String = hello["user"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(50).collect();
     let user = if user.is_empty() { st.default_user.clone() } else { user };
     let Some((id, mut rx)) = st.ui.register(&user, hello["state"].clone()) else {
-        return close(ws, "Zu viele Oberflächen verbunden").await;
+        return close(ws, "busy", "Zu viele Oberflächen verbunden").await;
     };
-    let _ = ws.send(Message::Text(json!({"type": "welcome", "client_id": id}).to_string().into())).await;
-    loop {
+    let welcome = json!({"type": "welcome", "client_id": id}).to_string();
+    let mut ok = send(&mut ws, Message::Text(welcome.into())).await;
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    let mut last_heard = tokio::time::Instant::now();
+    while ok {
         tokio::select! {
             out = rx.recv() => match out {
-                Some(m) => if ws.send(Message::Text(m.into())).await.is_err() { break },
+                Some(m) => ok = send(&mut ws, Message::Text(m.into())).await,
                 None => break,
             },
+            _ = ping.tick() => {
+                if last_heard.elapsed() >= IDLE_LIMIT {
+                    break;
+                }
+                ok = send(&mut ws, Message::Ping(Default::default())).await;
+            }
             inc = ws.recv() => match inc {
                 Some(Ok(Message::Text(t))) if t.len() <= MAX_MESSAGE => {
+                    last_heard = tokio::time::Instant::now();
                     let Ok(m) = serde_json::from_str::<J>(&t) else { continue };
                     match m["type"].as_str() {
                         Some("state") => st.ui.update(id, m["state"].clone()),
@@ -238,7 +261,7 @@ pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
                         _ => {}
                     }
                 }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => last_heard = tokio::time::Instant::now(),
                 Some(Ok(Message::Text(_))) => break, // too long
                 _ => break,
             },
@@ -247,9 +270,16 @@ pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
     st.ui.unregister(id);
 }
 
-async fn close(mut ws: WebSocket, why: &str) {
-    let _ = ws.send(Message::Text(json!({"type": "error", "error": why}).to_string().into())).await;
-    let _ = ws.send(Message::Close(None)).await;
+/// One send with a time limit; false: the tab is gone or stuck.
+async fn send(ws: &mut WebSocket, m: Message) -> bool {
+    matches!(tokio::time::timeout(SEND_TIMEOUT, ws.send(m)).await, Ok(Ok(())))
+}
+
+/// Refuses a tab. `code` tells the client whether retrying can help:
+/// "token" and "network" need new settings, everything else may retry later.
+async fn close(mut ws: WebSocket, code: &str, why: &str) {
+    let _ = send(&mut ws, Message::Text(json!({"type": "error", "code": code, "error": why}).to_string().into())).await;
+    let _ = send(&mut ws, Message::Close(None)).await;
 }
 
 #[cfg(test)]

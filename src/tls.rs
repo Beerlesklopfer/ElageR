@@ -58,6 +58,18 @@ pub struct TlsListener {
     per_ip: std::collections::HashMap<std::net::IpAddr, usize>,
 }
 
+/// Key for the per-address cap: IPv6 clients get a whole /64, so one host
+/// cannot step around the cap by rotating addresses.
+fn ip_key(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.into(),
+            None => std::net::Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1)).into(),
+        },
+        v4 => v4,
+    }
+}
+
 impl TlsListener {
     pub fn new(tcp: TcpListener, cfg: Arc<rustls::ServerConfig>) -> Self {
         TlsListener { tcp, acceptor: TlsAcceptor::from(cfg), handshakes: JoinSet::new(), per_ip: Default::default() }
@@ -73,7 +85,7 @@ impl axum::serve::Listener for TlsListener {
             tokio::select! {
                 r = self.tcp.accept(), if self.handshakes.len() < MAX_HANDSHAKES => match r {
                     Ok((s, addr)) => {
-                        let n = self.per_ip.entry(addr.ip()).or_default();
+                        let n = self.per_ip.entry(ip_key(addr.ip())).or_default();
                         if *n >= MAX_HANDSHAKES_PER_IP {
                             drop(s);
                             continue;
@@ -100,10 +112,10 @@ impl axum::serve::Listener for TlsListener {
                 },
                 Some(done) = self.handshakes.join_next(), if !self.handshakes.is_empty() => {
                     let Ok((addr, io)) = done else { continue };
-                    if let Some(n) = self.per_ip.get_mut(&addr.ip()) {
+                    if let Some(n) = self.per_ip.get_mut(&ip_key(addr.ip())) {
                         *n -= 1;
                         if *n == 0 {
-                            self.per_ip.remove(&addr.ip());
+                            self.per_ip.remove(&ip_key(addr.ip()));
                         }
                     }
                     if let Some(io) = io {

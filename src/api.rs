@@ -173,6 +173,16 @@ pub fn origin_allowed(headers: &HeaderMap, loopback_only: bool) -> bool {
     authority.eq_ignore_ascii_case(host) || (loopback_only && is_loopback(host_name(authority)))
 }
 
+/// Origin present and naming exactly the host the request was sent to.
+pub fn same_origin(headers: &HeaderMap) -> bool {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|o| o.strip_prefix("http://").or_else(|| o.strip_prefix("https://")))
+        .is_some_and(|a| !host.is_empty() && a.trim_end_matches('/').eq_ignore_ascii_case(host))
+}
+
 async fn guard(State(st): State<Shared>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let path = req.uri().path();
     if (path.starts_with("/api") || path.starts_with("/mcp")) && !origin_allowed(req.headers(), st.loopback_only) {
@@ -280,7 +290,12 @@ pub fn router(state: Shared) -> Router {
 // ---------------------------------------------------------------------------
 
 /// GUI tab for the AI's remote control; the token comes in the first message.
-async fn ui_ws(State(st): State<Shared>, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn ui_ws(State(st): State<Shared>, headers: HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+    // Browser tabs only, and only from the page this instance serves itself:
+    // the loopback leniency of `origin_allowed` would let any local web page in.
+    if !same_origin(&headers) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "Fernsteuerung nur von der eigenen Oberfläche"}))).into_response();
+    }
     ws.max_message_size(64 * 1024).on_upgrade(move |socket| crate::uihub::serve_tab(st, socket))
 }
 
