@@ -360,15 +360,36 @@ async fn field_data(db: &crate::db::Db, table: &str, fields: &[Field], a: &J) ->
 
 /// `photo_id` of the create/update tools: taken out of the column data and set
 /// afterwards through the picture groups (photos::assign), never written raw.
+/// The photo_id argument: None = not given, Some(None) = remove the main picture.
+fn photo_arg(photo: &Option<Value>) -> Option<Option<i64>> {
+    photo.as_ref().map(|v| match v {
+        Value::Null | Value::NullOf(_) => None,
+        v => v.as_i64(),
+    })
+}
+
+/// Checks the picture change before the row's fields are written (see
+/// [`domain::photos::precheck`]); `id` None for a row about to be created.
+async fn check_photo(db: &crate::db::Db, kind: &str, id: Option<i64>, photo: &Option<Value>) -> Result<()> {
+    match photo_arg(photo) {
+        Some(p) => domain::photos::precheck(db, kind, id, p).await,
+        None => Ok(()),
+    }
+}
+
 async fn apply_photo(db: &crate::db::Db, actor: &Actor, kind: &str, id: i64, photo: Option<Value>) -> Result<()> {
-    if let Some(v) = photo {
-        let p = match v {
-            Value::Null | Value::NullOf(_) => None,
-            v => v.as_i64(),
-        };
+    if let Some(p) = photo_arg(&photo) {
         domain::photos::assign(db, actor, kind, id, p).await?;
     }
     Ok(())
+}
+
+/// After a create: a failing picture step still reports the new id, so the
+/// AI does not create the row a second time.
+async fn apply_photo_created(db: &crate::db::Db, actor: &Actor, kind: &str, id: i64, photo: Option<Value>) -> Result<()> {
+    apply_photo(db, actor, kind, id, photo)
+        .await
+        .map_err(|e| anyhow!("#{id} wurde angelegt, das Bild aber nicht gesetzt: {e}"))
 }
 
 /// Picture bytes and file name from exactly one source of add_photo.
@@ -564,8 +585,9 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         "create_part" => {
             let mut d = field_data(db, "bauteil", PART_FIELDS, a).await?;
             let photo = d.shift_remove("foto_id");
+            check_photo(db, "part", None, &photo).await?;
             let id = parts::create_part(db, &actor, d).await?;
-            apply_photo(db, &actor, "part", id, photo).await?;
+            apply_photo_created(db, &actor, "part", id, photo).await?;
             json!({"id": id})
         }
         "update_part" => {
@@ -578,6 +600,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             if crate::db::crud::get(db, "bauteil", id).await?.is_none() {
                 return Err(domain::not_found(format!("Bauteil #{id} nicht gefunden")));
             }
+            check_photo(db, "part", Some(id), &photo).await?;
             if !d.is_empty() {
                 parts::update_part(db, &actor, id, d).await?;
             }
@@ -596,8 +619,9 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                     d.insert(col.into(), Value::Float(f));
                 }
             }
+            check_photo(db, "variant", None, &photo).await?;
             let id = parts::create_variant(db, &actor, d).await?;
-            apply_photo(db, &actor, "variant", id, photo).await?;
+            apply_photo_created(db, &actor, "variant", id, photo).await?;
             json!({"id": id})
         }
         "update_variant" => {
@@ -610,6 +634,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             if crate::db::crud::get(db, "bauteilvariante", id).await?.is_none() {
                 return Err(domain::not_found(format!("Variante #{id} nicht gefunden")));
             }
+            check_photo(db, "variant", Some(id), &photo).await?;
             if !d.is_empty() {
                 parts::update_variant(db, &actor, id, d).await?;
             }
@@ -619,8 +644,9 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         "create_package" => {
             let mut d = field_data(db, "gehause", PACKAGE_FIELDS, a).await?;
             let photo = d.shift_remove("foto_id");
+            check_photo(db, "package", None, &photo).await?;
             let id = misc::generic_save(db, &actor, "gehause", None, d).await?;
-            apply_photo(db, &actor, "package", id, photo).await?;
+            apply_photo_created(db, &actor, "package", id, photo).await?;
             json!({"id": id, "package": misc::generic_get(db, "gehause", id).await?})
         }
         "update_package" => {
@@ -633,6 +659,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             if crate::db::crud::get(db, "gehause", id).await?.is_none() {
                 return Err(domain::not_found(format!("Gehäuse #{id} nicht gefunden")));
             }
+            check_photo(db, "package", Some(id), &photo).await?;
             if !d.is_empty() {
                 misc::generic_save(db, &actor, "gehause", Some(id), d).await?;
             }
@@ -1154,5 +1181,28 @@ mod tests {
         assert_eq!(fid("gehause", pkg).await, None);
         assert_eq!(fid("bauteilvariante", var).await, Some(vf), "the copy stays");
         assert_eq!(fid("bauteil", part).await, Some(pf));
+
+        // a combined change does not stop halfway: removing a main picture that
+        // still has further ones fails before the name is written
+        let (err, v) = call(&st, "add_photo", json!({"kind": "part", "id": part, "data": b64})).await;
+        assert!(!err, "{v}");
+        let (err, v) = call(&st, "update_part", json!({"part_id": part, "name": "OSC neu", "photo_id": null})).await;
+        assert!(err && v.as_str().unwrap().contains("weitere"), "{v}");
+        let name = crate::db::crud::get(&st.db, "bauteil", part).await.unwrap().unwrap().text("bezeichnung");
+        assert_eq!(name.as_deref(), Some("OSC 20.0000"));
+        let (err, v) = call(&st, "create_part", json!({"name": "OSC 2", "type_id": tt, "photo_id": 99999})).await;
+        assert!(err, "{v}");
+        let (_, v) = call(&st, "list_parts", json!({"query": "OSC 2"})).await;
+        assert!(!v.to_string().contains("OSC 2\""), "nothing created: {v}");
+
+        // a main picture the row gave up is taken back, not copied
+        let (err, v) = call(&st, "add_photo", json!({"kind": "package", "id": pkg, "data": b64})).await;
+        assert!(!err, "{v}");
+        let g1 = v["photo_id"].as_i64().unwrap();
+        let (err, v) = call(&st, "set_photo", json!({"kind": "package", "id": pkg, "photo_id": null})).await;
+        assert!(!err, "{v}");
+        let (err, v) = call(&st, "set_photo", json!({"kind": "package", "id": pkg, "photo_id": g1})).await;
+        assert!(!err, "{v}");
+        assert_eq!(fid("gehause", pkg).await, Some(g1));
     }
 }
