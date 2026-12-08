@@ -215,10 +215,19 @@ async fn move_in_tx(tx: &mut crate::db::Tx, id: i64, parent: Option<i64>) -> Res
 
 /// Parent given in `id_id`: NULL or 0 = top level (EleLa stores both), a
 /// number = that project, anything else is refused.
+fn whole_number(v: &Value) -> Option<i64> {
+    match v {
+        Value::Int(_) | Value::Text(_) => v.as_i64(),
+        Value::Float(f) if f.fract() == 0.0 && f.abs() < 9e15 => Some(*f as i64),
+        _ => None,
+    }
+}
+
 fn parent_arg(v: &Value) -> Result<Option<i64>> {
     match v {
         Value::Null | Value::NullOf(_) => Ok(None),
-        v => match v.as_i64() {
+        // whole numbers only: 2.7 or true are no project number
+        v => match whole_number(v) {
             Some(0) => Ok(None),
             Some(p) if p > 0 => Ok(Some(p)),
             _ => Err(invalid("Übergeordnetes Projekt (id_id) muss eine Projektnummer oder leer sein")),
@@ -1014,6 +1023,19 @@ mod tests {
         assert!(list(&db, None).await.unwrap().iter().all(|r| r.int("id") != Some(copy)));
         assert!(move_to(&db, &a, s3, Some(copy)).await.is_err());
         assert!(move_to(&db, &a, copy, None).await.is_err());
+    }
+
+    #[test]
+    fn parent_numbers() {
+        use super::parent_arg;
+        use crate::db::Value;
+        assert_eq!(parent_arg(&Value::Int(3)).unwrap(), Some(3));
+        assert_eq!(parent_arg(&Value::Float(4.0)).unwrap(), Some(4));
+        assert_eq!(parent_arg(&Value::Int(0)).unwrap(), None);
+        assert_eq!(parent_arg(&Value::Null).unwrap(), None);
+        assert!(parent_arg(&Value::Float(2.7)).is_err());
+        assert!(parent_arg(&Value::Bool(true)).is_err());
+        assert!(parent_arg(&Value::Int(-1)).is_err());
     }
 
     #[test]
