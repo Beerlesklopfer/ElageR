@@ -40,6 +40,56 @@
   let docValues = $state({});
   let docId = $state(null);
   let timer;
+  let moveOpen = $state(false);
+
+  // project tree (EleLa projekt.ID_ID); open nodes are remembered in the browser
+  const OPEN_KEY = 'elager.projects.open';
+  let openNodes = $state(new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? '[]')));
+  function toggle(id) {
+    const n = new Set(openNodes);
+    n.has(id) ? n.delete(id) : n.add(id);
+    openNodes = n;
+    localStorage.setItem(OPEN_KEY, JSON.stringify([...n]));
+  }
+  const byId = $derived(new Map(list.map((p) => [p.id, p])));
+  // children per parent; a parent missing from the list (filtered, deleted) puts its children at the top
+  const kids = $derived.by(() => {
+    const m = new Map();
+    for (const p of list) {
+      const k = p.id_id != null && byId.has(p.id_id) ? p.id_id : 0;
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(p);
+    }
+    return m;
+  });
+  const treeMode = $derived(!q.trim());
+  // the selected project's parents are opened
+  $effect(() => {
+    if (!sel || !list.length) return;
+    let p = byId.get(sel), add = [];
+    for (let i = 0; p && p.id_id != null && i < 64; i++) { if (!openNodes.has(p.id_id)) add.push(p.id_id); p = byId.get(p.id_id); }
+    if (add.length) { const n = new Set(openNodes); add.forEach((x) => n.add(x)); openNodes = n; }
+  });
+  // projects a project may move under: not itself, not its sub-projects, same type (EleLa: separate device tree)
+  // `forTyp`: tree of a new project (sub-project of a device = device tree)
+  function parentOptions(self, forTyp = null) {
+    const banned = new Set();
+    if (self) {
+      const walk = (id) => { if (banned.has(id)) return; banned.add(id); (kids.get(id) ?? []).forEach((c) => walk(c.id)); };
+      walk(self);
+    }
+    const typ = forTyp ?? (self ? (byId.get(self)?.typ ?? 0) : 0);
+    const out = [];
+    const add = (pid, depth) => {
+      for (const c of kids.get(pid) ?? []) {
+        if (banned.has(c.id)) continue;
+        if ((c.typ ?? 0) === typ) out.push({ value: c.id, label: `${'\u00a0\u00a0'.repeat(depth)}${c.bezeichnung}` });
+        add(c.id, depth + 1);
+      }
+    };
+    add(0, 0);
+    return out;
+  }
   // shown state: '' = working copy, else a released version (its git tag), opened from a read-only copy
   let tagged = $state([]);
   let ver = $state('');
@@ -104,13 +154,19 @@
 
   const projFields = $derived([
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+    { key: 'id_id', label: t('projects.parent'), type: 'select', options: parentOptions(projId, projId ? null : newTyp), numeric: true, wide: true, hint: t('projects.parent_hint') },
     { key: 'adr_id', label: t('projects.customer'), type: 'select', options: opts(lookups.addresses), numeric: true, add: () => createAddress({ kunde: 1 }), addLabel: t('addresses.new') },
     { key: 'termin', label: t('projects.due') },
     { key: 'auftrag', label: t('orders.order_no') },
     { key: 'handbuch', label: t('projects.folder'), type: 'dir', wide: true, hint: t('projects.folder_hint') },
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
   ]);
-  function newProject() { projId = null; projValues = {}; projOpen = true; }
+  let newTyp = $state(0);
+  function newProject(parent = null) { projId = null; newTyp = parent ? (byId.get(parent)?.typ ?? 0) : 0; projValues = parent ? { id_id: parent } : {}; projOpen = true; }
+  const moveFields = $derived([{ key: 'id_id', label: t('projects.parent'), type: 'select', options: parentOptions(sel), numeric: true, wide: true, hint: t('projects.move_hint') }]);
+  async function moveProject(v) {
+    try { await api.put(`/projects/${sel}/parent`, { parent_id: v.id_id ?? null }); toast(t('projects.moved')); refresh(); } catch (e) { fail(e); throw e; }
+  }
   function editProject() { projId = sel; projValues = { ...d.projekt }; projOpen = true; }
   // KiCad opens on the machine ElageR runs on: only offered when that is this one (loopback)
   async function openKicad() {
@@ -182,15 +238,27 @@
   <aside class="list">
     <div class="tools">
       <input type="search" class="grow" bind:value={q} oninput={onQ} placeholder={t('common.filter')} aria-label={t('common.filter')} />
-      <button class="btn" onclick={newProject}>{t('projects.new')}</button>
+      <button class="btn" onclick={() => newProject()}>{t('projects.new')}</button>
     </div>
     <div class="scroll">
-      {#each list as p (p.id)}
-        <button class="prow" class:sel={p.id === sel} onclick={() => go('projects', p.id)}>
-          <strong>{p.bezeichnung}{#if p.projektversion_id}<span class="lock" title={t('revisions.locked')}> 🔒</span>{/if}</strong>
-          <span class="muted small">{p.kunde ?? ''}{#if p.termin} · {date(p.termin)}{/if}</span>
-          <span class="muted small">{p.positionen} {t('projects.positions')}</span>
-        </button>
+      {#snippet row(p, depth)}
+        {@const ch = treeMode ? (kids.get(p.id) ?? []) : []}
+        <div class="node" style:--depth={depth}>
+          {#if ch.length}
+            <button class="tog" onclick={() => toggle(p.id)} aria-expanded={openNodes.has(p.id)} aria-label={openNodes.has(p.id) ? t('projects.collapse') : t('projects.expand')}>{openNodes.has(p.id) ? '▾' : '▸'}</button>
+          {:else}<span class="tog"></span>{/if}
+          <button class="prow" class:sel={p.id === sel} onclick={() => go('projects', p.id)}>
+            <strong>{p.bezeichnung}{#if p.projektversion_id}<span class="lock" title={t('revisions.locked')}> 🔒</span>{/if}</strong>
+            <span class="muted small">{p.kunde ?? ''}{#if p.termin} · {date(p.termin)}{/if}</span>
+            <span class="muted small">{p.positionen} {t('projects.positions')}{#if ch.length} · {t('projects.subprojects_n', { n: ch.length })}{/if}</span>
+          </button>
+        </div>
+        {#if ch.length && openNodes.has(p.id)}
+          {#each ch as c (c.id)}{@render row(c, depth + 1)}{/each}
+        {/if}
+      {/snippet}
+      {#each treeMode ? (kids.get(0) ?? []) : list as p (p.id)}
+        {@render row(p, 0)}
       {:else}
         <p class="empty">{t('projects.empty')}</p>
       {/each}
@@ -203,6 +271,7 @@
     {:else if d}
       <header class="head">
         <div class="grow">
+          {#if d.pfad.length}<nav class="crumbs small" aria-label={t('projects.parent')}>{#each d.pfad as a (a.id)}<a href={`#/projects/${a.id}`}>{a.bezeichnung}</a> › {/each}</nav>{/if}
           {#if d.projekt.kunde}<p class="muted small">{d.projekt.kunde}</p>{/if}
           <h1>{d.projekt.bezeichnung}</h1>
           {#if d.projekt.beschreibung}<p class="desc">{d.projekt.beschreibung}</p>{/if}
@@ -219,8 +288,21 @@
         {#if app.info?.local && viewPath}
           <button class="btn" onclick={openKicad}>{t('projects.open_kicad')}</button>
         {/if}
+        <button class="btn" onclick={() => (moveOpen = true)}>{t('projects.move')}</button>
+        <button class="btn" onclick={() => newProject(sel)}>{t('projects.new_sub')}</button>
         <button class="btn" onclick={editProject} disabled={locked} title={locked ? t('revisions.locked') : ''}>{t('common.edit')}</button>
       </header>
+
+      {#if d.kinder.length}
+        <section class="subs">
+          <h2>{t('projects.subprojects')} <span class="muted small">{d.kinder.length}</span></h2>
+          <ul>
+            {#each d.kinder as c (c.id)}
+              <li><a href={`#/projects/${c.id}`}>{c.bezeichnung}</a>{#if c.projektversion_id} 🔒{/if} <span class="muted small">{c.positionen} {t('projects.positions')}{#if c.kinder} · {t('projects.subprojects_n', { n: c.kinder })}{/if}</span></li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
 
       <section class="panel check">
         <div class="row wrap">
@@ -362,6 +444,7 @@
 </div>
 
 <FormDialog bind:open={projOpen} title={projId ? t('common.edit') : t('projects.new')} fields={projFields} values={projValues} onsave={saveProject} />
+<FormDialog bind:open={moveOpen} title={t('projects.move')} fields={moveFields} values={{ id_id: d?.projekt.id_id ?? null }} onsave={moveProject} saveLabel={t('projects.move')} />
 <FormDialog bind:open={posOpen} title={posId ? t('common.edit') : t('projects.new_position')} fields={posFields} values={posValues} onsave={savePos} />
 <FormDialog bind:open={docOpen} title={docId ? t('common.edit') : t('docs.new')} fields={docFields} values={docValues} onsave={saveDoc} ondelete={docId ? deleteDoc : null} />
 <BomImport bind:open={importOpen} projectId={sel} folder={d?.projekt.handbuch} ondone={loadDetail} />
@@ -370,7 +453,11 @@
   .layout { display: grid; grid-template-columns: 300px 1fr; height: 100%; min-height: 0; }
   .list { display: grid; grid-template-rows: auto 1fr; min-height: 0; border-right: 1px solid var(--line); background: var(--silk); }
   .tools { display: flex; gap: var(--s2); padding: var(--s3); border-bottom: 1px solid var(--line); }
-  .prow { display: grid; width: 100%; text-align: left; border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; border-left: 3px solid transparent; border-bottom: 1px solid var(--line); }
+  .node { display: flex; align-items: stretch; padding-left: calc(var(--depth) * 14px); border-bottom: 1px solid var(--line); }
+  .tog { flex: 0 0 22px; border: 0; background: none; cursor: pointer; color: var(--ink-3); padding: 0; }
+  .crumbs a { color: var(--ink-2); }
+  .subs ul { margin: 0; padding-left: 1.2em; display: grid; gap: 2px; }
+  .prow { display: grid; flex: 1; min-width: 0; width: 100%; text-align: left; border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; border-left: 3px solid transparent; }
   .prow:hover { background: #eef2f0; }
   .prow.sel { background: var(--copper-tint); border-left-color: var(--copper); }
   .detail { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }

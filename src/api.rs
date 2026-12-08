@@ -246,6 +246,7 @@ pub fn router(state: Shared) -> Router {
         .route("/projects/{id}/revisions/{vid}/archive", get(project_revision_archive))
         .route("/projects/{id}/revisions/{vid}/snapshot", post(project_revision_snapshot))
         .route("/projects/{id}/repo", post(project_repo_init))
+        .route("/projects/{id}/parent", put(project_move))
         .route("/open-kicad", post(open_kicad))
         .route("/open-gerbview", post(open_gerbview))
         .route("/open-solidcraft", post(open_solidcraft))
@@ -1030,6 +1031,16 @@ async fn project_revision_archive(State(st): State<Shared>, Path((id, vid)): Pat
         bytes,
     )
         .into_response())
+}
+
+#[derive(Deserialize)]
+struct MoveQ {
+    parent_id: Option<i64>,
+}
+
+async fn project_move(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<MoveQ>) -> R<J> {
+    projects::move_to(&st.db, &a, id, b.parent_id).await?;
+    Ok(ok())
 }
 
 /// A whole document root (e.g. the home folder) is never put under version control.
