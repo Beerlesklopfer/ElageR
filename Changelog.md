@@ -19,6 +19,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Absicherung:** Beide WebSockets prüfen die Herkunft (fremde Webseiten werden abgelehnt). Im Netzwerk (nicht Loopback) sind WebSockets und `ui_*`-Werkzeuge nur mit eingestelltem Token nutzbar. Nachrichten eines Tabs sind auf 64 KB begrenzt, und ein Tab kann nur Befehle beantworten, die er selbst bekommen hat.
 - **HTTPS/WSS:** `--tls-cert`/`--tls-key` (PEM, auch `[Server] TlsCert`/`TlsKey` in der ElageR.ini, `ELAGER_TLS_CERT`/`ELAGER_TLS_KEY`) schalten den Server auf HTTPS (rustls). Handshakes laufen parallel und mit Zeitlimit. URLs und Startmeldungen zeigen `https://`. Die Prüfung „läuft ElageR schon auf dem Port?“ erkennt auch eine Instanz mit TLS. Ohne TLS im Netz warnt ElageR beim Start, ohne Token zusätzlich, dass die Fernsteuerung gesperrt ist.
 - Man-Seiten (5 Sprachen) und README beschreiben WebSocket, Fernsteuerung und TLS.
+- Nach Review:
+  - Nach einer Suche der KI lässt sich wieder selbst ins Suchfeld tippen (vorher setzte jeder Tastendruck den Text der KI zurück).
+  - Ziel ohne `client_id` ist nur noch ein gerade sichtbarer Tab (sonst der zuletzt sichtbare); ein Hintergrund-Tab, der sich nach einem Neustart zuletzt verbindet, wird nicht mehr gewählt.
+  - Alle `ui_*`-Werkzeuge nehmen `user`: dann nur Tabs dieses Benutzers. Wer das Token hat, gilt als vertrauenswürdig; jeder kann die Fernsteuerung für seinen Browser abschalten.
+  - TLS: höchstens 8 gleichzeitige Handshakes je Adresse (zusammen 256), Zeitlimit 5 s. Ein Client, der Verbindungen offen hält, sperrt die anderen nicht mehr aus.
+  - Begrenzt sind außerdem 64 Tabs und 32 wartende Befehle je Tab. Ping-Rahmen vor dem `hello` werden übersprungen.
+  - Die Verbindung wird erst aufgebaut, wenn die Token-Eingabe ruht, nicht bei jedem Tastendruck.
 
 ### 2026-12-07 – Adressverwaltung: Lieferanten, Hersteller und Kunden anlegen und bearbeiten (PR `feat/adressverwaltung`)
 

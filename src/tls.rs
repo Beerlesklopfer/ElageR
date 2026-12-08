@@ -20,9 +20,12 @@ use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor;
 
 /// Longest a client may take for the handshake.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Handshakes running at once; further connections wait in the kernel's queue.
-const MAX_HANDSHAKES: usize = 64;
+const MAX_HANDSHAKES: usize = 256;
+/// Handshakes of one address at once; more are closed right away, so one
+/// client holding connections open cannot lock the others out.
+const MAX_HANDSHAKES_PER_IP: usize = 8;
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
@@ -51,12 +54,13 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig
 pub struct TlsListener {
     tcp: TcpListener,
     acceptor: TlsAcceptor,
-    handshakes: JoinSet<Option<(TlsStream<TcpStream>, SocketAddr)>>,
+    handshakes: JoinSet<(SocketAddr, Option<TlsStream<TcpStream>>)>,
+    per_ip: std::collections::HashMap<std::net::IpAddr, usize>,
 }
 
 impl TlsListener {
     pub fn new(tcp: TcpListener, cfg: Arc<rustls::ServerConfig>) -> Self {
-        TlsListener { tcp, acceptor: TlsAcceptor::from(cfg), handshakes: JoinSet::new() }
+        TlsListener { tcp, acceptor: TlsAcceptor::from(cfg), handshakes: JoinSet::new(), per_ip: Default::default() }
     }
 }
 
@@ -69,15 +73,21 @@ impl axum::serve::Listener for TlsListener {
             tokio::select! {
                 r = self.tcp.accept(), if self.handshakes.len() < MAX_HANDSHAKES => match r {
                     Ok((s, addr)) => {
+                        let n = self.per_ip.entry(addr.ip()).or_default();
+                        if *n >= MAX_HANDSHAKES_PER_IP {
+                            drop(s);
+                            continue;
+                        }
+                        *n += 1;
                         let acc = self.acceptor.clone();
                         self.handshakes.spawn(async move {
                             match tokio::time::timeout(HANDSHAKE_TIMEOUT, acc.accept(s)).await {
-                                Ok(Ok(io)) => Some((io, addr)),
+                                Ok(Ok(io)) => (addr, Some(io)),
                                 Ok(Err(e)) => {
                                     tracing::debug!("TLS-Handshake mit {addr} fehlgeschlagen: {e}");
-                                    None
+                                    (addr, None)
                                 }
-                                Err(_) => None,
+                                Err(_) => (addr, None),
                             }
                         });
                     }
@@ -89,8 +99,15 @@ impl axum::serve::Listener for TlsListener {
                     }
                 },
                 Some(done) = self.handshakes.join_next(), if !self.handshakes.is_empty() => {
-                    if let Ok(Some(c)) = done {
-                        return c;
+                    let Ok((addr, io)) = done else { continue };
+                    if let Some(n) = self.per_ip.get_mut(&addr.ip()) {
+                        *n -= 1;
+                        if *n == 0 {
+                            self.per_ip.remove(&addr.ip());
+                        }
+                    }
+                    if let Some(io) = io {
+                        return (io, addr);
                     }
                 }
             }
@@ -168,8 +185,18 @@ mod tests {
         let addr = tcp.local_addr().unwrap();
         let app = axum::Router::new().route("/", axum::routing::get(|| async { "<title>ElageR</title>" }));
         tokio::spawn(async move { axum::serve(TlsListener::new(tcp, cfg), app).await.unwrap() });
-        // a client that never finishes its handshake does not block others
-        let _stuck = TcpStream::connect(addr).await.unwrap();
+        // clients that never finish their handshake do not block others, not even
+        // when one address holds more than its share
+        // (from 127.0.0.2, so the probe from 127.0.0.1 is another address)
+        let mut stuck = Vec::new();
+        let n = if cfg!(target_os = "linux") { MAX_HANDSHAKES_PER_IP + 4 } else { 1 };
+        for _ in 0..n {
+            let sock = tokio::net::TcpSocket::new_v4().unwrap();
+            if cfg!(target_os = "linux") {
+                sock.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+            }
+            stuck.push(sock.connect(addr).await.unwrap());
+        }
         let page = tokio::task::spawn_blocking(move || probe(addr)).await.unwrap().unwrap();
         assert!(page.contains("<title>ElageR</title>"), "{page}");
     }

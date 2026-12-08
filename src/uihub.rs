@@ -21,16 +21,20 @@ pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a connecting tab has to say hello (and show its token).
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest accepted message from a tab.
-const MAX_MESSAGE: usize = 64 * 1024;
+pub const MAX_MESSAGE: usize = 64 * 1024;
+/// Tabs connected at once.
+const MAX_TABS: usize = 64;
+/// Messages queued for one tab; a tab that does not read gets no more commands.
+const QUEUE: usize = 32;
 
 struct Client {
     user: String,
     since: String,
     /// Last state report: view, id, sub, query, title, visible, focused.
     state: J,
-    /// Last report with the tab visible (picks the default target).
-    seen: Instant,
-    tx: mpsc::UnboundedSender<String>,
+    /// Last report with the tab visible (picks the default target); None: never seen.
+    seen: Option<Instant>,
+    tx: mpsc::Sender<String>,
 }
 
 type Answer = Result<J, String>;
@@ -53,15 +57,19 @@ impl UiHub {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// New tab; returns its id and the queue of messages for it.
-    pub fn register(&self, user: &str, state: J) -> (u64, mpsc::UnboundedReceiver<String>) {
-        let (tx, rx) = mpsc::unbounded_channel();
+    /// New tab; returns its id and the queue of messages for it (None: too many tabs).
+    pub fn register(&self, user: &str, state: J) -> Option<(u64, mpsc::Receiver<String>)> {
+        let (tx, rx) = mpsc::channel(QUEUE);
         let mut g = self.lock();
+        if g.clients.len() >= MAX_TABS {
+            return None;
+        }
         g.next += 1;
         let id = g.next;
         let since = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        g.clients.insert(id, Client { user: user.to_string(), since, state, seen: Instant::now(), tx });
-        (id, rx)
+        let seen = is_visible(&state).then(Instant::now);
+        g.clients.insert(id, Client { user: user.to_string(), since, state, seen, tx });
+        Some((id, rx))
     }
 
     /// Tab gone: its open commands fail at once instead of timing out.
@@ -79,8 +87,8 @@ impl UiHub {
     pub fn update(&self, id: u64, state: J) {
         let mut g = self.lock();
         if let Some(c) = g.clients.get_mut(&id) {
-            if state.get("visible").and_then(J::as_bool).unwrap_or(true) {
-                c.seen = Instant::now();
+            if is_visible(&state) {
+                c.seen = Some(Instant::now());
             }
             c.state = state;
         }
@@ -96,27 +104,27 @@ impl UiHub {
         }
     }
 
-    /// Connected tabs, most recently used first.
-    pub fn list(&self) -> Vec<J> {
+    /// Connected tabs (of `user`, if given), visible and most recently used first.
+    pub fn list(&self, user: Option<&str>) -> Vec<J> {
         let g = self.lock();
-        let mut v: Vec<(&u64, &Client)> = g.clients.iter().collect();
-        v.sort_by(|a, b| b.1.seen.cmp(&a.1.seen));
+        let mut v: Vec<(&u64, &Client)> = g.clients.iter().filter(|(_, c)| user.is_none_or(|u| c.user.eq_ignore_ascii_case(u))).collect();
+        v.sort_by_key(|(_, c)| std::cmp::Reverse(rank(c)));
         v.into_iter()
             .map(|(id, c)| {
                 json!({
                     "client_id": id,
                     "user": c.user,
                     "connected_since": c.since,
-                    "idle_seconds": c.seen.elapsed().as_secs(),
+                    "idle_seconds": c.seen.map(|s| s.elapsed().as_secs()),
                     "state": c.state,
                 })
             })
             .collect()
     }
 
-    /// Sends `cmd` to tab `target` (default: the most recently used visible tab)
-    /// and waits for its answer.
-    pub async fn command(&self, target: Option<u64>, cmd: &str, args: J) -> anyhow::Result<J> {
+    /// Sends `cmd` to tab `target`, by default to the visible tab used last
+    /// (of `user`, if given), and waits for its answer.
+    pub async fn command(&self, target: Option<u64>, user: Option<&str>, cmd: &str, args: J) -> anyhow::Result<J> {
         let (rx, cmd_id) = {
             let mut g = self.lock();
             let client = match target {
@@ -126,17 +134,23 @@ impl UiHub {
                 None => g
                     .clients
                     .iter()
-                    .max_by_key(|(_, c)| c.seen)
+                    .filter(|(_, c)| user.is_none_or(|u| c.user.eq_ignore_ascii_case(u)))
+                    .max_by_key(|(_, c)| rank(c))
                     .map(|(id, _)| *id)
-                    .ok_or_else(|| anyhow::anyhow!("Keine ElageR-Oberfläche verbunden – ElageR im Browser öffnen"))?,
+                    .ok_or_else(|| match user {
+                        Some(u) => anyhow::anyhow!("Keine ElageR-Oberfläche von {u} verbunden"),
+                        None => anyhow::anyhow!("Keine ElageR-Oberfläche verbunden – ElageR im Browser öffnen"),
+                    })?,
             };
             g.next += 1;
             let cmd_id = g.next;
             let (tx, rx) = oneshot::channel();
             let msg = json!({"type": "cmd", "id": cmd_id, "cmd": cmd, "args": args}).to_string();
-            let sent = g.clients.get(&client).is_some_and(|c| c.tx.send(msg).is_ok());
-            if !sent {
-                anyhow::bail!("Die Oberfläche #{client} ist nicht mehr erreichbar");
+            let sent = g.clients.get(&client).map(|c| c.tx.try_send(msg));
+            match sent {
+                Some(Ok(())) => {}
+                Some(Err(mpsc::error::TrySendError::Full(_))) => anyhow::bail!("Die Oberfläche #{client} kommt nicht hinterher – später erneut versuchen"),
+                _ => anyhow::bail!("Die Oberfläche #{client} ist nicht mehr erreichbar"),
             }
             g.pending.insert(cmd_id, (client, tx));
             (rx, cmd_id)
@@ -152,6 +166,15 @@ impl UiHub {
     }
 }
 
+fn is_visible(state: &J) -> bool {
+    state.get("visible").and_then(J::as_bool).unwrap_or(false)
+}
+
+/// Default target order: visible now, then most recently seen visible.
+fn rank(c: &Client) -> (bool, Option<Instant>) {
+    (is_visible(&c.state), c.seen)
+}
+
 /// Whether remote control is allowed at all: in the network only with a token.
 pub fn allowed(st: &crate::api::AppState) -> Result<(), &'static str> {
     if !st.loopback_only && st.token.is_none() {
@@ -164,10 +187,16 @@ pub fn allowed(st: &crate::api::AppState) -> Result<(), &'static str> {
 /// (browsers cannot send an Authorization header on a WebSocket, and the token
 /// does not belong into the URL). Then `state` reports and `result` answers.
 pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
-    let hello = match tokio::time::timeout(HELLO_TIMEOUT, ws.recv()).await {
-        Ok(Some(Ok(Message::Text(t)))) if t.len() <= MAX_MESSAGE => serde_json::from_str::<J>(&t).ok(),
-        _ => None,
+    let first_text = async {
+        loop {
+            match ws.recv().await {
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(Message::Text(t))) if t.len() <= MAX_MESSAGE => return serde_json::from_str::<J>(&t).ok(),
+                _ => return None,
+            }
+        }
     };
+    let hello = tokio::time::timeout(HELLO_TIMEOUT, first_text).await.ok().flatten();
     let Some(hello) = hello.filter(|h| h["type"] == "hello") else {
         return close(ws, "hello erwartet").await;
     };
@@ -182,7 +211,9 @@ pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
     }
     let user: String = hello["user"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(50).collect();
     let user = if user.is_empty() { st.default_user.clone() } else { user };
-    let (id, mut rx) = st.ui.register(&user, hello["state"].clone());
+    let Some((id, mut rx)) = st.ui.register(&user, hello["state"].clone()) else {
+        return close(ws, "Zu viele Oberflächen verbunden").await;
+    };
     let _ = ws.send(Message::Text(json!({"type": "welcome", "client_id": id}).to_string().into())).await;
     loop {
         tokio::select! {
@@ -228,14 +259,18 @@ mod tests {
     #[tokio::test]
     async fn command_roundtrip_and_errors() {
         let hub = std::sync::Arc::new(UiHub::default());
-        let e = hub.command(None, "notify", json!({})).await.unwrap_err();
+        let e = hub.command(None, None, "notify", json!({})).await.unwrap_err();
         assert!(e.to_string().contains("Keine ElageR-Oberfläche"), "{e}");
 
-        let (a, mut rx_a) = hub.register("anna", json!({"view": "parts"}));
-        let (b, mut rx_b) = hub.register("bert", json!({"view": "orders"}));
-        // b reported last: default target
+        let (a, mut rx_a) = hub.register("anna", json!({"view": "parts", "visible": true})).unwrap();
+        let (hidden, _rx_h) = hub.register("anna", json!({"view": "parts", "visible": false})).unwrap();
+        let (b, mut rx_b) = hub.register("bert", json!({"view": "orders", "visible": true})).unwrap();
+        // b is visible and was seen last: default target; the hidden tab that came
+        // after a never is
+        assert_ne!(hub.list(None)[0]["client_id"], hidden);
+        assert_eq!(hub.list(Some("ANNA")).len(), 2);
         let h = hub.clone();
-        let call = tokio::spawn(async move { h.command(None, "navigate", json!({"view": "storage"})).await });
+        let call = tokio::spawn(async move { h.command(None, None, "navigate", json!({"view": "storage"})).await });
         let m: J = serde_json::from_str(&rx_b.recv().await.unwrap()).unwrap();
         assert_eq!(m["cmd"], "navigate");
         let cmd = m["id"].as_u64().unwrap();
@@ -243,20 +278,22 @@ mod tests {
         hub.resolve(b, cmd, Ok(json!({"path": "#/storage"})));
         assert_eq!(call.await.unwrap().unwrap()["path"], "#/storage");
 
-        // explicit target, tab refuses
+        // a user's own tab, tab refuses
         let h = hub.clone();
-        let call = tokio::spawn(async move { h.command(Some(a), "navigate", json!({})).await });
+        let call = tokio::spawn(async move { h.command(None, Some("anna"), "navigate", json!({})).await });
         let m: J = serde_json::from_str(&rx_a.recv().await.unwrap()).unwrap();
         hub.resolve(a, m["id"].as_u64().unwrap(), Err("ungespeicherte Änderungen".into()));
         assert!(call.await.unwrap().unwrap_err().to_string().contains("ungespeicherte"));
 
         // tab closes while a command waits
         let h = hub.clone();
-        let call = tokio::spawn(async move { h.command(Some(a), "notify", json!({})).await });
+        let call = tokio::spawn(async move { h.command(Some(a), None, "notify", json!({})).await });
         rx_a.recv().await.unwrap();
         hub.unregister(a);
         assert!(call.await.unwrap().unwrap_err().to_string().contains("geschlossen"));
-        assert!(hub.command(Some(a), "notify", json!({})).await.unwrap_err().to_string().contains("nicht verbunden"));
-        assert_eq!(hub.list().len(), 1);
+        assert!(hub.command(Some(a), None, "notify", json!({})).await.unwrap_err().to_string().contains("nicht verbunden"));
+        assert!(hub.command(None, Some("carl"), "notify", json!({})).await.unwrap_err().to_string().contains("von carl"));
+        assert_eq!(hub.list(None).len(), 2);
+        hub.unregister(hidden);
     }
 }

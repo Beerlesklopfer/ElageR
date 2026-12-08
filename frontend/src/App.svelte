@@ -48,8 +48,9 @@
   // AI remote control: (re)connect when allowed or the token changes; report page changes
   $effect(() => {
     session.remote; session.token; session.user;
-    untrack(() => { stopRemote(); if (session.remote) startRemote(); });
-    return () => untrack(stopRemote);
+    // typing a token: connect once it rests, not with every keystroke
+    const t = setTimeout(() => untrack(() => { stopRemote(); if (session.remote) startRemote(); }), 600);
+    return () => clearTimeout(t);
   });
   $effect(() => { route.view; route.id; route.sub; untrack(() => setTimeout(report, 50)); });
   $effect(() => {

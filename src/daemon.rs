@@ -405,8 +405,6 @@ pub fn port_in_use(bind: SocketAddr) -> bool {
     bind.port() != 0 && TcpStream::connect_timeout(&probe_addr(bind), Duration::from_millis(300)).is_ok()
 }
 
-/// Address for the browser: `localhost` for an unspecified bind address, so that
-/// every start opens the same origin (local storage, saved settings).
 static TLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The server speaks HTTPS (`--tls-cert`): URLs start with https://.
@@ -414,6 +412,8 @@ pub fn set_tls(on: bool) {
     TLS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Address for the browser: `localhost` for an unspecified bind address, so that
+/// every start opens the same origin (local storage, saved settings).
 pub fn browser_url(bind: SocketAddr) -> String {
     let scheme = if TLS.load(std::sync::atomic::Ordering::Relaxed) { "https" } else { "http" };
     if bind.ip().is_unspecified() {

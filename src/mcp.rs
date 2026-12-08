@@ -82,11 +82,11 @@ fn tools() -> Vec<Tool> {
         Tool { name: "import_bom", description: "Import a bill of materials into a project: either csv (KiCad BOM export, CSV/TSV) or schematic (path of a .kicad_sch, e.g. from project_files; sub-sheets are read too). Matches parts by MPN, by electrical value (33k = 'R 33 KOhm', 3p3, 10 uF) or part number, plus package. Lines with match_by '… (Gehäuse fehlt)' are assigned to the part only (bauteil_id, no variante_id): the package is not in stock. Ambiguous or unknown parts stay unassigned. Use dry_run first and check the matches.", schema: || obj(json!({"project_id": {"type": "integer"}, "csv": {"type": "string"}, "schematic": {"type": "string"}, "replace": {"type": "boolean"}, "dry_run": {"type": "boolean", "default": true}}), &["project_id"]), read_only: false, destructive: true },
         Tool { name: "link_cad_file", description: "Link a CAD file (STEP, SolidCraft .sc, GLB, STL, OBJ, WRL, FreeCAD, Fusion …) directly to a variant, independent of its package. Path as on the server or in EleLa form. Needs the ElageR extension v2 (table elager_cad).", schema: || obj(json!({"variant_id": {"type": "integer"}, "path": {"type": "string"}, "bemerkung": {"type": "string", "description": "note"}}), &["variant_id", "path"]), read_only: false, destructive: false },
         Tool { name: "unlink_cad_file", description: "Remove the link of a CAD file from its variant (id from get_part cad_files); the file itself stays.", schema: || obj(json!({"id": {"type": "integer"}}), &["id"]), read_only: false, destructive: true },
-        Tool { name: "ui_status", description: "Remote control of the ElageR GUI: open browser tabs (client_id, user, page and record shown, idle seconds), most recently used first. The ui_* tools steer the tab the user is looking at; they change no data.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
-        Tool { name: "ui_navigate", description: "Show a page in the user's ElageR GUI (optionally with a record id: parts/projects/storage/addresses). Refused while the tab has unsaved changes. Default tab: the most recently used one (see ui_status).", schema: || obj(json!({"page": {"type": "string", "enum": UI_PAGES}, "id": {"type": "integer"}, "client_id": {"type": "integer"}}), &["page"]), read_only: true, destructive: false },
-        Tool { name: "ui_open", description: "Open a record in the user's ElageR GUI: part, project, box (storage) or address.", schema: || obj(json!({"kind": {"type": "string", "enum": ["part", "project", "box", "address"]}, "id": {"type": "integer"}, "client_id": {"type": "integer"}}), &["kind", "id"]), read_only: true, destructive: false },
-        Tool { name: "ui_search", description: "Type a text into the global search of the user's ElageR GUI and show the hits there.", schema: || obj(json!({"text": {"type": "string"}, "client_id": {"type": "integer"}}), &["text"]), read_only: true, destructive: false },
-        Tool { name: "ui_notify", description: "Show a short message to the user in the ElageR GUI (marked as coming from the AI).", schema: || obj(json!({"text": {"type": "string"}, "client_id": {"type": "integer"}}), &["text"]), read_only: true, destructive: false },
+        Tool { name: "ui_status", description: "Remote control of the ElageR GUI: open browser tabs (client_id, user, page and record shown, idle seconds), visible and most recently used first; optionally only those of one user. The ui_* tools steer the visible tab used last (or client_id, or the last one of user); they change no data.", schema: || obj(json!({"user": {"type": "string"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "ui_navigate", description: "Show a page in the user's ElageR GUI (optionally with a record id: parts/projects/storage/addresses). Refused while the tab has unsaved changes. Default tab: the most recently used one (see ui_status).", schema: || obj(json!({"page": {"type": "string", "enum": UI_PAGES}, "id": {"type": "integer"}, "client_id": {"type": "integer"}, "user": {"type": "string"}}), &["page"]), read_only: true, destructive: false },
+        Tool { name: "ui_open", description: "Open a record in the user's ElageR GUI: part, project, box (storage) or address.", schema: || obj(json!({"kind": {"type": "string", "enum": ["part", "project", "box", "address"]}, "id": {"type": "integer"}, "client_id": {"type": "integer"}, "user": {"type": "string"}}), &["kind", "id"]), read_only: true, destructive: false },
+        Tool { name: "ui_search", description: "Type a text into the global search of the user's ElageR GUI and show the hits there.", schema: || obj(json!({"text": {"type": "string"}, "client_id": {"type": "integer"}, "user": {"type": "string"}}), &["text"]), read_only: true, destructive: false },
+        Tool { name: "ui_notify", description: "Show a short message to the user in the ElageR GUI (marked as coming from the AI).", schema: || obj(json!({"text": {"type": "string"}, "client_id": {"type": "integer"}, "user": {"type": "string"}}), &["text"]), read_only: true, destructive: false },
         Tool { name: "audit_trail", description: "Who changed what and when (requires the ElageR DDL extension).", schema: || obj(json!({"table": {"type": "string"}, "row_id": {"type": "integer"}, "limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
     ]
 }
@@ -540,9 +540,11 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
 async fn ui_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
     crate::uihub::allowed(st).map_err(|e| domain::conflict(e))?;
     let target = arg_i(a, "client_id").map(|i| i as u64);
+    let user = arg_s(a, "user").filter(|u| !u.trim().is_empty());
+    let user = user.as_deref();
     let hub = &st.ui;
     match name {
-        "ui_status" => Ok(json!({"clients": hub.list()})),
+        "ui_status" => Ok(json!({"clients": hub.list(user)})),
         "ui_navigate" | "ui_open" => {
             let (page, id) = if name == "ui_open" {
                 let page = match arg_s(a, "kind").as_deref() {
@@ -560,15 +562,15 @@ async fn ui_tool(st: &Shared, name: &str, a: &J) -> Result<J> {
                 }
                 (page, arg_i(a, "id"))
             };
-            hub.command(target, "navigate", json!({"view": page, "id": id})).await
+            hub.command(target, user, "navigate", json!({"view": page, "id": id})).await
         }
         "ui_search" => {
             let text = arg_s(a, "text").filter(|t| !t.trim().is_empty()).ok_or_else(|| domain::invalid("text fehlt"))?;
-            hub.command(target, "search", json!({"text": text.chars().take(200).collect::<String>()})).await
+            hub.command(target, user, "search", json!({"text": text.chars().take(200).collect::<String>()})).await
         }
         "ui_notify" => {
             let text = arg_s(a, "text").filter(|t| !t.trim().is_empty()).ok_or_else(|| domain::invalid("text fehlt"))?;
-            hub.command(target, "notify", json!({"text": text.chars().take(500).collect::<String>()})).await
+            hub.command(target, user, "notify", json!({"text": text.chars().take(500).collect::<String>()})).await
         }
         _ => Err(anyhow!("Unbekanntes Werkzeug: {name}")),
     }
