@@ -405,13 +405,21 @@ pub fn port_in_use(bind: SocketAddr) -> bool {
     bind.port() != 0 && TcpStream::connect_timeout(&probe_addr(bind), Duration::from_millis(300)).is_ok()
 }
 
+static TLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The server speaks HTTPS (`--tls-cert`): URLs start with https://.
+pub fn set_tls(on: bool) {
+    TLS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Address for the browser: `localhost` for an unspecified bind address, so that
 /// every start opens the same origin (local storage, saved settings).
 pub fn browser_url(bind: SocketAddr) -> String {
+    let scheme = if TLS.load(std::sync::atomic::Ordering::Relaxed) { "https" } else { "http" };
     if bind.ip().is_unspecified() {
-        format!("http://localhost:{}", bind.port())
+        format!("{scheme}://localhost:{}", bind.port())
     } else {
-        format!("http://{bind}")
+        format!("{scheme}://{bind}")
     }
 }
 
@@ -444,7 +452,12 @@ fn is_elager(addr: SocketAddr) -> bool {
     }
     let mut buf = Vec::new();
     let _ = s.take(256 * 1024).read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).contains("<title>ElageR</title>")
+    if String::from_utf8_lossy(&buf).contains("<title>ElageR</title>") {
+        return true;
+    }
+    // no HTTP answer: maybe ElageR with --tls-cert (a TLS server answers plain text
+    // with an alert record, 0x15, or closes)
+    (buf.is_empty() || buf[0] == 0x15) && crate::tls::probe(addr).is_some_and(|p| p.contains("<title>ElageR</title>"))
 }
 
 /// What the background process wrote since it was started (last 20 lines).

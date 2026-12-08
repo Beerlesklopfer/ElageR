@@ -20,6 +20,11 @@ export function setLeaveGuard(fn) {
   return () => { if (leaveGuard === fn) leaveGuard = null; };
 }
 
+/** True if a page holds unsaved input (asks nobody). */
+export function hasUnsaved() {
+  return !!leaveGuard;
+}
+
 /** True if nothing unsaved holds the user back (asks if something does). */
 export function mayLeave() {
   return !leaveGuard || leaveGuard();

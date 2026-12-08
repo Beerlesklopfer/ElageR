@@ -17,7 +17,7 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/api': 'http://127.0.0.1:8484',
+      '/api': { target: 'http://127.0.0.1:8484', ws: true },
       '/mcp': 'http://127.0.0.1:8484',
     },
   },

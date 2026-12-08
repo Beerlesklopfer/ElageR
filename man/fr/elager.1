@@ -370,6 +370,16 @@ Les clients envoient
 Vivement recommandé dès que le serveur écoute sur le réseau.
 Environnement\~:
 .BR ELAGER_TOKEN .
+.TP
+.BI \-\-tls\-cert " fichier" ", \-\-tls\-key " fichier
+HTTPS et WSS au lieu de HTTP\~: chaîne de certificats et clé privée, toutes
+deux en PEM (clé PKCS#8, RSA ou EC).
+Uniquement les deux ensemble.
+Recommandé dès qu'ElageR est accessible depuis le réseau, sinon le jeton
+circule en clair.
+Les requêtes HTTP simples sur ce port restent sans réponse.
+Environnement\~:
+.BR ELAGER_TLS_CERT ", " ELAGER_TLS_KEY .
 .SS Accès aux documents
 EleLa enregistre les chemins tels que le client Windows les voyait
 .RB ( \(rs\(rsPDC\(rsUsers\(rs... ,
@@ -448,6 +458,10 @@ symboliquement.
 .B ELAGER_TOKEN
 Équivaut à
 .BR \-\-token .
+.TP
+.BR ELAGER_TLS_CERT ", " ELAGER_TLS_KEY
+Comme
+.BR \-\-tls\-cert " et " \-\-tls\-key .
 .TP
 .B ELAGER_AI_USER
 Équivaut à
@@ -895,6 +909,34 @@ par exemple
 .IB jeton \(dq
 pour
 .BR "claude mcp add" .
+.SS WebSocket et pilotage de l'interface
+Les clients IA peuvent aussi parler MCP via un WebSocket\~:
+.B ws://\fIhôte\fP:8484/mcp/ws
+(avec
+.BR \-\-tls\-cert \~:
+.BR wss:// ),
+un message JSON-RPC ou un lot par trame texte, le jeton dans l'en-tête
+.B "\%Authorization: Bearer"
+de la requête de mise à niveau.
+.PP
+Chaque onglet ouvert de l'interface garde un WebSocket vers le serveur
+.RB ( /api/ui/ws ,
+jeton dans son premier message) et indique la page affichée.
+Les outils
+.BR ui_status ", " ui_navigate ", " ui_open ", " ui_search " et " ui_notify
+permettent à l'IA d'afficher une page, d'ouvrir un composant, un projet, une
+boîte ou une adresse, de saisir dans la recherche globale et d'afficher un
+message\~; par défaut dans le dernier onglet utilisé par l'utilisateur pour
+lequel travaille l'IA
+(\fB\-\-user\fR du client MCP, sinon l'utilisateur de l'instance\~;
+\fIuser\fR en choisit un autre, \fB*\fR n'importe lequel, \fIclient_id\fR un onglet).
+Ils ne modifient aucune donnée et ne quittent pas une page dont la saisie
+n'est pas enregistrée.
+Chaque utilisateur peut désactiver le pilotage pour son navigateur dans les
+paramètres.
+Sur le réseau (hors boucle locale), les deux WebSockets et les outils
+.B ui_*
+exigent un jeton configuré.
 .SH SÉCURITÉ
 .TP
 .B Boucle locale par défaut

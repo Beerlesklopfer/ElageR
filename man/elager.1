@@ -368,6 +368,16 @@ Clients send
 Strongly recommended when binding to the network.
 Environment:
 .BR ELAGER_TOKEN .
+.TP
+.BI \-\-tls\-cert " file" ", \-\-tls\-key " file
+Serve HTTPS and WSS instead of HTTP: certificate chain and private key,
+both PEM (key PKCS#8, RSA or EC).
+Only both together.
+Recommended whenever ElageR is reachable from the network, since the token
+otherwise travels in plain text.
+Plain HTTP requests to that port are not answered.
+Environment:
+.BR ELAGER_TLS_CERT ", " ELAGER_TLS_KEY .
 .SS Document access
 EleLa stores paths as the Windows client saw them
 .RB ( \(rs\(rsPDC\(rsUsers\(rs... ,
@@ -442,6 +452,10 @@ Same as
 .B ELAGER_TOKEN
 Same as
 .BR \-\-token .
+.TP
+.BR ELAGER_TLS_CERT ", " ELAGER_TLS_KEY
+Same as
+.BR \-\-tls\-cert " and " \-\-tls\-key .
 .TP
 .B ELAGER_AI_USER
 Same as
@@ -878,6 +892,32 @@ e.g.\&
 .IB token \(dq
 for
 .BR "claude mcp add" .
+.SS WebSocket and remote control of the GUI
+AI clients can also speak MCP over a WebSocket:
+.B ws://\fIhost\fP:8484/mcp/ws
+(with
+.BR \-\-tls\-cert :
+.BR wss:// ),
+one JSON-RPC message or batch per text frame, the token as
+.B "\%Authorization: Bearer"
+header of the upgrade request.
+.PP
+Every open GUI tab keeps a WebSocket to the server
+.RB ( /api/ui/ws ,
+token in its first message) and reports which page it shows.
+The tools
+.BR ui_status ", " ui_navigate ", " ui_open ", " ui_search " and " ui_notify
+let the AI show a page, open a part, project, box or address, type into the
+global search and show a message; by default in the tab used last by the
+user the AI works for
+(\fB\-\-user\fR of the MCP client, otherwise the instance's user;
+\fIuser\fR picks another one, \fB*\fR anyone's, \fIclient_id\fR one tab).
+They change no data and refuse to leave a page with unsaved input.
+Each user can switch remote control off for their browser on the settings
+page.
+In the network (not loopback) both WebSockets and the
+.B ui_*
+tools need a configured token.
 .SH SECURITY
 .TP
 .B Loopback by default

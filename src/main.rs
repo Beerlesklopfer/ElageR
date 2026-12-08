@@ -14,6 +14,8 @@ mod gitrepo;
 mod instance;
 mod kicadapp;
 mod mcp;
+mod tls;
+mod uihub;
 mod settings;
 mod web;
 
@@ -76,6 +78,12 @@ struct Cli {
     /// Bearer token required for /api and /mcp (serve; recommended when binding to the network).
     #[arg(long, global = true, env = "ELAGER_TOKEN")]
     token: Option<String>,
+    /// TLS certificate chain (PEM): serve HTTPS/WSS instead of HTTP (serve; with --tls-key).
+    #[arg(long, global = true, env = "ELAGER_TLS_CERT", value_name = "PEM")]
+    tls_cert: Option<PathBuf>,
+    /// Private key (PEM) to --tls-cert.
+    #[arg(long, global = true, env = "ELAGER_TLS_KEY", value_name = "PEM")]
+    tls_key: Option<PathBuf>,
     /// User name for changes made through the AI interface (default KI-Agent).
     #[arg(long, global = true, env = "ELAGER_AI_USER")]
     ai_user: Option<String>,
@@ -211,6 +219,12 @@ fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
     if cli.token.is_none() {
         cli.token = ini.get("Server", "Token");
     }
+    if cli.tls_cert.is_none() {
+        cli.tls_cert = ini.get("Server", "TlsCert").map(rel);
+    }
+    if cli.tls_key.is_none() {
+        cli.tls_key = ini.get("Server", "TlsKey").map(rel);
+    }
     if cli.ai_user.is_none() {
         cli.ai_user = Some(ini.get("Server", "AiUser").unwrap_or_else(|| "KI-Agent".into()));
     }
@@ -234,6 +248,8 @@ async fn run(mut cli: Cli) -> Result<()> {
     let explicit_ai_user = cli.ai_user.clone();
     let elager_ini = settings::ElagerIni::load(settings::elager_ini_path(cli.config.as_deref()))?;
     apply_elager_ini(&mut cli, &elager_ini)?;
+    // URLs printed by the starter (background start) already carry https://
+    daemon::set_tls(cli.tls_cert.is_some() && cli.tls_key.is_some());
     // `serve` runs in the background unless -f/--foreground: start a detached copy and return.
     let serve_bind = match &cli.cmd {
         Some(Cmd::Serve) => cli.bind,
@@ -280,6 +296,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             kind,
             readonly: cli.readonly || cli.ai_readonly,
             ai_user: explicit_ai_user,
+            user: cli.user.clone(),
             args: passthrough.0,
             envs: passthrough.1,
             log: log_file.clone(),
@@ -396,8 +413,17 @@ async fn run(mut cli: Cli) -> Result<()> {
             let (no_browser, user, ai_readonly, token) = (cli.no_browser, cli.user, cli.ai_readonly, cli.token);
             let bind = cli.bind.expect("set by apply_elager_ini");
             let ai_user = cli.ai_user.expect("set by apply_elager_ini");
+            let tls = match (&cli.tls_cert, &cli.tls_key) {
+                (Some(c), Some(k)) => Some(tls::server_config(c, k)?),
+                (None, None) => None,
+                _ => bail!("Für HTTPS braucht es beides: --tls-cert und --tls-key ([Server] TlsCert und TlsKey)"),
+            };
+            daemon::set_tls(tls.is_some());
             if !bind.ip().is_loopback() && token.is_none() {
-                tracing::warn!("Server lauscht im Netzwerk ({bind}) ohne --token – jeder im Netz kann lesen und buchen");
+                tracing::warn!("Server lauscht im Netzwerk ({bind}) ohne --token – jeder im Netz kann lesen und buchen; KI-Fernsteuerung ist gesperrt");
+            }
+            if !bind.ip().is_loopback() && tls.is_none() {
+                tracing::warn!("Server lauscht im Netzwerk ({bind}) ohne TLS – Token und Daten gehen unverschlüsselt durchs Netz (--tls-cert/--tls-key)");
             }
             let state = Arc::new(api::AppState {
                 db,
@@ -410,6 +436,7 @@ async fn run(mut cli: Cli) -> Result<()> {
                 token,
                 elager_ini: elager_ini.path.clone(),
                 settings_locked: settings_locked.clone(),
+                ui: Default::default(),
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
@@ -445,7 +472,7 @@ async fn run(mut cli: Cli) -> Result<()> {
                         return Err(e);
                     }
                 };
-                Some((listener, app))
+                Some((listener, app, tls))
             };
             // Raise an installed older ElageR extension (v1/v2 → v3: table elager_cad,
             // path_hash, cleanup trigger), only here in the GUI server once it owns the
@@ -463,13 +490,16 @@ async fn run(mut cli: Cli) -> Result<()> {
                 daemon::write_pid_file(&log_file);
             }
             match http {
-                Some((listener, app)) => {
+                Some((listener, app, tls)) => {
                     let url = daemon::browser_url(bind);
                     tracing::info!("ElageR läuft: {url}  ·  MCP: {url}/mcp");
                     if !no_browser {
                         let _ = open::that_detached(&url);
                     }
-                    axum::serve(listener, app).with_graceful_shutdown(shutdown_announced()).await?;
+                    match tls {
+                        Some(cfg) => axum::serve(tls::TlsListener::new(listener, cfg), app).with_graceful_shutdown(shutdown_announced()).await?,
+                        None => axum::serve(listener, app).with_graceful_shutdown(shutdown_announced()).await?,
+                    }
                 }
                 None => {
                     tracing::info!("ElageR läuft ohne HTTP-Server, nur MCP über IPC (elager --mcp)");
@@ -499,6 +529,7 @@ async fn run(mut cli: Cli) -> Result<()> {
                 token: None,
                 elager_ini: elager_ini.path.clone(),
                 settings_locked: Some("MCP über stdio".into()),
+                ui: Default::default(),
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             let _ = state_tx.send(instance::State::Ready(state.clone()));
@@ -583,6 +614,12 @@ fn serve_passthrough(cli: &Cli) -> (Vec<std::ffi::OsString>, Vec<(&'static str, 
     }
     if let Some(u) = &cli.ai_user {
         opt("--ai-user", u.into());
+    }
+    if let Some(p) = &cli.tls_cert {
+        opt("--tls-cert", abs(p));
+    }
+    if let Some(p) = &cli.tls_key {
+        opt("--tls-key", abs(p));
     }
     let mut env = Vec::new();
     if let Some(d) = &cli.db {

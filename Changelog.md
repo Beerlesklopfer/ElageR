@@ -4,6 +4,38 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-08 – KI steuert die Oberfläche über WebSocket, HTTPS/WSS (PR `feat/ki-fernsteuerung`)
+
+- **Fernsteuerung:** Jeder offene Browser-Tab hält einen WebSocket zur Instanz (`/api/ui/ws`, unter HTTPS `wss://`; Token in der ersten Nachricht, nicht in der URL) und meldet Seite, geöffneten Datensatz, Titel und ob er sichtbar ist. Neue MCP-Werkzeuge:
+  - `ui_status`: verbundene Tabs, zuletzt benutzter zuerst.
+  - `ui_navigate`: Seite zeigen, optional mit Datensatz.
+  - `ui_open`: Bauteil, Projekt, Kiste oder Adresse öffnen.
+  - `ui_search`: Text in die globale Suche tippen und die Treffer zeigen.
+  - `ui_notify`: Meldung „KI: …“ anzeigen.
+  
+  Ziel ist standardmäßig der zuletzt benutzte sichtbare Tab, sonst der mit `client_id` angegebene. Die Werkzeuge ändern keine Daten. Eine Seite mit ungespeicherten Eingaben verlässt die KI nicht; sie bekommt den Grund als Fehler. Antwortet ein Tab nicht binnen 10 s oder wird er geschlossen, meldet das Werkzeug das.
+- **Anzeige und Schalter:** Im Kopf erscheint „KI verbunden“, während die KI etwas tut „KI steuert“. In den Einstellungen (Allgemein) lässt sich „KI darf diese Oberfläche steuern“ je Browser abschalten.
+- **MCP über WebSocket:** `/mcp/ws` (`wss://` mit TLS), eine JSON-RPC-Nachricht oder ein Batch je Textrahmen, Token als `Authorization: Bearer` der Upgrade-Anfrage.
+- **Absicherung:** Beide WebSockets prüfen die Herkunft (fremde Webseiten werden abgelehnt). Im Netzwerk (nicht Loopback) sind WebSockets und `ui_*`-Werkzeuge nur mit eingestelltem Token nutzbar. Nachrichten eines Tabs sind auf 64 KB begrenzt, und ein Tab kann nur Befehle beantworten, die er selbst bekommen hat.
+- **HTTPS/WSS:** `--tls-cert`/`--tls-key` (PEM, auch `[Server] TlsCert`/`TlsKey` in der ElageR.ini, `ELAGER_TLS_CERT`/`ELAGER_TLS_KEY`) schalten den Server auf HTTPS (rustls). Handshakes laufen parallel und mit Zeitlimit. URLs und Startmeldungen zeigen `https://`. Die Prüfung „läuft ElageR schon auf dem Port?“ erkennt auch eine Instanz mit TLS. Ohne TLS im Netz warnt ElageR beim Start, ohne Token zusätzlich, dass die Fernsteuerung gesperrt ist.
+- Man-Seiten (5 Sprachen) und README beschreiben WebSocket, Fernsteuerung und TLS.
+- Nach Review:
+  - Nach einer Suche der KI lässt sich wieder selbst ins Suchfeld tippen (vorher setzte jeder Tastendruck den Text der KI zurück).
+  - Ziel ohne `client_id` ist nur noch ein gerade sichtbarer Tab (sonst der zuletzt sichtbare); ein Hintergrund-Tab, der sich nach einem Neustart zuletzt verbindet, wird nicht mehr gewählt.
+  - Alle `ui_*`-Werkzeuge nehmen `user`: dann nur Tabs dieses Benutzers. Wer das Token hat, gilt als vertrauenswürdig; jeder kann die Fernsteuerung für seinen Browser abschalten.
+  - TLS: höchstens 8 gleichzeitige Handshakes je Adresse (zusammen 256), Zeitlimit 5 s. Ein Client, der Verbindungen offen hält, sperrt die anderen nicht mehr aus.
+  - Begrenzt sind außerdem 64 Tabs und 32 wartende Befehle je Tab. Ping-Rahmen vor dem `hello` werden übersprungen.
+  - Die Verbindung wird erst aufgebaut, wenn die Token-Eingabe ruht, nicht bei jedem Tastendruck.
+- Nach Fable-Review:
+  - **Sicherheit:** `/mcp/ws` lehnt jede Anfrage mit `Origin`-Kopf ab, denn KI-Clients senden keinen, Browser immer. Vorher bekam jede Webseite auf einem Loopback-Ursprung (z. B. ein anderer lokaler Dienst) Schreibzugriff über MCP. `/api/ui/ws` verlangt, dass `Origin` genau dem `Host` entspricht.
+  - Der Server sendet alle 25 s einen Ping. Ein Tab, von dem 60 s nichts kommt, wird abgemeldet. Jede Sendung an einen Tab hat ein Zeitlimit von 10 s.
+  - Die KI wechselt weder Seite noch Suche, während ein Dialog offen ist oder der Benutzer in einem Feld tippt; sie bekommt den Grund als Fehler.
+  - Ablehnungen tragen einen Code. Nur bei falschem Token oder fehlendem Token im Netzwerk hört der Tab auf, neu zu verbinden; sonst (z. B. zu viele Tabs) versucht er es mit wachsendem Abstand wieder.
+  - TLS: Die Grenze je Adresse gilt bei IPv6 für das ganze /64-Netz.
+  - Ein abgebrochener Werkzeugaufruf hinterlässt keinen wartenden Befehl mehr.
+  - Der Vite-Entwicklungsserver leitet auch den WebSocket `/api/ui/ws` weiter.
+  - Ohne Angabe steuert die KI nur Tabs des Benutzers, für den sie arbeitet: `--user` des MCP-Clients, sonst der Benutzer der Instanz. `user` wählt einen anderen Benutzer, `"*"` jeden, `client_id` genau einen Tab. Findet sie keinen Tab, nennt der Fehler die verbundenen Benutzer. `ui_status` zeigt weiter alle Tabs.
+  - Was ein Tab meldet (Zustand und Antworten), erreicht die KI nur noch als bekannte Felder (Seite, Datensatz, Pfad, Titel, sichtbar …) mit kurzen Texten ohne Steuerzeichen. Ein gefälschter Tab kann keine beliebigen Texte mehr in den Kontext der KI schieben. Auch die Fehlermeldung eines Tabs ist auf eine Zeile mit 200 Zeichen gekürzt; Suchparameter der Seite kommen als kurze Textpaare an.
 ### 2026-12-08 – Typ-Baum aus EleLa, Typ beim Anlegen Pflicht (PR `fix/typbaum`)
 
 - Fehler: Eine mit `elager new-db` angelegte Datenbank hatte keinen Typ-Baum (`tree_typ` leer). Da `bauteil.tree_typ_ID` NOT NULL ist, scheiterte jedes neue Bauteil mit einer Datenbank-Ausnahme.

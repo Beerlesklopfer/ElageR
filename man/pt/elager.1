@@ -370,6 +370,16 @@ Os clientes enviam
 Vivamente recomendado quando se escuta na rede.
 Ambiente:
 .BR ELAGER_TOKEN .
+.TP
+.BI \-\-tls\-cert " ficheiro" ", \-\-tls\-key " ficheiro
+HTTPS e WSS em vez de HTTP: cadeia de certificados e chave privada, ambas
+em PEM (chave PKCS#8, RSA ou EC).
+Só as duas juntas.
+Recomendado sempre que o ElageR esteja acessível na rede; caso contrário o
+token circula em texto claro.
+Pedidos HTTP simples a essa porta não têm resposta.
+Ambiente:
+.BR ELAGER_TLS_CERT ", " ELAGER_TLS_KEY .
 .SS Acesso a documentos
 O EleLa guarda os caminhos tal como o cliente Windows os via
 .RB ( \(rs\(rsPDC\(rsUsers\(rs... ,
@@ -448,6 +458,10 @@ O mesmo que
 .B ELAGER_TOKEN
 O mesmo que
 .BR \-\-token .
+.TP
+.BR ELAGER_TLS_CERT ", " ELAGER_TLS_KEY
+O mesmo que
+.BR \-\-tls\-cert " e " \-\-tls\-key .
 .TP
 .B ELAGER_AI_USER
 O mesmo que
@@ -891,6 +905,32 @@ p.\& ex.\&
 .IB token \(dq
 para
 .BR "claude mcp add" .
+.SS WebSocket e controlo remoto da interface
+Os clientes de IA também podem falar MCP por um WebSocket:
+.B ws://\fIhost\fP:8484/mcp/ws
+(com
+.BR \-\-tls\-cert :
+.BR wss:// ),
+uma mensagem JSON-RPC ou um lote por trama de texto, o token no cabeçalho
+.B "\%Authorization: Bearer"
+do pedido de upgrade.
+.PP
+Cada separador aberto da interface mantém um WebSocket com o servidor
+.RB ( /api/ui/ws ,
+token na primeira mensagem) e indica a página que mostra.
+As ferramentas
+.BR ui_status ", " ui_navigate ", " ui_open ", " ui_search " e " ui_notify
+permitem à IA mostrar uma página, abrir um componente, projeto, caixa ou
+endereço, escrever na pesquisa global e mostrar uma mensagem; por omissão no
+último separador usado pelo utilizador para quem a IA trabalha
+(\fB\-\-user\fR do cliente MCP, senão o utilizador da instância;
+\fIuser\fR escolhe outro, \fB*\fR qualquer um, \fIclient_id\fR um separador).
+Não alteram dados e não saem de uma página com dados por guardar.
+Cada utilizador pode desligar o controlo remoto para o seu navegador nas
+definições.
+Na rede (fora do loopback), ambos os WebSockets e as ferramentas
+.B ui_*
+exigem um token configurado.
 .SH SEGURANÇA
 .TP
 .B Loopback por predefinição

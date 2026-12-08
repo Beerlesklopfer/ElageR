@@ -373,6 +373,16 @@ Clients senden
 Dringend empfohlen, wenn ins Netz gebunden wird.
 Umgebung:
 .BR ELAGER_TOKEN .
+.TP
+.BI \-\-tls\-cert " Datei" ", \-\-tls\-key " Datei
+HTTPS und WSS statt HTTP: Zertifikatskette und privater Schlüssel, beide
+PEM (Schlüssel PKCS#8, RSA oder EC).
+Nur beide zusammen.
+Empfohlen, sobald ElageR im Netz erreichbar ist, weil das Token sonst im
+Klartext übertragen wird.
+Einfache HTTP-Anfragen an diesen Port werden nicht beantwortet.
+Umgebung:
+.BR ELAGER_TLS_CERT ", " ELAGER_TLS_KEY .
 .SS Dokumentenzugriff
 EleLa speichert Pfade so, wie der Windows-Client sie gesehen hat
 .RB ( \(rs\(rsPDC\(rsUsers\(rs... ,
@@ -451,6 +461,10 @@ Wie
 .B ELAGER_TOKEN
 Wie
 .BR \-\-token .
+.TP
+.BR ELAGER_TLS_CERT ", " ELAGER_TLS_KEY
+Wie
+.BR \-\-tls\-cert " und " \-\-tls\-key .
 .TP
 .B ELAGER_AI_USER
 Wie
@@ -899,6 +913,33 @@ senden, z.\~B.\&
 .IB Token \(dq
 bei
 .BR "claude mcp add" .
+.SS WebSocket und Fernsteuerung der Oberfläche
+KI-Clients können MCP auch über einen WebSocket sprechen:
+.B ws://\fIhost\fP:8484/mcp/ws
+(mit
+.BR \-\-tls\-cert :
+.BR wss:// ),
+eine JSON-RPC-Nachricht oder ein Batch je Textrahmen, das Token als
+.BR "\%Authorization: Bearer" \-Kopfzeile
+der Upgrade-Anfrage.
+.PP
+Jeder offene Tab der Oberfläche hält einen WebSocket zum Server
+.RB ( /api/ui/ws ,
+Token in der ersten Nachricht) und meldet, welche Seite er zeigt.
+Mit den Werkzeugen
+.BR ui_status ", " ui_navigate ", " ui_open ", " ui_search " und " ui_notify
+zeigt die KI eine Seite, öffnet ein Bauteil, Projekt, eine Kiste oder
+Adresse, tippt in die globale Suche und zeigt eine Meldung an; standardmäßig
+im zuletzt benutzten Tab des eigenen Benutzers
+(\fB\-\-user\fR des MCP-Clients, sonst der Benutzer der Instanz;
+\fIuser\fR wählt einen anderen, \fB*\fR jeden, \fIclient_id\fR einen Tab).
+Sie ändern keine Daten und verlassen keine Seite mit ungespeicherten
+Eingaben.
+Jeder Benutzer kann die Fernsteuerung für seinen Browser in den
+Einstellungen abschalten.
+Im Netzwerk (nicht Loopback) brauchen beide WebSockets und die
+.BR ui_* -Werkzeuge
+ein eingestelltes Token.
 .SH SICHERHEIT
 .TP
 .B Standardmäßig nur Loopback
