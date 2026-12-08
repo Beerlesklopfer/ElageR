@@ -4,6 +4,19 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-08 – Typ-Baum aus EleLa, Typ beim Anlegen Pflicht (PR `fix/typbaum`)
+
+- Fehler: Eine mit `elager new-db` angelegte Datenbank hatte keinen Typ-Baum (`tree_typ` leer). Da `bauteil.tree_typ_ID` NOT NULL ist, scheiterte jedes neue Bauteil mit einer Datenbank-Ausnahme.
+- `new-db` übernimmt jetzt den Typ-Baum aus EleLa (100 Kategorien: Batterie, Diode, IC, Kondensator, Transistor …, mit Original-IDs und GUIDs; Quelle `reference/elela_v4_tree_typ.sql`).
+- Neues Bauteil (REST und KI-Werkzeug `create_part`): Ohne Typ meldet ElageR „Typ (tree_typ_id) fehlt – jedes Bauteil braucht einen Typ aus dem Typ-Baum“. Ein unbekannter Typ wird mit eigener Meldung abgelehnt. Ein Bearbeiten darf den Typ nicht leeren.
+- Pflicht-Auswahlfelder starten mit „Bitte wählen“ statt still den ersten Eintrag vorzubelegen; der Browser verlangt eine Auswahl. Neben der Kategorie legt „+“ einen neuen Typ an (unter dem gewählten Typ oder oben) und wählt ihn aus.
+- docs/DATENMODELL.md: `bauteil.tree_typ_ID` als NOT NULL dokumentiert.
+- Neue Seite **Kategorien** im Menü: Typ-Baum mit Filter und Bauteilzahl. Rechts die Details zum gewählten Typ: Pfad, Bauteile direkt und mit Unterkategorien, Unterkategorien. Dort lassen sich Kategorien anlegen (oben oder darunter), umbenennen, verschieben und löschen. Gelöscht wird nur, wenn kein Bauteil und keine Unterkategorie mehr darauf verweist. „Bauteile anzeigen“ öffnet die Bauteilliste, gefiltert auf diesen Typ (`#/parts?typ=<id>`).
+- Kategorien, Adressen und Kisten lassen sich nicht unter sich selbst oder einen eigenen Untereintrag verschieben; ein unbekannter übergeordneter Eintrag wird abgelehnt.
+- Dialoge setzen den Fokus beim Öffnen ins erste Textfeld statt auf den Schließen-Knopf. Kontrollkästchen und Dateiauswahl bekommen ihn nie, damit Leertaste oder Enter nichts auslösen. Auf Touch-Geräten wird gar nicht fokussiert, damit die Tastatur nicht aufspringt.
+- Nach Review: Der Platzhalter „bitte wählen“ ist jetzt sichtbar (vorher war das Feld leer). `#/parts?typ=` und `#/addresses/<id>` ändern die Adresse so, dass die Sperre gegen ungespeicherte Änderungen den Stand kennt. Die Baumtiefe beim Verschieben ist auf die angezeigten 32 Ebenen begrenzt. `create_part` nennt `type_id` als Pflicht.
+- Nach Fable-Review: Typ und übergeordneter Eintrag werden beim Prüfen gesperrt (PostgreSQL/MySQL): Sie können nicht gelöscht werden, bevor das Bauteil bzw. der Eintrag gespeichert ist, und zwei gegenläufige Verschiebungen bilden keinen Kreis. Übergeordneter Eintrag und Typ müssen ganze Zahlen sein und werden so gespeichert, wie sie geprüft wurden. Kategorien: Beim Filtern sind alle Treffer aufgeklappt; eine gewählte Kategorie (Brotkrümel, Unterkategorie, neu angelegt, `#/parts?typ=`) wird im Baum aufgeklappt sichtbar; Fehler erscheinen im Dialog statt hinter ihm.
+- Nach zweitem Review: Beim Verschieben (Typ, Adresse, Kiste) wird auch der direkte neue Elterneintrag exklusiv gesperrt. Auf PostgreSQL konnten zwei gegenläufige Kisten-Verschiebungen sonst beide durchgehen und einen Kreis bilden.
 ### 2026-12-08 – Projektbaum: Projekte unter Elternprojekten ordnen (PR `feat/projekt-baum`)
 
 - Die Projektliste zeigt den EleLa-Projektbaum (`projekt.ID_ID`): auf- und zuklappbar, beliebig tief, z. B. alle ESP32-Platinen unter „ESP32“. Geöffnete Knoten merkt sich der Browser; der Weg zum gewählten Projekt wird aufgeklappt. Mit Suchbegriff erscheint die Liste flach.
