@@ -11,6 +11,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Familie umbenennen …**: ändert den Typ aller Gehäuse der Familie und ihrer Unterfamilien; ein Pfad verschiebt sie (`DIP` → `IC/DIP`), leer entfernt die Familie. Schleifen (`IC` → `IC/x`) werden abgelehnt.
 - Schreibweisen werden zusammengefasst: `ic / dip` und `IC/DIP` sind dieselbe Familie (Segmente getrimmt, Groß-/Kleinschreibung mit Umlauten).
 - KI-Schnittstelle: `list_package_families` (Baum), `list_packages` mit `family` (inkl. Unterfamilien, `""` = ohne Familie), `rename_package_family`. REST: `GET /api/packages/families`, `GET /api/packages?family=`, `POST /api/packages/families/rename`.
+- Nach Review: Ein Umbenennen ohne Änderung stempelt keine Gehäuse mehr (Änderungsdatum bleibt, 0 geändert); die Gehäuse werden während des Umbenennens gesperrt (PostgreSQL/MySQL). Entfernen der Familie und Zusammenführen mit einer vorhandenen fragen nach; das KI-Werkzeug ist als nicht umkehrbar markiert. Nach dem Umbenennen zeigt der Baum die Familie in seiner Schreibweise, markiert und mit aufgeklappten Eltern; nach dem Entfernen erscheint „Ohne Familie“. Schnelle Klicks durch die Familien zeigen immer die zuletzt gewählte; eine verschwundene Familie wird nicht weiter gefiltert. Die Liste scrollt neben dem stehenden Baum.
 
 ### 2026-12-08 – Gehäuse, Bauteile und Varianten per KI pflegen, Bilder auch aus der Zwischenablage (PR `feat/mcp-gehaeuse-fotos`)
 

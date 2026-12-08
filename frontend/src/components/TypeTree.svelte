@@ -1,9 +1,17 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  import { untrack } from 'svelte';
   import TypeTree from './TypeTree.svelte';
   let { nodes, selected, onselect, depth = 0 } = $props();
   let openIds = $state(new Set());
+  // a selected path (package families: "IC/DIP") opens its ancestors
+  $effect(() => {
+    if (typeof selected !== 'string') return;
+    const sel = selected.toLowerCase();
+    const add = nodes.filter((n) => sel.startsWith(`${String(n.id).toLowerCase()}/`) && !untrack(() => openIds).has(n.id));
+    if (add.length) openIds = new Set([...untrack(() => openIds), ...add.map((n) => n.id)]);
+  });
   const toggle = (id) => {
     const s = new Set(openIds);
     s.has(id) ? s.delete(id) : s.add(id);

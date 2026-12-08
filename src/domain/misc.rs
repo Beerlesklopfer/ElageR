@@ -197,24 +197,31 @@ pub async fn rename_package_family(db: &Db, actor: &Actor, from: &str, to: &str)
         return Err(invalid("Eine Familie kann nicht unter sich selbst liegen"));
     }
     let mut tx = db.begin(&actor.user).await?;
-    let rows = tx.query("SELECT ID, Typ FROM gehause", &[]).await?;
-    let mut n = 0;
+    // locked: a package edited at the same time is not overwritten (PostgreSQL/MySQL)
+    let rows = crud::lock_where(&mut tx, "gehause", "1 = 1", &[]).await?;
+    let (mut found, mut n) = (false, 0);
     for r in rows {
         let typ = r.text("typ").unwrap_or_default();
         if !in_family(&typ, &from_p) {
             continue;
         }
+        found = true;
         let rest = &family_path(&typ)[from_p.len()..];
         let new: Vec<String> = to_p.iter().chain(rest).cloned().collect();
-        let v = if new.is_empty() { tx.schema.coerce("gehause", "typ", Value::Null) } else { Value::Text(new.join("/")) };
+        let joined = new.join("/");
+        // unchanged rows keep their change date (no spurious sync traffic)
+        if joined == typ || (joined.is_empty() && typ.trim().is_empty()) {
+            continue;
+        }
+        let v = if new.is_empty() { tx.schema.coerce("gehause", "typ", Value::Null) } else { Value::Text(joined.clone()) };
         if let Some((_, max)) = too_long(&tx.schema, "gehause", "typ", &v) {
-            return Err(invalid(format!("Typ '{}' wäre länger als {max} Zeichen", new.join("/"))));
+            return Err(invalid(format!("Typ '{joined}' wäre länger als {max} Zeichen")));
         }
         let id = r.int("id").unwrap_or(0);
         crud::update(&mut tx, "gehause", id, &crate::data! {"typ" => v}).await?;
         n += 1;
     }
-    if n == 0 {
+    if !found {
         return Err(not_found(format!("Familie '{}' gibt es nicht", from_p.join("/"))));
     }
     tx.commit().await?;
@@ -781,6 +788,10 @@ mod adr_tests {
         assert_eq!(n(packages(&db, None, Some("THT")).await.unwrap()), 2);
         assert!(rename_package_family(&db, &actor, "THT", "THT/x").await.is_err());
         assert!(rename_package_family(&db, &actor, "Gibtsnicht", "X").await.is_err());
+        // nothing to change: no stamps, 0 changed
+        let before = crud::get(&db, "gehause", 1).await.unwrap().unwrap().text("aenddatum");
+        assert_eq!(rename_package_family(&db, &actor, "THT/DIP", "THT/DIP").await.unwrap(), 0);
+        assert_eq!(crud::get(&db, "gehause", 1).await.unwrap().unwrap().text("aenddatum"), before);
         assert_eq!(rename_package_family(&db, &actor, "Diode", "").await.unwrap(), 1);
         assert_eq!(n(packages(&db, None, Some("")).await.unwrap()), 2);
     }

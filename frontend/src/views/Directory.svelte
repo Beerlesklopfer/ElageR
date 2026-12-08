@@ -2,6 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Addresses, packages and knowledge: simple searchable lists with a generic editor.
+  import { untrack } from 'svelte';
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
@@ -31,8 +32,17 @@
     walk(families);
     return out;
   });
+  // the tree's spelling of a family path (first spelling wins there), or null
+  function treeId(path) {
+    const key = (path ?? '').split('/').map((x) => x.trim().toLowerCase()).filter(Boolean).join('/');
+    return familyPaths.find((p) => p.toLowerCase() === key) ?? null;
+  }
   async function loadFamilies() {
-    try { families = await api.get('/packages/families'); } catch (e) { fail(e); }
+    try {
+      families = await api.get('/packages/families');
+      // a family that vanished (last package moved or deleted) is no filter any more
+      if (family) family = treeId(family);
+    } catch (e) { fail(e); }
   }
 
   const table = $derived({ addresses: 'adr', packages: 'gehause', knowledge: 'wissen' }[kind]);
@@ -88,16 +98,20 @@
     },
   }[kind]);
 
+  let seq = 0;
   async function load() {
+    const my = ++seq;
     try {
       const path = { addresses: '/addresses', packages: '/packages', knowledge: '/knowledge' }[kind];
       let url = `${path}${qs({ q, role: kind === 'addresses' ? role : '' })}`;
       // '' (without family) is a filter of its own, qs would drop it
       if (kind === 'packages' && family !== null) url += `${url.includes('?') ? '&' : '?'}family=${encodeURIComponent(family)}`;
-      rows = await api.get(url);
+      const r = await api.get(url);
+      // only the latest request counts (fast clicks through the families)
+      if (my === seq) rows = r;
     } catch (e) { fail(e); }
   }
-  $effect(() => { kind; role; family; load(); });
+  $effect(() => { kind; role; family; untrack(load); });
   $effect(() => { kind; q = ''; role = ''; family = null; });
   $effect(() => { if (kind === 'packages') loadFamilies(); });
   function onQ() { clearTimeout(timer); timer = setTimeout(load, 200); }
@@ -137,11 +151,17 @@
     try { await api.del(`/t/${table}/${editId}`); toast(t('common.deleted')); open = false; load(); if (kind === 'packages') loadFamilies(); } catch (e) { fail(e); }
   }
   async function renameFamily(v) {
+    const to = (v.to ?? '').split('/').map((x) => x.trim()).filter(Boolean).join('/');
+    const merge = to && treeId(to) && treeId(to) !== treeId(family);
+    if (!to && !confirm(t('packages.family_remove_confirm', { name: family }))) throw new Error('cancelled');
+    if (merge && !confirm(t('packages.family_merge_confirm', { name: family, into: treeId(to) }))) throw new Error('cancelled');
     try {
-      const r = await api.post('/packages/families/rename', { from: family, to: v.to ?? '' });
+      const r = await api.post('/packages/families/rename', { from: family, to });
       toast(t('packages.family_renamed', { n: r.changed }));
-      family = (v.to ?? '').split('/').map((x) => x.trim()).filter(Boolean).join('/') || null;
-      await loadFamilies(); load(); loadLookups().catch(() => {});
+      families = await api.get('/packages/families');
+      // removed: show the packages now without family; else the tree's spelling
+      family = to ? (treeId(to) ?? null) : '';
+      loadLookups().catch(() => {});
     } catch (e) { fail(e); throw e; }
   }
 </script>
@@ -213,6 +233,7 @@
 
 <style>
   .wrap.withtree { display: grid; grid-template-columns: 240px minmax(360px, 1fr); height: 100%; min-height: 0; }
+  .withtree > .page { overflow: auto; min-height: 0; max-width: none; }
   .tree { padding: var(--s3) var(--s2); border-right: 1px solid var(--line); background: var(--silk); }
   .all { width: 100%; text-align: left; border: 0; background: none; padding: 4px var(--s2) 4px 22px; border-radius: var(--r-s); cursor: pointer; }
   .all.sel { background: var(--copper-tint); font-weight: 700; }

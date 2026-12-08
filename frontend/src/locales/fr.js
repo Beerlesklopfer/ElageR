@@ -265,6 +265,8 @@ export default {
   'packages.family_new_path': 'Nouveau nom ou chemin',
   'packages.family_rename_hint': 'S’applique à tous les boîtiers de la famille et de ses sous-familles. Un chemin comme « THT/DIP » la déplace, vide supprime la famille.',
   'packages.family_renamed': '{n} boîtiers modifiés',
+  'packages.family_remove_confirm': "Retirer la famille « {name} » de tous ses boîtiers ?",
+  'packages.family_merge_confirm': "Fusionner la famille « {name} » avec la famille existante « {into} » ? Action irréversible.",
   'packages.type': 'Type',
   'packages.pins': 'Broches',
   'packages.pitch': 'Pas',

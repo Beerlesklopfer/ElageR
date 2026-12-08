@@ -265,6 +265,8 @@ export default {
   'packages.family_new_path': 'Nuevo nombre o ruta',
   'packages.family_rename_hint': 'Se aplica a todos los encapsulados de la familia y sus subfamilias. Una ruta como "THT/DIP" la mueve, vacío quita la familia.',
   'packages.family_renamed': '{n} encapsulados modificados',
+  'packages.family_remove_confirm': "¿Quitar la familia \"{name}\" de todos sus encapsulados?",
+  'packages.family_merge_confirm': "¿Fusionar la familia \"{name}\" con la familia existente \"{into}\"? No se puede deshacer.",
   'packages.type': 'Tipo',
   'packages.pins': 'Pines',
   'packages.pitch': 'Paso',

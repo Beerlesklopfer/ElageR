@@ -265,6 +265,8 @@ export default {
   'packages.family_new_path': 'Neuer Name bzw. Pfad',
   'packages.family_rename_hint': 'Gilt für alle Gehäuse der Familie und ihrer Unterfamilien. Ein Pfad wie „THT/DIP“ verschiebt sie, leer entfernt die Familie.',
   'packages.family_renamed': '{n} Gehäuse geändert',
+  'packages.family_remove_confirm': "Familie „{name}“ bei allen ihren Gehäusen entfernen?",
+  'packages.family_merge_confirm': "Familie „{name}“ mit der vorhandenen Familie „{into}“ zusammenführen? Das lässt sich nicht rückgängig machen.",
   'packages.type': 'Typ',
   'packages.pins': 'Pins',
   'packages.pitch': 'Raster',
