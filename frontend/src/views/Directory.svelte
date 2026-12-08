@@ -49,6 +49,51 @@
     const raw = e.dataTransfer.getData('application/x-elager-packages');
     if (raw) assignFamily(fam, JSON.parse(raw)).catch(() => {});
   }
+  // The table mirrors the tree: below the selected family one heading row per
+  // subfamily (tree order, indented), its packages under it; packages without a
+  // family last. null: flat list (other kinds, "without family", no families yet).
+  const famKey = (p) => (p ?? '').split('/').map((x) => x.trim().toLowerCase()).filter(Boolean).join('/');
+  const grouped = $derived.by(() => {
+    if (!pkg || family === '' || !families.length) return null;
+    const base = famKey(family);
+    const depthOf = (k) => (k ? k.split('/').length : 0);
+    const bd = depthOf(base);
+    const byKey = new Map();
+    for (const r of rows) {
+      const k = famKey(r.typ);
+      if (!byKey.has(k)) byKey.set(k, []);
+      byKey.get(k).push(r);
+    }
+    const under = (k) => rows.filter((r) => { const x = famKey(r.typ); return x === k || x.startsWith(k + '/'); });
+    const out = [];
+    const used = new Set();
+    const put = (k, depth) => { for (const r of byKey.get(k) ?? []) out.push({ row: r, depth }); used.add(k); };
+    if (base) put(base, 0);
+    const walk = (nodes) => {
+      for (const n of nodes) {
+        const k = famKey(n.id);
+        if (k === base) { walk(n.children); continue; }
+        if (base && !k.startsWith(base + '/')) { if (base.startsWith(k + '/')) walk(n.children); continue; }
+        const sub = under(k);
+        if (!sub.length) continue;
+        const d = depthOf(k) - bd;
+        out.push({ head: n.bezeichnung, key: n.id, depth: d - 1, ids: sub.map((r) => r.id) });
+        put(k, d);
+        walk(n.children);
+      }
+    };
+    walk(families);
+    // whatever the tree does not hold (without family, odd spellings) comes last
+    for (const [k, list] of byKey) {
+      if (used.has(k)) continue;
+      out.push({ head: k ? list[0].typ : t('packages.no_family'), key: k ? list[0].typ : '', depth: 0, ids: list.map((r) => r.id), none: !k });
+      put(k, 1);
+    }
+    return out;
+  });
+  const items = $derived(grouped ?? rows.map((r) => ({ row: r, depth: 0 })));
+  function pickGroup(ids, on) { const s = new Set(picked); for (const id of ids) on ? s.add(id) : s.delete(id); picked = s; }
+
   const familyPaths = $derived.by(() => {
     const out = [];
     const walk = (ns) => { for (const n of ns) { out.push(n.id); walk(n.children); } };
@@ -234,13 +279,27 @@
             onchange={(e) => (picked = e.currentTarget.checked ? new Set(rows.map((r) => r.id)) : new Set())} /></th>{/if}
           {#each cfg.cols as c}<th class:num={c.num}>{c.label}</th>{/each}</tr></thead>
         <tbody>
-          {#each rows as r (r.id)}
+          {#each items as it (it.row ? it.row.id : `h:${it.key}`)}
+            {#if it.head !== undefined}
+              <tr class="group" class:none={it.none}
+                ondragover={(e) => { if (e.dataTransfer.types.includes('application/x-elager-packages')) { e.preventDefault(); e.currentTarget.classList.add('over'); } }}
+                ondragleave={(e) => e.currentTarget.classList.remove('over')}
+                ondrop={(e) => { e.preventDefault(); e.currentTarget.classList.remove('over'); dropOn(it.key, e); }}>
+                <td class="pick"><input type="checkbox" aria-label={it.head} checked={it.ids.every((id) => picked.has(id))}
+                  onchange={(e) => pickGroup(it.ids, e.currentTarget.checked)} /></td>
+                <td colspan={cfg.cols.length}>
+                  <button class="grp" style:padding-left="{it.depth * 20}px" onclick={() => (family = it.key)}>{it.head}</button>
+                  <span class="muted small">{it.ids.length}</span>
+                </td>
+              </tr>
+            {:else}
+            {@const r = it.row}
             <tr class="click" onclick={() => edit(r)} class:blocked={r.gesperrt} class:picked={picked.has(r.id)}
               draggable={pkg ? 'true' : undefined} ondragstart={pkg ? (e) => dragRow(e, r) : null}>
               {#if pkg}<td class="pick" onclick={(e) => e.stopPropagation()}><input type="checkbox" checked={picked.has(r.id)}
                 aria-label={r.bezeichnung} onchange={(e) => pick(r.id, e.currentTarget.checked)} /></td>{/if}
               {#each cfg.cols as c}
-                <td class:num={c.num} class:clip={c.clip}>
+                <td class:num={c.num} class:clip={c.clip} style:padding-left={c.strong && it.depth ? `${12 + it.depth * 20}px` : null}>
                   {#if c.link && r[c.key]}<a href={c.link(r[c.key])} target="_blank" rel="noopener" onclick={(e) => e.stopPropagation()}>{r[c.key]}</a>
                   {:else if c.strong}<span class="withpic"><Photo id={r.foto_id} alt={r[c.key]} /><strong>{r[c.key] ?? ''}</strong></span>
                   {:else if c.roles}
@@ -252,6 +311,7 @@
                 </td>
               {/each}
             </tr>
+            {/if}
           {/each}
         </tbody>
       </table>
@@ -283,6 +343,11 @@
   .all.sel { background: var(--copper-tint); font-weight: 700; }
   th.pick, td.pick { width: 28px; }
   tr.picked td { background: var(--copper-tint); }
+  tr.group td { background: var(--silk); border-top: 1px solid var(--line-2); padding-top: 6px; padding-bottom: 6px; }
+  tr.group.none td { color: var(--ink-3); }
+  tr.group:global(.over) td { background: var(--copper-tint); outline: 1px dashed var(--copper); }
+  .grp { border: 0; background: none; font: inherit; font-weight: 700; cursor: pointer; padding: 0; margin-right: var(--s2); }
+  .grp:hover { text-decoration: underline; }
   .dndhint { margin: var(--s3) var(--s2) 0; }
   .crumbs { margin: calc(-1 * var(--s3)) 0 0; }
   @media (max-width: 900px) { .wrap.withtree { grid-template-columns: 1fr; } .tree { display: none; } }
