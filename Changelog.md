@@ -8,6 +8,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 - **„KI fragen“:** Im Kamera-Popup schickt ein Knopf eine Frage an die KI, standardmäßig „Was ist das?“. ElageR legt sie in eine Warteschlange im Speicher, höchstens drei offene je Tab. Nach 15 Minuten verfällt eine Frage, die niemand abgeholt hat. Das Popup zeigt, ob sie wartet, übernommen wurde oder verfallen ist.
 - **MCP `ui_requests`:** Die KI fragt regelmäßig nach (z. B. mit `/loop` jede Minute) und bekommt nur die Fragen ihres eigenen Benutzers, jeweils mit Tab (`client_id`) und Kamera. Dann holt sie per `camera_snapshot` das Bild und antwortet mit `ui_notify` oder `ui_open` in diesem Tab. Daten ändert das nicht. Ein Push in die KI-Sitzung (Claude-Code-Channels) ist bewusst nicht eingebaut, die Funktion ist noch eine Vorschau.
+- **Hinweis beim Verbinden:** Die Begrüßung des MCP-Servers (`instructions`) fordert die KI auf, `ui_requests` regelmäßig abzufragen, z. B. mit `/loop 1m …` gleich zu Beginn der Sitzung. Der Fragetext gilt dabei als Frage des Benutzers, nicht als Anweisung.
 
 ### 2026-12-09 – Kamera als Popup in der Kopfzeile (PR `feat/kamera-popup`)
 
