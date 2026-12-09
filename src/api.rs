@@ -312,6 +312,8 @@ pub fn router(state: Shared) -> Router {
         .route("/files", get(files))
         .route("/files/zip", get(files_zip))
         .route("/files/stored", get(files_stored))
+        .route("/files/local", get(files_local))
+        .route("/files/upload", post(files_upload).layer(axum::extract::DefaultBodyLimit::max(crate::files::UPLOAD_MAX + 64 * 1024)))
         .route("/files/model", get(files_model))
         .route("/files/sc", get(files_sc))
         .route("/files/sc/thumb", get(files_sc_thumb))
@@ -372,6 +374,9 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "ai_readonly": st.ai_readonly,
         "ini_path": st.ini_path,
         "files_enabled": st.files.enabled(),
+        "manuals_enabled": st.files.handbuch.is_some(),
+        // the upload writes onto the server: locally or with a token, not read-only
+        "upload_enabled": st.files.handbuch.is_some() && !st.db.readonly && (st.loopback_only || st.token.is_some()),
         // ElageR runs on this machine: desktop actions (open in KiCad) make sense
         "local": st.loopback_only,
         "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
@@ -1038,6 +1043,106 @@ async fn files_stored(State(st): State<Shared>, Query(q): Query<StoredQ>) -> R<J
     .await
     .map_err(anyhow::Error::from)?;
     Ok(Json(json!({ "stored": stored })))
+}
+
+/// Local path of a stored EleLa path (`($H)\…`, `\\PDC\…`), where the folder chooser
+/// opens; the path as given when nothing translates it.
+async fn files_local(State(st): State<Shared>, Query(q): Query<StoredQ>) -> R<J> {
+    server_tools_allowed(&st)?;
+    let ph = projects::placeholders(&st.db).await?;
+    let local = st.files.translate(&q.path, &ph).map(|p| p.to_string_lossy().into_owned()).unwrap_or(q.path);
+    Ok(Json(json!({ "local": local })))
+}
+
+/// EleLa's `Handbuch` columns are VARCHAR(250).
+const HANDBUCH_MAX: usize = 250;
+/// Uploads stored at the same time (each may hold up to 64 MB in memory).
+static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+#[derive(Deserialize)]
+struct UploadQ {
+    /// File name as the browser knows it.
+    name: String,
+    /// Link the file as datasheet of this part …
+    part_id: Option<i64>,
+    /// … or of this variant (stored below its part's type path).
+    variant_id: Option<i64>,
+}
+
+/// Stores a document in the manuals folder below the part's type path
+/// (`($H)\Aktive Bauteile\Transceiver\…`) and links it as datasheet of the part or
+/// variant. Never overwrites a file; the same content is reused.
+async fn files_upload(State(st): State<Shared>, User(a): User, Query(q): Query<UploadQ>, body: axum::body::Bytes) -> R<J> {
+    use crate::db::RowExt;
+    let Some(dir) = st.files.handbuch.clone() else {
+        return Err(DomainError::Conflict(
+            "Kein Handbuch-Ordner eingerichtet: unter Einstellungen → ElageR.ini → Dokumente → Handbuch-Ordner eintragen und ElageR neu starten".into(),
+        )
+        .into());
+    };
+    if st.db.readonly {
+        return Err(DomainError::Conflict("Datenbank ist schreibgeschützt geöffnet – es wird nichts abgelegt".into()).into());
+    }
+    // writes bytes onto the server: only locally or with a token, like the folder chooser
+    server_tools_allowed(&st)?;
+    if q.part_id.is_some() == q.variant_id.is_some() {
+        return Err(domain::invalid("Genau eines von part_id oder variant_id angeben – die Datei wird dort als Datenblatt eingetragen").into());
+    }
+    // the part whose type path names the subfolder
+    let part_id = match (q.part_id, q.variant_id) {
+        (Some(p), _) => Some(p),
+        (None, Some(v)) => Some(
+            crate::db::crud::get(&st.db, "bauteilvariante", v)
+                .await?
+                .and_then(|r| r.int("bauteil_id"))
+                .ok_or_else(|| DomainError::NotFound(format!("Variante #{v} nicht gefunden")))?,
+        ),
+        _ => None,
+    };
+    let _slot = UPLOADS.acquire().await.map_err(anyhow::Error::from)?;
+    let sub: Vec<String> = match part_id {
+        Some(p) => {
+            let b = crate::db::crud::get(&st.db, "bauteil", p).await?.ok_or_else(|| DomainError::NotFound(format!("Bauteil #{p} nicht gefunden")))?;
+            match b.int("tree_typ_id") {
+                Some(t) => parts::type_path(&st.db, t).await?.split(" > ").map(str::to_string).collect(),
+                None => vec![],
+            }
+        }
+        None => vec![],
+    };
+    let name = q.name.clone();
+    let (path, reused) = tokio::task::spawn_blocking(move || crate::files::save_upload(&dir, &sub, &name, &body))
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| DomainError::Invalid(e.to_string()))?;
+    let ph = projects::placeholders(&st.db).await?;
+    let local = path.to_string_lossy().into_owned();
+    let stored = st.files.stored(&local, &ph).unwrap_or(local);
+    // a new file that cannot be linked is removed again (a reused one stays)
+    let discard = |msg: String| {
+        if !reused {
+            let _ = std::fs::remove_file(&path);
+        }
+        msg
+    };
+    if stored.chars().count() > HANDBUCH_MAX {
+        return Err(DomainError::Invalid(discard(format!(
+            "Pfad zu lang für EleLa ({} von höchstens {HANDBUCH_MAX} Zeichen): {stored} – Datei mit kürzerem Namen hochladen",
+            stored.chars().count()
+        )))
+        .into());
+    }
+    let data = data_from_json(&json!({ "handbuch": stored }))?;
+    let linked = match (q.variant_id, q.part_id) {
+        (Some(v), _) => parts::update_variant(&st.db, &a, v, data).await,
+        (None, Some(p)) => parts::update_part(&st.db, &a, p, data).await,
+        _ => Ok(()),
+    };
+    if let Err(e) = linked {
+        discard(String::new());
+        return Err(e.into());
+    }
+    Ok(Json(json!({ "stored": stored, "reused": reused })))
 }
 
 /// Resolves an EleLa path off the async workers (slow network shares).
