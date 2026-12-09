@@ -6,7 +6,7 @@
   import Modal from './Modal.svelte';
   import { api, qs } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
-  import { qty } from '../lib/format.js';
+  import { qty, parseQty } from '../lib/format.js';
   import { go } from '../lib/router.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
 
@@ -24,7 +24,9 @@
   const v = $derived(d?.varianten.find((x) => x.id === variant) ?? null);
   const places = $derived(d ? d.lager.filter((e) => e.bauteilvariante_id === variant) : []);
   const low = $derived(v && v.menge_min > 0 && v.menge < v.menge_min);
-  const receivable = (o) => [0, 1, 2, 5].includes(o.status);
+  // open orders of the variant; only ordered or delivered ones can be stored
+  const open_ = (o) => [0, 1, 2, 5].includes(o.status);
+  const receivable = (o) => [1, 2, 5].includes(o.status);
   const vpe = (o) => (o.uselief12 === 2 ? o.lief2_mengevpe : o.lief1_mengevpe) || 1;
   const rest = (o) => Math.max((o.menge ?? 0) - (o.lager_mengevpesum ?? 0), 0);
 
@@ -32,14 +34,17 @@
     if (open && variant && part) load();
   });
 
+  let loadedFor = null;
   async function load() {
     const n = ++seq;
     error = null;
+    // another card: nothing of the previous one stays on screen meanwhile
+    if (loadedFor !== variant) { d = null; orders = []; packs = {}; target = {}; loadedFor = variant; }
     try {
       const [p, os] = await Promise.all([api.get(`/parts/${part}`), api.get(`/orders${qs({ variante_id: variant })}`)]);
       if (n !== seq) return;
       d = p;
-      orders = os.filter(receivable);
+      orders = os.filter(open_);
       packs = Object.fromEntries(orders.map((o) => [o.id, rest(o)]));
       const mine = p.lager.filter((e) => e.bauteilvariante_id === variant);
       target = Object.fromEntries(orders.map((o) => [o.id, o.bauteilkiste_id ?? (mine.length === 1 ? mine[0].id : null)]));
@@ -62,7 +67,8 @@
     busy = true;
     error = null;
     try {
-      const menge = Number(String(packs[o.id]).replace(',', '.'));
+      const menge = parseQty(packs[o.id]);
+      if (menge == null) throw new Error(t('kanban.bad_qty'));
       if (places.length > 1 && !target[o.id]) throw new Error(t('kanban.choose_place'));
       const r = await api.post(`/orders/${o.id}/receive`, { menge, bauteilkiste_id: target[o.id] ?? null });
       toast(t('orders.received_msg', { n: qty(r.stueck) }));
@@ -102,9 +108,14 @@
                     {#each places as e (e.id)}<option value={e.id}>{placeText(e)}</option>{/each}
                   </select></td>
                 {/if}
-                <td class="num"><input class="packs mono" type="text" inputmode="decimal" bind:value={packs[o.id]} aria-label={t('orders.packs')} />
-                  <div class="small muted">× {qty(vpe(o))}</div></td>
-                <td class="num"><button class="btn small primary" onclick={() => store(o)} disabled={busy}>{t('orders.receive')}</button></td>
+                {#if receivable(o)}
+                  <td class="num"><input class="packs mono" type="text" inputmode="decimal" bind:value={packs[o.id]} aria-label={t('orders.packs')} />
+                    <div class="small muted">× {qty(vpe(o))}</div></td>
+                  <td class="num"><button class="btn small primary" onclick={() => store(o)} disabled={busy}>{t('orders.receive')}</button></td>
+                {:else}
+                  <td class="num mono">{qty(o.menge)}</td>
+                  <td class="small muted">{t('kanban.not_ordered')}</td>
+                {/if}
               </tr>
             {/each}
           </tbody>

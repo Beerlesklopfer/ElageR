@@ -197,13 +197,39 @@ fn sequence(imgs: &[Bitmap], copies: u8) -> Result<Vec<&Bitmap>> {
     Ok((0..copies.max(1)).flat_map(|_| imgs.iter()).collect())
 }
 
+/// Where the cutter cuts: after every `every` labels (0 = not between labels),
+/// after the last one (`at_end`, else it stays in the printer: PT chain
+/// printing), and on PT with a half cutter `half`: the cuts between the labels
+/// only through the tape, the backing holds them together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cut {
+    pub every: u8,
+    pub at_end: bool,
+    pub half: bool,
+}
+
+impl Default for Cut {
+    fn default() -> Self {
+        Cut { every: 1, at_end: true, half: false }
+    }
+}
+
+impl Cut {
+    /// ESC i M (auto cut on/off), ESC i A (every n labels) and the cut bits of ESC i K.
+    fn commands(&self, out: &mut Vec<u8>, extra_k: u8) {
+        out.extend_from_slice(&[0x1b, 0x69, 0x4d, if self.every > 0 { 0x40 } else { 0x00 }]);
+        out.extend_from_slice(&[0x1b, 0x69, 0x41, self.every.max(1)]);
+        let k = extra_k | if self.at_end { 0x08 } else { 0 } | if self.half { 0x04 } else { 0 };
+        out.extend_from_slice(&[0x1b, 0x69, 0x4b, k]);
+    }
+}
+
 /// Print job for a QL printer: the labels `imgs` (each its own page), the set
-/// `copies` times, cut after each (endless media and die-cut alike); the last
-/// one is fed out. `dense` prints in the printer's
+/// `copies` times, cut as `cut` says (endless media and die-cut alike). `dense` prints in the printer's
 /// high-resolution mode (600 dpi along the tape) with every row sent twice: each
 /// spot is heated twice, which blackens cardboard and thick paper. The printer
 /// keeps its own head temperature control in this mode.
-pub fn ql_job(imgs: &[Bitmap], g: &Geometry, copies: u8, dense: bool) -> Result<Vec<u8>> {
+pub fn ql_job(imgs: &[Bitmap], g: &Geometry, copies: u8, dense: bool, cut: Cut) -> Result<Vec<u8>> {
     let pages = sequence(imgs, copies)?;
     let rep = if dense { 2 } else { 1 };
     let mut out = vec![0u8; 400]; // invalidate
@@ -221,9 +247,8 @@ pub fn ql_job(imgs: &[Bitmap], g: &Geometry, copies: u8, dense: bool) -> Result<
         out.extend_from_slice(&[0x1b, 0x69, 0x7a, valid | 0xc0, kind, g.width_mm, g.length_mm]);
         out.extend_from_slice(&lines.to_le_bytes());
         out.extend_from_slice(&[u8::from(page > 0), 0x00]);
-        out.extend_from_slice(&[0x1b, 0x69, 0x4d, 0x40]); // auto cut
-        out.extend_from_slice(&[0x1b, 0x69, 0x41, 0x01]); // cut every label
-        out.extend_from_slice(&[0x1b, 0x69, 0x4b, if dense { 0x48 } else { 0x08 }]); // cut at end (+ high resolution)
+        // cut (QL has no half cutter) and, in ESC i K, the high resolution bit
+        Cut { half: false, ..cut }.commands(&mut out, if dense { 0x40 } else { 0x00 });
         // die-cut labels have no feed margin, except the 12 mm round ones (as in brother_ql)
         let margin: u16 = if g.length.is_some() && (g.width_mm, g.length_mm) != (12, 12) { 0 } else { 35 };
         out.extend_from_slice(&[0x1b, 0x69, 0x64]);
@@ -242,9 +267,9 @@ pub fn ql_job(imgs: &[Bitmap], g: &Geometry, copies: u8, dense: bool) -> Result<
 }
 
 /// Print job for a PT printer (TZe tape): the labels `imgs`, the set `copies`
-/// times, with a cut between them and after the last. Like QL, rows go out last to first, so the text is
+/// times, cut as `cut` says. Like QL, rows go out last to first, so the text is
 /// not mirrored (as in ptouch-print).
-pub fn pt_job(imgs: &[Bitmap], g: &Geometry, copies: u8) -> Result<Vec<u8>> {
+pub fn pt_job(imgs: &[Bitmap], g: &Geometry, copies: u8, cut: Cut) -> Result<Vec<u8>> {
     let pages = sequence(imgs, copies)?;
     let mut out = vec![0u8; 100];
     out.extend_from_slice(&[0x1b, 0x40]);
@@ -254,9 +279,7 @@ pub fn pt_job(imgs: &[Bitmap], g: &Geometry, copies: u8) -> Result<Vec<u8>> {
         out.extend_from_slice(&[0x1b, 0x69, 0x7a, 0x84, 0x00, g.width_mm, 0x00]);
         out.extend_from_slice(&lines.to_le_bytes());
         out.extend_from_slice(&[u8::from(page > 0), 0x00]);
-        out.extend_from_slice(&[0x1b, 0x69, 0x4d, 0x40]); // auto cut
-        out.extend_from_slice(&[0x1b, 0x69, 0x41, 0x01]);
-        out.extend_from_slice(&[0x1b, 0x69, 0x4b, 0x08]); // feed and cut after the last
+        cut.commands(&mut out, 0x00);
         out.extend_from_slice(&[0x1b, 0x69, 0x64, 0x0e, 0x00]); // 14 dots margin
         out.extend_from_slice(&[0x4d, 0x02]); // TIFF (PackBits); some PT models need it
         for y in (0..lines).rev() {
@@ -308,7 +331,7 @@ mod tests {
         let g = geometry("QL", 54.0, 0.0).unwrap();
         // a vertical line at x = 0 and a dot at the end of the first row
         let img = bitmap(590, 200, |x, y| x == 0 || (y == 0 && x == 589));
-        let job = ql_job(std::slice::from_ref(&img), &g, 2, false).unwrap();
+        let job = ql_job(std::slice::from_ref(&img), &g, 2, false, Cut::default()).unwrap();
         assert!(job[..400].iter().all(|b| *b == 0));
         assert_eq!(&job[400..402], &[0x1b, 0x40]);
         // print information: continuous, 54 mm, 200 lines, first page
@@ -331,11 +354,11 @@ mod tests {
     #[test]
     fn die_cut_is_padded_and_checked() {
         let g = geometry("QL", 17.0, 54.0).unwrap();
-        let job = ql_job(&[bitmap(165, 300, |_, _| false)], &g, 1, false).unwrap();
+        let job = ql_job(&[bitmap(165, 300, |_, _| false)], &g, 1, false, Cut::default()).unwrap();
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
         assert_eq!(&job[pi + 3..pi + 11], &[0xce, 0x0b, 17, 54, 0x36, 0x02, 0, 0]); // 566 lines
-        assert!(ql_job(&[bitmap(165, 600, |_, _| false)], &g, 1, false).is_err(), "longer than the label");
-        assert!(ql_job(&[bitmap(160, 300, |_, _| false)], &g, 1, false).is_err(), "wrong width");
+        assert!(ql_job(&[bitmap(165, 600, |_, _| false)], &g, 1, false, Cut::default()).is_err(), "longer than the label");
+        assert!(ql_job(&[bitmap(160, 300, |_, _| false)], &g, 1, false, Cut::default()).is_err(), "wrong width");
         assert!(Bitmap::new(8, 2, vec![0]).is_err());
     }
 
@@ -356,7 +379,7 @@ mod tests {
     fn dense_doubles_every_row() {
         let g = geometry("QL", 54.0, 0.0).unwrap();
         let img = bitmap(590, 200, |x, y| x == 0 && y == 199);
-        let job = ql_job(std::slice::from_ref(&img), &g, 1, true).unwrap();
+        let job = ql_job(std::slice::from_ref(&img), &g, 1, true, Cut::default()).unwrap();
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
         assert_eq!(&job[pi + 7..pi + 9], &[144, 1], "400 lines");
         assert!(job.windows(4).any(|w| w == [0x1b, 0x69, 0x4b, 0x48]), "high resolution on");
@@ -367,7 +390,7 @@ mod tests {
         assert_eq!(job[lines[1] + 3], 0x80);
         assert_eq!(job[lines[2] + 3], 0);
         let g = geometry("QL", 17.0, 54.0).unwrap();
-        let job = ql_job(&[bitmap(165, 566, |_, _| false)], &g, 1, true).unwrap();
+        let job = ql_job(&[bitmap(165, 566, |_, _| false)], &g, 1, true, Cut::default()).unwrap();
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
         assert_eq!(u32::from_le_bytes(job[pi + 7..pi + 11].try_into().unwrap()), 1132);
     }
@@ -378,7 +401,7 @@ mod tests {
         let g = geometry("PT", 12.0, 0.0).unwrap();
         let a = bitmap(70, 100, |_, _| false);
         let b = bitmap(70, 150, |_, _| false);
-        let job = pt_job(&[a.clone(), b.clone()], &g, 2).unwrap();
+        let job = pt_job(&[a.clone(), b.clone()], &g, 2, Cut::default()).unwrap();
         let heads: Vec<u32> = job
             .windows(3)
             .enumerate()
@@ -390,16 +413,16 @@ mod tests {
         assert_eq!(*job.last().unwrap(), 0x1a);
         // QL: each page checked on its own
         let q = geometry("QL", 62.0, 29.0).unwrap();
-        let e = ql_job(&[bitmap(696, 271, |_, _| false), bitmap(696, 400, |_, _| false)], &q, 1, false).unwrap_err();
+        let e = ql_job(&[bitmap(696, 271, |_, _| false), bitmap(696, 400, |_, _| false)], &q, 1, false, Cut::default()).unwrap_err();
         assert!(e.to_string().starts_with("Etikett 2:"), "{e}");
-        assert!(pt_job(&[], &g, 1).is_err());
+        assert!(pt_job(&[], &g, 1, Cut::default()).is_err());
     }
 
     #[test]
     fn pt_job_layout() {
         let g = geometry("PT", 12.0, 0.0).unwrap();
         let img = bitmap(70, 100, |x, y| y < 50 && x == 0);
-        let job = pt_job(std::slice::from_ref(&img), &g, 1).unwrap();
+        let job = pt_job(std::slice::from_ref(&img), &g, 1, Cut::default()).unwrap();
         let g_lines = job.windows(4).filter(|w| *w == [0x47, 17, 0, 15]).count();
         assert_eq!(g_lines, 50);
         let first = job.windows(4).position(|w| w == [0x47, 17, 0, 15]).unwrap();
@@ -411,5 +434,26 @@ mod tests {
         assert!(job[m + 2..m + 52].iter().all(|b| *b == 0x5a));
         assert_eq!(&job[m + 52..m + 56], &[0x47, 17, 0, 15]);
         assert_eq!(*job.last().unwrap(), 0x1a);
+    }
+
+    #[test]
+    fn cut_options_go_into_the_job() {
+        let find = |job: &[u8], cmd: u8| job.windows(4).position(|w| w[..3] == [0x1b, 0x69, cmd]).map(|i| job[i + 3]);
+        let q = geometry("QL", 62.0, 0.0).unwrap();
+        let img = bitmap(696, 300, |_, _| false);
+        let each = ql_job(std::slice::from_ref(&img), &q, 1, true, Cut::default()).unwrap();
+        assert_eq!((find(&each, 0x4d), find(&each, 0x41), find(&each, 0x4b)), (Some(0x40), Some(1), Some(0x48)));
+        let end = ql_job(std::slice::from_ref(&img), &q, 1, false, Cut { every: 0, at_end: true, half: false }).unwrap();
+        assert_eq!((find(&end, 0x4d), find(&end, 0x4b)), (Some(0x00), Some(0x08)));
+        let none = ql_job(std::slice::from_ref(&img), &q, 1, false, Cut { every: 0, at_end: false, half: true }).unwrap();
+        assert_eq!(find(&none, 0x4b), Some(0x00), "QL has no half cutter");
+        let three = ql_job(std::slice::from_ref(&img), &q, 1, false, Cut { every: 3, at_end: true, half: false }).unwrap();
+        assert_eq!(find(&three, 0x41), Some(3));
+        let p = geometry("PT", 12.0, 0.0).unwrap();
+        let tape = bitmap(p.dots, 200, |_, _| false);
+        let half = pt_job(std::slice::from_ref(&tape), &p, 1, Cut { every: 1, at_end: true, half: true }).unwrap();
+        assert_eq!(find(&half, 0x4b), Some(0x0c));
+        let chain = pt_job(std::slice::from_ref(&tape), &p, 1, Cut { every: 1, at_end: false, half: false }).unwrap();
+        assert_eq!(find(&chain, 0x4b), Some(0x00));
     }
 }

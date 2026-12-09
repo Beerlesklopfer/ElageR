@@ -1002,14 +1002,16 @@ pub async fn status(db: &Db, anschluss: &str, adresse: &str) -> Result<StatusRep
 pub const LABEL_OWNERS: [(&str, &[&str]); 3] =
     [("kiste", &["inhalt", "kiste", "fach"]), ("projekt", &["projekt", "geraet"]), ("bauteilvariante", &["kanban"])];
 
+/// The kind of label with its article, as it stands in a sentence
+/// („für das Inhaltsetikett“, „für die Kanban-Karte“).
 fn kind_name(art: &str) -> &'static str {
     match art {
-        "inhalt" => "Inhaltsetikett",
-        "kiste" => "Kistenetikett",
-        "fach" => "Fachetiketten",
-        "projekt" => "Projektetikett",
-        "kanban" => "Kanban-Karte",
-        _ => "Geräteetikett",
+        "inhalt" => "das Inhaltsetikett",
+        "kiste" => "das Kistenetikett",
+        "fach" => "die Fachetiketten",
+        "projekt" => "das Projektetikett",
+        "kanban" => "die Kanban-Karte",
+        _ => "das Geräteetikett",
     }
 }
 
@@ -1162,7 +1164,7 @@ pub async fn delete_label(db: &Db, actor: &super::Actor, tabelle: &str, ref_id: 
     let guid = crate::db::crud::get_tx(&mut tx, tabelle, ref_id).await?.and_then(|o| text(&o, "idguid"));
     let rows = crate::db::crud::lock_where(&mut tx, "elager_etikett", "Tabelle = ? AND Ref_ID = ? AND Art = ?", &key).await?;
     if !rows.iter().any(|r| text(r, "ref_guid") == guid) {
-        return Err(super::not_found(format!("{} #{ref_id} hat kein {}", owner_name(tabelle), kind_name(art))));
+        return Err(super::not_found(format!("Für {} #{ref_id} ist {} nicht gespeichert", owner_name(tabelle), kind_name(art))));
     }
     for id in rows.iter().filter_map(|r| r.get("id").and_then(Value::as_i64)) {
         crate::db::crud::delete(&mut tx, "elager_etikett", id).await?;
@@ -1221,7 +1223,7 @@ pub async fn check_loaded(db: &Db, req: &CheckRequest) -> Result<CheckReport> {
             check_kind(t, Some(art))?;
             let owner = crate::db::crud::get(db, t, r).await?.ok_or_else(|| super::not_found(format!("{} #{r} nicht gefunden", owner_name(t))))?;
             let name = text(&owner, "bezeichnung").unwrap_or_else(|| format!("#{r}"));
-            fuer = format!(" für das {} von „{name}“", kind_name(art));
+            fuer = format!(" für {} von „{name}“", kind_name(art));
             let label = labels(db, t, r).await?.into_iter().find(|l| text(l, "art").as_deref() == Some(art));
             match label.as_ref().and_then(|l| l.get("medium_id")).and_then(Value::as_i64) {
                 Some(m) => m,
@@ -1284,6 +1286,42 @@ pub struct PrintRequest {
     /// The whole set this many times
     #[serde(default)]
     pub copies: Option<i64>,
+    /// Cutting: "jedes" (after every label, the default), "alle" (every
+    /// `schnitt_alle` labels), "ende" (only after the last) or "kein" (none;
+    /// on PT chain printing, the last label stays in the printer)
+    #[serde(default)]
+    pub schnitt: Option<String>,
+    #[serde(default)]
+    pub schnitt_alle: Option<i64>,
+    /// PT with a half cutter: cuts between the labels only through the tape
+    #[serde(default)]
+    pub halbschnitt: bool,
+}
+
+/// PT models with a half cutter.
+const PT_HALF_CUT: &[u8] = &[0x65, 0x68, 0x76];
+
+/// The cut asked for, checked against the printer.
+fn cut_of(req: &PrintRequest, serie: &str, model_code: u8, model: &str) -> Result<raster::Cut> {
+    let (every, at_end) = match req.schnitt.as_deref().map(str::trim).unwrap_or("jedes") {
+        "" | "jedes" => (1, true),
+        "alle" => match req.schnitt_alle {
+            Some(n) if (1..=255).contains(&n) => (n as u8, true),
+            _ => return Err(invalid("Schnitt alle N Etiketten: N zwischen 1 und 255 angeben (schnitt_alle)")),
+        },
+        "ende" => (0, true),
+        "kein" => (0, false),
+        x => return Err(invalid(format!("Unbekannte Schnittart „{x}“ (jedes, alle, ende, kein)"))),
+    };
+    if req.halbschnitt {
+        if serie != "PT" || !PT_HALF_CUT.contains(&model_code) {
+            return Err(invalid(format!("{model} hat keinen Halbschnitt (nur PT-E550W, P750W, P710BT)")));
+        }
+        if every == 0 {
+            return Err(invalid("Halbschnitt gibt es nur zwischen den Etiketten: Schnitt nach jedem oder alle N Etiketten wählen"));
+        }
+    }
+    Ok(raster::Cut { every, at_end, half: req.halbschnitt })
 }
 
 /// One label as drawn by the client.
@@ -1413,9 +1451,10 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     let copies = req.copies.unwrap_or(1).clamp(1, 50) as u8;
     let level = dense_print(&check.erwartet);
     let imgs: Vec<raster::Bitmap> = imgs.iter().map(|i| i.thicken(level.saturating_sub(1))).collect();
+    let cut = cut_of(req, &s.serie, s.modell_code, &s.modell)?;
     let job = match s.serie.as_str() {
-        "QL" => raster::ql_job(&imgs, &g, copies, level > 0),
-        _ => raster::pt_job(&imgs, &g, copies),
+        "QL" => raster::ql_job(&imgs, &g, copies, level > 0, cut),
+        _ => raster::pt_job(&imgs, &g, copies, cut),
     }
     .map_err(|e| invalid(format!("{e:#}")))?;
     let (anschluss, adresse) = (text(&p, "anschluss").unwrap_or_default(), text(&p, "adresse").unwrap_or_default());
@@ -1572,7 +1611,9 @@ mod tests {
         save_label(&db, &actor, "bauteilvariante", v, "kanban", input(serde_json::json!({"medium_id": m, "hoehe": 45}))).await.unwrap();
         assert_eq!(labels(&db, "bauteilvariante", v).await.unwrap().len(), 1);
         assert!(save_label(&db, &actor, "bauteilvariante", v, "fach", LabelInput::default()).await.is_err());
-        delete_label(&db, &actor, "bauteilvariante", v, "kanban").await.unwrap();
+        // deleting the variant takes its card along
+        super::super::parts::delete_variant(&db, &actor, v).await.unwrap();
+        assert!(db.query("SELECT ID FROM elager_etikett WHERE Tabelle = 'bauteilvariante' AND Ref_ID = ?", &[Value::Int(v)]).await.unwrap().is_empty());
 
         assert!(save_label(&db, &actor, "kiste", k, "projekt", LabelInput::default()).await.is_err(), "kind of another owner");
         assert!(save_label(&db, &actor, "bauteil", 1, "inhalt", LabelInput::default()).await.is_err());
@@ -1626,6 +1667,28 @@ mod tests {
         assert!(many.single.is_none());
         assert_eq!(many.pages.len(), 2);
         assert_eq!(many.copies, Some(2));
+    }
+
+    #[test]
+    fn cut_options_are_checked() {
+        let req = |v: serde_json::Value| -> PrintRequest {
+            let mut o = serde_json::json!({"drucker_id": 1, "width": 8, "height": 1, "data": "AA=="});
+            o.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+            serde_json::from_value(o).unwrap()
+        };
+        let cut = |v, serie, code| cut_of(&req(v), serie, code, "Drucker");
+        use raster::Cut;
+        assert_eq!(cut(serde_json::json!({}), "QL", 0x37).unwrap(), Cut::default());
+        assert_eq!(cut(serde_json::json!({"schnitt": "ende"}), "QL", 0x37).unwrap(), Cut { every: 0, at_end: true, half: false });
+        assert_eq!(cut(serde_json::json!({"schnitt": "kein"}), "PT", 0x67).unwrap(), Cut { every: 0, at_end: false, half: false });
+        assert_eq!(cut(serde_json::json!({"schnitt": "alle", "schnitt_alle": 5}), "QL", 0x37).unwrap().every, 5);
+        assert!(cut(serde_json::json!({"schnitt": "alle"}), "QL", 0x37).is_err());
+        assert!(cut(serde_json::json!({"schnitt": "alle", "schnitt_alle": 0}), "QL", 0x37).is_err());
+        assert!(cut(serde_json::json!({"schnitt": "manchmal"}), "QL", 0x37).is_err());
+        assert!(cut(serde_json::json!({"halbschnitt": true}), "QL", 0x37).is_err(), "QL has no half cutter");
+        assert!(cut(serde_json::json!({"halbschnitt": true}), "PT", 0x67).is_err(), "P700 has no half cutter");
+        assert!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "ende"}), "PT", 0x68).is_err());
+        assert!(cut(serde_json::json!({"halbschnitt": true}), "PT", 0x68).unwrap().half);
     }
 
     #[test]

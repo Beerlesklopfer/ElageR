@@ -46,6 +46,10 @@
   let turn = $state(false);
   // single labels on QL: text across the tape (normal) or along it (turned); null = default
   let orient = $state(null);
+  // cutting: after every label, every n, only at the end or not at all; PT half cut
+  let cutMode = $state('jedes');
+  let cutN = $state(2);
+  let halfCut = $state(false);
   let picked = $state([]);
   // the job: what is sent (thinned by what the server thickens) and what comes out
   let send = $state.raw([]);
@@ -76,6 +80,8 @@
       picked = fach ? (defaults.selected ?? (defaults.cells ?? []).map((c) => c.nr)) : [];
       copies = 1;
       orient = null;
+      cutMode = 'jedes';
+      halfCut = false;
       error = null;
       check = null;
       area = null;
@@ -155,6 +161,9 @@
   });
 
   const mediumId = $derived(mediumSel);
+  // PT models with a half cutter (E550W, P750W, P710BT), as the server checks
+  const canHalf = $derived(pt && [0x65, 0x68, 0x76].includes(loaded?.modell_code));
+  const cutEvery = $derived(cutMode === 'jedes' ? 1 : cutMode === 'alle' ? Math.min(255, Math.max(1, Math.round(Number(cutN) || 1))) : 0);
   const thick = $derived(thickening(media.find((m) => m.id === mediumId)));
   // the choice: all media grouped as in the catalogue (series, then kind), by width and length
   const KINDS = ['endlos', 'gestanzt', 'rund', 'tze', 'hse'];
@@ -181,6 +190,7 @@
   // field sizes kept within what the input allows (5–300 mm)
   const mmIn = (x, dflt) => { const n = Number(x); return Number.isFinite(n) && n > 0 ? Math.min(300, Math.max(5, n)) : dflt; };
   let drawing = $state(false);
+  let warning = $state(null); // the layout does not fit (e.g. card too small for its code)
 
   // draw the job whenever texts, sizes or the medium change; typing is let settle
   // for a moment, since every page is drawn, thinned and thickened again
@@ -190,7 +200,7 @@
     const g = geo;
     const job = fach
       ? { cells: $state.snapshot(cells), fw: mmIn(fw, 27), fh: mmIn(fh, 12), turn: series && turn && !pt && !g.length, outline }
-      : { opts: { ...$state.snapshot(v), frame: outline, outline } };
+      : { opts: { ...$state.snapshot(v), frame: outline, outline, spread: r } };
     const dims = { across, along, pt, turnCard: !fach && !pt && alongText };
     drawing = true;
     const timer = setTimeout(() => {
@@ -207,10 +217,14 @@
       }
       // the server thickens strokes for pale media: send them thinner by as much,
       // and preview what comes out of the printer
-      const drawn = canvases.map(maskOf).map((m) => (dims.turnCard ? rotate(m) : m));
+      const drawn = canvases.map(maskOf);
+      warning = drawn.some((d) => d.warn === 'barcode') ? t('kanban.too_small') : null;
       const out = r ? drawn.map((d) => thin(d, r)) : drawn;
-      send = out;
-      shown = r ? out.map((m) => dilate(m, r)) : drawn;
+      const seen = r ? out.map((m) => dilate(m, r)) : drawn;
+      // a turned card is laid across the head only now (thinning keeps the
+      // barcode's rectangle, which is given upright)
+      send = dims.turnCard ? out.map(rotate) : out;
+      shown = dims.turnCard ? seen.map(rotate) : seen;
       drawing = false;
     }, 150);
     return () => clearTimeout(timer);
@@ -238,6 +252,9 @@
         drucker_id: printerId,
         copies: Math.min(50, Math.max(1, Math.round(Number(copies) || 1))),
         pages: send.map((m) => bitsOf(pt ? rotate(m) : m)),
+        schnitt: cutMode,
+        ...(cutMode === 'alle' ? { schnitt_alle: cutEvery } : {}),
+        halbschnitt: canHalf && halfCut && cutEvery > 0,
       };
       body.medium_id = mediumId;
       const r = await api.post('/printers/print', body);
@@ -288,6 +305,7 @@
       </label>
       {#if mediumError}<p class="small bad">{mediumError}</p>{/if}
       {#if check}<p class="small" class:good={check.ok} class:bad={!check.ok}>{check.meldung}</p>{/if}
+      {#if warning}<p class="small bad">{warning}</p>{/if}
 
       {#each fields as [k, l] (k)}
         <label>{l}<input type="text" bind:value={v[k]} /></label>
@@ -338,12 +356,24 @@
         </label>
       {/if}
       <label class="row"><input type="checkbox" bind:checked={outline} /> {kind === 'inhalt' || fach ? t('labels.outline') : t('print.frame')}</label>
+      <div class="size">
+        <label>{t('print.cutting')}
+          <select bind:value={cutMode}>
+            <option value="jedes">{t('print.cut_each')}</option>
+            <option value="alle">{t('print.cut_every')}</option>
+            <option value="ende">{t('print.cut_end')}</option>
+            <option value="kein">{pt ? t('print.cut_none_pt') : t('print.cut_none')}</option>
+          </select>
+        </label>
+        {#if cutMode === 'alle'}<label>{t('print.cut_n')}<input type="number" min="1" max="255" step="1" bind:value={cutN} /></label>{/if}
+      </div>
+      {#if canHalf && cutEvery > 0}<label class="row"><input type="checkbox" bind:checked={halfCut} /> {t('print.cut_half')}</label>{/if}
       <label>{t('print.copies')}<input type="number" min="1" max="50" bind:value={copies} /></label>
       <label class="row small"><input type="checkbox" bind:checked={remember} /> {t('print.remember')}</label>
     </div>
     <div class="preview">
       {#if geo && shown.length}
-        <PrintPreview pages={shown} dpi={geo.dpi} {pt} tapeMm={geo.breite} dieCut={!!geo.length} labelMm={geo.length ? geo.laenge : 0} copies={Math.max(1, Number(copies) || 1)} onpick={pickInPreview} />
+        <PrintPreview pages={shown} dpi={geo.dpi} {pt} tapeMm={geo.breite} dieCut={!!geo.length} labelMm={geo.length ? geo.laenge : 0} copies={Math.max(1, Number(copies) || 1)} {cutEvery} half={canHalf && halfCut && cutEvery > 0} onpick={pickInPreview} />
       {:else if geo && fach}
         <div class="empty muted small">{t('print.no_drawer')}</div>
       {:else}

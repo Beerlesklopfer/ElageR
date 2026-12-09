@@ -336,10 +336,14 @@ function cut(ctx, text, maxW) {
  * Kanban card of a variant: part (bold), then label: value lines in 8 pt, the
  * note wrapped into what room is left, and at the bottom the Code 128 of
  * `code` with the code in plain text. `rows`: [[label, value, short label], …],
- * most important first; on the card the short label is used.
+ * most important first; on the card the short label is used. `spread`: dots the
+ * printer adds to every stroke. Sets canvas.keep (the barcode, not to be thinned)
+ * and canvas.warn = 'barcode' when card and code do not fit together.
  */
-export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', code = '', outline = true }) {
+export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', code = '', outline = true, spread = 0 }) {
   clear(ctx, w, h);
+  ctx.canvas.keep = null;
+  ctx.canvas.warn = null;
   const u = dpi / 300;
   const pt = (n) => Math.round((n * dpi) / 72); // points to dots
   let pad = Math.round(12 * u);
@@ -353,13 +357,24 @@ export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', c
   const small = pt(8);
   const lh = Math.round(small * 1.2);
 
-  // the barcode first: it has to fit, the text takes the rest
+  // the barcode first: it has to fit, the text takes the rest. The printer
+  // thickens every stroke by `spread` dots on pale media; the bars are drawn
+  // narrower by as much (and left out of the thinning, see thin's `keep`), so
+  // bars and gaps come out at their width. A module needs room for that.
   let bottom = h - pad;
   if (code) {
     const mods = code128(code);
     const quiet = 10;
-    const mw = Math.max(1, Math.min(Math.round(4 * u), Math.floor(maxW / (mods.length + 2 * quiet))));
+    // a module at least twice the spread wide, else the gaps print shut
+    const minMw = Math.max(1, 2 * spread);
+    const mw = Math.max(minMw, Math.min(Math.max(Math.round(4 * u), minMw), Math.floor(maxW / (mods.length + 2 * quiet))));
     const bw = mods.length * mw;
+    // scanners want a quiet zone of 10 modules; 6 still read reliably
+    if (bw + 2 * 6 * mw > maxW) ctx.canvas.warn = 'barcode';
+    // narrower by what the printer adds, but at least one dot stays
+    const narrow = Math.min(2 * spread, mw - 1);
+    const lft = Math.floor(narrow / 2);
+    const bx = Math.round(x + (maxW - bw) / 2); // centred: the quiet zone on both sides
     const textH = pt(7);
     // 5–8 mm high: a small card keeps room for its lines
     const barH = Math.round(Math.min(8, Math.max(5, (mm(h, dpi) * 0.2))) * dpi / 25.4);
@@ -367,9 +382,15 @@ export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', c
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     const yText = bottom;
-    ctx.fillText(code, x + bw / 2, yText);
+    ctx.fillText(code, bx + bw / 2, yText);
     const yBar = yText - textH - Math.round(3 * u) - barH;
-    for (let i = 0; i < mods.length; i++) if (mods[i] === '1') ctx.fillRect(x + i * mw, yBar, mw, barH);
+    for (let i = 0; i < mods.length; ) {
+      let k = i;
+      while (k < mods.length && mods[k] === mods[i]) k++;
+      if (mods[i] === '1') ctx.fillRect(bx + i * mw + lft, yBar, (k - i) * mw - narrow, barH);
+      i = k;
+    }
+    ctx.canvas.keep = { x: bx, y: yBar, w: bw, h: barH };
     bottom = yBar - Math.round(6 * u);
   }
 
@@ -378,9 +399,11 @@ export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', c
   let y = pad;
   if (title) {
     const big = fitSize(ctx, [title], 700, maxW, pt(mm(h, dpi) < 40 ? 9 : 11));
-    ctx.font = `700 ${big}px ${FONT}`;
-    ctx.fillText(cut(ctx, title, maxW), x, y);
-    y += Math.round(big * 1.25);
+    if (y + big <= bottom) {
+      ctx.font = `700 ${big}px ${FONT}`;
+      ctx.fillText(cut(ctx, title, maxW), x, y);
+      y += Math.round(big * 1.25);
+    } else ctx.canvas.warn = 'barcode';
   }
   const room = () => y + lh <= bottom;
   // labels in a column as wide as the widest one
@@ -437,7 +460,7 @@ export function maskOf(canvas) {
     const lum = 0.299 * px[4 * i] + 0.587 * px[4 * i + 1] + 0.114 * px[4 * i + 2];
     m[i] = px[4 * i + 3] > 127 && lum < 128 ? 1 : 0;
   }
-  return { w, h, m };
+  return { w, h, m, keep: canvas.keep ?? null, warn: canvas.warn ?? null };
 }
 
 /** Paints the mask on the canvas (black and white), e.g. as the print preview. */
@@ -480,15 +503,17 @@ export function dilate({ w, h, m }, r) {
  * weight. Unlike a plain erosion it never removes a stroke: thin lines and small
  * text keep a core of one dot.
  */
-export function thin({ w, h, m }, r) {
+export function thin({ w, h, m, keep = null, warn = null }, r) {
   const a = Uint8Array.from(m);
+  // `keep`: a rectangle drawn already to its printed width (a barcode)
+  const kept = (x, y) => keep && x >= keep.x && x < keep.x + keep.w && y >= keep.y && y < keep.y + keep.h;
   const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : a[y * w + x]);
   for (let round = 0; round < r; round++) {
     for (let pass = 0; pass < 2; pass++) {
       const del = [];
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
-          if (!a[y * w + x]) continue;
+          if (!a[y * w + x] || kept(x, y)) continue;
           // neighbours P2..P9 clockwise from the top
           const n = [at(x, y - 1), at(x + 1, y - 1), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1), at(x - 1, y + 1), at(x - 1, y), at(x - 1, y - 1)];
           const b = n.reduce((s, v) => s + v, 0);
@@ -504,7 +529,7 @@ export function thin({ w, h, m }, r) {
       for (const i of del) a[i] = 0;
     }
   }
-  return { w, h, m: a };
+  return { w, h, m: a, keep, warn };
 }
 
 /** The mask turned a quarter clockwise (PT: drawn along the tape, printed across the head). */

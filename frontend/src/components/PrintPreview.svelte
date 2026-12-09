@@ -12,10 +12,13 @@
   /**
    * pages: [{ w, h, m }] in display orientation; dpi; pt: PT tape (pages run
    * across the screen); tapeMm: tape width; dieCut: die-cut labels (no feed
-   * margin); labelMm: length of a die-cut label (its print area is shorter and
+   * margin); cutEvery: a cut after every n labels (0 = none between); half: half
+   * cuts; labelMm: length of a die-cut label (its print area is shorter and
    * sits in it); copies; onpick(page, x, y) with x/y in dots of that page
    */
-  let { pages = [], dpi = 300, pt = false, tapeMm = 0, dieCut = false, labelMm = 0, copies = 1, onpick = null } = $props();
+  let { pages = [], dpi = 300, pt = false, tapeMm = 0, dieCut = false, labelMm = 0, copies = 1, cutEvery = 1, half = false, onpick = null } = $props();
+  // a cut between page i - 1 and page i (every `cutEvery` labels; 0 = none between)
+  const cutBefore = (i) => i > 0 && cutEvery > 0 && i % cutEvery === 0;
 
   let real = $state(false);
   let boxW = $state(0);
@@ -59,7 +62,8 @@
   <div class="area" class:pt bind:clientWidth={boxW}>
     {#each pages as p, i (i)}
       {@const s = pageMm(p)}
-      {#if i > 0}<div class="cut" class:pt title={t('print.cut')}></div>{/if}
+      {#if cutBefore(i)}<div class="cut" class:pt class:half title={half ? t('print.cut_half') : t('print.cut')}></div>
+      {:else if i > 0}<div class="gap" class:pt></div>{/if}
       <div
         class="tape"
         style:width={`${(pt ? s.w + 2 * feedMm : tape) * k}px`}
@@ -104,4 +108,8 @@
   /* where the printer cuts */
   .cut { flex: none; align-self: stretch; height: 0; border-top: 2px dashed var(--red, #c62828); margin: 4px 0; }
   .cut.pt { width: 0; height: auto; border-top: 0; border-left: 2px dashed var(--red, #c62828); margin: 0 4px; }
+  .cut.half { border-style: dotted; }
+  /* labels that stay together: only a hair of space shows where one ends */
+  .gap { flex: none; height: 2px; }
+  .gap.pt { width: 2px; height: auto; }
 </style>

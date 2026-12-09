@@ -20,12 +20,7 @@ pub struct Hit {
     pub subtitle: String,
 }
 
-/// Code of a Kanban card (`EL-V<variant>`) or box label (`EL-K<box>`).
-pub fn kanban_code(kind: char, id: i64) -> String {
-    format!("EL-{kind}{id}")
-}
-
-/// Reads an ElageR code as a scanner types it. A scanner set to a US layout
+/// Reads an ElageR code (Kanban card `EL-V<variant>`, box `EL-K<box>`) as a scanner types it. A scanner set to a US layout
 /// on a German keyboard types the dash as `ß` (and lower case with Caps
 /// Lock), so any single separator and either case are accepted.
 pub fn scan_code(q: &str) -> Option<(char, i64)> {
@@ -198,7 +193,6 @@ mod tests {
         assert_eq!(scan_code(" el-k5 "), Some(('K', 5)));
         assert_eq!(scan_code("ELßV399"), Some(('V', 399)));
         assert_eq!(scan_code("ELV12"), Some(('V', 12)));
-        assert_eq!(kanban_code('V', 399), "EL-V399");
         for bad in ["EL-X1", "EL-V", "EL-V12a", "ELKO 10uF", "EL--V1", "V399", ""] {
             assert_eq!(scan_code(bad), None, "{bad}");
         }

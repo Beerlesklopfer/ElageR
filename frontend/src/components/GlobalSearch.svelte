@@ -10,6 +10,7 @@
 
   let q = $state('');
   let hits = $state([]);
+  let hitsFor = ''; // the query the hits belong to
   let open = $state(false);
   let active = $state(0);
   let input;
@@ -45,7 +46,11 @@
     if (!q.trim()) { hits = []; open = false; return; }
     timer = setTimeout(async () => {
       try {
-        hits = await api.get(`/search${qs({ q, limit: 12 })}`);
+        const asked = q;
+        const got = await api.get(`/search${qs({ q: asked, limit: 12 })}`);
+        if (asked !== q) return; // typed on meanwhile
+        hits = got;
+        hitsFor = asked;
         active = 0;
         open = true;
       } catch { hits = []; }
@@ -73,7 +78,14 @@
     else if (e.key === 'Escape') { open = false; input.blur(); }
     else if (e.key === 'Enter') {
       clearTimeout(timer);
-      if (!hits.length && q.trim()) hits = await api.get(`/search${qs({ q, limit: 12 })}`);
+      // a scanner types the whole code and Enter at once: hits of an earlier
+      // input must not be taken for it
+      if (q.trim() && (hitsFor !== q || !hits.length)) {
+        const asked = q;
+        hits = await api.get(`/search${qs({ q: asked, limit: 12 })}`);
+        hitsFor = asked;
+        active = 0;
+      }
       if (hits[active]) pick(hits[active]);
     }
   }
