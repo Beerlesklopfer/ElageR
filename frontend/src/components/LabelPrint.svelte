@@ -149,8 +149,27 @@
 
   const mediumId = $derived(mediumSel);
   const thick = $derived(thickening(media.find((m) => m.id === mediumId)));
-  // the choice: all media, grouped by series
-  const mediaBySeries = $derived(['QL', 'PT'].map((s) => [s, media.filter((m) => (m.serie ?? '').toUpperCase() === s).sort((a, b) => (a.breite ?? 0) - (b.breite ?? 0) || (a.bezeichnung ?? '').localeCompare(b.bezeichnung ?? ''))]).filter(([, l]) => l.length));
+  // the choice: all media grouped as in the catalogue (series, then kind), by width and length
+  const KINDS = ['endlos', 'gestanzt', 'rund', 'tze', 'hse'];
+  const kindRank = (a) => { const i = KINDS.indexOf((a ?? '').toLowerCase()); return i < 0 ? KINDS.length : i; };
+  const mediaBySeries = $derived.by(() => {
+    const groups = new Map();
+    const sorted = [...media].sort(
+      (a, b) =>
+        ((a.serie ?? '').toUpperCase() === 'PT') - ((b.serie ?? '').toUpperCase() === 'PT') ||
+        kindRank(a.art) - kindRank(b.art) ||
+        (a.art ?? '').localeCompare(b.art ?? '') ||
+        (a.breite ?? 0) - (b.breite ?? 0) ||
+        (a.laenge ?? 0) - (b.laenge ?? 0) ||
+        (a.bezeichnung ?? '').localeCompare(b.bezeichnung ?? ''),
+    );
+    for (const m of sorted) {
+      const g = `${(m.serie ?? '').toUpperCase()}${m.art ? ` · ${m.art}` : ''}`;
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(m);
+    }
+    return [...groups];
+  });
 
   // draw the job whenever texts, sizes or the medium change
   $effect(() => {

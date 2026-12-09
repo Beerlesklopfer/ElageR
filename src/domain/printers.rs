@@ -796,8 +796,12 @@ async fn need_tables(db: &Db) -> Result<()> {
 pub async fn media(db: &Db) -> Result<Vec<Row>> {
     need_tables(db).await?;
     db.query(
+        // in the catalogue's order: QL before PT, then by kind, width and length
         "SELECT ID, Bezeichnung, Serie, Art, Material, Breite, Laenge, Druckfarben, Farbe, Klebend, Abloesbar, \
-         Ausschneiden, Umriss, Variante_GUID, Info FROM elager_medium ORDER BY Serie, Breite, Laenge, Bezeichnung",
+         Ausschneiden, Umriss, Kraeftig, Variante_GUID, Info FROM elager_medium \
+         ORDER BY CASE UPPER(Serie) WHEN 'QL' THEN 0 ELSE 1 END, \
+         CASE LOWER(Art) WHEN 'endlos' THEN 0 WHEN 'gestanzt' THEN 1 WHEN 'rund' THEN 2 WHEN 'tze' THEN 3 WHEN 'hse' THEN 4 ELSE 5 END, \
+         Art, Breite, Laenge, Bezeichnung",
         &[],
     )
     .await
@@ -1650,6 +1654,14 @@ mod tests {
         assert_eq!(media(&db).await.unwrap().len(), 2);
         let again = import_media(&db, &actor, Some(csv), false).await.unwrap();
         assert!(again.neu.is_empty());
+        // the list carries the print strength and keeps the catalogue's order
+        let csv2 = "bezeichnung;serie;art;breite;kraeftig\nTZe-231;PT;tze;12;\nDK-11209;QL;gestanzt;62;\nKarton;QL;endlos;40;3\n";
+        import_media(&db, &actor, Some(csv2), false).await.unwrap();
+        let all = media(&db).await.unwrap();
+        let names: Vec<String> = all.iter().filter_map(|r| text(r, "bezeichnung")).collect();
+        // dk-n55224 was saved without kind and width: last among QL
+        assert_eq!(names, ["Karton", "DK-22205", "DK-11209", "dk-n55224", "TZe-231"]);
+        assert_eq!(all[0].get("kraeftig").and_then(Value::as_i64), Some(3));
     }
 
     #[test]
