@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Lagerplatz anlegen ohne Buchung (PR `feat/lagerplatz-anlegen`)
+
+- Neuer leerer Lagerplatz (Menge 0) für eine vorhandene Variante in einer Kiste, mit Fach und Mindestmenge, ohne Buchung und ohne Journalzeile. Bisher entstand ein Lagerplatz nur beim Einbuchen einer Menge oder beim Anlegen einer neuen Variante.
+- Oberfläche: Bauteil → Lager → „Lagerplatz anlegen“. REST: `POST /api/stock/entries {variante_id, kiste_id, lagernr?, mengemin?}`. KI: Werkzeug `create_storage_place` (63 Werkzeuge).
+- Abgelehnt, wenn die Variante in dieser Kiste schon einen Eintrag mit demselben Fach hat; Fach wird getrimmt und auf die Spaltenlänge geprüft.
+
 ### 2026-12-09 – Angebote und Bestellzeilen über die KI ändern (PR `feat/mcp-angebote-bestellungen`)
 
 - `update_supplier_offer`: Bestellnummer, Preis je VPE, VPE, Staffel „ab“ und Bemerkung eines Lieferantenangebots ändern (`null`/leer löscht Bestellnummer oder Bemerkung).

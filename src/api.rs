@@ -245,6 +245,7 @@ pub fn router(state: Shared) -> Router {
         .route("/stock/transfer", post(transfer))
         .route("/stock/movements", get(movements))
         .route("/stock/below-min", get(below_min))
+        .route("/stock/entries", post(create_stock_entry))
         .route("/stock/{id}", put(update_stock_entry))
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/{id}", put(update_order).delete(delete_order))
@@ -485,6 +486,22 @@ async fn movements(State(st): State<Shared>, Query(q): Query<LimitQ>) -> R<Vec<c
 
 async fn below_min(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
     Ok(Json(stock::below_minimum(&st.db).await?))
+}
+
+#[derive(Deserialize)]
+struct NewEntry {
+    variante_id: i64,
+    kiste_id: i64,
+    #[serde(default)]
+    lagernr: Option<String>,
+    #[serde(default)]
+    mengemin: Option<f64>,
+}
+
+/// Empty storage place for a variant (no booking).
+async fn create_stock_entry(State(st): State<Shared>, User(a): User, Json(b): Json<NewEntry>) -> R<J> {
+    let id = stock::create_entry(&st.db, &a, b.variante_id, b.kiste_id, b.lagernr, b.mengemin).await?;
+    Ok(Json(json!({"id": id})))
 }
 
 async fn update_stock_entry(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {

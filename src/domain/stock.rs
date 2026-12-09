@@ -268,6 +268,78 @@ async fn set_count_once(db: &Db, actor: &Actor, bauteilkiste_id: i64, menge: f64
     Ok(Some(r))
 }
 
+/// Legt einen leeren Lagerplatz (bauteilkiste, Menge 0) für eine Variante an,
+/// ohne Buchung. Abgelehnt, wenn die Variante in dieser Kiste schon einen
+/// Eintrag mit demselben Fach hat.
+pub async fn create_entry(
+    db: &Db,
+    actor: &Actor,
+    variante_id: i64,
+    kiste_id: i64,
+    lagernr: Option<String>,
+    mengemin: Option<f64>,
+) -> Result<i64> {
+    retrying(|| create_entry_once(db, actor, variante_id, kiste_id, lagernr.clone(), mengemin)).await
+}
+
+async fn create_entry_once(
+    db: &Db,
+    actor: &Actor,
+    variante_id: i64,
+    kiste_id: i64,
+    lagernr: Option<String>,
+    mengemin: Option<f64>,
+) -> Result<i64> {
+    let lagernr = lagernr.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(m) = mengemin {
+        if !m.is_finite() || m < 0.0 {
+            return Err(invalid("Mindestmenge muss eine Zahl ≥ 0 sein"));
+        }
+    }
+    // Same lock order as a booking that creates an entry: variant, then box.
+    let mut tx = db.begin_stock(&actor.user).await?;
+    let variante = crud::lock_row(&mut tx, "bauteilvariante", variante_id)
+        .await?
+        .ok_or_else(|| not_found(format!("Variante #{variante_id} nicht gefunden")))?;
+    crud::lock_box(&mut tx, kiste_id).await?;
+    let fach = lagernr.as_ref().map(|s| Value::Text(s.clone()));
+    if let Some(v) = &fach {
+        if let Some((_, max)) = super::misc::too_long(&tx.schema, "bauteilkiste", "lagernr", v) {
+            return Err(invalid(format!("Fach: höchstens {max} Zeichen")));
+        }
+    }
+    let same = tx
+        .query(
+            "SELECT ID, LagerNr FROM bauteilkiste WHERE BauteilVariante_ID = ? AND Kiste_ID = ?",
+            &[Value::Int(variante_id), Value::Int(kiste_id)],
+        )
+        .await?;
+    let norm = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(e) = same.iter().find(|e| norm(e.text("lagernr")) == lagernr) {
+        return Err(conflict(format!(
+            "Variante #{variante_id} hat in Kiste #{kiste_id}{} schon den Lagereintrag #{}",
+            lagernr.as_ref().map(|f| format!(", Fach {f}")).unwrap_or_default(),
+            e.int("id").unwrap_or(0)
+        )));
+    }
+    let mut d = crate::data! {
+        "bauteil_id" => variante.int("bauteil_id"),
+        "bauteilvariante_id" => variante_id,
+        "kiste_id" => kiste_id,
+        "menge" => 0.0,
+        "status" => 0,
+    };
+    if let Some(v) = fach {
+        d.insert("lagernr".into(), v);
+    }
+    if let Some(m) = mengemin {
+        d.insert("mengemin".into(), Value::Float(m));
+    }
+    let id = crud::insert(&mut tx, "bauteilkiste", &d).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
 /// Umlagern: Entnahme an einem Platz, Zugang an einem anderen (eine Transaktion).
 pub async fn transfer(
     db: &Db,
@@ -1352,5 +1424,45 @@ mod tests {
             p.push(format!("{retried} deadlock(s) occurred (retried) – lock order violated"));
         }
         assert!(p.is_empty(), "{}", p.join("\n"));
+    }
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+    use crate::data;
+
+    #[tokio::test]
+    async fn create_entry_without_booking() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("tester");
+        let mut tx = db.begin("t").await.unwrap();
+        let part = crud::insert(&mut tx, "bauteil", &data! {"tree_typ_id" => 0, "bezeichnung" => "10µF"}).await.unwrap();
+        let var = crud::insert(&mut tx, "bauteilvariante", &data! {"bauteil_id" => part}).await.unwrap();
+        let kiste = crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Sorter 3"}).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let id = create_entry(&db, &a, var, kiste, Some(" 16 ".into()), Some(5.0)).await.unwrap();
+        let e = crud::get(&db, "bauteilkiste", id).await.unwrap().unwrap();
+        assert_eq!(e.int("bauteil_id"), Some(part));
+        assert_eq!(e.int("kiste_id"), Some(kiste));
+        assert_eq!(e.text("lagernr").as_deref(), Some("16"));
+        assert_eq!(e.float("menge"), Some(0.0));
+        assert_eq!(e.float("mengemin"), Some(5.0));
+        // no journal row
+        let n = db.query("SELECT COUNT(*) AS n FROM bauteilbewegung", &[]).await.unwrap();
+        assert_eq!(n[0].int("n"), Some(0));
+
+        // same variant, box and compartment: refused; other compartment: fine
+        assert!(create_entry(&db, &a, var, kiste, Some("16".into()), None).await.is_err());
+        assert!(create_entry(&db, &a, var, kiste, Some("17".into()), None).await.is_ok());
+        // unknown variant / box, negative minimum
+        assert!(create_entry(&db, &a, 999_999, kiste, None, None).await.is_err());
+        assert!(create_entry(&db, &a, var, 999_999, None, None).await.is_err());
+        assert!(create_entry(&db, &a, var, kiste, Some("18".into()), Some(-1.0)).await.is_err());
+        // the new entry takes bookings
+        let r = book(&db, &a, &Booking { bauteilkiste_id: Some(id), delta: 3.0, ..Default::default() }).await.unwrap();
+        assert_eq!(r.menge_nachher, 3.0);
     }
 }
