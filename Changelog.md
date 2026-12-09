@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Aufräumen: leere Lagerplätze löschen, Varianten verschieben, Bauteile zusammenführen (PR `feat/aufraeumen`)
+
+- **Leeren Lagerplatz löschen** (✕ am Lagerplatz, nur bei 0 Stück): abgelehnt, solange Bestand oder Reservierung da ist oder eine offene Bestellposition dorthin eingelagert werden soll. Lagerbewegungen und erledigte Bestellungen bleiben, nur ihr Verweis auf den Platz wird geleert (EleLa-Fremdschlüssel möglich).
+- **Variante verschieben** („Verschieben …“ an der Variante, mit Bauteilsuche): die Variante wandert samt Lagerplätzen, Lagerbewegungen, Lieferantenangeboten, Bestellungen und Projektzeilen zum anderen Bauteil, in einer Transaktion. Das Bauteil einer Variante lässt sich über „Bearbeiten“/`update_variant` nicht mehr ändern – das ließ bisher Lagerplätze und Journal beim alten Bauteil zurück.
+- **Bauteil zusammenführen** („Zusammenführen …“ am Bauteil): alle Varianten eines doppelt angelegten Bauteils gehen zu einem anderen, das leere Bauteil bleibt zum Löschen stehen.
+- API: `DELETE /api/stock/{id}`, `POST /api/variants/{id}/move`, `POST /api/parts/{id}/merge`.
+- KI: neue Tools `delete_storage_place`, `move_variant`, `merge_parts`, `delete_variant`, `delete_part`.
+
 ### 2026-12-09 – Fachraster: Fächer sperren, verbinden, vorne/hinten teilen (PR `feat/fachraster`)
 
 - **Fachraster einer Kiste**, grafisch mit der Maus in der Lageransicht: Ziehen über mehrere Fächer verbindet sie zu einem (verschiebbare Trennwände, z. B. im WORKZONE-Koffer), Rechtsklick (oder Kontextmenü-Taste) auf ein Fach: **sperren** (z. B. wo der Griff ist), **vorne/hinten teilen** (Allit-Schubladen mit Trenneinsatz), **Verbindung trennen**. Jede Änderung wird sofort gespeichert. Gesperrte Fächer behalten ihre Nummer (schraffiert, ohne Inhalt), ein verbundenes Fach trägt die Nummer seines Fachs links oben, die übrigen Nummern entfallen; ein geteiltes Fach hat die Lagerplätze `15v` (vorne) und `15h` (hinten). Das Raster selbst kommt wie bisher aus der Größe der Kiste („8x6 …“).

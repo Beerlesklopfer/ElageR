@@ -19,6 +19,7 @@
   import PathField from '../components/PathField.svelte';
   import CadVariant from '../components/CadVariant.svelte';
   import PhotoManager from '../components/PhotoManager.svelte';
+  import PartMove from '../components/PartMove.svelte';
   import LabelPrint from '../components/LabelPrint.svelte';
 
   let { id, onchange, onclose = null } = $props();
@@ -239,6 +240,23 @@
     try { await api.del(`/suppliers/${s.id}`); toast(t('common.deleted')); refresh(); } catch (e) { fail(e); }
   }
 
+  // move a variant / merge this part into another
+  let moveOpen = $state(false);
+  let moveSource = $state(null);
+  function moveVariant(v) { moveSource = { kind: 'variant', id: v.id, label: vlabel(v), partId: id }; moveOpen = true; }
+  function mergePart() { moveSource = { kind: 'part', id, label: d.bauteil.bezeichnung, partId: id }; moveOpen = true; }
+  function moved(to) {
+    onchange?.();
+    // after merging, this part is empty: show the one that holds everything now
+    if (moveSource?.kind === 'part') go('parts', to); else refresh();
+  }
+
+  async function deleteEntry(e) {
+    const name = [e.kiste ?? t('storage.without_box'), e.lagernr ? `${t('storage.compartment')} ${e.lagernr}` : '', e.variante ?? ''].filter(Boolean).join(' · ');
+    if (!confirm(t('common.confirm_delete', { name }))) return;
+    try { await api.del(`/stock/${e.id}`); toast(t('common.deleted')); refresh(); } catch (err) { fail(err); }
+  }
+
   function newPlace() { placeError = null; placeValues = { variante_id: d.varianten.length === 1 ? d.varianten[0].id : null }; placeOpen = true; }
   async function savePlace(v) {
     placeError = null;
@@ -293,6 +311,7 @@
         <button class="btn" onclick={discard}>{t('common.discard')}</button>
       {/if}
       <span class="grow"></span>
+      <button class="btn quiet" onclick={mergePart} disabled={!d.varianten.length} title={t('move.title_part')}>{t('move.action_part')}</button>
       <button class="btn quiet danger" onclick={deletePart}>{t('common.delete')}</button>
     </div>
 
@@ -330,6 +349,7 @@
                     <button class="btn small quiet" onclick={() => kanbanCard(v)}>{t('kanban.print')}</button>
                     <button class="btn small quiet" aria-expanded={!!cadOpen[v.id]} onclick={() => (cadOpen[v.id] = !cadOpen[v.id])}>{cadOpen[v.id] ? '▾' : '▸'} {t('cad.toggle')}</button>
                     <button class="btn small quiet" onclick={() => editVariant(v)}>{t('common.edit')}</button>
+                    <button class="btn small quiet" onclick={() => moveVariant(v)} title={t('move.title_variant')}>{t('move.action_variant')}</button>
                     <button class="btn small quiet danger" onclick={() => deleteVariant(v)} aria-label={t('common.delete')}>✕</button>
                   </td>
                 </tr>
@@ -371,6 +391,7 @@
                     <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
                     <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
                     <button class="btn small quiet" onclick={() => editEntry(e)} aria-label={t('storage.entry_settings')}>⋯</button>
+                    {#if !e.menge}<button class="btn small quiet danger" onclick={() => deleteEntry(e)} aria-label={t('storage.delete_place')} title={t('storage.delete_place')}>✕</button>{/if}
                   </td>
                 </tr>
               {/each}
@@ -469,6 +490,7 @@
   <FormDialog bind:open={placeOpen} title={t('storage.new_place')} fields={placeFields} values={placeValues} onsave={savePlace} error={placeError} />
   <FormDialog bind:open={entryOpen} title={t('storage.entry_settings')} fields={entryFields} values={entryValues} onsave={saveEntry} />
   <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} variant={stockVariant} boxes={lookups.boxes} ondone={refresh} />
+  <PartMove bind:open={moveOpen} source={moveSource} onmoved={moved} />
 {:else}
   <p class="empty">{t('common.loading')}</p>
 {/if}

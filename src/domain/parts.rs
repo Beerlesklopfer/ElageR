@@ -585,10 +585,132 @@ async fn create_variant_once(db: &Db, actor: &Actor, mut data: Data) -> Result<i
 }
 
 pub async fn update_variant(db: &Db, actor: &Actor, id: i64, data: Data) -> Result<()> {
+    // Storage places, journal, orders and projects keep their own Bauteil_ID:
+    // changing it here alone would leave them at the old part.
+    if data.contains_key("bauteil_id") {
+        return Err(invalid(
+            "Das Bauteil einer Variante lässt sich hier nicht ändern – „Variante verschieben“ nimmt Lagerplätze, Journal, Bestellungen und Projekte mit",
+        ));
+    }
     let mut tx = db.begin(&actor.user).await?;
     crud::update(&mut tx, "bauteilvariante", id, &data).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// EleLa tables whose rows of a variant also carry its part (`Bauteil_ID`).
+const VARIANT_ROWS: &[&str] = &[
+    "bauteilkiste",
+    "bauteiladr",
+    "bauteilbewegung",
+    "bestellen",
+    "projekt",
+    "projektpos",
+    "projektversion",
+    "projektdoku",
+    "kostenpos",
+    "projekteinzel",
+    "storeteile",
+];
+
+/// What [`move_variant`] moved.
+#[derive(Debug, Serialize)]
+pub struct Moved {
+    pub variante_id: i64,
+    pub from_bauteil_id: i64,
+    pub to_bauteil_id: i64,
+    /// Rows per table that now name the new part (tables without rows left out).
+    pub rows: std::collections::BTreeMap<String, u64>,
+}
+
+/// Moves variant `id` to part `to` together with everything that names the
+/// variant: storage places, journal, supplier offers, order lines and project
+/// rows. The old part stays, even when it has no variant left.
+pub async fn move_variant(db: &Db, actor: &Actor, id: i64, to: i64) -> Result<Moved> {
+    super::stock::retrying(|| move_variant_once(db, actor, id, to)).await
+}
+
+async fn move_variant_once(db: &Db, actor: &Actor, id: i64, to: i64) -> Result<Moved> {
+    let mut tx = db.begin_stock(&actor.user).await?;
+    let from = crud::get_tx(&mut tx, "bauteilvariante", id)
+        .await?
+        .ok_or_else(|| not_found(format!("Variante #{id} nicht gefunden")))?
+        .int("bauteil_id")
+        .ok_or_else(|| invalid(format!("Variante #{id} hat kein Bauteil")))?;
+    if from == to {
+        return Err(invalid(format!("Variante #{id} gehört schon zu Bauteil #{to}")));
+    }
+    lock_parts(&mut tx, from, to).await?;
+    let m = move_in_tx(&mut tx, id, from, to).await?;
+    tx.commit().await?;
+    Ok(m)
+}
+
+/// Lock order: both parts by ID (like delete_part/create_variant lock a part
+/// before its variants), then variants (like a booking), then their rows.
+async fn lock_parts(tx: &mut crate::db::Tx, a: i64, b: i64) -> Result<()> {
+    for p in [a.min(b), a.max(b)] {
+        if crud::lock_row(tx, "bauteil", p).await?.is_none() {
+            return Err(not_found(format!("Bauteil #{p} nicht gefunden")));
+        }
+    }
+    Ok(())
+}
+
+/// Moves one variant; both parts are locked by the caller.
+async fn move_in_tx(tx: &mut crate::db::Tx, id: i64, from: i64, to: i64) -> Result<Moved> {
+    let v = crud::lock_row(tx, "bauteilvariante", id)
+        .await?
+        .ok_or_else(|| not_found(format!("Variante #{id} nicht gefunden")))?;
+    if v.int("bauteil_id") != Some(from) {
+        // moved meanwhile: try again later
+        return Err(super::conflict(crate::db::BUSY_MSG));
+    }
+    let mut rows = std::collections::BTreeMap::new();
+    let set = crate::data! {"bauteil_id" => to};
+    for t in VARIANT_ROWS {
+        if !tx.schema.has_col(t, "BauteilVariante_ID") || !tx.schema.has_col(t, "Bauteil_ID") {
+            continue;
+        }
+        let found = crud::lock_where(tx, t, "BauteilVariante_ID = ?", &[Value::Int(id)]).await?;
+        let mut n = 0;
+        for r in found {
+            if let Some(rid) = r.int("id") {
+                n += crud::update(tx, t, rid, &set).await?;
+            }
+        }
+        if n > 0 {
+            rows.insert((*t).to_string(), n);
+        }
+    }
+    crud::update(tx, "bauteilvariante", id, &set).await?;
+    Ok(Moved { variante_id: id, from_bauteil_id: from, to_bauteil_id: to, rows })
+}
+
+/// Moves all variants of part `from` to part `to` in one transaction (merging
+/// a duplicate). The emptied part is not deleted.
+pub async fn merge_part(db: &Db, actor: &Actor, from: i64, to: i64) -> Result<Vec<Moved>> {
+    if from == to {
+        return Err(invalid("Bauteil kann nicht mit sich selbst zusammengeführt werden"));
+    }
+    super::stock::retrying(|| async {
+        let mut tx = db.begin_stock(&actor.user).await?;
+        lock_parts(&mut tx, from, to).await?;
+        // the source is locked: no variant can be added or moved away meanwhile
+        let ids: Vec<i64> = tx
+            .query("SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ? ORDER BY ID", &[Value::Int(from)])
+            .await?
+            .iter()
+            .filter_map(|r| r.int("id"))
+            .collect();
+        let mut out = Vec::new();
+        for v in ids {
+            out.push(move_in_tx(&mut tx, v, from, to).await?);
+        }
+        tx.commit().await?;
+        Ok(out)
+    })
+    .await
 }
 
 pub async fn delete_variant(db: &Db, actor: &Actor, id: i64) -> Result<()> {
