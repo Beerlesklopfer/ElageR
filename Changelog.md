@@ -10,6 +10,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - `delete_supplier_offer`: Angebot löschen; abgelehnt, solange eine nicht archivierte Bestellzeile es verwendet (Lieferant 1 oder 2). Dieselbe Prüfung gilt jetzt auch für `DELETE /api/suppliers/{id}` (Oberfläche), das vorher ohne Prüfung löschte.
 - `update_order`: Menge (VPE), Status, Bestellnummer des Lieferanten (`Auftrag`, bündelt die Zeilen einer Bestellung), Bemerkung und Angebot (`supplier_offer_id`, eines der Variante; Bestellnummer, VPE, Preis und Rabatt werden wie beim Anlegen übernommen) einer Bestellzeile ändern; Summen (GPreis) werden neu berechnet. Nicht für archivierte Zeilen; die Menge nicht unter das schon Eingelagerte, das Angebot nicht mehr nach dem ersten Wareneingang.
 - 62 Werkzeuge.
+- Nach Review: Angebote werden beim Zuordnen zu einer Bestellzeile (auch beim Anlegen) gesperrt und beim Löschen exklusiv gesperrt, bevor die Prüfung läuft; so kann unter PostgreSQL/MySQL keine Bestellzeile auf ein gerade gelöschtes Angebot zeigen. `update_order` lehnt Angebote ohne Preis und von gesperrten Lieferanten ab und passt bei schon eingelagerten Zeilen den Status an die neue Menge an (eingelagert/Teillieferung). `update_supplier_offer` zieht EleLas „Preis je Menge“ (EPreisM) mit dem neuen Preis nach.
 
 ### 2026-12-09 – KiCad-Symbol und Footprints über die KI pflegen (PR `feat/cad-felder`)
 

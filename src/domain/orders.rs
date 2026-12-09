@@ -211,6 +211,14 @@ pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated
         }
     }
     let mut tx = db.begin(&actor.user).await?;
+    // the chosen offers must still exist; the share lock keeps them until commit
+    // (delete_supplier locks exclusively and then looks for order lines)
+    for b in &best {
+        let oid = b.int("id").unwrap_or(0);
+        if crud::lock_ref(&mut tx, "bauteiladr", oid).await?.is_none() {
+            return Err(conflict(format!("Angebot #{oid} wurde gerade gelöscht – bitte erneut versuchen")));
+        }
+    }
     let id = crud::insert(&mut tx, "bestellen", &d).await?;
     tx.commit().await?;
     Ok(OrderCreated {
@@ -276,6 +284,15 @@ pub async fn change_line(db: &Db, actor: &Actor, id: i64, c: &LineChange) -> Res
             return Err(conflict(format!("Bestellposition #{id}: {stored} VPE sind schon eingelagert, die Menge kann nicht kleiner werden")));
         }
         d.insert("menge".into(), Value::Float(m));
+        // as receive does: with stock already stored the status follows the quantity
+        let st = o.int("status");
+        if c.status.is_none() && stored > 0.0 && matches!(st, Some(BEST_EINGELAGERT) | Some(BEST_TEILLIEFERUNG)) {
+            let new = if stored >= m { BEST_EINGELAGERT } else { BEST_TEILLIEFERUNG };
+            if Some(new) != st {
+                d.insert("status".into(), Value::Int(new));
+                d.insert("sdatum".into(), Value::Text(today().format("%Y-%m-%d").to_string()));
+            }
+        }
     }
     if let Some(st) = c.status {
         if !codes::BESTELL_STATUS.iter().any(|x| x.code == st) {
@@ -302,15 +319,25 @@ pub async fn change_line(db: &Db, actor: &Actor, id: i64, c: &LineChange) -> Res
         if stored > 0.0 {
             return Err(conflict(format!("Bestellposition #{id} ist schon (teilweise) eingelagert; das Angebot bleibt")));
         }
+        // share lock: the offer cannot be deleted before this line is committed
+        if crud::lock_ref(&mut tx, "bauteiladr", aid).await?.is_none() {
+            return Err(not_found(format!("Angebot #{aid} nicht gefunden")));
+        }
         let a = tx
             .query_one(
-                "SELECT a.*, l.Rabatt AS adr_rabatt FROM bauteiladr a LEFT JOIN adr l ON l.ID = a.Adr_ID WHERE a.ID = ?",
+                "SELECT a.*, l.Rabatt AS adr_rabatt, l.Gesperrt AS adr_gesperrt FROM bauteiladr a LEFT JOIN adr l ON l.ID = a.Adr_ID WHERE a.ID = ?",
                 &[Value::Int(aid)],
             )
             .await?
             .ok_or_else(|| not_found(format!("Angebot #{aid} nicht gefunden")))?;
         if a.int("bauteilvariante_id") != o.int("bauteilvariante_id") {
             return Err(invalid(format!("Angebot #{aid} gehört nicht zur Variante dieser Bestellposition")));
+        }
+        if a.int("adr_gesperrt").unwrap_or(0) != 0 {
+            return Err(conflict(format!("Der Lieferant von Angebot #{aid} ist gesperrt")));
+        }
+        if a.float("epreis").is_none() {
+            return Err(invalid(format!("Angebot #{aid} hat keinen Preis – erst den Preis eintragen")));
         }
         let vpe = a.float("vpemenge").filter(|v| *v > 0.0).unwrap_or(1.0);
         let rab = a.float("rabatt").or(a.float("adr_rabatt"));

@@ -659,7 +659,13 @@ pub fn normalize_supplier(data: &mut Data, existing: Option<&Row>) {
 /// still refers to it (as supplier 1 or 2): change that line's offer first.
 pub async fn delete_supplier(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     let mut tx = db.begin(&actor.user).await?;
-    if crud::lock_row(&mut tx, "bauteiladr", id).await?.is_none() {
+    // exclusive lock first: writers that put the offer on an order line hold a
+    // key-share lock (crud::lock_ref), which FOR NO KEY UPDATE would not wait for
+    let excl = match tx.backend {
+        crate::db::Backend::Sqlite => "",
+        _ => " FOR UPDATE",
+    };
+    if tx.query(&format!("SELECT ID FROM bauteiladr WHERE ID = ?{excl}"), &[Value::Int(id)]).await?.is_empty() {
         return Err(not_found(format!("Angebot #{id} nicht gefunden")));
     }
     let used = tx

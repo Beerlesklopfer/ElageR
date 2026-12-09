@@ -941,6 +941,14 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             if d.is_empty() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
             }
+            // EleLa's "price per quantity" (EPreisM / MengeEP) stays in step with the new price
+            if let Some(ep) = d.get("epreis").and_then(Value::as_f64) {
+                let old = crate::db::crud::get(db, "bauteiladr", id).await?.unwrap_or_default();
+                if old.float("epreism").is_some() {
+                    let mp = old.float("mengeep").filter(|m| *m > 0.0).unwrap_or(1.0);
+                    d.insert("epreism".into(), Value::Float(ep * mp));
+                }
+            }
             parts::upsert_supplier(db, &actor, Some(id), d).await?;
             json!({"id": id, "offer": crate::db::crud::get(db, "bauteiladr", id).await?})
         }
@@ -1564,6 +1572,18 @@ mod tests {
         assert!(other.int("bauteilvariante_id") == Some(var));
         let (err, v) = call(&st, "update_order", json!({"order_id": line, "supplier_offer_id": 999999})).await;
         assert!(err, "{v}");
+        // an offer without a price is refused (create never picks one either)
+        let (err, v) = call(&st, "add_supplier_offer", json!({"variant_id": var, "supplier_id": ali, "order_no": "ohne Preis"})).await;
+        assert!(!err, "{v}");
+        let (err, v) = call(&st, "update_order", json!({"order_id": line, "supplier_offer_id": v["id"]})).await;
+        assert!(err && v.as_str().unwrap().contains("keinen Preis"), "{v}");
+        // EleLa's price per quantity follows a new price
+        let mut tx = st.db.begin("t").await.unwrap();
+        crate::db::crud::update(&mut tx, "bauteiladr", offer2, &crate::data! {"epreism" => 35.0, "mengeep" => 10.0}).await.unwrap();
+        tx.commit().await.unwrap();
+        let (err, v) = call(&st, "update_supplier_offer", json!({"offer_id": offer2, "unit_price": 3.0})).await;
+        assert!(!err, "{v}");
+        assert_eq!((v["offer"]["epreis"].as_f64(), v["offer"]["epreism"].as_f64()), (Some(3.0), Some(30.0)));
         let (err, v) = call(&st, "delete_supplier_offer", json!({"offer_id": offer1})).await;
         assert!(!err, "{v}");
         assert!(crate::db::crud::get(&st.db, "bauteiladr", offer1).await.unwrap().is_none());
