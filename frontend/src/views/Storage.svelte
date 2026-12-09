@@ -1,7 +1,8 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
-  import { partClick } from '../lib/partpopup.svelte.js';
+  import { partClick, closePart } from '../lib/partpopup.svelte.js';
+  import Window from '../components/Window.svelte';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { qty, pic } from '../lib/format.js';
@@ -12,6 +13,7 @@
   import Photo from '../components/Photo.svelte';
   import PhotoManager from '../components/PhotoManager.svelte';
   import StockDialog from '../components/StockDialog.svelte';
+  import { parseSize, formatSize } from '../lib/boxsize.js';
 
   let boxes = $state([]);
   let filter = $state('');
@@ -23,6 +25,7 @@
   let stockMode = $state('in');
   let stockEntry = $state(null);
   let hover = $state(null);
+  let drawerNr = $state(null);
 
   // route.id: box id, "0" = entries without box
   const sel = $derived(route.id !== null && route.id !== undefined ? Number(route.id) : null);
@@ -74,11 +77,11 @@
   // an entry sits in the drawer its compartment number (Lagernr) names.
   const sorter = $derived.by(() => {
     if (grid || !box) return null;
-    // Only a bare "C x R": no decimals, no third dimension, no unit (outer sizes like "20x10x5 cm").
-    const m = /(?<![\d.,])(\d+)\s*[x×*]\s*(\d+)(?![\d.,]|\s*[x×*]\s*\d|\s*(?:mm|cm|m)\b)/i.exec(box.groesse ?? '');
-    if (!m) return null;
-    const cols = Number(m[1]), rows = Number(m[2]);
+    // Groesse: "5x10 Einschübe, 230x420 mm" (see lib/boxsize.js).
+    const { cols, rows, w, h } = parseSize(box.groesse);
     if (!cols || !rows || cols > 20 || rows > 40) return null;
+    // With the front size known, drawers keep their real proportions (width : height).
+    const ar = w > 0 && h > 0 ? Math.min(6, Math.max(0.3, (w / cols) / (h / rows))) : null;
     const n = cols * rows;
     const width = Math.max(2, String(n).length);
     const cells = Array.from({ length: n }, (_, i) => ({ nr: String(i + 1).padStart(width, '0'), items: [] }));
@@ -92,14 +95,22 @@
     for (const c of cells) c.label = c.items.map((e) => e.bezeichnung?.trim()).find(Boolean) ?? '';
     // Contents that fit no drawer at all mean the size is not a drawer layout.
     if (contents.length && rest.length === contents.length) return null;
-    return { cols, rows, cells, rest };
+    // The whole front should about fit the screen height (width = 80vh × w : h), but never
+    // narrower than the drawers' minimum width (120px each, 6px gaps, 10px padding).
+    const minW = cols * 120 + (cols - 1) * 6 + 20;
+    const fit = w > 0 && h > 0 ? `min(1100px, max(${minW}px, calc(80vh * ${(w / h).toFixed(3)})))` : null;
+    return { cols, rows, cells, rest, ar, fit };
   });
 
   const boxFields = $derived([
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
     { key: 'nummer', label: t('storage.number') },
     { key: 'lagerort', label: t('storage.location') },
-    { key: 'groesse', label: t('storage.size') },
+    { key: 'g_w', label: t('storage.front_w'), type: 'number' },
+    { key: 'g_h', label: t('storage.front_h'), type: 'number' },
+    { key: 'g_cols', label: t('storage.drawer_cols'), type: 'int' },
+    { key: 'g_rows', label: t('storage.drawer_rows'), type: 'int' },
+    { key: 'g_text', label: t('storage.size'), hint: t('storage.size_hint'), wide: true },
     { key: 'posx', label: t('storage.box_pos_x'), type: 'int' },
     { key: 'posy', label: t('storage.box_pos_y'), type: 'int' },
     { key: 'barcode', label: t('variant.barcode') },
@@ -108,11 +119,23 @@
     { key: 'info', label: t('common.info'), wide: true },
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
   ]);
+  // The size fields are parts of Groesse; they are shown apart and written back as one text.
+  const withSize = (k) => {
+    const p = parseSize(k.groesse);
+    return { ...k, g_w: p.w, g_h: p.h, g_cols: p.cols, g_rows: p.rows, g_text: p.text };
+  };
   function newBox() { editId = null; boxValues = {}; boxOpen = true; }
   async function editBox() {
-    try { boxValues = await api.get(`/t/kiste/${sel}`); editId = sel; boxOpen = true; } catch (e) { fail(e); }
+    try { boxValues = withSize(await api.get(`/t/kiste/${sel}`)); editId = sel; boxOpen = true; } catch (e) { fail(e); }
   }
-  async function saveBox(v) {
+  async function saveBox(input) {
+    const v = { ...input };
+    const keys = ['g_w', 'g_h', 'g_cols', 'g_rows', 'g_text'];
+    if (keys.some((k) => k in v)) {
+      const all = { ...boxValues, ...v };
+      v.groesse = formatSize({ w: all.g_w, h: all.g_h, cols: all.g_cols, rows: all.g_rows, text: all.g_text ?? '' }) || null;
+    }
+    for (const k of keys) delete v[k];
     try {
       if (editId) await api.put(`/t/kiste/${editId}`, v);
       else { const r = await api.post('/t/kiste', v); go('storage', r.id); }
@@ -123,6 +146,23 @@
     if (!confirm(t('common.confirm_delete', { name: box?.bezeichnung }))) return;
     try { await api.del(`/t/kiste/${sel}`); toast(t('common.deleted')); go('storage'); loadBoxes(); } catch (e) { fail(e); }
   }
+  // A drawer opened as a window: box / drawer, and a part from it opens on top as box / drawer / part.
+  const drawer = $derived(sorter && drawerNr ? (sorter.cells.find((c) => c.nr === drawerNr) ?? null) : null);
+  let drawerOpen = $state(false);
+  $effect(() => { if (!drawerOpen) drawerNr = null; });
+  $effect(() => { sel; drawerOpen = false; });
+  function openDrawer(c) { drawerNr = c.nr; drawerOpen = true; }
+  const drawerTitle = (c) => `${t('storage.drawer')} ${c.nr}${c.label ? ' – ' + c.label : ''}`;
+  function trailFor(c, e) {
+    const boxName = box?.bezeichnung ?? '';
+    if (!c) return [{ label: boxName, onclick: closePart }, { label: e.bauteil }];
+    return [
+      { label: boxName, onclick: () => { closePart(); drawerOpen = false; } },
+      { label: drawerTitle(c), onclick: closePart },
+      { label: e.bauteil },
+    ];
+  }
+  const cellOf = (e) => sorter?.cells.find((c) => c.items.includes(e)) ?? null;
   function stock(mode, e) { stockMode = mode; stockEntry = { ...e, kiste: box?.bezeichnung }; stockOpen = true; }
   const low = (e) => e.mengemin > 0 && e.mengemin >= (e.menge ?? 0);
 </script>
@@ -186,12 +226,12 @@
       {/if}
 
       {#if sorter}
-        <div class="trayscroll"><div class="tray sorter" style:--cols={sorter.cols} role="list" aria-label={t('storage.drawers')}>
+        <div class="trayscroll" style:max-width={sorter.fit}><div class="tray sorter" style:--cols={sorter.cols} role="list" style:--ar={sorter.ar} class:prop={sorter.ar} aria-label={t('storage.drawers')}>
           {#each sorter.cells as c (c.nr)}
             <div class="cell drawer" role="listitem" aria-label={`${t('storage.drawer')} ${c.nr}${c.label ? ' – ' + c.label : ''}`} class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
-              <div class="dhead"><span class="dnr mono">{c.nr}</span>{#if c.label}<span class="dlabel">{c.label}</span>{/if}</div>
+              <button type="button" class="dhead" onclick={() => openDrawer(c)} title={drawerTitle(c)}><span class="dnr mono">{c.nr}</span>{#if c.label}<span class="dlabel">{c.label}</span>{/if}</button>
               {#each c.items as e (e.id)}
-                <a class="ditem" class:low={low(e)} href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh)} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} onfocus={() => (hover = e.id)} onblur={() => (hover = null)} title={`${e.bauteil} ${e.variante ?? ''} ${e.gehause ?? ''}`}>
+                <a class="ditem" class:low={low(e)} href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(c, e))} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} onfocus={() => (hover = e.id)} onblur={() => (hover = null)} title={`${e.bauteil} ${e.variante ?? ''} ${e.gehause ?? ''}`}>
                   <span class="cname">{e.bauteil}{#if e.gehause} <span class="dgeh">{e.gehause}</span>{/if}</span>
                   <span class="cqty mono">{qty(e.menge)}</span>
                 </a>
@@ -209,7 +249,7 @@
             {#each contents as e (e.id)}
               <tr class:low={low(e)} class:hl={e.id === hover} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)}>
                 <td><span class="mono">{e.lagernr ?? ''}</span>{#if e.lagerposx} <span class="muted mono">({e.lagerposx}/{e.lagerposy})</span>{/if}{#if e.bezeichnung}<div class="small muted">{e.bezeichnung}</div>{/if}</td>
-                <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh)}><strong>{e.bauteil}</strong></a></span></td>
+                <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(cellOf(e), e))}><strong>{e.bauteil}</strong></a></span></td>
                 <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
                 <td class="num mono strong">{qty(e.menge)}</td>
                 <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
@@ -231,6 +271,33 @@
   </section>
 </div>
 
+<Window bind:open={drawerOpen} width={820} trail={drawer ? [{ label: box?.bezeichnung ?? '', onclick: () => (drawerOpen = false) }, { label: drawerTitle(drawer) }] : []}>
+  {#if drawer}
+    {#if drawer.items.length}
+      <table class="data">
+        <thead><tr><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th></th></tr></thead>
+        <tbody>
+          {#each drawer.items as e (e.id)}
+            <tr class:low={low(e)}>
+              <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(drawer, e))}><strong>{e.bauteil}</strong></a></span></td>
+              <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
+              <td class="num mono strong">{qty(e.menge)}</td>
+              <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
+              <td class="num rowbtns">
+                <button class="btn small" onclick={() => stock('in', e)} title={t('storage.book_in')}>+</button>
+                <button class="btn small" onclick={() => stock('out', e)} title={t('storage.book_out')}>−</button>
+                <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
+                <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {:else}
+      <p class="empty">{t('storage.empty_drawer')}</p>
+    {/if}
+  {/if}
+</Window>
 <FormDialog bind:open={boxOpen} title={editId ? t('common.edit') : t('storage.new_box')} fields={boxFields} values={boxValues} onsave={saveBox} />
 <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} ondone={refresh} />
 
@@ -243,7 +310,7 @@
   .boxrow { display: flex; width: 100%; gap: var(--s2); align-items: baseline; text-align: left; border: 0; background: none; padding: 6px var(--s3); cursor: pointer; border-left: 3px solid transparent; white-space: normal; overflow-wrap: anywhere; }
   .boxrow:hover { background: #eef2f0; }
   .boxrow.sel { background: var(--copper-tint); border-left-color: var(--copper); }
-  .content { padding: var(--s5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-content: start; }
+  .content { padding: var(--s5); display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; gap: var(--s4); align-content: start; }
   .head { display: flex; gap: var(--s2); align-items: flex-start; }
 
   /* The compartment tray: a sorting box seen from above. */
@@ -262,10 +329,13 @@
   .cell.hl { box-shadow: inset 0 0 0 2px var(--copper); }
   .cell a { color: inherit; text-decoration: none; display: grid; gap: 2px; min-width: 0; }
   .trayscroll { overflow-x: auto; max-width: 1100px; }
-  .trayscroll .tray { width: max-content; min-width: 100%; max-width: none; box-sizing: border-box; }
+  .trayscroll .tray { min-width: min-content; max-width: none; box-sizing: border-box; }
   .tray.sorter { grid-template-columns: repeat(var(--cols), minmax(120px, 1fr)); }
   .drawer { align-content: start; min-height: 72px; }
-  .dhead { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+  .tray.sorter.prop .drawer { aspect-ratio: var(--ar); min-height: 0; }
+  .dhead { display: flex; gap: 6px; align-items: baseline; min-width: 0; border: 0; background: none; padding: 0; margin: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 2px; }
+  .dhead:hover .dnr { color: var(--copper-2); }
+  .dhead:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
   .dnr { font-size: 0.95rem; font-weight: 700; color: var(--ink-3); }
   .cell:not(.filled) .dnr { color: #9fb0ab; }
   .dlabel { font-size: 0.78rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
