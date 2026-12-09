@@ -256,6 +256,16 @@ Si le répertoire des projets est vide dans EleLa, on peut faire correspondre
 le paramètre substituable lui-même\~:
 .BR \(aq($P)=/srv/projects\(aq .
 .TP
+.BI \-\-manual\-dir " dossier"
+Dossier de cette machine que représente l'espace réservé
+.B ($H)
+d'EleLa (dossier des manuels). ElageR sert lui-même les manuels depuis ce
+dossier, les clients n'ont pas besoin d'accéder au partage ; le dossier
+compte comme
+.BR \-\-doc\-root .
+ElageR.ini :
+.BR "[Dateien] Handbuch" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP sur stdin/stdout, équivaut à la commande
 .BR mcp :
@@ -395,6 +405,13 @@ par le répertoire des composants, tous deux tirés de la table
 d'EleLa
 .RB ( VerzProjekt ,
 .BR VerzBauteil ).
+.B ($H)
+est remplacé par le dossier des manuels
+.RB ( \-\-manual\-dir ).
+Les chemins choisis dans l'interface sont enregistrés à nouveau sous la forme d'EleLa
+.RB ( ($H)\(rs... ,
+.BR \(rs\(rsPDC\(rs... ),
+afin qu'EleLa sous Windows puisse toujours les lire.
 .IP 2. 4
 La première correspondance
 .B \-\-path\-map

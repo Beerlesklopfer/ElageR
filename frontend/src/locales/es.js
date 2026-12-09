@@ -805,6 +805,8 @@ export default {
   'ini.elager.Server.Token': "Token de acceso",
   'ini.elager.Dateien.DocRoot': "Carpetas compartidas",
   'ini.elager.Dateien.PathMap': "Traducción de rutas",
+  'ini.elager.Dateien.Handbuch': "Carpeta de manuales",
+  'ini.elager.Dateien.Handbuch.hint': "Carpeta local que representa ($H) de EleLa. ElageR sirve los manuales desde ella.",
   'ini.elager.Mouser.ApiKey': "Clave de la API de búsqueda",
   'ini.elager.DigiKey.ClientId': "ID de cliente",
   'ini.elager.DigiKey.ClientSecret': "Secreto de cliente",

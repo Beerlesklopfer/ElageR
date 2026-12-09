@@ -85,3 +85,9 @@ export const fileUrl = (path, zip = false) => {
   if (readKey()) p.set('token', readKey());
   return `/api/files${zip ? '/zip' : ''}?${p}`;
 };
+
+// EleLa form of a path chosen on the server (($H)\…, \\PDC\…) for the database;
+// unchanged when the server cannot tell
+export async function storedPath(path) {
+  try { return (await api.get(`/files/stored${qs({ path })}`)).stored ?? path; } catch { return path; }
+}

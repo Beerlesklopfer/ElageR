@@ -34,7 +34,7 @@ ElageR liest die Verbindung direkt aus der `EleLa.ini` (`[DB] Protocol/HostName/
 | `IDGUIDT` | Double | Zeitpunkt der letzten Änderung als Delphi-`TDateTime`: Tage seit 30.12.1899, Bruchteil = Uhrzeit (44228,75885 = 01.02.2021 18:12:44) |
 | `AendDatum` | DATETIME | Zeitpunkt der letzten Änderung, Lokalzeit, `YYYY-MM-DD HH:MM:SS.zzz` |
 | `Geloescht` | Integer | Löschkennzeichen für Abgleich; meist NULL, EleLa löscht physisch |
-| `Handbuch` | VARCHAR(250) | Pfad oder URL zu Datenblatt/Dokument; `($P)` = Projektverzeichnis |
+| `Handbuch` | VARCHAR(250) | Pfad oder URL zu Datenblatt/Dokument; `($P)` = Projektverzeichnis, `($H)` = Handbuch-Ordner (`--manual-dir`) |
 | `Info`, `Bemerkung`, `Kennz`, `OptA/B/C` | – | Freitext, frei nutzbare Zahl, frei nutzbare Optionen |
 | `TecData` | JSON | Technische Daten (Felddefinition in `param`, ParNr 23) |
 

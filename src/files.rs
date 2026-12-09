@@ -10,6 +10,12 @@
 //! 2. `--path-map FROM=TO` rewrites prefixes (case-insensitive, `\` and `/` equal).
 //! 3. The result must lie inside one of the `--doc-root` directories (after resolving
 //!    symlinks and `..`). Without `--doc-root` no file is served at all.
+//!
+//! `($H)` stands for the manuals folder (`--manual-dir`, ElageR.ini `[Dateien] Handbuch`),
+//! a local folder of the machine ElageR runs on; it is a document root by itself.
+//! Clients never see local paths: they ask for the EleLa path and ElageR serves the
+//! file, so `/` versus `\` is settled here, per platform. Paths chosen on the server
+//! go back into the database in EleLa's form ([`FileAccess::stored`]).
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +28,8 @@ pub struct FileAccess {
     /// Read-only copies of released project revisions (ElageR's cache), served
     /// like a document root but not offered as one.
     pub snapshots: Option<PathBuf>,
+    /// Canonical manuals folder that `($H)` stands for; also a document root.
+    pub handbuch: Option<PathBuf>,
 }
 
 /// Directory placeholders EleLa uses at the start of a path.
@@ -33,6 +41,32 @@ pub struct Placeholders {
 
 fn norm(s: &str) -> String {
     s.replace('\\', "/")
+}
+
+/// A path in the separators of this platform: `\` on Windows (`//PDC/x` becomes the
+/// UNC path `\\PDC\x`), `/` elsewhere.
+fn native(s: &str) -> String {
+    if cfg!(windows) {
+        s.replace('/', "\\")
+    } else {
+        s.to_string()
+    }
+}
+
+/// Path as text without Windows' verbatim prefix (`\\?\C:\…`, `\\?\UNC\srv\…`)
+/// that `canonicalize` adds there.
+fn plain(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or_else(|| s.into_owned())
+}
+
+/// EleLa's Windows forms: UNC, drive letter, placeholder.
+fn windows_form(p: &str) -> bool {
+    let b = p.as_bytes();
+    p.starts_with("//") || p.starts_with("($") || (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic())
 }
 
 /// Case-insensitive prefix test that never cuts inside a UTF-8 character.
@@ -59,7 +93,8 @@ impl FileAccess {
         }
         for m in maps {
             let (from, to) = m
-                .split_once('=')
+                // the last '=': EleLa paths may hold one (gvfs: smb-share:server=…,share=…)
+                .rsplit_once('=')
                 .ok_or_else(|| anyhow::anyhow!("--path-map erwartet VON=NACH, erhalten: {m}"))?;
             out.maps.push((norm(from.trim()), norm(to.trim())));
         }
@@ -69,6 +104,19 @@ impl FileAccess {
 
     pub fn enabled(&self) -> bool {
         !self.roots.is_empty()
+    }
+
+    /// Sets the manuals folder `($H)` and serves it as a document root.
+    pub fn with_handbuch(mut self, dir: &Path) -> anyhow::Result<FileAccess> {
+        let c = std::fs::canonicalize(dir).map_err(|e| anyhow::anyhow!("--manual-dir {}: {e}", dir.display()))?;
+        if !c.is_dir() {
+            anyhow::bail!("--manual-dir {} ist kein Verzeichnis", dir.display());
+        }
+        if !self.roots.contains(&c) {
+            self.roots.push(c.clone());
+        }
+        self.handbuch = Some(c);
+        Ok(self)
     }
 
     /// Enables the revision copies below `dir` (created if missing).
@@ -84,6 +132,12 @@ impl FileAccess {
         let mut s = raw.trim().trim_matches('"').to_string();
         if let Some(rest) = s.strip_prefix("file://") {
             s = rest.to_string();
+        }
+        if starts_with_ci(&s, "($H)") {
+            if let Some(h) = &self.handbuch {
+                let rest = s[4..].trim_start_matches(['\\', '/']);
+                s = format!("{}/{}", plain(h).trim_end_matches(['\\', '/']), rest);
+            }
         }
         for (token, val) in [("($P)", &ph.projekt), ("($B)", &ph.bauteil)] {
             if starts_with_ci(&s, token) {
@@ -104,8 +158,43 @@ impl FileAccess {
         if s.starts_with("($") {
             return None; // placeholder without value or mapping
         }
-        let p = PathBuf::from(s.trim_end_matches('/').to_string() + if s == "/" { "/" } else { "" });
+        let s = s.trim_end_matches('/').to_string() + if s == "/" { "/" } else { "" };
+        let p = PathBuf::from(native(&s));
         p.is_absolute().then_some(p)
+    }
+
+    /// The form a local path is stored in the database, readable by EleLa on Windows:
+    /// below the manuals folder `($H)\…`, below the project or parts folder `($P)\…` /
+    /// `($B)\…`, else the path a `--path-map` maps to it (`\\PDC\Users\…`, `H:\…`).
+    /// Windows forms get `\`. A path nothing applies to stays as it is.
+    pub fn stored(&self, local: &str, ph: &Placeholders) -> String {
+        let l = norm(&plain(Path::new(local.trim())));
+        let rel = |base: &str| -> Option<String> {
+            let b = base.trim_end_matches('/');
+            (!b.is_empty() && starts_with_dir_ci(&l, b)).then(|| l[b.len()..].trim_start_matches('/').to_string())
+        };
+        let join = |token: &str, rest: String| if rest.is_empty() { format!("{token}\\") } else { format!("{token}\\{}", rest.replace('/', "\\")) };
+        if let Some(rest) = self.handbuch.as_deref().and_then(|h| rel(&norm(&plain(h)))) {
+            return join("($H)", rest);
+        }
+        for (token, val) in [("($P)", &ph.projekt), ("($B)", &ph.bauteil)] {
+            let local_base = val.as_deref().filter(|v| !v.trim().is_empty()).and_then(|v| self.translate(v, &Placeholders::default()));
+            if let Some(rest) = local_base.and_then(|b| rel(&norm(&plain(&b)))) {
+                return join(token, rest);
+            }
+        }
+        let mut maps: Vec<&(String, String)> = self.maps.iter().collect();
+        maps.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+        for (from, to) in maps {
+            if let Some(rest) = rel(to) {
+                if from.starts_with("($") && from.len() == 4 {
+                    return join(from, rest);
+                }
+                let out = if rest.is_empty() { from.clone() } else { format!("{}/{rest}", from.trim_end_matches('/')) };
+                return if windows_form(from) { out.replace('/', "\\") } else { out };
+            }
+        }
+        local.trim().to_string()
     }
 
     /// Local, existing path inside a document root – or None.
@@ -347,22 +436,97 @@ mod tests {
         let ph = Placeholders { projekt: Some(r"\\PDC\Users\joerg\Projekte".into()), bauteil: None };
         assert_eq!(
             fa.translate(r"($P)\Demo Unterspannungswächter\", &ph),
-            Some(PathBuf::from("/srv/pdc/joerg/Projekte/Demo Unterspannungswächter"))
+            Some(PathBuf::from(native("/srv/pdc/joerg/Projekte/Demo Unterspannungswächter")))
         );
-        assert_eq!(fa.translate(r"h:\Joerg\x.pdf", &ph), Some(PathBuf::from("/mnt/h/Joerg/x.pdf")));
-        assert_eq!(fa.translate(r"//pdc/users/a.pdf", &ph), Some(PathBuf::from("/srv/pdc/a.pdf")));
+        assert_eq!(fa.translate(r"h:\Joerg\x.pdf", &ph), Some(PathBuf::from(native("/mnt/h/Joerg/x.pdf"))));
+        assert_eq!(fa.translate(r"//pdc/users/a.pdf", &ph), Some(PathBuf::from(native("/srv/pdc/a.pdf"))));
         // unknown or empty placeholder, relative paths → nothing
         assert_eq!(fa.translate(r"($B)\a.pdf", &ph), None);
         assert_eq!(fa.translate(r"($X)\a.pdf", &ph), None);
         assert_eq!(fa.translate("relativ/a.pdf", &ph), None);
         // umlaut right at the prefix boundary must not panic
-        assert_eq!(fa.translate(r"H:\Ändern\u.txt", &ph), Some(PathBuf::from("/mnt/h/Ändern/u.txt")));
+        assert_eq!(fa.translate(r"H:\Ändern\u.txt", &ph), Some(PathBuf::from(native("/mnt/h/Ändern/u.txt"))));
         assert_eq!(fa.translate("Ä", &ph), None);
         // folder boundary
-        assert_eq!(fa.translate(r"\\PDC\UsersOld\a.pdf", &ph), Some(PathBuf::from("//PDC/UsersOld/a.pdf")));
+        assert_eq!(fa.translate(r"\\PDC\UsersOld\a.pdf", &ph), Some(PathBuf::from(native("//PDC/UsersOld/a.pdf"))));
         // ($P) without value, but mapped
         let fb = FileAccess { roots: vec![], maps: vec![("($P)".into(), "/srv/proj".into())], ..Default::default() };
-        assert_eq!(fb.translate(r"($P)\X\a.pdf", &Placeholders::default()), Some(PathBuf::from("/srv/proj/X/a.pdf")));
+        assert_eq!(fb.translate(r"($P)\X\a.pdf", &Placeholders::default()), Some(PathBuf::from(native("/srv/proj/X/a.pdf"))));
+    }
+
+    #[test]
+    fn manuals_folder_and_stored_form() {
+        let base = std::env::temp_dir().join(format!("elager-handbuch-test-{}", std::process::id()));
+        let dir = base.join("Aktive Bauteile").join("74xxx");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join("sn74hct245.pdf");
+        std::fs::write(&pdf, b"%PDF").unwrap();
+        let fa = FileAccess::default().with_handbuch(&base).unwrap();
+        let h = fa.handbuch.clone().unwrap();
+        assert!(fa.enabled(), "the manuals folder is a document root");
+        let ph = Placeholders::default();
+        let want = std::fs::canonicalize(&pdf).unwrap();
+        // every form EleLa stored resolves to the same local file, on every platform
+        for raw in [
+            r"($H)\Aktive Bauteile\74xxx\sn74hct245.pdf",
+            "($H)/Aktive Bauteile/74xxx/sn74hct245.pdf",
+            r"($h)\Aktive Bauteile\74xxx\sn74hct245.pdf",
+        ] {
+            assert_eq!(fa.resolve(raw, &ph).as_deref(), Some(want.as_path()), "{raw}");
+        }
+        // a share path mapped onto ($H) needs no second mapping
+        let fm = FileAccess { maps: vec![("//PDC/Users/joerg/EleLa/Bauteile".into(), norm(&plain(&h)))], ..fa.clone() };
+        assert_eq!(fm.resolve(r"\\PDC\Users\joerg\EleLa\Bauteile\Aktive Bauteile\74xxx\sn74hct245.pdf", &ph).as_deref(), Some(want.as_path()));
+        // back into the database: EleLa's form with backslashes
+        assert_eq!(fa.stored(&want.to_string_lossy(), &ph), r"($H)\Aktive Bauteile\74xxx\sn74hct245.pdf");
+        assert_eq!(fa.stored(&h.to_string_lossy(), &ph), r"($H)\");
+        // nothing applies: unchanged
+        assert_eq!(fa.stored("/elsewhere/x.pdf", &ph), "/elsewhere/x.pdf");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn stored_form_through_maps_and_placeholders() {
+        let fa = FileAccess {
+            maps: vec![
+                ("//PDC/Users".into(), "/srv/pdc".into()),
+                ("H:".into(), "/mnt/h".into()),
+                ("/run/user/1000/gvfs/smb-share:server=pdc.local,share=users".into(), "/srv/pdc".into()),
+            ],
+            ..Default::default()
+        };
+        let ph = Placeholders { projekt: Some(r"\\PDC\Users\joerg\Projekte".into()), bauteil: None };
+        assert_eq!(fa.stored("/srv/pdc/joerg/Projekte/Demo/a.pdf", &ph), r"($P)\Demo\a.pdf");
+        assert_eq!(fa.stored("/mnt/h/Joerg/x.pdf", &ph), r"H:\Joerg\x.pdf");
+        // the longest local prefix wins; equal length: the first map
+        assert_eq!(fa.stored("/srv/pdc/anna/b.pdf", &ph), r"\\PDC\Users\anna\b.pdf");
+        // a map whose FROM holds '=' (gvfs) is split at the last one
+        let fg = FileAccess::new(&[], &["/run/user/1000/gvfs/smb-share:server=pdc.local,share=users=/srv/pdc".into()]).unwrap();
+        assert_eq!(fg.maps, vec![("/run/user/1000/gvfs/smb-share:server=pdc.local,share=users".to_string(), "/srv/pdc".to_string())]);
+        // the gvfs form of a stored path resolves like the share
+        assert_eq!(
+            fa.translate("/run/user/1000/gvfs/smb-share:server=pdc.local,share=users/Joerg//EleLa/x.pdf", &ph),
+            Some(PathBuf::from(native("/srv/pdc/Joerg//EleLa/x.pdf")))
+        );
+    }
+
+    #[test]
+    fn windows_forms_and_verbatim_prefix() {
+        assert!(windows_form("//PDC/Users") && windows_form("H:") && windows_form("($H)"));
+        assert!(!windows_form("/srv/pdc") && !windows_form("relativ"));
+        assert_eq!(plain(Path::new(r"\\?\UNC\PDC\Users\x")), r"\\PDC\Users\x");
+        assert_eq!(plain(Path::new(r"\\?\C:\Daten")), r"C:\Daten");
+        assert_eq!(plain(Path::new("/srv/pdc")), "/srv/pdc");
+        let fa = FileAccess { maps: vec![("//PDC/Users".into(), "C:/Daten".into())], ..Default::default() };
+        // a Windows server: the canonical form \\?\C:\… maps back to the share
+        assert_eq!(fa.stored(r"\\?\C:\Daten\joerg\a.pdf", &Placeholders::default()), r"\\PDC\Users\joerg\a.pdf");
+        #[cfg(windows)]
+        {
+            let fu = FileAccess::default();
+            // UNC with forward slashes becomes a real UNC path
+            assert_eq!(fu.translate("//PDC/Users/a.pdf", &Placeholders::default()), Some(PathBuf::from(r"\\PDC\Users\a.pdf")));
+            assert_eq!(fu.translate(r"H:\Joerg\x.pdf", &Placeholders::default()), Some(PathBuf::from(r"H:\Joerg\x.pdf")));
+        }
     }
 
     #[test]

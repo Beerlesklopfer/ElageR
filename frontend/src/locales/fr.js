@@ -805,6 +805,8 @@ export default {
   'ini.elager.Server.Token': "Jeton d’accès",
   'ini.elager.Dateien.DocRoot': "Dossiers partagés",
   'ini.elager.Dateien.PathMap': "Traduction de chemins",
+  'ini.elager.Dateien.Handbuch': "Dossier des manuels",
+  'ini.elager.Dateien.Handbuch.hint': "Dossier local que représente ($H) d'EleLa. ElageR sert lui-même les manuels depuis ce dossier.",
   'ini.elager.Mouser.ApiKey': "Clé de l’API de recherche",
   'ini.elager.DigiKey.ClientId': "ID client",
   'ini.elager.DigiKey.ClientSecret': "Secret client",

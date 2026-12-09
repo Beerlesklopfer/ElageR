@@ -50,6 +50,9 @@ struct Cli {
     /// Translate EleLa paths, e.g. `\\PDC\Users=/mnt/pdc`; repeatable.
     #[arg(long = "path-map", global = true, value_name = "FROM=TO")]
     path_map: Vec<String>,
+    /// Manuals folder on this machine that EleLa's `($H)` stands for; served like a --doc-root.
+    #[arg(long = "manual-dir", global = true, value_name = "DIR")]
+    manual_dir: Option<PathBuf>,
     /// MCP server on stdin/stdout only (same as the `mcp` command): never starts
     /// the HTTP server and never detaches. For Claude Code, Claude Desktop & co.
     #[arg(short = 'm', long = "mcp", global = true)]
@@ -203,6 +206,9 @@ fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
     }
     if cli.path_map.is_empty() {
         cli.path_map = ini.list("Dateien", "PathMap");
+    }
+    if cli.manual_dir.is_none() {
+        cli.manual_dir = ini.get("Dateien", "Handbuch").filter(|v| !v.trim().is_empty()).map(rel);
     }
     cli.readonly |= ini.flag("Server", "Readonly");
     if cli.cmd.is_none() {
@@ -405,6 +411,9 @@ async fn run(mut cli: Cli) -> Result<()> {
     };
 
     let mut files = files::FileAccess::new(&cli.doc_root, &cli.path_map)?;
+    if let Some(d) = &cli.manual_dir {
+        files = files.with_handbuch(d)?;
+    }
     if files.enabled() {
         files = files.with_snapshots(&kicadapp::cache_dir().join("revisions"));
     }
@@ -603,6 +612,9 @@ fn serve_passthrough(cli: &Cli) -> (Vec<std::ffi::OsString>, Vec<(&'static str, 
     }
     for m in &cli.path_map {
         opt("--path-map", m.into());
+    }
+    if let Some(d) = &cli.manual_dir {
+        opt("--manual-dir", abs(d));
     }
     if let Some(b) = cli.bind {
         opt("--bind", b.to_string().into());

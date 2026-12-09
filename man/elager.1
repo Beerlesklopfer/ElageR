@@ -254,6 +254,15 @@ If the project directory in EleLa is empty, the placeholder itself can be
 mapped:
 .BR \(aq($P)=/srv/projects\(aq .
 .TP
+.BI \-\-manual\-dir " dir"
+Folder on this machine that EleLa's placeholder
+.B ($H)
+stands for (the manuals folder). ElageR serves the manuals from it itself,
+so clients need no access to the share; the folder counts as a
+.BR \-\-doc\-root .
+ElageR.ini:
+.BR "[Dateien] Handbuch" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP on stdin/stdout, the same as the
 .B mcp
@@ -393,6 +402,13 @@ by the parts directory, both taken from EleLa's
 table
 .RB ( VerzProjekt ,
 .BR VerzBauteil ).
+.B ($H)
+is replaced by the manuals folder
+.RB ( \-\-manual\-dir ).
+Paths chosen in the GUI are stored in EleLa's form again
+.RB ( ($H)\(rs... ,
+.BR \(rs\(rsPDC\(rs... ),
+so EleLa on Windows keeps reading them.
 .IP 2. 4
 The first matching
 .B \-\-path\-map
