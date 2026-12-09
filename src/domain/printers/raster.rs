@@ -97,7 +97,8 @@ const QL_MEDIA: &[(u8, u8, u32, u32, u32)] = &[
     (38, 0, 413, 295, 0),
     (50, 0, 554, 154, 0),
     // DK-N55224 (cardboard) runs slightly askew: brother_ql's 590 dots reach the very
-    // first head dot, and the edge prints off the tape (seen on a QL-720NW). 3 mm in.
+    // first head dot, and the edge prints off the tape (seen on a QL-720NW). 3 mm in:
+    // deliberately not Brother's value, do not reset it to 590 (the right edge stays at head dot 589).
     (54, 0, 554, 130, 0),
     (62, 0, 696, 12, 0),
     (17, 54, 165, 555, 566),
