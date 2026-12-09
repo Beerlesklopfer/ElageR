@@ -348,7 +348,7 @@ export default {
   'camera.none': "Keine Kamera gefunden.",
   'camera.chip': "Kamera an",
   'camera.chip_active': "KI fotografiert",
-  'camera.chip_hint': "Die KI kann über die Kamera Bilder abrufen (abschaltbar hier im Popup).",
+  'camera.chip_hint': "Die KI kann über die Kamera Bilder abrufen (abschaltbar über diesen Knopf).",
   'camera.fallback': "Kamera {n}",
   'camera.err_denied': "Kamerazugriff im Browser nicht erlaubt",
   'camera.err_busy': "Kamera wird von einem anderen Programm benutzt",

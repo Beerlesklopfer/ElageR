@@ -348,7 +348,7 @@ export default {
   'camera.none': "Nenhuma câmara encontrada.",
   'camera.chip': "Câmara ligada",
   'camera.chip_active': "A IA tira uma foto",
-  'camera.chip_hint': "A IA pode obter imagens da câmara (desativável nesta janela).",
+  'camera.chip_hint': "A IA pode obter imagens da câmara (desativável com este botão).",
   'camera.fallback': "Câmara {n}",
   'camera.err_denied': "O navegador não permite o acesso à câmara",
   'camera.err_busy': "A câmara está a ser usada por outro programa",

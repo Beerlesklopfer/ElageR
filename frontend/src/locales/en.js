@@ -348,7 +348,7 @@ export default {
   'camera.none': "No camera found.",
   'camera.chip': "Camera on",
   'camera.chip_active': "AI takes a picture",
-  'camera.chip_hint': "The AI can fetch pictures from the camera (switch off in this popup).",
+  'camera.chip_hint': "The AI can fetch pictures from the camera (switch off with this button).",
   'camera.fallback': "Camera {n}",
   'camera.err_denied': "Camera access not allowed in the browser",
   'camera.err_busy': "Camera is used by another program",
