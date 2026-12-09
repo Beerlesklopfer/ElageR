@@ -270,6 +270,7 @@ pub fn router(state: Shared) -> Router {
         .route("/board3d", get(board3d))
         .route("/gerbers", get(gerbers))
         .route("/projects/{id}/bom", post(project_bom).layer(axum::extract::DefaultBodyLimit::max(kicad_body_limit())))
+        .route("/projects/{id}/assign", post(project_assign))
         .route("/positions", post(create_position))
         .route("/positions/{id}", put(update_position).delete(delete_position))
         .route("/search", get(do_search))
@@ -665,6 +666,25 @@ async fn create_position(State(st): State<Shared>, User(a): User, Json(b): Json<
 async fn update_position(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
     projects::upsert_position(&st.db, &a, Some(id), data_from_json(&b)?).await?;
     Ok(ok())
+}
+
+/// Links positions to a variant: `{"positions": [ids], "variante_id": id}`;
+/// `"variante_id": null` removes the link (the key must be there).
+async fn project_assign(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    let ids = b
+        .get("positions")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| domain::invalid("positions: Liste von Positionsnummern"))?
+        .iter()
+        .map(|x| x.as_i64().ok_or_else(|| domain::invalid(format!("positions: {x} ist keine Positionsnummer"))))
+        .collect::<anyhow::Result<Vec<i64>>>()?;
+    let vid = match b.get("variante_id") {
+        Some(serde_json::Value::Null) => None,
+        Some(v) => Some(v.as_i64().ok_or_else(|| domain::invalid("variante_id: Variantennummer oder null"))?),
+        None => return Err(domain::invalid("variante_id fehlt (null löst die Zuordnung)").into()),
+    };
+    let n = projects::assign_positions(&st.db, &a, id, &ids, vid).await?;
+    Ok(Json(json!({"changed": n})))
 }
 
 async fn delete_position(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {

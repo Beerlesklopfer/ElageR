@@ -88,6 +88,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "project_files", description: "Files in the project folder (projekt.Handbuch), recursive, each with kind pdf|kicad|gerber|image|cad|doc|archive|other. Optional kind filter. With version_id (from project_revisions): the files of that released version (its git tag) from a read-only copy, so read_file reads the released state. Needs a server started with --doc-root.", schema: || obj(json!({"project_id": {"type": "integer"}, "version_id": {"type": "integer"}, "kind": {"type": "string", "enum": ["pdf", "kicad", "gerber", "image", "cad", "doc", "archive", "other"]}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "read_file", description: "Text content of a document file (KiCad schematic/PCB, Gerber, CSV, TXT …) by path as returned by project_files or stored in EleLa. Max 512 KiB; binary files (PDF, images) are refused.", schema: || obj(json!({"path": {"type": "string"}}), &["path"]), read_only: true, destructive: false },
         Tool { name: "get_project", description: "Project with its BOM positions and available stock per position, its path in the project tree (pfad, root first), its direct sub-projects (kinder) and whether it is frozen.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "assign_positions", description: "Link BOM positions of a project to a part variant (search → get_part for the variant id), e.g. all 10k resistors at once; variant_id null removes the link. Only the project's current, editable positions; all or nothing. Returns the number of changed positions.", schema: || obj(json!({"project_id": {"type": "integer"}, "position_ids": {"type": "array", "items": {"type": "integer"}}, "variant_id": {"type": ["integer", "null"]}}), &["project_id", "position_ids", "variant_id"]), read_only: false, destructive: false },
         Tool { name: "project_revisions", description: "Revisions of a project (EleLa projektversion, each tagged v<Version>-<Revision> in the project folder's git repository): versions with status, tag and commit, the repository state (branch, uncommitted changes, tags) and whether the project is frozen. With version_id: the BOM positions as frozen in that version.", schema: || obj(json!({"project_id": {"type": "integer"}, "version_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "release_project_revision", description: "Release a revision: requires a clean git working tree (without_tag: freeze without tag) in the project folder; creates the annotated tag v<version>-<revision>, a projektversion row and freezes the project and its BOM (no changes until start_new_revision). Projects without a folder are frozen without a tag. Ask the user before calling. Status: 0 not released, 1 release active, 2 released (default), 3 prototype, 4 cancelled, 5 locked.", schema: || obj(json!({"project_id": {"type": "integer"}, "version": {"type": "string", "description": "e.g. 1.0"}, "revision": {"type": "string", "description": "e.g. A"}, "name": {"type": "string"}, "description": {"type": "string"}, "editor": {"type": "string"}, "status": {"type": "integer"}, "without_tag": {"type": "boolean", "description": "freeze in the database only, without git tag (only when the user agreed)"}}), &["project_id", "version", "revision"]), read_only: false, destructive: false },
         Tool { name: "start_new_revision", description: "Make a frozen project editable again (EleLa \"Version ändern\"); the released state stays available as version. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: false, destructive: false },
@@ -558,6 +559,20 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             rows(misc::packages(db, arg_s(a, "query").as_deref(), family).await?)
         }
         "list_package_families" => serde_json::to_value(misc::package_families(db).await?)?,
+        "assign_positions" => {
+            let pid = arg_i(a, "project_id").ok_or_else(|| domain::invalid("Parameter project_id fehlt"))?;
+            let list = a.get("position_ids").and_then(|v| v.as_array()).ok_or_else(|| domain::invalid("position_ids: Liste von Positionsnummern"))?;
+            let ids = list
+                .iter()
+                .map(|x| x.as_i64().ok_or_else(|| domain::invalid(format!("position_ids: {x} ist keine Positionsnummer"))))
+                .collect::<Result<Vec<i64>>>()?;
+            let vid = match a.get("variant_id") {
+                Some(J::Null) => None,
+                Some(v) => Some(v.as_i64().ok_or_else(|| domain::invalid("variant_id: Variantennummer oder null"))?),
+                None => return Err(domain::invalid("Parameter variant_id fehlt (null löst die Zuordnung)")),
+            };
+            json!({"changed": projects::assign_positions(db, &actor, pid, &ids, vid).await?})
+        }
         "set_package_family" => {
             let list = a.get("package_ids").and_then(|v| v.as_array()).ok_or_else(|| domain::invalid("package_ids: Liste von Gehäusenummern"))?;
             let ids = list

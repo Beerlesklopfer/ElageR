@@ -16,6 +16,7 @@
   import DocLink from '../components/DocLink.svelte';
   import FileBrowser from '../components/FileBrowser.svelte';
   import SumBom from '../components/SumBom.svelte';
+  import PartAssign from '../components/PartAssign.svelte';
   import Board3D from '../components/Board3D.svelte';
   import GerberView from '../components/GerberView.svelte';
   import Revisions from '../components/Revisions.svelte';
@@ -191,6 +192,12 @@
   ]);
   function newPos() { posId = null; posValues = { menge: 1 }; posOpen = true; }
   function editPos(p) { posId = p.id; posValues = { ...p }; posOpen = true; }
+  let assignOpen = $state(false);
+  let assignTarget = $state(null);
+  function assignPos(p) {
+    assignTarget = { positions: [p.id], label: p.symbol || p.bezeichnung || `#${p.id}`, query: p.wert ?? p.bezeichnung ?? '', gehause: p.gehause, variantId: p.bauteilvariante_id };
+    assignOpen = true;
+  }
   async function savePos(v) {
     try {
       if (posId) await api.put(`/positions/${posId}`, v);
@@ -363,11 +370,12 @@
                 <td class="mono">{p.symbol ?? ''}</td>
                 <td>{p.wert ?? p.bezeichnung ?? ''}</td>
                 <td class="muted">{p.gehause ?? ''}</td>
-                <td class="withpic"><Photo id={pic(p)} alt={p.bauteil ?? p.wert} />{#if p.bauteil_id}<a href={`#/parts/${p.bauteil_id}`} onclick={partClick(p.bauteil_id, loadDetail)}>{p.bauteil}</a> <span class="muted">{p.variante ?? ''} {p.v_gehause ?? ''}</span>{:else}<span class="muted">—</span>{/if}</td>
+                <td class="withpic"><Photo id={pic(p)} alt={p.bauteil ?? p.wert} />{#if p.bauteil_id}<a href={`#/parts/${p.bauteil_id}`} onclick={partClick(p.bauteil_id, loadDetail)}>{p.bauteil}</a> <span class="muted">{p.variante ?? ''} {p.v_gehause ?? ''}</span>{:else}<span class="muted">—</span>{/if}{#if !p.bauteilvariante_id && !locked} <button class="btn small quiet" onclick={() => assignPos(p)}>{t('assign.action')}</button>{/if}</td>
                 <td class="num mono">{qty(p.menge)}</td>
                 <td class="num mono" class:miss={p.bauteilvariante_id && (p.verfuegbar ?? 0) < (p.menge ?? 0) * boards}>{p.bauteilvariante_id ? qty(p.verfuegbar) : ''}</td>
                 <td class="num rowbtns">
                   {#if !locked}
+                  {#if p.bauteilvariante_id}<button class="btn small quiet" onclick={() => assignPos(p)}>{t('assign.change')}</button>{/if}
                   <button class="btn small quiet" onclick={() => editPos(p)}>{t('common.edit')}</button>
                   <button class="btn small quiet danger" onclick={() => deletePos(p)} aria-label={t('common.delete')}>✕</button>
                   {/if}
@@ -381,7 +389,7 @@
       {/if}
 
       {:else if tab === 'sum'}
-        <SumBom projectId={sel} {boards} name={d.projekt.bezeichnung} />
+        <SumBom projectId={sel} {boards} name={d.projekt.bezeichnung} {locked} onassigned={loadDetail} />
 
       {:else if tab === 'revisions'}
         <Revisions projectId={sel} name={d.projekt.bezeichnung} onchange={refresh} />
@@ -445,6 +453,7 @@
 
 <FormDialog bind:open={projOpen} title={projId ? t('common.edit') : t('projects.new')} fields={projFields} values={projValues} onsave={saveProject} />
 <FormDialog bind:open={moveOpen} title={t('projects.move')} fields={moveFields} values={{ id_id: d?.projekt.id_id ?? null }} onsave={moveProject} saveLabel={t('projects.move')} />
+<PartAssign bind:open={assignOpen} projectId={sel} target={assignTarget} onassigned={loadDetail} />
 <FormDialog bind:open={posOpen} title={posId ? t('common.edit') : t('projects.new_position')} fields={posFields} values={posValues} onsave={savePos} />
 <FormDialog bind:open={docOpen} title={docId ? t('common.edit') : t('docs.new')} fields={docFields} values={docValues} onsave={saveDoc} ondelete={docId ? deleteDoc : null} />
 <BomImport bind:open={importOpen} projectId={sel} folder={d?.projekt.handbuch} ondone={loadDetail} />
