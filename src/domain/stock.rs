@@ -420,29 +420,33 @@ async fn transfer_once(
     // Zielplatz: vorhandener Eintrag gleicher Variante in der Zielkiste (und Fach), sonst neu.
     let nach_lagernr = norm_fach(nach_lagernr);
     check_fach_len(&tx, &nach_lagernr)?;
+    // Target: chosen among *all* places of the variant in the target box,
+    // the source included, so that "same place" is decided by the same rule.
     let in_box: Vec<&Row> = entries.iter().filter(|t| t.int("kiste_id") == Some(nach_kiste_id)).collect();
-    let same_place = |t: &Row| norm_fach(t.text("lagernr")) == nach_lagernr;
-    // Without a compartment the source's own compartment counts as "the
-    // same place" only if the target box has nothing else.
-    if src.int("kiste_id") == Some(nach_kiste_id) && (nach_lagernr.is_some() || in_box.len() == 1) && same_place(src) {
-        return Err(invalid("Ziel ist derselbe Lagerplatz wie die Quelle"));
-    }
-    let others: Vec<&Row> = in_box.into_iter().filter(|t| t.int("id") != Some(von_bauteilkiste_id)).collect();
-    let existing = match &nach_lagernr {
-        // the place with this compartment (compared trimmed)
-        Some(_) => others.iter().find(|t| same_place(t)).and_then(|t| t.int("id")),
-        // the place without compartment, else the only place in the box
-        None => match others.iter().find(|t| same_place(t)) {
-            Some(t) => t.int("id"),
-            None if others.len() == 1 => others[0].int("id"),
-            None if others.is_empty() => None,
-            None => {
+    let is_src = |t: &Row| t.int("id") == Some(von_bauteilkiste_id);
+    let same = |t: &Row| norm_fach(t.text("lagernr")) == nach_lagernr;
+    // matching places, another one than the source first (that also merges
+    // duplicates, e.g. "9" and "9 " from EleLa)
+    let mut matching: Vec<&Row> = in_box.iter().copied().filter(|t| same(t)).collect();
+    matching.sort_by_key(|t| is_src(t));
+    let target = match (matching.first(), &nach_lagernr) {
+        (Some(t), _) => Some(*t),
+        (None, Some(_)) => None,
+        // no compartment given, no place without one: the only place, else ask
+        (None, None) => match in_box.len() {
+            0 => None,
+            1 => Some(in_box[0]),
+            _ => {
                 return Err(invalid(format!(
                     "Variante #{vid} liegt in Kiste #{nach_kiste_id} in mehreren Fächern – bitte Zielfach angeben"
                 )))
             }
         },
     };
+    if target.is_some_and(is_src) {
+        return Err(invalid("Ziel ist derselbe Lagerplatz wie die Quelle"));
+    }
+    let existing = target.and_then(|t| t.int("id"));
     // Create a new target *before* booking the source: the ID locks of
     // `MAX(ID)+1` are then taken in table order bauteilkiste → bauteilbewegung,
     // like in every other booking path.
@@ -517,16 +521,25 @@ async fn update_place_once(db: &Db, actor: &Actor, id: i64, mut data: Data) -> R
     let entry = lock_entry(&mut tx, id).await?;
     let kiste = match data.get("kiste_id") {
         Some(Value::Null) => None,
+        Some(Value::Text(t)) if t.trim().is_empty() => None,
         Some(v) => Some(v.as_i64().ok_or_else(|| invalid("kiste_id muss eine Zahl sein"))?),
         None => entry.int("kiste_id"),
     };
     let fach = match data.get("lagernr") {
         Some(Value::Text(s)) => norm_fach(Some(s.clone())),
         Some(Value::Int(n)) => Some(n.to_string()),
+        Some(Value::Float(f)) => Some(f.to_string()),
         Some(Value::Null) => None,
         Some(_) => return Err(invalid("lagernr muss Text sein")),
         None => norm_fach(entry.text("lagernr")),
     };
+    if matches!(data.get("kiste_id"), Some(Value::Text(_))) {
+        let v = match kiste {
+            Some(k) => Value::Int(k),
+            None => tx.schema.coerce("bauteilkiste", "kiste_id", Value::Null),
+        };
+        data.insert("kiste_id".into(), v);
+    }
     if data.contains_key("lagernr") {
         check_fach_len(&tx, &fach)?;
         let v = match &fach {
@@ -1607,5 +1620,34 @@ mod entry_tests {
         assert_eq!(fach(to.bauteilkiste_id).await, (Some(k2), Some("20".into())));
         // no compartment, two places with compartments in the target box: ask
         assert!(transfer(&db, &a, e16, k2, 1.0, None).await.is_err());
+        // also when the source is one of them (dialog default: own box, empty compartment)
+        let e19 = create_entry(&db, &a, var, k1, Some("19".into()), None).await.unwrap();
+        assert!(transfer(&db, &a, e16, k1, 1.0, None).await.is_err());
+        // the source as only place of the box, no compartment: same place
+        let k3 = {
+            let mut tx = db.begin("t").await.unwrap();
+            let k = crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Sorter 5"}).await.unwrap();
+            tx.commit().await.unwrap();
+            k
+        };
+        let solo = create_entry(&db, &a, var, k3, Some("5".into()), None).await.unwrap();
+        book(&db, &a, &Booking { bauteilkiste_id: Some(solo), delta: 2.0, ..Default::default() }).await.unwrap();
+        assert!(transfer(&db, &a, solo, k3, 1.0, None).await.is_err());
+        // EleLa duplicates "9" / "9 " are merged by transferring onto the other one
+        let (d1, d2) = {
+            let mut tx = db.begin("t").await.unwrap();
+            let mk = |f: &'static str| data! {"bauteil_id" => part, "bauteilvariante_id" => var, "kiste_id" => k3, "lagernr" => f, "menge" => 0.0, "status" => 0};
+            let d1 = crud::insert(&mut tx, "bauteilkiste", &mk("9")).await.unwrap();
+            let d2 = crud::insert(&mut tx, "bauteilkiste", &mk("9 ")).await.unwrap();
+            tx.commit().await.unwrap();
+            (d1, d2)
+        };
+        book(&db, &a, &Booking { bauteilkiste_id: Some(d1), delta: 4.0, ..Default::default() }).await.unwrap();
+        let (_, to) = transfer(&db, &a, d1, k3, 4.0, Some("9".into())).await.unwrap();
+        assert_eq!(to.bauteilkiste_id, d2);
+        let _ = e19;
+        // update: empty box id string clears the box like null
+        update_entry(&db, &a, solo, data! {"kiste_id" => ""}).await.unwrap();
+        assert_eq!(fach(solo).await.0, None);
     }
 }
