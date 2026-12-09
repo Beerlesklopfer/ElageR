@@ -70,7 +70,7 @@
   // ready to print: the queue takes jobs, or the medium needed is loaded
   const ready = $derived(sheet ? area.blatt : check);
   const loaded = $derived(area?.status);
-  const pt = $derived(geo?.serie === 'PT');
+  const pt = $derived(String(geo?.serie ?? '').trim().toUpperCase() === 'PT');
   const fach = $derived(kind === 'fach');
   // the printable dots across the tape; for single labels the length along it (13–300 mm)
   const across = $derived(geo?.dots ?? 0);
@@ -122,7 +122,10 @@
         sheetH = defaults.lid?.[1] ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' || kind === 'kanban' ? 30 : 25);
         outline = label?.umriss != null ? !!label.umriss : kind !== 'projekt';
       }
-      const pref = printers.find((p) => p.verwendung === kind) ?? printers.find((p) => label?.medium_id && p.medium_id === label.medium_id) ?? printers[0];
+      // the printer saved with the label, else the one meant for its kind; no
+      // guess: an office printer picked by chance would print a sheet
+      const meant = (p) => String(p.verwendung ?? '').split(/[,; ]/).map((k) => k.trim().toLowerCase()).includes(kind);
+      const pref = printers.find((p) => label?.drucker_id && p.id === label.drucker_id) ?? printers.find(meant);
       printerId = pref?.id ?? null;
       if (printerId) await ask();
     } catch (e) { error = e.message; }
@@ -287,10 +290,13 @@
       };
       body.medium_id = mediumId;
       const r = await api.post('/printers/print', body);
-      // a sheet keeps nothing: its size comes from the box kind, and the saved
-      // label (medium, length along the tape) belongs to the label printer
-      if (remember && mediumId && !sheet) {
+      // the printer is kept either way; a sheet keeps nothing else: its size
+      // comes from the box kind, and medium and length belong to the label printer
+      if (remember && sheet) {
+        await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, { drucker_id: printerId });
+      } else if (remember && mediumId) {
         await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, {
+          drucker_id: printerId,
           medium_id: mediumId,
           umriss: outline,
           ...(fach ? { breite: mmIn(fw, null), hoehe: mmIn(fh, null) } : { hoehe: geo.length ? null : Math.round(mm(along, geo.dpi)) }),
@@ -315,10 +321,11 @@
     <div class="side" bind:this={side}>
       <label>{t('print.printer')}
         <select bind:value={printerId} onchange={ask}>
+          {#if printerId == null}<option value={null} disabled>{t('print.choose_printer')}</option>{/if}
           {#each printers as p (p.id)}<option value={p.id}>{p.bezeichnung}{p.medium ? ` · ${p.medium}` : ''}</option>{/each}
         </select>
       </label>
-      {#if !printers.length}<p class="bad small">{t('print.no_printer')}</p>{/if}
+      {#if !printers.length}<p class="bad small">{t('print.no_printer')}</p>{:else if printerId == null}<p class="small">{t('print.no_target')}</p>{/if}
       {#if loaded}
         <p class="small">{t('print.loaded')}: <strong>{loaded.serie} {loaded.medium.breite} mm{loaded.medium.laenge ? ` × ${loaded.medium.laenge} mm` : ''} {loaded.medium.art}</strong>
           {#if loaded.fehler.length}<span class="bad"> · {loaded.fehler.join(', ')}</span>{/if}
@@ -407,7 +414,7 @@
       </div>{/if}
       {#if canHalf && cutEvery === 0}<label class="row"><input type="checkbox" bind:checked={halfCut} /> {t('print.cut_half')}</label>{/if}
       <label>{t('print.copies')}<input type="number" min="1" max="50" bind:value={copies} /></label>
-      {#if !sheet}<label class="row small"><input type="checkbox" bind:checked={remember} /> {t('print.remember')}</label>{/if}
+      <label class="row small"><input type="checkbox" bind:checked={remember} /> {sheet ? t('print.remember_printer') : t('print.remember')}</label>
     </div>
     <div class="preview">
       {#if geo && shown.length}

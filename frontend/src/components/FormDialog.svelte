@@ -43,8 +43,17 @@
     const old = values[f.key];
     if (f.type === 'checkbox') return !!x === !!old;
     if (f.type === 'date') return (x ?? '') === dateOf(old);
+    if (f.type === 'multi') return (x ?? null) === (picks(old).join(',') || null);
     if ((x === '' || x === undefined) && (old === null || old === undefined || old === '')) return true;
     return x === old;
+  }
+  // several choices in one text column, comma separated (e.g. a printer's label kinds)
+  const picks = (x) => String(x ?? '').split(/[,; ]/).map((k) => k.trim()).filter(Boolean);
+  function togglePick(f, value, on) {
+    const now = picks(v[f.key]).filter((k) => k !== value);
+    if (on) now.push(value);
+    // in the order of the options
+    v[f.key] = f.options.map((o) => o.value).filter((o) => now.includes(o)).join(',');
   }
   async function submit(e) {
     e?.preventDefault();
@@ -57,6 +66,7 @@
         if (f.type === 'int' && x !== null) x = Math.round(x);
         if (f.type === 'checkbox') x = x ? 1 : 0;
         if (f.type === 'date') x = x ? x : null;
+        if (f.type === 'multi') x = picks(x).join(',') || null;
         if (f.type === 'select' && f.numeric) x = x === '' || x === undefined || x === null ? null : Number(x);
         // A new record (no id) also sends the values it was preset with (e.g. quantity 1);
         // a checkbox nobody preset or ticked is not sent and stays NULL as in EleLa.
@@ -76,6 +86,14 @@
     {#each fields as f}
       {#if f.type === 'checkbox'}
         <label class="check" class:wide={f.wide}><input type="checkbox" bind:checked={v[f.key]} disabled={f.disabled} /> {f.label}</label>
+      {:else if f.type === 'multi'}
+        <fieldset class="field multi" class:wide={f.wide}>
+          <legend>{f.label}</legend>
+          <span class="picks">
+            {#each f.options as o}<label class="check"><input type="checkbox" checked={picks(v[f.key]).includes(o.value)} onchange={(e) => togglePick(f, o.value, e.currentTarget.checked)} /> {o.label}</label>{/each}
+          </span>
+          {#if f.hint}<small class="hint">{f.hint}</small>{/if}
+        </fieldset>
       {:else if f.type === 'dir' || f.type === 'file'}
         <!-- no <label> around it: the chooser dialog inside would forward clicks to the input -->
         <div class="field" class:wide={f.wide}>
@@ -132,5 +150,9 @@
   .pick select { flex: 1; min-width: 0; font-size: 0.95rem; color: var(--ink); }
   div.field { display: grid; gap: 2px; font-size: 0.86rem; color: var(--ink-2); }
   div.field :global(input) { font-size: 0.95rem; color: var(--ink); }
+  fieldset.multi { border: 0; padding: 0; margin: 0; display: grid; gap: 2px; font-size: 0.86rem; color: var(--ink-2); }
+  fieldset.multi legend { padding: 0; }
+  .picks { display: flex; flex-wrap: wrap; column-gap: var(--s3); }
+  .picks .check { height: auto; color: var(--ink); }
   .check { display: flex; align-items: center; gap: var(--s2); align-self: end; height: 34px; }
 </style>

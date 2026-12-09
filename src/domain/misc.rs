@@ -371,6 +371,9 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
     }
     check_unique_name(&mut tx, table, required, id, &data).await?;
     check_parent(&mut tx, table, id, &mut data).await?;
+    if table == "elager_drucker" {
+        super::printers::check_usage(&mut tx, id, &mut data).await?;
+    }
     let saved = async {
         let id = match id {
             Some(id) => {

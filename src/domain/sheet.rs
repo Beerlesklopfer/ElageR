@@ -66,6 +66,9 @@ pub struct Sheets {
 /// Lays a label out on sheets: a single label at its size in mm (turned if it
 /// only fits that way) with its outline to cut along; compartment labels as a
 /// grid filling the printable area, page after page.
+/// Warning: the label was larger than the paper and fills the page instead
+pub const SHRUNK: &str = "verkleinert";
+
 pub fn lay_out(job: &Job, paper: Paper) -> Result<Sheets> {
     let (pw_mm, ph_mm) = (paper.w - 2.0 * MARGIN_MM, paper.h - 2.0 * MARGIN_MM);
     if pw_mm < 20.0 || ph_mm < 20.0 || paper.w > MAX_PAPER.0 || paper.h > MAX_PAPER.1 {
@@ -90,17 +93,20 @@ pub fn lay_out(job: &Job, paper: Paper) -> Result<Sheets> {
     // default: a contents list as wide as a small lid, others like a 62 mm label
     let w = job.breite.unwrap_or(if matches!(job.layout, Layout::Inhalt { .. }) { 100.0 } else { 62.0 }).max(10.0);
     let h = job.hoehe.or(job.laenge).unwrap_or_else(|| render::default_length(&job.layout)).max(10.0);
-    let turned = if w <= pw_mm && h <= ph_mm {
-        false
+    // larger than the paper either way (a big case's lid): the whole printable
+    // area in landscape, with its outline
+    let (w, h, turned, shrunk) = if w <= pw_mm && h <= ph_mm {
+        (w, h, false, false)
     } else if h <= pw_mm && w <= ph_mm {
-        true
+        (w, h, true, false)
     } else {
-        return Err(invalid(format!("Das Etikett ({w:.0} × {h:.0} mm) passt nicht auf das Papier ({:.0} × {:.0} mm bedruckbar)", pw_mm, ph_mm)));
+        (pw_mm.max(ph_mm), pw_mm.min(ph_mm), pw_mm < ph_mm, true)
     };
     let r = render::render(&job, render::Geometry { serie: SHEET, dots: dots(w, DPI), length: Some(dots(h, DPI)), dpi: DPI }, 0)?;
     let label = r.send.into_iter().next().ok_or_else(|| anyhow!("Das Etikett hat nichts zu drucken"))?;
     let label = if turned { label.rotate() } else { label };
-    Ok(Sheets { pages: vec![place(sw, sh, &label, m, m, outline)], at: Vec::new(), warn: r.warn })
+    let warn = if shrunk { Some(SHRUNK) } else { r.warn };
+    Ok(Sheets { pages: vec![place(sw, sh, &label, m, m, outline || shrunk)], at: Vec::new(), warn })
 }
 
 /// A sheet with a label at (x, y); `frame`: a cut line just outside its edge,
@@ -385,8 +391,17 @@ mod tests {
         // 250 × 150 mm only fits turned
         let j = job(serde_json::json!({"art": "kiste", "title": "Groß", "breite": 250, "hoehe": 150}));
         assert!(lay_out(&j, Paper::default()).is_ok());
-        let j = job(serde_json::json!({"art": "kiste", "title": "Zu groß", "breite": 250, "hoehe": 250}));
-        assert!(lay_out(&j, Paper::default()).is_err());
+        // larger either way: the whole page in landscape, outlined, with a warning
+        let j = job(serde_json::json!({"art": "inhalt", "title": "Koffer", "breite": 455, "hoehe": 355, "cols": 8, "rows": 6, "umriss": false}));
+        let s = lay_out(&j, Paper::default()).unwrap();
+        assert_eq!(s.warn, Some(SHRUNK));
+        let p = &s.pages[0];
+        let (m, w, h) = (dots(MARGIN_MM, DPI) as usize, dots(200.0, DPI) as usize, dots(287.0, DPI) as usize);
+        let at = |x: usize, y: usize| p.m[y * p.w as usize + x];
+        // turned onto the portrait sheet: 200 mm across, 287 mm down, framed
+        assert_eq!(at(m - 1, m + h / 2), 1);
+        assert_eq!(at(m + w, m + h / 2), 1);
+        assert_eq!(at(m + w / 2, m + h), 1);
     }
 
     #[test]
@@ -450,9 +465,9 @@ mod tests {
         // only the connection makes an office printer, not the series
         assert!(is_sheet_printer(&row(&[("anschluss", Value::Text("cups".into()))])));
         assert!(!is_sheet_printer(&row(&[("anschluss", Value::Text("netz".into())), ("serie", Value::Text("A4".into()))])));
-        // a label wider than any paper: a clear refusal
+        // a label wider than any paper fills the page
         let j = job(serde_json::json!({"art": "kiste", "title": "K", "breite": 400, "hoehe": 400}));
-        assert!(lay_out(&j, Paper::default()).err().is_some_and(|e| e.to_string().contains("passt nicht")));
+        assert!(lay_out(&j, Paper::default()).is_ok_and(|s| s.warn == Some(SHRUNK)));
     }
 
     #[test]
