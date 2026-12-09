@@ -42,6 +42,7 @@ Wichtige Optionen von `elager serve`:
 | `--ai-user NAME` | Benutzername für KI-Änderungen (Standard `KI-Agent`) |
 | `--doc-root DIR` | Verzeichnis, aus dem Projektunterlagen, PDFs, KiCad-/Gerber-Dateien und Datenblätter ausgeliefert werden dürfen (mehrfach möglich; ohne Angabe kein Dateizugriff) |
 | `--path-map VON=NACH` | EleLa-Pfade übersetzen, z. B. `'\\PDC\Users=/mnt/pdc'` oder `H:=/mnt/h` (mehrfach möglich; ist das Projektverzeichnis in EleLa leer: `'($P)=/srv/projekte'`) |
+| `--manual-dir DIR` | Handbuch-Ordner auf diesem Rechner, für den EleLas `($H)` steht; ElageR liefert die Handbücher daraus selbst aus, die Clients brauchen keinen Zugriff auf die Freigabe. Gilt als `--doc-root` (schaltet den Dateizugriff also auch ohne `--doc-root` ein). ElageR.ini: `[Dateien] Handbuch` |
 
 **Hintergrundbetrieb:** `elager serve` startet sich selbst losgelöst vom Terminal neu (Linux/macOS: eigene Sitzung, Windows: ohne Konsole) und wartet, bis der Server antwortet. Schlägt der Start fehl, zeigt es das Ende der Logdatei. Beenden mit `kill <PID>` bzw. `taskkill /F /PID <PID>`. Für systemd (`Type=simple`) oder zur Fehlersuche `-f` verwenden. `elager mcp`, `db` und `new-db` laufen immer im Vordergrund.
 
@@ -90,7 +91,7 @@ claude mcp add --transport http elager http://127.0.0.1:8484/mcp
 
 **Fernsteuerung der Oberfläche:** Jeder offene Browser-Tab hält einen WebSocket zur Instanz (`/api/ui/ws`) und meldet, welche Seite er zeigt. Mit `ui_status`, `ui_navigate`, `ui_open`, `ui_search` und `ui_notify` zeigt die KI eine Seite, öffnet ein Bauteil, Projekt, eine Kiste oder Adresse, tippt in die Suche und zeigt Meldungen an, standardmäßig im zuletzt benutzten Tab des eigenen Benutzers (`--user` des MCP-Clients, sonst der Benutzer der Instanz; `user` wählt einen anderen, `"*"` jeden, `client_id` genau einen Tab). Daten ändern diese Werkzeuge nicht; eine Seite mit ungespeicherten Eingaben oder offenem Dialog wird nicht verlassen. Was ein Tab zurückmeldet, erreicht die KI nur als bekannte Felder mit kurzen Texten. Abschaltbar je Browser in den Einstellungen; im Netz nur mit Token.
 
-**Lokal (stdio)**, z. B. Claude Code oder Claude Desktop. `-m`/`--mcp` öffnet die Datenbank nicht selbst, sondern reicht stdin/stdout an die laufende ElageR-Instanz dieser Datenbank weiter (IPC). Läuft keine, startet es `elager serve` im Hintergrund (ohne Browser, nur mit den neutralen Optionen `--config`, `--ini`, `--db`, `--doc-root`, `--path-map`, `--bind`, `--log`, `--user`, `--token`, `--ai-user`) und verbindet sich dann; die Instanz läuft danach weiter. `--readonly`/`--ai-readonly` am Client schränken nur dessen Sitzung ein. Endet die Instanz, bekommen offene Anfragen einen JSON-RPC-Fehler (bei Werkzeugaufrufen „Ergebnis unbekannt – vor Wiederholung prüfen“); der Client startet dann selbst keine Instanz, sondern verbindet sich neu, sobald wieder eine läuft, und wiederholt den MCP-Handshake (Einzelheiten oben unter „Eine Instanz pro Datenbank und pro Port“). (`ELAGER_MCP_STANDALONE=1` stellt das alte Verhalten mit eigener Datenbankverbindung her – nur für Tests.)
+**Lokal (stdio)**, z. B. Claude Code oder Claude Desktop. `-m`/`--mcp` öffnet die Datenbank nicht selbst, sondern reicht stdin/stdout an die laufende ElageR-Instanz dieser Datenbank weiter (IPC). Läuft keine, startet es `elager serve` im Hintergrund (ohne Browser, nur mit den neutralen Optionen `--config`, `--ini`, `--db`, `--doc-root`, `--path-map`, `--manual-dir`, `--bind`, `--log`, `--user`, `--token`, `--ai-user`) und verbindet sich dann; die Instanz läuft danach weiter. `--readonly`/`--ai-readonly` am Client schränken nur dessen Sitzung ein. Endet die Instanz, bekommen offene Anfragen einen JSON-RPC-Fehler (bei Werkzeugaufrufen „Ergebnis unbekannt – vor Wiederholung prüfen“); der Client startet dann selbst keine Instanz, sondern verbindet sich neu, sobald wieder eine läuft, und wiederholt den MCP-Handshake (Einzelheiten oben unter „Eine Instanz pro Datenbank und pro Port“). (`ELAGER_MCP_STANDALONE=1` stellt das alte Verhalten mit eigener Datenbankverbindung her – nur für Tests.)
 
 ```sh
 claude mcp add --scope user elager -- /usr/bin/elager --mcp --ini /pfad/EleLa.ini
@@ -146,7 +147,7 @@ Passwörter, Token und API-Schlüssel werden nie an den Browser geschickt, nur e
 
 Einzelheiten:
 
-- `--doc-root` bzw. `--path-map` auf der Kommandozeile ersetzen die Listen `DocRoot`/`PathMap` der ElageR.ini vollständig (keine Zusammenführung).
+- `--doc-root` bzw. `--path-map` auf der Kommandozeile ersetzen die Listen `DocRoot`/`PathMap` der ElageR.ini vollständig (keine Zusammenführung), `--manual-dir` den Eintrag `Handbuch`.
 - ElageR.ini und Log beachten `$XDG_CONFIG_HOME` bzw. `$XDG_STATE_HOME`. Ist nur die Datei, nicht ihr Ordner beschreibbar, liegt die Sicherung unter `~/.local/state/elager/backup/` (unabhängig von `--log`).
 - Server- und KI-Optionen (`--bind`, `--token`, `--user`, `--ai-user`, `--ai-readonly`, `--no-browser`) und ihre Umgebungsvariablen gelten auch ohne Unterbefehl, also für `elager` und `elager --mcp`.
 

@@ -258,6 +258,15 @@ Ist das Projektverzeichnis in EleLa leer, lässt sich der Platzhalter selbst
 abbilden:
 .BR \(aq($P)=/srv/projects\(aq .
 .TP
+.BI \-\-manual\-dir " ordner"
+Ordner auf diesem Rechner, für den EleLas Platzhalter
+.B ($H)
+steht (Handbuch-Ordner). ElageR liefert die Handbücher daraus selbst aus,
+die Clients brauchen keinen Zugriff auf die Freigabe; der Ordner gilt als
+.BR \-\-doc\-root .
+ElageR.ini:
+.BR "[Dateien] Handbuch" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP über stdin/stdout, gleichbedeutend mit dem Befehl
 .BR mcp :
@@ -397,6 +406,13 @@ durch das Bauteilverzeichnis; beide stammen aus der EleLa-Tabelle
 .B param
 .RB ( VerzProjekt ,
 .BR VerzBauteil ).
+.B ($H)
+wird durch den Handbuch-Ordner ersetzt
+.RB ( \-\-manual\-dir ).
+In der Oberfläche gewählte Pfade werden wieder in EleLas Form gespeichert
+.RB ( ($H)\(rs... ,
+.BR \(rs\(rsPDC\(rs... ),
+damit EleLa unter Windows sie weiter lesen kann.
 .IP 2. 4
 Das erste passende
 .B \-\-path\-map

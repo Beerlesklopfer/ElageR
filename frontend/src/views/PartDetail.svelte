@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   import { untrack } from 'svelte';
-  import { api, qs } from '../lib/api.js';
+  import { api, qs, storedPath } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
   import { qty, money, dateTime } from '../lib/format.js';
   import { go, setLeaveGuard } from '../lib/router.svelte.js';
@@ -296,7 +296,7 @@
         </label>
         <div class="row ds">
           <span class="muted small">{t('common.datasheet')}</span>
-          <div class="grow"><PathField mode="file" bind:value={form.handbuch} placeholder="" /></div>
+          <div class="grow"><PathField mode="file" bind:value={form.handbuch} placeholder="" fromServer={storedPath} /></div>
           <DocLink href={base.handbuch} />
         </div>
       </form>

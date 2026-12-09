@@ -311,6 +311,7 @@ pub fn router(state: Shared) -> Router {
         .route("/photos/{kind}/{id}/main", put(photo_main))
         .route("/files", get(files))
         .route("/files/zip", get(files_zip))
+        .route("/files/stored", get(files_stored))
         .route("/files/model", get(files_model))
         .route("/files/sc", get(files_sc))
         .route("/files/sc/thumb", get(files_sc_thumb))
@@ -1017,6 +1018,26 @@ struct FilesQ {
     /// List all files below the directory (depth-limited) instead of one level.
     #[serde(default)]
     find: bool,
+}
+
+#[derive(Deserialize)]
+struct StoredQ {
+    path: String,
+}
+
+/// EleLa form of a path chosen on the server (`($H)\…`, `\\PDC\…`), for the database.
+async fn files_stored(State(st): State<Shared>, Query(q): Query<StoredQ>) -> R<J> {
+    server_tools_allowed(&st)?;
+    let ph = projects::placeholders(&st.db).await?;
+    let fa = st.files.clone();
+    let stored = tokio::task::spawn_blocking(move || {
+        // canonical for the comparison only; nothing applies → the path as chosen
+        let local = std::fs::canonicalize(&q.path).map(|c| c.to_string_lossy().into_owned());
+        local.ok().and_then(|l| fa.stored(&l, &ph)).or_else(|| fa.stored(&q.path, &ph)).unwrap_or(q.path)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(json!({ "stored": stored })))
 }
 
 /// Resolves an EleLa path off the async workers (slow network shares).

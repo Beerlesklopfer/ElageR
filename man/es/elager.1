@@ -259,6 +259,15 @@ Si el directorio de proyectos está vacío en EleLa, puede asignarse el propio
 marcador:
 .BR \(aq($P)=/srv/projects\(aq .
 .TP
+.BI \-\-manual\-dir " carpeta"
+Carpeta de esta máquina que representa el marcador
+.B ($H)
+de EleLa (carpeta de manuales). ElageR sirve los manuales desde ella,
+los clientes no necesitan acceso al recurso compartido; la carpeta cuenta como
+.BR \-\-doc\-root .
+ElageR.ini:
+.BR "[Dateien] Handbuch" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP por stdin/stdout, equivale a la orden
 .BR mcp :
@@ -398,6 +407,13 @@ por el directorio de componentes, ambos tomados de la tabla
 de EleLa
 .RB ( VerzProjekt ,
 .BR VerzBauteil ).
+.B ($H)
+se sustituye por la carpeta de manuales
+.RB ( \-\-manual\-dir ).
+Las rutas elegidas en la interfaz se guardan de nuevo en la forma de EleLa
+.RB ( ($H)\(rs... ,
+.BR \(rs\(rsPDC\(rs... ),
+para que EleLa en Windows las siga leyendo.
 .IP 2. 4
 La primera
 .B \-\-path\-map

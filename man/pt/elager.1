@@ -258,6 +258,15 @@ Se o diretório de projetos estiver vazio no EleLa, pode mapear-se o próprio
 marcador:
 .BR \(aq($P)=/srv/projects\(aq .
 .TP
+.BI \-\-manual\-dir " pasta"
+Pasta desta máquina que o marcador
+.B ($H)
+do EleLa representa (pasta de manuais). O ElageR entrega os manuais a partir
+dela, os clientes não precisam de acesso ao compartilhamento; a pasta conta como
+.BR \-\-doc\-root .
+ElageR.ini:
+.BR "[Dateien] Handbuch" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP por stdin/stdout, equivale ao comando
 .BR mcp :
@@ -395,6 +404,13 @@ pelo diretório de componentes, ambos lidos da tabela
 do EleLa
 .RB ( VerzProjekt ,
 .BR VerzBauteil ).
+.B ($H)
+é substituído pela pasta de manuais
+.RB ( \-\-manual\-dir ).
+Os caminhos escolhidos na interface são gravados de novo na forma do EleLa
+.RB ( ($H)\(rs... ,
+.BR \(rs\(rsPDC\(rs... ),
+para que o EleLa no Windows continue a lê-los.
 .IP 2. 4
 O primeiro
 .B \-\-path\-map

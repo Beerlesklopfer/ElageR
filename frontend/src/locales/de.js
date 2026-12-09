@@ -836,6 +836,8 @@ export default {
   'ini.elager.Dateien.DocRoot.hint': "Projekt-PDFs, Datenblätter, KiCad-Dateien. Außerhalb wird nichts ausgeliefert.",
   'ini.elager.Dateien.PathMap': "Pfadübersetzung",
   'ini.elager.Dateien.PathMap.hint': "VON=NACH, mehrere mit ; getrennt, z. B. \\\\PDC\\Users=/mnt/pdc",
+  'ini.elager.Dateien.Handbuch': "Handbuch-Ordner",
+  'ini.elager.Dateien.Handbuch.hint': "Lokaler Ordner, für den EleLas ($H) steht. ElageR liefert die Handbücher daraus selbst aus.",
   'ini.elager.Mouser.ApiKey': "Schlüssel der Such-API",
   'ini.elager.Mouser.ApiKey.hint': "Aus „My Mouser“ → APIs.",
   'ini.elager.DigiKey.ClientId': "Client-ID",

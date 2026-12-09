@@ -7,6 +7,7 @@
   import { tick, untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import PathField from './PathField.svelte';
+  import { storedPath } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   // `error`: message shown inside the dialog (toasts sit behind the modal backdrop).
   // A text field may carry `max` (column length, e.g. VARCHAR(50)): the input takes no more.
@@ -99,7 +100,7 @@
         <!-- no <label> around it: the chooser dialog inside would forward clicks to the input -->
         <div class="field" class:wide={f.wide}>
           <label for={`${formId}-${f.key}`}>{f.label}</label>
-          <PathField id={`${formId}-${f.key}`} mode={f.type} ext={f.ext ?? ''} bind:value={v[f.key]} />
+          <PathField id={`${formId}-${f.key}`} mode={f.type} ext={f.ext ?? ''} bind:value={v[f.key]} fromServer={storedPath} />
           {#if f.hint}<small class="hint">{f.hint}</small>{/if}
         </div>
       {:else}
