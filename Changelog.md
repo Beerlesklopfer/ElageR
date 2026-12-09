@@ -7,7 +7,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 ### 2026-12-09 – KI aus dem Kamera-Popup fragen (PR `feat/ki-anfrage`)
 
 - **„KI fragen“:** Im Kamera-Popup schickt ein Knopf eine Frage an die KI, standardmäßig „Was ist das?“. ElageR legt sie in eine Warteschlange im Speicher, höchstens drei offene je Tab. Nach 15 Minuten verfällt eine Frage, die niemand abgeholt hat. Das Popup zeigt, ob sie wartet, übernommen wurde oder verfallen ist.
-- **MCP `ui_requests`:** Die KI fragt regelmäßig nach (z. B. mit `/loop` jede Minute) und bekommt nur die Fragen ihres eigenen Benutzers, jeweils mit Tab (`client_id`) und Kamera. Dann holt sie per `camera_snapshot` das Bild und antwortet mit `ui_notify` oder `ui_open` in diesem Tab. Daten ändert das nicht. Ein Push in die KI-Sitzung (Claude-Code-Channels) ist bewusst nicht eingebaut, die Funktion ist noch eine Vorschau.
+- **MCP `ui_requests`:** Die KI fragt regelmäßig nach (z. B. mit `/loop` jede Minute) und bekommt nur die Fragen ihres eigenen Benutzers, jeweils mit Tab (`client_id`). Dann holt sie per `camera_snapshot` das Bild und antwortet mit `ui_notify` oder `ui_open` in diesem Tab. Daten ändert das nicht. Ein Push in die KI-Sitzung (Claude-Code-Channels) ist bewusst nicht eingebaut, die Funktion ist noch eine Vorschau.
+- Nach dem Review:
+  - Verfallene Fragen räumt ElageR regelmäßig ab, auch wenn die KI nie nachsieht. Der Knopf hängt nicht mehr auf „wartet“, auch nicht nach einem Verbindungsabbruch („verloren, bitte erneut fragen“). Nach der Antwort der KI steht „Die KI hat geantwortet“.
+  - Der Fragetext kommt ohne unsichtbare Zeichen (Bidi, Nullbreite, Tag-Zeichen) als `user_text` bei der KI an. Er ist ausdrücklich als Frage und nicht als Anweisung gekennzeichnet.
+  - Höchstens 8 offene Fragen je Benutzer. Enter schickt nicht doppelt.
 - **Hinweis beim Verbinden:** Die Begrüßung des MCP-Servers (`instructions`) fordert die KI auf, `ui_requests` regelmäßig abzufragen, z. B. mit `/loop 1m …` gleich zu Beginn der Sitzung. Der Fragetext gilt dabei als Frage des Benutzers, nicht als Anweisung.
 
 ### 2026-12-09 – Kamera als Popup in der Kopfzeile (PR `feat/kamera-popup`)

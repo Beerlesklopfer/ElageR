@@ -56,13 +56,19 @@ function connect() {
       if (m.code === 'token' || m.code === 'network') stopped = true;
     }
     else if (m.type === 'cmd') run(m);
-    else if (m.type === 'ask' && (m.state === 'queued' || m.state === 'error' || m.id === askState.id))
+    else if (m.type === 'ask' && (m.state === 'queued' || m.state === 'error' || m.id === askState.id)) {
       Object.assign(askState, { id: m.id ?? askState.id, state: m.state, error: m.error || '' });
+      // the server drops a request after 15 minutes; never stay stuck on "waiting"
+      clearTimeout(askTimer);
+      if (m.state === 'queued') askTimer = setTimeout(() => setAsk('expired'), 16 * 60 * 1000);
+    }
   };
   sock.onclose = () => {
     if (ws !== sock) return;
     ws = null;
     remote.connected = false;
+    // the server forgets the requests of a closed connection
+    if (askState.state === 'sending' || askState.state === 'queued') setAsk('lost');
     if (!stopped) {
       timer = setTimeout(connect, retry);
       retry = Math.min(retry * 2, 30000);
@@ -104,6 +110,7 @@ async function exec(cmd, a, id) {
       const why = busy();
       if (why) throw new Error(why);
       closePassive();
+      if (askState.state === 'taken') setAsk('answered');
       go(a.view, a.id ?? null);
       await new Promise((r) => setTimeout(r, 100)); // let the page render its title
       return where();
@@ -132,6 +139,7 @@ async function exec(cmd, a, id) {
       return { frames: pics.length, cameras: pics.map((p) => p.name) };
     }
     case 'notify':
+      if (askState.state === 'taken') setAsk('answered');
       toast(t('remote.from_ai', { text: String(a.text ?? '') }), 'ok', 8000);
       return { shown: true };
     default:
@@ -139,10 +147,17 @@ async function exec(cmd, a, id) {
   }
 }
 
+let askTimer;
+function setAsk(state) {
+  clearTimeout(askTimer);
+  Object.assign(askState, { state, error: '' });
+}
+
 /** Asks the AI (it picks the request up when it next looks, ui_requests). */
 export function askAI(text, camera = null) {
   if (ws?.readyState !== WebSocket.OPEN) return false;
   Object.assign(askState, { id: null, state: 'sending', error: '' });
+  askTimer = setTimeout(() => askState.state === 'sending' && setAsk('lost'), 10000);
   send({ type: 'ask', text, camera });
   return true;
 }

@@ -9,12 +9,14 @@
   import { camera, askPermission, refreshDevices, toggleCamera, cameraStream } from '../lib/camera.svelte.js';
   import { remote, askState, askAI } from '../lib/remote.svelte.js';
   let question = $state('');
+  const canAsk = $derived(remote.connected && askState.state !== 'sending' && askState.state !== 'queued');
   function ask() {
-    if (askAI(question.trim() || t('camera.ask_ai_default'))) question = '';
+    if (canAsk && askAI(question.trim() || t('camera.ask_ai_default'))) question = '';
   }
   const askHint = $derived(
     askState.state === 'error' ? askState.error
-    : askState.state ? t(`camera.ask_${askState.state}`) : t('camera.ask_ai_hint'));
+    : askState.state ? t(`camera.ask_${askState.state}`)
+    : remote.connected ? t('camera.ask_ai_hint') : t('camera.ask_offline'));
   let { open = $bindable(false) } = $props();
 
   $effect(() => { if (open) untrack(refreshDevices); });
@@ -49,8 +51,8 @@
     <span class="hint">{camera.error || t('camera.hint')}</span>
     {#if camera.live.length}
       <div class="ask">
-        <input type="text" bind:value={question} placeholder={t('camera.ask_ai_default')} maxlength="200" onkeydown={(e) => e.key === 'Enter' && ask()} />
-        <button type="button" class="btn" disabled={!remote.connected || askState.state === 'sending' || askState.state === 'queued'} onclick={ask}>{t('camera.ask_ai')}</button>
+        <input type="text" bind:value={question} placeholder={t('camera.ask_ai_default')} maxlength="200" onkeydown={(e) => e.key === 'Enter' && !e.isComposing && ask()} />
+        <button type="button" class="btn" disabled={!canAsk} onclick={ask}>{t('camera.ask_ai')}</button>
       </div>
       <span class="hint" class:copper={askState.state === 'taken'} role="status">{askHint}</span>
     {/if}
