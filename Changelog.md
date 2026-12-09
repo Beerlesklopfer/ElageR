@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Version mit Git-Hash (PR `feat/version-git-hash`)
+
+- Das Programm kennt seinen Bauzustand: Git-Commit (mit `-dirty` bei nicht eingecheckten Änderungen), Branch, Commit-Datum und Bauzeit (UTC). Ohne Git (Quelltext-Archiv) lassen sich `ELAGER_GIT_HASH`/`ELAGER_GIT_BRANCH` beim Bauen setzen.
+- Anzeige: `elager --version` („0.1.0 (a1b2c3d4e5, development, gebaut …)“), `elager status` je Instanz, Einstellungen → Datenbank, `GET /api/info` (Feld `build`), MCP-`serverInfo`.
+- KI-Werkzeug `version` (58 Werkzeuge): Bauzustand und verbundene Datenbank, z. B. um zu prüfen, ob eine Funktion aus einem bestimmten Commit schon installiert ist.
+
 ### 2026-12-08 – Gehäuse-Familien als Baum (PR `feat/gehaeuse-familien`)
 
 - Gehäuse haben Familien, wie EleLa sie schon im Feld **Typ** führt: als Pfad mit „/“ (z. B. `IC/DIP` = Familie DIP unter IC). Kein Schemaeingriff, EleLa sieht dieselben Werte.

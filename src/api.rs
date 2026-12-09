@@ -338,6 +338,7 @@ async fn info(State(st): State<Shared>) -> R<J> {
     Ok(Json(json!({
         "app": "ElageR",
         "version": env!("CARGO_PKG_VERSION"),
+        "build": crate::buildinfo::json(),
         "backend": st.db.backend,
         "backend_name": st.db.backend.name(),
         "db": st.db.display_url,

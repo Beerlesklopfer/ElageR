@@ -737,4 +737,6 @@ export default {
   'revisions.working_copy': "Arbeitsstand",
   'revisions.preparing': "Version wird bereitgestellt …",
   'revisions.viewing': "Angezeigt wird die freigegebene Version {v} (schreibgeschützte Kopie, nicht der Arbeitsstand).",
+  'settings.build_time': "Gebaut",
+  'settings.build_dirty': "mit ungespeicherten Änderungen",
 };

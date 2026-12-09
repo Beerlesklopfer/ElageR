@@ -691,4 +691,6 @@ export default {
   'revisions.working_copy': "Cópia de trabalho",
   'revisions.preparing': "A preparar a versão …",
   'revisions.viewing': "É mostrada a versão liberada {v} (cópia só de leitura, não a cópia de trabalho).",
+  'settings.build_time': "Compilado",
+  'settings.build_dirty': "alterações não confirmadas",
 };

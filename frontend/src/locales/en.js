@@ -737,4 +737,6 @@ export default {
   'revisions.working_copy': "Working copy",
   'revisions.preparing': "Preparing version …",
   'revisions.viewing': "Showing the released version {v} (read-only copy, not the working copy).",
+  'settings.build_time': "Built",
+  'settings.build_dirty': "uncommitted changes",
 };

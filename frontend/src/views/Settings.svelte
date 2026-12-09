@@ -86,7 +86,8 @@
         <dt>{t('settings.database')}</dt><dd class="mono">{app.info.db} <span class="chip">{app.info.backend_name}</span>{#if app.info.readonly} <span class="chip warn">{t('common.readonly')}</span>{/if}</dd>
         <dt>{t('settings.elela_version')}</dt><dd class="mono">{app.info.elela_db_version ?? '?'}</dd>
         <dt>{t('settings.extension')}</dt><dd>{app.info.elager_ddl_version ? `v${app.info.elager_ddl_version}` : t('settings.not_installed')}</dd>
-        <dt>ElageR</dt><dd class="mono">{app.info.version}</dd>
+        <dt>ElageR</dt><dd class="mono">{app.info.version}{#if app.info.build?.git_hash} · {app.info.build.git_hash}{#if app.info.build.git_dirty} <span class="chip warn">{t('settings.build_dirty')}</span>{/if}{#if app.info.build.git_branch} <span class="chip">{app.info.build.git_branch}</span>{/if}{/if}</dd>
+        {#if app.info.build?.build_time}<dt>{t('settings.build_time')}</dt><dd class="mono">{app.info.build.build_time}</dd>{/if}
       </dl>
     </section>
     {#if app.info.elager_ddl_version}
