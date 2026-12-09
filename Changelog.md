@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Lagerplatz anlegen ohne Buchung (PR `feat/lagerplatz-anlegen`)
+
+- Neuer leerer Lagerplatz (Menge 0) für eine vorhandene Variante in einer Kiste, mit Fach und Mindestmenge, ohne Buchung und ohne Journalzeile. Bisher entstand ein Lagerplatz nur beim Einbuchen einer Menge oder beim Anlegen einer neuen Variante.
+- Oberfläche: Bauteil → Lager → „Lagerplatz anlegen“. REST: `POST /api/stock/entries {variante_id, kiste_id, lagernr?, mengemin?}`. KI: Werkzeug `create_storage_place` (63 Werkzeuge).
+- Abgelehnt, wenn die Variante in dieser Kiste schon einen Eintrag mit demselben Fach hat; Fach wird getrimmt und auf die Spaltenlänge geprüft.
+- Nach Review: Bucht man über Variante + Kiste (ohne Lagereintrag) und hat die Variante in dieser Kiste mehrere Plätze, nimmt die Buchung den einzigen Platz ohne Fach, statt abzubrechen. `create_storage_place` nimmt ein Fach auch als Zahl an und lehnt eine nicht lesbare Mindestmenge ab, statt sie zu übergehen. Konfliktmeldungen erscheinen im Dialog statt hinter ihm. Offen (eigener PR): Dieselbe Fachprüfung beim Ändern eines Lagerplatzes und beim Umlagern.
+
 ### 2026-12-09 – Lager: Kistenliste bleibt in ihrer Spalte (PR `fix/lager-kistenliste`)
 
 - Die Kistenliste wuchs auf die Mindestbreite von Filterfeld und „Neue Kiste“ über ihre 300 px hinaus; die Eintragszahlen ragten dadurch in den Bereich der Fächer, lange Kistennamen brachen nicht um. Die Spalte ist jetzt fest begrenzt, das Filterfeld schrumpft mit, Namen brechen um.
@@ -29,12 +36,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - `add_supplier_offer`: Parameter `note` (EleLa `Bemerkung`), z. B. Shop-Name und Produkt-URL bei Marktplätzen wie AliExpress (der Marktplatz ist der Lieferant).
 - BOM-Import: Eine Variante passt auch, wenn ihr Gehäuse den Footprint der BOM-Zeile in `LibraryRef` führt (mit oder ohne Bibliothek, Groß-/Kleinschreibung egal), z. B. `TO-252-3_TabPin2` ↔ Gehäuse „D-PACK“.
 - Nach Review: Der BOM-Import funktioniert weiter mit älteren EleLa-Datenbanken ohne `gehause.LibraryRef`. Leere Footprint-Namen (`"Lib:"`) passen nie. `symbol` und `library` zusammen werden abgelehnt. `note` wird getrimmt und auf die Spaltenlänge geprüft. `footprints` nummeriert die Slots in Listenreihenfolge neu (F1, F2, …).
+
 ### 2026-12-09 – Version mit Git-Hash (PR `feat/version-git-hash`)
 
 - Das Programm kennt seinen Bauzustand: Git-Commit (mit `-dirty` bei nicht eingecheckten Änderungen), Branch, Commit-Datum und Bauzeit (UTC). Ohne Git (Quelltext-Archiv) lassen sich `ELAGER_GIT_HASH`/`ELAGER_GIT_BRANCH` beim Bauen setzen.
 - Anzeige: `elager --version` („0.1.0 (a1b2c3d4e5, development, gebaut …)“), `elager status` je Instanz, Einstellungen → Datenbank, `GET /api/info` (Feld `build`), MCP-`serverInfo`.
 - KI-Werkzeug `version` (59 Werkzeuge mit `assign_positions`): Bauzustand und verbundene Datenbank, z. B. um zu prüfen, ob eine Funktion aus einem bestimmten Commit schon installiert ist.
 - Nach Review: `build.rs` beobachtet nur Git-Dateien, die es gibt. Vorher galt das fehlende `.git/packed-refs` als geändert, und jeder Build (auch `--release`) übersetzte ElageR neu. Änderungen in `reference/` und `Cargo.lock` frischen die dirty-Kennung auf. Ein Quelltextbaum in einem fremden Git-Repository meldet nicht dessen Commit. Mit gesetztem `ELAGER_GIT_HASH` stammen Datum und dirty nicht aus Git. Fehlt der Hash, gibt es eine Bauwarnung. Variablen eines Git-Hooks (`GIT_DIR`, `GIT_INDEX_FILE`) werden ignoriert. MCP-`serverInfo.version` bleibt reines Semver.
+
 ### 2026-12-09 – Bauteile Projektpositionen zuweisen (PR `feat/bauteil-zuweisen`)
 
 - **Stückliste**: Positionen ohne Bauteil haben in der Spalte „Bauteil im Lager“ die Schaltfläche **zuweisen …**, zugeordnete Positionen die Schaltfläche **Bauteil** zum Ändern. Der Dialog sucht ein Bauteil (vorbelegt mit dem Wert der Position) und zeigt seine Varianten; Varianten, deren Gehäuse zum KiCad-Footprint passt, stehen oben und sind markiert. **Zuordnung lösen** entfernt die Verknüpfung.
@@ -77,6 +86,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Nach Fable-Review: Bilder werden nie zwischen Einträgen geteilt. Wählt man ein Bild eines anderen Eintrags als Hauptbild (`set_photo`, `photo_id`), bekommt der Eintrag eine Kopie in seine eigene Gruppe. Vorher konnte ein Hauptbildwechsel bei einem Eintrag die Bilder eines anderen in dessen Gruppe ziehen. `photo_id` in `create_*`/`update_*` läuft über dieselbe Gruppenlogik wie `set_photo` (vorher blieben weitere Bilder unsichtbar zurück). Beim Löschen eines Bildes werden alle Tabellen mit `Foto_ID` berücksichtigt (z. B. auch Wissen, Bestellungen, Historie), nicht nur die Bild-Arten. `POST /mcp` prüft das Token, bevor es den Body liest.
 - Bekannt, nicht Teil dieses PRs: Der Integrationstest `concurrent_starts_upgrade_once` schlägt selten fehl (Upgrade-Marker, auch ohne diese Änderungen); der Typ von `foto.Bild` unter MySQL (BLOB = 64 KiB?) ist ungeprüft.
 - Nach zweitem Review: `create_*`/`update_*` mit `photo_id` prüfen die Bildänderung, bevor sie Felder schreiben – eine abgelehnte Bildänderung lässt den Datensatz unverändert. Scheitert das Bild nach einem Anlegen, nennt der Fehler die neue Nummer. Ein Hauptbild, das sein Datensatz abgegeben hat und das niemand mehr nutzt, wird beim erneuten Zuweisen wieder übernommen statt kopiert.
+
 ### 2026-12-08 – KI steuert die Oberfläche über WebSocket, HTTPS/WSS (PR `feat/ki-fernsteuerung`)
 
 - **Fernsteuerung:** Jeder offene Browser-Tab hält einen WebSocket zur Instanz (`/api/ui/ws`, unter HTTPS `wss://`; Token in der ersten Nachricht, nicht in der URL) und meldet Seite, geöffneten Datensatz, Titel und ob er sichtbar ist. Neue MCP-Werkzeuge:
@@ -109,6 +119,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - Der Vite-Entwicklungsserver leitet auch den WebSocket `/api/ui/ws` weiter.
   - Ohne Angabe steuert die KI nur Tabs des Benutzers, für den sie arbeitet: `--user` des MCP-Clients, sonst der Benutzer der Instanz. `user` wählt einen anderen Benutzer, `"*"` jeden, `client_id` genau einen Tab. Findet sie keinen Tab, nennt der Fehler die verbundenen Benutzer. `ui_status` zeigt weiter alle Tabs.
   - Was ein Tab meldet (Zustand und Antworten), erreicht die KI nur noch als bekannte Felder (Seite, Datensatz, Pfad, Titel, sichtbar …) mit kurzen Texten ohne Steuerzeichen. Ein gefälschter Tab kann keine beliebigen Texte mehr in den Kontext der KI schieben. Auch die Fehlermeldung eines Tabs ist auf eine Zeile mit 200 Zeichen gekürzt; Suchparameter der Seite kommen als kurze Textpaare an.
+
 ### 2026-12-08 – Typ-Baum aus EleLa, Typ beim Anlegen Pflicht (PR `fix/typbaum`)
 
 - Fehler: Eine mit `elager new-db` angelegte Datenbank hatte keinen Typ-Baum (`tree_typ` leer). Da `bauteil.tree_typ_ID` NOT NULL ist, scheiterte jedes neue Bauteil mit einer Datenbank-Ausnahme.
@@ -122,6 +133,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Nach Review: Der Platzhalter „bitte wählen“ ist jetzt sichtbar (vorher war das Feld leer). `#/parts?typ=` und `#/addresses/<id>` ändern die Adresse so, dass die Sperre gegen ungespeicherte Änderungen den Stand kennt. Die Baumtiefe beim Verschieben ist auf die angezeigten 32 Ebenen begrenzt. `create_part` nennt `type_id` als Pflicht.
 - Nach Fable-Review: Typ und übergeordneter Eintrag werden beim Prüfen gesperrt (PostgreSQL/MySQL): Sie können nicht gelöscht werden, bevor das Bauteil bzw. der Eintrag gespeichert ist, und zwei gegenläufige Verschiebungen bilden keinen Kreis. Übergeordneter Eintrag und Typ müssen ganze Zahlen sein und werden so gespeichert, wie sie geprüft wurden. Kategorien: Beim Filtern sind alle Treffer aufgeklappt; eine gewählte Kategorie (Brotkrümel, Unterkategorie, neu angelegt, `#/parts?typ=`) wird im Baum aufgeklappt sichtbar; Fehler erscheinen im Dialog statt hinter ihm.
 - Nach zweitem Review: Beim Verschieben (Typ, Adresse, Kiste) wird auch der direkte neue Elterneintrag exklusiv gesperrt. Auf PostgreSQL konnten zwei gegenläufige Kisten-Verschiebungen sonst beide durchgehen und einen Kreis bilden.
+
 ### 2026-12-08 – Projektbaum: Projekte unter Elternprojekten ordnen (PR `feat/projekt-baum`)
 
 - Die Projektliste zeigt den EleLa-Projektbaum (`projekt.ID_ID`): auf- und zuklappbar, beliebig tief, z. B. alle ESP32-Platinen unter „ESP32“. Geöffnete Knoten merkt sich der Browser; der Weg zum gewählten Projekt wird aufgeklappt. Mit Suchbegriff erscheint die Liste flach.

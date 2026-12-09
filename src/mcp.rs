@@ -65,6 +65,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "update_address", description: "Change fields of an address by id; only the given fields change (null or an empty string clears a field; role flags also accept 1/0). Logins and bank details are never changed.", schema: || obj(adr_props(true), &["address_id"]), read_only: false, destructive: false },
         Tool { name: "codes", description: "Meaning of numeric status codes (variant status, order status, condition, RoHS, kind).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "book_stock", description: "Book stock in (+) or out (-) in pieces. Identify the place by bauteilkiste_id, or by variant_id (+ optional box_id). Writes a movement journal entry.", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "variant_id": {"type": "integer"}, "box_id": {"type": "integer"}, "quantity": {"type": "number", "description": "pieces, negative = withdrawal"}, "reason": {"type": "string"}, "project_id": {"type": "integer"}}), &["quantity"]), read_only: false, destructive: false },
+        Tool { name: "create_storage_place", description: "Create an empty storage place (stock entry, quantity 0) for a variant in a box, optionally with compartment and minimum quantity, without booking. Refused if the variant already has an entry in that box with the same compartment. Book stock into it with book_stock (bauteilkiste_id); booking by variant_id/box_id is ambiguous once a variant has several places (in a box: the one place without compartment is taken, if there is exactly one).", schema: || obj(json!({"variant_id": {"type": "integer"}, "box_id": {"type": "integer"}, "compartment": {"type": "string", "description": "compartment / drawer number (Lagernr), e.g. \"07\""}, "minimum": {"type": "number", "description": "minimum quantity (pieces)"}}), &["variant_id", "box_id"]), read_only: false, destructive: false },
         Tool { name: "set_stock_count", description: "Stocktaking: set the counted quantity of a storage entry (books the difference).", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "quantity": {"type": "number"}, "reason": {"type": "string"}}), &["bauteilkiste_id", "quantity"]), read_only: false, destructive: false },
         Tool { name: "transfer_stock", description: "Move pieces from one storage entry into another box (optional compartment).", schema: || obj(json!({"from_bauteilkiste_id": {"type": "integer"}, "to_box_id": {"type": "integer"}, "quantity": {"type": "number"}, "to_compartment": {"type": "string"}}), &["from_bauteilkiste_id", "to_box_id", "quantity"]), read_only: false, destructive: false },
         Tool { name: "create_part", description: "Create a part (name must be unique). type_id is required: an existing category from list_types.", schema: || obj(field_props(PART_FIELDS, None), &["name", "type_id"]), read_only: false, destructive: false },
@@ -717,6 +718,26 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             )
             .await?,
         )?,
+        "create_storage_place" => {
+            let compartment = match a.get("compartment") {
+                Some(J::Number(n)) => Some(n.to_string()),
+                _ => arg_s(a, "compartment"),
+            };
+            let minimum = match a.get("minimum") {
+                None | Some(J::Null) => None,
+                Some(_) => Some(arg_f(a, "minimum").ok_or_else(|| domain::invalid("Parameter minimum ist keine Zahl"))?),
+            };
+            let id = stock::create_entry(
+                db,
+                &actor,
+                need_i(a, "variant_id")?,
+                need_i(a, "box_id")?,
+                compartment,
+                minimum,
+            )
+            .await?;
+            json!({"bauteilkiste_id": id})
+        }
         "set_stock_count" => serde_json::to_value(
             stock::set_count(db, &actor, need_i(a, "bauteilkiste_id")?, need_f(a, "quantity")?, arg_s(a, "reason")).await?,
         )?,
