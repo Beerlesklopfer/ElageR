@@ -6,7 +6,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ### 2026-12-09 – DK-N55224: Druckfläche wieder nach Brother (PR `fix/dk-n55224-druckflaeche`)
 
-- Die Einrückung um 3 mm auf 54-mm-Endlosband (554 Punkte) ist zurückgenommen: Die Druckfläche ist wieder 590 Punkte breit mit 130 Punkten linkem Rand, wie in Brothers Raster-Referenz für QL-710W/720NW (50,0 mm, Ränder je 1,9 mm). Die Aussetzer am linken Rahmen kamen nicht von der Lage der Druckfläche. Der QL-720NW hat keine einstellbare Druckdichte, weder als Rasterbefehl noch im Printer Setting Tool; dunkler wird der Druck nur über die Druckstärke des Mediums.
+- Die Einrückung um 3 mm auf 54-mm-Endlosband (554 Punkte) ist zurückgenommen: Die Druckfläche ist wieder 590 Punkte breit mit 130 Punkten linkem Rand, wie in Brothers Raster-Referenz für QL-710W/720NW (50,0 mm, Ränder je 1,9 mm). Die Aussetzer am linken Rahmen kamen nicht von der Lage der Druckfläche. Der QL-720NW hat keine einstellbare Druckdichte, weder als Rasterbefehl noch im Printer Setting Tool; dunkler wird der Druck nur über die Druckstärke des Mediums. Teststreifen mit Stufe 1, 2 und 3 auf DK-N55224: Bei Stufe 1 reißt der linke Rahmen ab, DK-N55224 bleibt bei Stufe 3.
 
 ### 2026-12-09 – Kanban-Karten: Nachbestellen und Einlagern per Barcode (PR `feat/kanban`)
 
