@@ -23,9 +23,9 @@ function where() {
   return {
     view: route.view, id: route.id, sub: route.sub, query: route.query, path: location.hash,
     // an open dialog (part popup) is what the user sees
-    title: (document.querySelector('dialog[open] h1, dialog[open] h2') ?? document.querySelector('main h1'))?.textContent?.trim() || '',
+    title: (document.querySelector('dialog[open]:not([data-passive]) h1, dialog[open]:not([data-passive]) h2') ?? document.querySelector('main h1'))?.textContent?.trim() || '',
     visible: document.visibilityState === 'visible', focused: document.hasFocus(),
-    // cameras this tab shares (switched on in the settings)
+    // cameras this tab shares (switched on with the camera button)
     cameras: cameraNames(),
   };
 }
@@ -80,11 +80,18 @@ async function run(m) {
 /** Why the AI must not take over the screen now, or ''. */
 function busy() {
   if (hasUnsaved()) return 'Die Seite hat ungespeicherte Änderungen – nicht gewechselt';
-  if (document.querySelector('dialog[open]')) return 'Ein Dialog ist geöffnet – nicht gewechselt';
+  // a side window (camera popup) does not count; it is closed before the page changes
+  if (document.querySelector('dialog[open]:not([data-passive])')) return 'Ein Dialog ist geöffnet – nicht gewechselt';
   const el = document.activeElement;
-  if (el && !el.closest('.search') && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)))
+  const typing = el && (el.isContentEditable || /^(TEXTAREA|SELECT)$/.test(el.tagName) || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|range|color|file)$/.test(el.type)));
+  if (typing && !el.closest('.search') && !el.closest('dialog[data-passive]'))
     return 'Der Benutzer tippt gerade in einem Feld – nicht gewechselt';
   return '';
+}
+
+/** Closes side windows (camera popup) so the page the AI shows is visible. */
+function closePassive() {
+  document.querySelectorAll('dialog[open][data-passive]').forEach((d) => d.close());
 }
 
 async function exec(cmd, a, id) {
@@ -92,6 +99,7 @@ async function exec(cmd, a, id) {
     case 'navigate': {
       const why = busy();
       if (why) throw new Error(why);
+      closePassive();
       go(a.view, a.id ?? null);
       await new Promise((r) => setTimeout(r, 100)); // let the page render its title
       return where();
@@ -99,6 +107,7 @@ async function exec(cmd, a, id) {
     case 'search': {
       const why = busy();
       if (why) throw new Error(why);
+      closePassive();
       remoteSearch.text = String(a.text ?? '');
       remoteSearch.n++;
       return { shown: true };

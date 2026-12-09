@@ -2,13 +2,14 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Camera popup (header button): which cameras of this workstation the AI may look through.
+  import { untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import { t } from '../lib/i18n.svelte.js';
   import { session, saveSession } from '../lib/session.svelte.js';
   import { camera, askPermission, refreshDevices, toggleCamera, cameraStream } from '../lib/camera.svelte.js';
   let { open = $bindable(false) } = $props();
 
-  $effect(() => { if (open) refreshDevices(); });
+  $effect(() => { if (open) untrack(refreshDevices); });
   // live preview of a running camera
   function preview(node, id) {
     const set = (i) => { node.srcObject = cameraStream(i); };
@@ -17,7 +18,8 @@
   }
 </script>
 
-<Modal bind:open title={t('camera.title')} width={560}>
+<Modal bind:open title={t('camera.title')} width={560} passive>
+{#if open}
   {#if !camera.supported}<span class="hint">{t('camera.unsupported')}</span>
   {:else if !camera.secure}<span class="hint">{t('camera.insecure')}</span>
   {:else if !session.remote}
@@ -38,6 +40,7 @@
     {/if}
     <span class="hint">{camera.error || t('camera.hint')}</span>
   {/if}
+{/if}
 </Modal>
 
 <style>

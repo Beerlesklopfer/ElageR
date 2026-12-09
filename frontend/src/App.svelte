@@ -15,6 +15,7 @@
   import { camera, onCameraChange, resumeCameras, stopCameras } from './lib/camera.svelte.js';
   import CameraDialog from './components/CameraDialog.svelte';
   let cameraOpen = $state(false);
+  const camOn = $derived(remote.connected && camera.live.length > 0);
   // moving to another page closes a part opened over the old one
   $effect(() => { route.view; route.id; untrack(() => (partPopup.id = null)); });
   import Overview from './views/Overview.svelte';
@@ -132,13 +133,12 @@
         {#if remote.connected}<span class="chip" class:copper={remote.active} title={t('remote.chip_hint')}>{remote.active ? t('remote.chip_active') : t('remote.chip')}</span>{/if}
         <button class="btn quiet small" onclick={() => go('settings')} title={t('settings.user')}>{session.user || '—'}</button>
       </div>
-      {#if camera.supported}
-        <button class="btn quiet small icon cam" class:on={remote.connected && camera.live.length} class:copper={remote.camera} onclick={() => (cameraOpen = true)}
-          title={remote.camera ? t('camera.chip_active') : remote.connected && camera.live.length ? t('camera.chip_hint') : t('camera.title')} aria-label={t('camera.title')}>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h3l2-3h8l2 3h3v11H3z" /><circle cx="12" cy="13" r="3.5" /></svg>
-          {#if remote.connected && camera.live.length}<span class="dot"></span>{/if}
-        </button>
-      {/if}
+      <button class="btn quiet small cam" class:copper={remote.camera} onclick={() => (cameraOpen = true)} aria-haspopup="dialog"
+        title={remote.camera ? t('camera.chip_active') : camOn ? t('camera.chip_hint') : t('camera.title')}
+        aria-label={t('camera.title') + (remote.camera ? ` – ${t('camera.chip_active')}` : camOn ? ` – ${t('camera.chip')}` : '')}>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h3l2-3h8l2 3h3v11H3z" /><circle cx="12" cy="13" r="3.5" /></svg>
+        {#if camOn}<span class="dot" aria-hidden="true"></span>{/if}
+      </button>
     </header>
     <main class="view">
       {#if route.view === 'overview'}<Overview />
@@ -191,7 +191,7 @@
   .top { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) var(--s5); background: var(--silk); border-bottom: 1px solid var(--line); }
   .who { display: flex; align-items: center; gap: var(--s2); }
   /* camera button: a dot while the AI may look, copper while it takes a picture */
-  .cam { position: relative; display: inline-flex; align-items: center; padding: 4px 6px; margin-left: auto; }
+  .btn.cam { position: relative; display: inline-flex; align-items: center; padding: 4px 6px; margin-left: auto; }
   .cam .dot { position: absolute; top: 2px; right: 2px; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
   .cam.copper { color: var(--copper); }
   .cam.copper .dot { background: var(--copper); }
