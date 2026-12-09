@@ -9,6 +9,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Neuer leerer Lagerplatz (Menge 0) für eine vorhandene Variante in einer Kiste, mit Fach und Mindestmenge, ohne Buchung und ohne Journalzeile. Bisher entstand ein Lagerplatz nur beim Einbuchen einer Menge oder beim Anlegen einer neuen Variante.
 - Oberfläche: Bauteil → Lager → „Lagerplatz anlegen“. REST: `POST /api/stock/entries {variante_id, kiste_id, lagernr?, mengemin?}`. KI: Werkzeug `create_storage_place` (63 Werkzeuge).
 - Abgelehnt, wenn die Variante in dieser Kiste schon einen Eintrag mit demselben Fach hat; Fach wird getrimmt und auf die Spaltenlänge geprüft.
+- Nach Review: Bucht man über Variante + Kiste (ohne Lagereintrag) und hat die Variante in dieser Kiste mehrere Plätze, nimmt die Buchung den einzigen Platz ohne Fach, statt abzubrechen. `create_storage_place` nimmt ein Fach auch als Zahl an und lehnt eine nicht lesbare Mindestmenge ab, statt sie zu übergehen. Konfliktmeldungen erscheinen im Dialog statt hinter ihm. Offen (eigener PR): Dieselbe Fachprüfung beim Ändern eines Lagerplatzes und beim Umlagern.
 
 ### 2026-12-09 – Lager: Kistenliste bleibt in ihrer Spalte (PR `fix/lager-kistenliste`)
 

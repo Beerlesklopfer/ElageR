@@ -49,6 +49,7 @@
   let entryOpen = $state(false);
   let placeOpen = $state(false);
   let placeValues = $state({});
+  let placeError = $state(null);
   let entryValues = $state({});
   let entryId = $state(null);
   let stockOpen = $state(false);
@@ -199,9 +200,10 @@
     try { await api.del(`/suppliers/${s.id}`); toast(t('common.deleted')); refresh(); } catch (e) { fail(e); }
   }
 
-  function newPlace() { placeValues = { variante_id: d.varianten.length === 1 ? d.varianten[0].id : null }; placeOpen = true; }
+  function newPlace() { placeError = null; placeValues = { variante_id: d.varianten.length === 1 ? d.varianten[0].id : null }; placeOpen = true; }
   async function savePlace(v) {
-    try { await api.post('/stock/entries', v); toast(t('common.saved')); refresh(); } catch (e) { fail(e); throw e; }
+    placeError = null;
+    try { await api.post('/stock/entries', v); toast(t('common.saved')); refresh(); } catch (e) { placeError = e.message; throw e; }
   }
   function editEntry(e) { entryId = e.id; entryValues = { ...e }; entryOpen = true; }
   async function saveEntry(v) { try { await api.put(`/stock/${entryId}`, v); toast(t('common.saved')); refresh(); } catch (e) { fail(e); throw e; } }
@@ -423,7 +425,7 @@
 
   <FormDialog bind:open={varOpen} title={varId ? t('common.edit') : t('part.new_variant')} fields={variantFields} values={varValues} onsave={saveVariant} />
   <FormDialog bind:open={supOpen} title={supId ? t('common.edit') : t('supplier.new')} fields={supplierFields} values={supValues} onsave={saveSupplier} />
-  <FormDialog bind:open={placeOpen} title={t('storage.new_place')} fields={placeFields} values={placeValues} onsave={savePlace} />
+  <FormDialog bind:open={placeOpen} title={t('storage.new_place')} fields={placeFields} values={placeValues} onsave={savePlace} error={placeError} />
   <FormDialog bind:open={entryOpen} title={t('storage.entry_settings')} fields={entryFields} values={entryValues} onsave={saveEntry} />
   <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} variant={stockVariant} boxes={lookups.boxes} ondone={refresh} />
 {:else}

@@ -62,6 +62,19 @@ async fn resolve_entry(tx: &mut Tx, b: &Booking) -> Result<i64> {
         .await?;
     if let Some(kid) = b.kiste_id {
         entries.retain(|e| e.int("kiste_id") == Some(kid));
+        // Several places in the chosen box (e.g. an extra place with a
+        // compartment): a booking into "the box" goes to its one place
+        // without compartment, if there is exactly one.
+        if entries.len() > 1 {
+            let plain: Vec<Row> = entries
+                .iter()
+                .filter(|e| e.text("lagernr").is_none_or(|s| s.trim().is_empty()))
+                .cloned()
+                .collect();
+            if plain.len() == 1 {
+                entries = plain;
+            }
+        }
     }
     match entries.len() {
         1 => Ok(entries[0].int("id").unwrap_or(0)),
@@ -1461,6 +1474,10 @@ mod entry_tests {
         assert!(create_entry(&db, &a, 999_999, kiste, None, None).await.is_err());
         assert!(create_entry(&db, &a, var, 999_999, None, None).await.is_err());
         assert!(create_entry(&db, &a, var, kiste, Some("18".into()), Some(-1.0)).await.is_err());
+        // booking into the box picks the one place without compartment
+        let plain = create_entry(&db, &a, var, kiste, None, None).await.unwrap();
+        let r = book(&db, &a, &Booking { variante_id: Some(var), kiste_id: Some(kiste), delta: 2.0, ..Default::default() }).await.unwrap();
+        assert_eq!(r.bauteilkiste_id, plain);
         // the new entry takes bookings
         let r = book(&db, &a, &Booking { bauteilkiste_id: Some(id), delta: 3.0, ..Default::default() }).await.unwrap();
         assert_eq!(r.menge_nachher, 3.0);
