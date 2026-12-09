@@ -167,7 +167,7 @@
       <label class="field">{t('orders.packs')} ({t('supplier.pack')} {qty(sup(recv).vpe || 1)})
         <input class="big" type="text" inputmode="decimal" bind:value={recvQty} required />
       </label>
-      <p class="small muted">= {qty(Number(String(recvQty).replace(',', '.')) * (sup(recv).vpe || 1))} {t('storage.pieces')}</p>
+      <p class="small muted">= {qty((parseQty(recvQty) ?? 0) * (sup(recv).vpe || 1))} {t('storage.pieces')}</p>
       <label class="field">{t('storage.box')}
         <select bind:value={recvBox}>
           <option value={null}>{recv.kiste ?? t('orders.box_auto')}</option>

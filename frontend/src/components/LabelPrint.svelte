@@ -163,6 +163,8 @@
   const mediumId = $derived(mediumSel);
   // PT models with a half cutter (E550W, P750W, P710BT), as the server checks
   const canHalf = $derived(pt && [0x65, 0x68, 0x76].includes(loaded?.modell_code));
+  // half cuts between labels on one strip (auto cut off), see the server
+  const halfOn = $derived(canHalf && halfCut && cutMode !== 'jedes' && cutMode !== 'alle');
   const cutEvery = $derived(cutMode === 'jedes' ? 1 : cutMode === 'alle' ? Math.min(255, Math.max(1, Math.round(Number(cutN) || 1))) : 0);
   const thick = $derived(thickening(media.find((m) => m.id === mediumId)));
   // the choice: all media grouped as in the catalogue (series, then kind), by width and length
@@ -195,7 +197,7 @@
   // draw the job whenever texts, sizes or the medium change; typing is let settle
   // for a moment, since every page is drawn, thinned and thickened again
   $effect(() => {
-    if (!geo || !across) { send = []; shown = []; return; }
+    if (!geo || !across) { send = []; shown = []; warning = null; return; }
     const r = thick;
     const g = geo;
     const job = fach
@@ -254,7 +256,7 @@
         pages: send.map((m) => bitsOf(pt ? rotate(m) : m)),
         schnitt: cutMode,
         ...(cutMode === 'alle' ? { schnitt_alle: cutEvery } : {}),
-        halbschnitt: canHalf && halfCut && cutEvery > 0,
+        halbschnitt: halfOn,
       };
       body.medium_id = mediumId;
       const r = await api.post('/printers/print', body);
@@ -367,13 +369,13 @@
         </label>
         {#if cutMode === 'alle'}<label>{t('print.cut_n')}<input type="number" min="1" max="255" step="1" bind:value={cutN} /></label>{/if}
       </div>
-      {#if canHalf && cutEvery > 0}<label class="row"><input type="checkbox" bind:checked={halfCut} /> {t('print.cut_half')}</label>{/if}
+      {#if canHalf && cutEvery === 0}<label class="row"><input type="checkbox" bind:checked={halfCut} /> {t('print.cut_half')}</label>{/if}
       <label>{t('print.copies')}<input type="number" min="1" max="50" bind:value={copies} /></label>
       <label class="row small"><input type="checkbox" bind:checked={remember} /> {t('print.remember')}</label>
     </div>
     <div class="preview">
       {#if geo && shown.length}
-        <PrintPreview pages={shown} dpi={geo.dpi} {pt} tapeMm={geo.breite} dieCut={!!geo.length} labelMm={geo.length ? geo.laenge : 0} copies={Math.max(1, Number(copies) || 1)} {cutEvery} half={canHalf && halfCut && cutEvery > 0} onpick={pickInPreview} />
+        <PrintPreview pages={shown} dpi={geo.dpi} {pt} tapeMm={geo.breite} dieCut={!!geo.length} labelMm={geo.length ? geo.laenge : 0} copies={Math.max(1, Number(copies) || 1)} cutEvery={halfOn ? 1 : cutEvery} half={halfOn} onpick={pickInPreview} />
       {:else if geo && fach}
         <div class="empty muted small">{t('print.no_drawer')}</div>
       {:else}
@@ -384,7 +386,7 @@
   {#if error}<p class="bad">{error}</p>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (open = false)}>{t('common.cancel')}</button>
-    <button class="btn primary" onclick={print} disabled={busy || drawing || !geo || !printerId || !mediumId || !send.length || !check?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
+    <button class="btn primary" onclick={print} disabled={busy || drawing || !!warning || !geo || !printerId || !mediumId || !send.length || !check?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
   {/snippet}
 </Modal>
 

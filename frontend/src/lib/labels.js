@@ -367,11 +367,14 @@ export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', c
     const quiet = 10;
     // a module at least twice the spread wide, else the gaps print shut
     const minMw = Math.max(1, 2 * spread);
-    const mw = Math.max(minMw, Math.min(Math.max(Math.round(4 * u), minMw), Math.floor(maxW / (mods.length + 2 * quiet))));
+    const fitMw = Math.floor(maxW / (mods.length + 2 * quiet));
+    // full compensation needs 2 × spread + 1 where it fits
+    const mw = Math.max(minMw, Math.min(Math.max(Math.round(4 * u), fitMw >= 2 * spread + 1 ? 2 * spread + 1 : minMw), fitMw));
     const bw = mods.length * mw;
     // scanners want a quiet zone of 10 modules; 6 still read reliably
     if (bw + 2 * 6 * mw > maxW) ctx.canvas.warn = 'barcode';
-    // narrower by what the printer adds, but at least one dot stays
+    // narrower by what the printer adds, but at least one dot stays: with a
+    // module of exactly 2 × spread a bar still comes out 1 dot wider
     const narrow = Math.min(2 * spread, mw - 1);
     const lft = Math.floor(narrow / 2);
     const bx = Math.round(x + (maxW - bw) / 2); // centred: the quiet zone on both sides

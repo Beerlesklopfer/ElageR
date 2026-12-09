@@ -96,7 +96,9 @@ const QL_MEDIA: &[(u8, u8, u32, u32, u32)] = &[
     (29, 0, 306, 408, 0),
     (38, 0, 413, 295, 0),
     (50, 0, 554, 154, 0),
-    (54, 0, 590, 130, 0),
+    // DK-N55224 (cardboard) runs slightly askew: brother_ql's 590 dots reach the very
+    // first head dot, and the edge prints off the tape (seen on a QL-720NW). 3 mm in.
+    (54, 0, 554, 130, 0),
     (62, 0, 696, 12, 0),
     (17, 54, 165, 555, 566),
     (17, 87, 165, 555, 956),
@@ -199,8 +201,8 @@ fn sequence(imgs: &[Bitmap], copies: u8) -> Result<Vec<&Bitmap>> {
 
 /// Where the cutter cuts: after every `every` labels (0 = not between labels),
 /// after the last one (`at_end`, else it stays in the printer: PT chain
-/// printing), and on PT with a half cutter `half`: the cuts between the labels
-/// only through the tape, the backing holds them together.
+/// printing), and on PT with a half cutter `half`: with the auto cut off, a cut
+/// between the labels only through the tape, the backing holds them together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cut {
     pub every: u8,
@@ -317,7 +319,7 @@ mod tests {
     #[test]
     fn geometry_by_size() {
         let g = geometry("QL", 54.0, 0.0).unwrap();
-        assert_eq!((g.dots, g.margin, g.length), (590, 130, None));
+        assert_eq!((g.dots, g.margin, g.length), (554, 130, None));
         let g = geometry("QL", 17.0, 54.0).unwrap();
         assert_eq!((g.dots, g.length), (165, Some(566)));
         assert_eq!(geometry("PT", 12.0, 0.0).unwrap().dots, 70);
@@ -330,7 +332,7 @@ mod tests {
     fn ql_job_layout() {
         let g = geometry("QL", 54.0, 0.0).unwrap();
         // a vertical line at x = 0 and a dot at the end of the first row
-        let img = bitmap(590, 200, |x, y| x == 0 || (y == 0 && x == 589));
+        let img = bitmap(554, 200, |x, y| x == 0 || (y == 0 && x == 553));
         let job = ql_job(std::slice::from_ref(&img), &g, 2, false, Cut::default()).unwrap();
         assert!(job[..400].iter().all(|b| *b == 0));
         assert_eq!(&job[400..402], &[0x1b, 0x40]);
@@ -340,11 +342,11 @@ mod tests {
         // 2 pages × 200 raster lines of 90 bytes
         let lines: Vec<usize> = job.windows(3).enumerate().filter(|(_, w)| *w == [0x67, 0x00, 90]).map(|(i, _)| i).collect();
         assert_eq!(lines.len(), 400);
-        // the first raster line sent is the last image row: only x = 0, at head dot 720-130-590 = 0
+        // the first raster line sent is the last image row: only x = 0, at head dot 720-130-554 = 36
         let first = &job[lines[0] + 3..lines[0] + 93];
-        assert_eq!(first[0], 0x80);
+        assert_eq!(first[36 / 8], 0x80 >> (36 % 8));
         assert_eq!(first.iter().map(|b| b.count_ones()).sum::<u32>(), 1);
-        // the last line of page 1 is image row 0: also the dot at x = 589 → head dot 589
+        // the last line of page 1 is image row 0: also the dot at x = 553 → head dot 589
         let last = &job[lines[199] + 3..lines[199] + 93];
         assert_eq!(last[589 / 8], 0x80 >> (589 % 8));
         assert_eq!(*job.last().unwrap(), 0x1a);
@@ -378,7 +380,7 @@ mod tests {
     #[test]
     fn dense_doubles_every_row() {
         let g = geometry("QL", 54.0, 0.0).unwrap();
-        let img = bitmap(590, 200, |x, y| x == 0 && y == 199);
+        let img = bitmap(554, 200, |x, y| x == 0 && y == 199);
         let job = ql_job(std::slice::from_ref(&img), &g, 1, true, Cut::default()).unwrap();
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
         assert_eq!(&job[pi + 7..pi + 9], &[144, 1], "400 lines");
@@ -386,9 +388,9 @@ mod tests {
         let lines: Vec<usize> = job.windows(3).enumerate().filter(|(_, w)| *w == [0x67, 0x00, 90]).map(|(i, _)| i).collect();
         assert_eq!(lines.len(), 400);
         // the last image row comes first, twice
-        assert_eq!(job[lines[0] + 3], 0x80);
-        assert_eq!(job[lines[1] + 3], 0x80);
-        assert_eq!(job[lines[2] + 3], 0);
+        assert_eq!(job[lines[0] + 3 + 4], 0x08);
+        assert_eq!(job[lines[1] + 3 + 4], 0x08);
+        assert_eq!(job[lines[2] + 3 + 4], 0);
         let g = geometry("QL", 17.0, 54.0).unwrap();
         let job = ql_job(&[bitmap(165, 566, |_, _| false)], &g, 1, true, Cut::default()).unwrap();
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
@@ -451,8 +453,8 @@ mod tests {
         assert_eq!(find(&three, 0x41), Some(3));
         let p = geometry("PT", 12.0, 0.0).unwrap();
         let tape = bitmap(p.dots, 200, |_, _| false);
-        let half = pt_job(std::slice::from_ref(&tape), &p, 1, Cut { every: 1, at_end: true, half: true }).unwrap();
-        assert_eq!(find(&half, 0x4b), Some(0x0c));
+        let half = pt_job(std::slice::from_ref(&tape), &p, 1, Cut { every: 0, at_end: true, half: true }).unwrap();
+        assert_eq!((find(&half, 0x4d), find(&half, 0x4b)), (Some(0x00), Some(0x0c)));
         let chain = pt_job(std::slice::from_ref(&tape), &p, 1, Cut { every: 1, at_end: false, half: false }).unwrap();
         assert_eq!(find(&chain, 0x4b), Some(0x00));
     }

@@ -1294,6 +1294,7 @@ pub struct PrintRequest {
     #[serde(default)]
     pub schnitt_alle: Option<i64>,
     /// PT with a half cutter: cuts between the labels only through the tape
+    /// (with "ende" or "kein": the labels stay on one strip)
     #[serde(default)]
     pub halbschnitt: bool,
 }
@@ -1317,8 +1318,10 @@ fn cut_of(req: &PrintRequest, serie: &str, model_code: u8, model: &str) -> Resul
         if serie != "PT" || !PT_HALF_CUT.contains(&model_code) {
             return Err(invalid(format!("{model} hat keinen Halbschnitt (nur PT-E550W, P750W, P710BT)")));
         }
-        if every == 0 {
-            return Err(invalid("Halbschnitt gibt es nur zwischen den Etiketten: Schnitt nach jedem oder alle N Etiketten wählen"));
+        // the half cut is the cut between labels that keeps them on one strip:
+        // with the full auto cut on there would be nothing for it to hold
+        if every > 0 {
+            return Err(invalid("Halbschnitt hält die Etiketten auf einem Streifen zusammen: Schnitt „nur am Ende“ oder „kein Schnitt“ wählen"));
         }
     }
     Ok(raster::Cut { every, at_end, half: req.halbschnitt })
@@ -1614,6 +1617,13 @@ mod tests {
         // deleting the variant takes its card along
         super::super::parts::delete_variant(&db, &actor, v).await.unwrap();
         assert!(db.query("SELECT ID FROM elager_etikett WHERE Tabelle = 'bauteilvariante' AND Ref_ID = ?", &[Value::Int(v)]).await.unwrap().is_empty());
+        // and deleting the part takes the cards of all its variants
+        let mut tx = db.begin("test").await.unwrap();
+        let v2 = crate::db::crud::insert(&mut tx, "bauteilvariante", &crate::data! {"bauteil_id" => b, "bezeichnung" => "SMB"}).await.unwrap();
+        tx.commit().await.unwrap();
+        save_label(&db, &actor, "bauteilvariante", v2, "kanban", input(serde_json::json!({"medium_id": m}))).await.unwrap();
+        super::super::parts::delete_part(&db, &actor, b).await.unwrap();
+        assert!(db.query("SELECT ID FROM elager_etikett WHERE Tabelle = 'bauteilvariante' AND Ref_ID = ?", &[Value::Int(v2)]).await.unwrap().is_empty());
 
         assert!(save_label(&db, &actor, "kiste", k, "projekt", LabelInput::default()).await.is_err(), "kind of another owner");
         assert!(save_label(&db, &actor, "bauteil", 1, "inhalt", LabelInput::default()).await.is_err());
@@ -1685,10 +1695,10 @@ mod tests {
         assert!(cut(serde_json::json!({"schnitt": "alle"}), "QL", 0x37).is_err());
         assert!(cut(serde_json::json!({"schnitt": "alle", "schnitt_alle": 0}), "QL", 0x37).is_err());
         assert!(cut(serde_json::json!({"schnitt": "manchmal"}), "QL", 0x37).is_err());
-        assert!(cut(serde_json::json!({"halbschnitt": true}), "QL", 0x37).is_err(), "QL has no half cutter");
-        assert!(cut(serde_json::json!({"halbschnitt": true}), "PT", 0x67).is_err(), "P700 has no half cutter");
-        assert!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "ende"}), "PT", 0x68).is_err());
-        assert!(cut(serde_json::json!({"halbschnitt": true}), "PT", 0x68).unwrap().half);
+        assert!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "ende"}), "QL", 0x37).is_err(), "QL has no half cutter");
+        assert!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "ende"}), "PT", 0x67).is_err(), "P700 has no half cutter");
+        assert!(cut(serde_json::json!({"halbschnitt": true}), "PT", 0x68).is_err(), "full cut after every label");
+        assert_eq!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "ende"}), "PT", 0x68).unwrap(), Cut { every: 0, at_end: true, half: true });
     }
 
     #[test]
