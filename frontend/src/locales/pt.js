@@ -658,7 +658,7 @@ export default {
   'labels.use': "Utilização",
   'labels.use_hint': "Tipos de etiqueta enviados a esta impressora salvo outra escolha. Cada tipo numa só impressora.",
   'labels.feed': "Correção de avanço (%)",
-  'labels.feed_hint': "Fita que a impressora avança realmente, em percentagem do comprimento nominal (vazio = 100). Medir: imprimir uma tira, medi-la, medida ÷ pedida × 100. O ElageR estica as etiquetas em fita contínua em conformidade.",
+  'labels.feed_hint': "Fita que a P-touch avança realmente, em percentagem do comprimento nominal (vazio = 100). Medir: imprimir uma tira de várias etiquetas, medi-la de corte a corte sem o avanço antes da primeira, medida ÷ pedida × 100. O ElageR estica as etiquetas em conformidade.",
   'labels.active': "Ativa",
   'labels.status': "Estado",
   'labels.ask': "Consultar estado",

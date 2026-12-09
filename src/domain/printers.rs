@@ -1468,6 +1468,9 @@ fn cut_of(req: &PrintRequest, serie: &str, model_code: u8, model: &str) -> Resul
         // The printer half-cuts where its auto cut would cut between labels, so
         // the auto cut has to be on (tried on a PT-P750W: with it off, the half
         // cut flag alone gave full cuts). "ende"/"kein" only decide the last cut.
+        if every > 1 {
+            return Err(invalid("Halbschnitt legt alle Etiketten eines Auftrags auf einen Streifen: Schnitt „ende“ oder „kein“ wählen, nicht „alle N“"));
+        }
         if every == 0 {
             every = 1;
         }
@@ -1589,10 +1592,10 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     // laid out for the medium loaded (checked above to be the one needed)
     let mut warn = None;
     let mut imgs = Vec::new();
-    // the printer's own feed (v9): lengths along endless tape stretched to match
+    // the PT's own feed (v9): lengths along the tape stretched to match
     let vorschub = p.float("vorschub");
     for job in std::iter::once(&req.etikett).chain(&req.weitere) {
-        let job = super::render::feed_corrected(job, vorschub, s.serie == "PT", g.length.is_some());
+        let job = super::render::feed_corrected(job, vorschub, s.serie == "PT");
         let r = render_blocking(job, s.serie.clone(), g.dots, g.length, g.dpi, level.saturating_sub(1)).await?;
         warn = warn.or(r.warn);
         for m in &r.send {
@@ -2035,6 +2038,8 @@ mod tests {
         assert_eq!(cut(serde_json::json!({"halbschnitt": true}), "PT", 0x68).unwrap(), Cut { every: 1, at_end: true, half: true });
         assert_eq!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "ende"}), "PT", 0x68).unwrap(), Cut { every: 1, at_end: true, half: true });
         assert_eq!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "kein"}), "PT", 0x68).unwrap(), Cut { every: 1, at_end: false, half: true });
+        // one strip per job: "every N" would be ignored, so it is refused
+        assert!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "alle", "schnitt_alle": 3}), "PT", 0x68).is_err());
     }
 
     #[test]

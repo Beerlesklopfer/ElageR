@@ -1237,28 +1237,23 @@ pub fn default_length(layout: &Layout) -> f64 {
 /// the nominal tape length it really feeds); outside this range it is a typo.
 pub const FEED_RANGE: std::ops::RangeInclusive<f64> = 90.0..=110.0;
 
-/// The job as sent to a printer that feeds `vorschub` percent of the nominal
-/// length: on endless tape every length along the tape is stretched by
-/// 100/vorschub, so the printed label comes out as long as asked. Die-cut
-/// labels (`die_cut`) are positioned by the printer and stay as they are.
-pub fn feed_corrected(job: &Job, vorschub: Option<f64>, pt: bool, die_cut: bool) -> Job {
+/// The job as sent to a PT printer that feeds `vorschub` percent of the
+/// nominal length: every length along the tape (cut to cut, margins included)
+/// is stretched by 100/vorschub, so the label comes out as long as asked. Only
+/// PT: there the length asked for is the finished label, on QL it is the print
+/// without the printer's own margins, so a strip measured cut to cut would give
+/// a wrong percentage. Clamped to what render accepts before stretching.
+pub fn feed_corrected(job: &Job, vorschub: Option<f64>, pt: bool) -> Job {
     let mut job = job.clone();
     let Some(v) = vorschub.filter(|v| FEED_RANGE.contains(v) && *v != 100.0) else { return job };
-    if die_cut {
+    if !pt {
         return job;
     }
     let f = 100.0 / v;
     match &mut job.layout {
-        Layout::Fach { fw, fh, turn, .. } => {
-            // along the tape: PT the field's width; endless QL its height, or
-            // its width when the fields are turned across the tape
-            if pt || *turn {
-                *fw = Some(fw.unwrap_or(27.0) * f);
-            } else {
-                *fh = Some(fh.unwrap_or(12.0) * f);
-            }
-        }
-        layout => job.laenge = Some(job.laenge.unwrap_or_else(|| default_length(layout)) * f),
+        // along the tape: the field's width
+        Layout::Fach { fw, .. } => *fw = Some(fw.unwrap_or(27.0).clamp(5.0, 300.0) * f),
+        layout => job.laenge = Some(job.laenge.unwrap_or_else(|| default_length(layout)).clamp(13.0, 300.0) * f),
     }
     job
 }
@@ -1457,18 +1452,16 @@ mod tests {
         let fach: Job = serde_json::from_value(serde_json::json!({"art": "fach", "fw": 23.5, "fh": 12, "cells": [{"nr": "45", "text": "4,7 nF"}]})).unwrap();
         let fw = |j: &Job| match &j.layout { Layout::Fach { fw, fh, .. } => (*fw, *fh), _ => unreachable!() };
         // PT feeding 98.3 %: the field is drawn 23.5 / 0.983 mm long, the height stays
-        let pt = feed_corrected(&fach, Some(98.3), true, false);
+        let pt = feed_corrected(&fach, Some(98.3), true);
         assert!((fw(&pt).0.unwrap() - 23.5 / 0.983).abs() < 1e-9 && fw(&pt).1 == Some(12.0));
-        // endless QL: the field's height runs along the tape, turned its width
-        assert!((fw(&feed_corrected(&fach, Some(98.3), false, false)).1.unwrap() - 12.0 / 0.983).abs() < 1e-9);
-        // nominal, unset, a typo or die-cut labels: unchanged
-        for (v, die) in [(Some(100.0), false), (None, false), (Some(9.83), false), (Some(98.3), true)] {
-            assert_eq!(fw(&feed_corrected(&fach, v, true, die)), (Some(23.5), Some(12.0)));
+        // nominal, unset, a typo or not a PT: unchanged
+        for (v, pt) in [(Some(100.0), true), (None, true), (Some(9.83), true), (Some(98.3), false)] {
+            assert_eq!(fw(&feed_corrected(&fach, v, pt)), (Some(23.5), Some(12.0)));
         }
         // other labels: the length, the default one when none is given
         let card: Job = serde_json::from_value(serde_json::json!({"art": "kiste", "title": "A"})).unwrap();
-        assert!((feed_corrected(&card, Some(102.0), true, false).laenge.unwrap() - 25.0 / 1.02).abs() < 1e-9);
-        let r = render(&feed_corrected(&fach, Some(98.3), true, false), Geometry { serie: "PT", dots: 70, length: None, dpi: 180 }, 0).unwrap();
+        assert!((feed_corrected(&card, Some(102.0), true).laenge.unwrap() - 25.0 / 1.02).abs() < 1e-9);
+        let r = render(&feed_corrected(&fach, Some(98.3), true), Geometry { serie: "PT", dots: 70, length: None, dpi: 180 }, 0).unwrap();
         assert_eq!(r.shown[0].w, dots(23.5 / 0.983, 180) - 28);
     }
 
