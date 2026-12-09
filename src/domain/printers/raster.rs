@@ -65,7 +65,9 @@ const QL_MEDIA: &[(u8, u8, u32, u32, u32)] = &[
     (29, 0, 306, 408, 0),
     (38, 0, 413, 295, 0),
     (50, 0, 554, 154, 0),
-    (54, 0, 590, 130, 0),
+    // DK-N55224: Brother's table says 130; on the QL-720NW that left 6 mm blank on one
+    // side and cut the other edge (test print 2026-12-09), 94 centres it
+    (54, 0, 590, 94, 0),
     (62, 0, 696, 12, 0),
     (17, 54, 165, 555, 566),
     (17, 87, 165, 555, 956),
@@ -163,7 +165,8 @@ pub fn ql_job(img: &Bitmap, g: &Geometry, copies: u8) -> Result<Vec<u8>> {
         out.extend_from_slice(&[0x1b, 0x69, 0x61, 0x01]); // raster mode
         out.extend_from_slice(&[0x1b, 0x69, 0x21, 0x00]); // status notifications on
         let (kind, valid) = if g.length.is_some() { (0x0b, 0x0e) } else { (0x0a, 0x06) };
-        out.extend_from_slice(&[0x1b, 0x69, 0x7a, valid | 0x80, kind, g.width_mm, g.length_mm]);
+        // 0x80 recovery, 0x40 quality priority (slower, more even black)
+        out.extend_from_slice(&[0x1b, 0x69, 0x7a, valid | 0xc0, kind, g.width_mm, g.length_mm]);
         out.extend_from_slice(&lines.to_le_bytes());
         out.extend_from_slice(&[u8::from(page > 0), 0x00]);
         out.extend_from_slice(&[0x1b, 0x69, 0x4d, 0x40]); // auto cut
@@ -234,7 +237,7 @@ mod tests {
     #[test]
     fn geometry_by_size() {
         let g = geometry("QL", 54.0, 0.0).unwrap();
-        assert_eq!((g.dots, g.margin, g.length), (590, 130, None));
+        assert_eq!((g.dots, g.margin, g.length), (590, 94, None));
         let g = geometry("QL", 17.0, 54.0).unwrap();
         assert_eq!((g.dots, g.length), (165, Some(566)));
         assert_eq!(geometry("PT", 12.0, 0.0).unwrap().dots, 70);
@@ -253,17 +256,17 @@ mod tests {
         assert_eq!(&job[400..402], &[0x1b, 0x40]);
         // print information: continuous, 54 mm, 200 lines, first page
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
-        assert_eq!(&job[pi + 3..pi + 13], &[0x86, 0x0a, 54, 0, 200, 0, 0, 0, 0, 0]);
+        assert_eq!(&job[pi + 3..pi + 13], &[0xc6, 0x0a, 54, 0, 200, 0, 0, 0, 0, 0]);
         // 2 pages × 200 raster lines of 90 bytes
         let lines: Vec<usize> = job.windows(3).enumerate().filter(|(_, w)| *w == [0x67, 0x00, 90]).map(|(i, _)| i).collect();
         assert_eq!(lines.len(), 400);
-        // the first raster line sent is the last image row: only x = 0, at head dot 720-130-590 = 0
+        // the first raster line sent is the last image row: only x = 0, at head dot 720-94-590 = 36
         let first = &job[lines[0] + 3..lines[0] + 93];
-        assert_eq!(first[0], 0x80);
-        assert!(first[1..].iter().all(|b| *b == 0));
-        // the last line of page 1 is image row 0: also the dot at x = 589 → head dot 589
+        assert_eq!(first[36 / 8], 0x80 >> (36 % 8));
+        assert_eq!(first.iter().map(|b| b.count_ones()).sum::<u32>(), 1);
+        // the last line of page 1 is image row 0: also the dot at x = 589 → head dot 625
         let last = &job[lines[199] + 3..lines[199] + 93];
-        assert_eq!(last[589 / 8], 0x80 >> (589 % 8));
+        assert_eq!(last[625 / 8], 0x80 >> (625 % 8));
         assert_eq!(*job.last().unwrap(), 0x1a);
         assert!(job.contains(&0x0c), "page break between copies");
     }
@@ -273,7 +276,7 @@ mod tests {
         let g = geometry("QL", 17.0, 54.0).unwrap();
         let job = ql_job(&bitmap(165, 300, |_, _| false), &g, 1).unwrap();
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
-        assert_eq!(&job[pi + 3..pi + 11], &[0x8e, 0x0b, 17, 54, 0x36, 0x02, 0, 0]); // 566 lines
+        assert_eq!(&job[pi + 3..pi + 11], &[0xce, 0x0b, 17, 54, 0x36, 0x02, 0, 0]); // 566 lines
         assert!(ql_job(&bitmap(165, 600, |_, _| false), &g, 1).is_err(), "longer than the label");
         assert!(ql_job(&bitmap(160, 300, |_, _| false), &g, 1).is_err(), "wrong width");
         assert!(Bitmap::new(8, 2, vec![0]).is_err());
