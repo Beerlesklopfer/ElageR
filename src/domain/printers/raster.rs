@@ -278,7 +278,8 @@ pub fn ql_job(imgs: &[Bitmap], g: &Geometry, copies: u8, dense: bool, cut: Cut) 
 
 /// Print job for a PT printer (TZe tape): the labels `imgs`, the set `copies`
 /// times, cut as `cut` says. Like QL, rows go out last to first, so the text is
-/// not mirrored (as in ptouch-print).
+/// not mirrored (as in ptouch-print). render.rs turns PT labels for this order
+/// (the start of the text is the last row, so it comes out first): keep both in step.
 pub fn pt_job(imgs: &[Bitmap], g: &Geometry, copies: u8, cut: Cut) -> Result<Vec<u8>> {
     let pages = sequence(imgs, copies)?;
     let mut out = vec![0u8; 100];
