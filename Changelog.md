@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – DK-N55224: Druckfläche wieder nach Brother (PR `fix/dk-n55224-druckflaeche`)
+
+- Die Einrückung um 3 mm auf 54-mm-Endlosband (554 Punkte) ist zurückgenommen: Die Druckfläche ist wieder 590 Punkte breit mit 130 Punkten linkem Rand, wie in Brothers Raster-Referenz für QL-710W/720NW (50,0 mm, Ränder je 1,9 mm). Die Aussetzer am linken Rahmen kamen nicht von der Lage der Druckfläche. Der QL-720NW hat keine einstellbare Druckdichte, weder als Rasterbefehl noch im Printer Setting Tool; dunkler wird der Druck nur über die Druckstärke des Mediums.
+
 ### 2026-12-09 – Kanban-Karten: Nachbestellen und Einlagern per Barcode (PR `feat/kanban`)
 
 - **Kanban-Karte je Variante**: „Kanban-Karte“ an der Variante (Bauteilansicht) druckt eine Begleitkarte für die Kiste mit Bauteil, Variante und Gehäuse, Hersteller und Artikel-Nr., Lieferant mit Bestell-Nr. und VPE, Lagerplätzen, Mindest- und Bestellmenge, Beschreibung und Bemerkung (8 pt, mehrzeilig, die Bemerkung umbrochen in den freien Platz) und unten einem **Code 128** mit `EL-V<Variante>`. Die Zeilen stehen nach Wichtigkeit (Lieferant mit Bestell-Nr., Lager, Variante, Hersteller, Mengen) und brechen um statt abgeschnitten zu werden; auf der Karte mit kurzen Beschriftungen, damit eine kleine Karte (Vorgabe 30 mm lang, z. B. 50 × 30 mm für die Fächer der roten Sortimentskästen) das Wichtigste trägt. Alle Zeilen sind im Druckdialog änderbar; Medium, Rahmen und Länge werden als Etikett der Variante gemerkt.
