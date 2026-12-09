@@ -14,11 +14,15 @@
 //! the tab posts the JPEGs to `/api/ui/frame` (too large for a WebSocket message)
 //! and then answers the command. Only pictures for a pending `snapshot` command
 //! of that very tab are accepted.
+//!
+//! Requests: a tab can ask the AI for something (camera popup: "what is this?").
+//! The AI is not pushed; it polls `take_asks` (MCP `ui_requests`), takes the
+//! requests of its own user and answers through the usual commands.
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket};
 use serde_json::{json, Value as J};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -36,6 +40,14 @@ pub const MAX_MESSAGE: usize = 64 * 1024;
 pub const FRAME_MAX: usize = 5 * 1024 * 1024 / 4 * 3;
 /// Pictures per snapshot (one per camera).
 pub const FRAMES_MAX: usize = 4;
+/// Requests waiting for the AI, in all.
+const ASKS_MAX: usize = 32;
+/// Requests waiting per tab.
+const ASKS_PER_TAB: usize = 3;
+/// Requests waiting per user.
+const ASKS_PER_USER: usize = 8;
+/// A request nobody took is dropped after this.
+const ASK_TTL: Duration = Duration::from_secs(15 * 60);
 /// Tabs connected at once.
 const MAX_TABS: usize = 64;
 /// Messages queued for one tab; a tab that does not read gets no more commands.
@@ -59,12 +71,25 @@ struct Client {
 
 type Answer = Result<J, String>;
 
+/// A request a tab sent to the AI.
+struct Ask {
+    id: u64,
+    client: u64,
+    user: String,
+    text: String,
+    camera: Option<u64>,
+    at: Instant,
+    since: String,
+}
+
 #[derive(Default)]
 struct Inner {
     next: u64,
     clients: BTreeMap<u64, Client>,
     /// Command id → (client id, waiting caller).
     pending: HashMap<u64, (u64, oneshot::Sender<Answer>)>,
+    /// Requests from tabs, oldest first.
+    asks: VecDeque<Ask>,
     /// Snapshot command id → (client id, key, pictures posted so far).
     frames: HashMap<u64, (u64, String, Vec<Bytes>)>,
 }
@@ -98,6 +123,7 @@ impl UiHub {
     pub fn unregister(&self, id: u64) {
         let mut g = self.lock();
         g.clients.remove(&id);
+        g.asks.retain(|a| a.client != id);
         let gone: Vec<u64> = g.pending.iter().filter(|(_, (c, _))| *c == id).map(|(k, _)| *k).collect();
         for k in gone {
             if let Some((_, tx)) = g.pending.remove(&k) {
@@ -158,6 +184,50 @@ impl UiHub {
                 let _ = tx.send(answer);
             }
         }
+    }
+
+    /// Tab `client` asks the AI (`text`, optionally about camera `camera`).
+    pub fn ask(&self, client: u64, text: &str, camera: Option<u64>) -> Result<u64, &'static str> {
+        let mut g = self.lock();
+        expire(&mut g);
+        let c = g.clients.get(&client).ok_or("Oberfläche nicht verbunden")?;
+        let (user, cams) = (c.user.clone(), c.state.get("cameras").and_then(J::as_array).map_or(0, |a| a.len()));
+        let of_user = g.asks.iter().filter(|a| a.user.eq_ignore_ascii_case(&user)).count();
+        if g.asks.iter().filter(|a| a.client == client).count() >= ASKS_PER_TAB || of_user >= ASKS_PER_USER || g.asks.len() >= ASKS_MAX {
+            return Err("Zu viele offene Anfragen – die KI holt sie noch nicht ab");
+        }
+        g.next += 1;
+        let id = g.next;
+        let text = plain_text(text, 200);
+        let since = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        g.asks.push_back(Ask { id, client, user, text, camera: camera.filter(|c| (*c as usize) < cams), at: Instant::now(), since });
+        Ok(id)
+    }
+
+    /// Takes the waiting requests of `user` (the AI works on them now) and tells
+    /// their tabs.
+    pub fn take_asks(&self, user: &str) -> Vec<J> {
+        let mut g = self.lock();
+        expire(&mut g);
+        let (mine, rest): (Vec<Ask>, Vec<Ask>) = g.asks.drain(..).partition(|a| a.user.eq_ignore_ascii_case(user));
+        g.asks = rest.into();
+        mine.into_iter()
+            .map(|a| {
+                let tab = g.clients.get(&a.client);
+                if let Some(c) = tab {
+                    let _ = c.tx.try_send(json!({"type": "ask", "id": a.id, "state": "taken"}).to_string());
+                }
+                json!({
+                    "request_id": a.id, "client_id": a.client, "user_text": a.text, "camera": a.camera, "since": a.since,
+                    "cameras": tab.map(|c| c.state.get("cameras").cloned().unwrap_or(J::Null)).unwrap_or(J::Null),
+                })
+            })
+            .collect()
+    }
+
+    /// Drops requests nobody took in time (called regularly by every tab's loop).
+    pub fn expire_asks(&self) {
+        expire(&mut self.lock());
     }
 
     /// Connected tabs (of `user`, if given), visible and most recently used first.
@@ -334,6 +404,28 @@ pub fn clean(v: &J) -> J {
     J::Object(out)
 }
 
+/// Drops requests nobody took in time and tells their tabs.
+fn expire(g: &mut Inner) {
+    while g.asks.front().is_some_and(|a| a.at.elapsed() >= ASK_TTL) {
+        let a = g.asks.pop_front().unwrap();
+        if let Some(c) = g.clients.get(&a.client) {
+            let _ = c.tx.try_send(json!({"type": "ask", "id": a.id, "state": "expired"}).to_string());
+        }
+    }
+}
+
+/// Text a person typed, safe for the AI's context: no control, format or
+/// invisible characters (bidi overrides, zero width, tag characters).
+fn plain_text(s: &str, max: usize) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{2028}' | '\u{2029}' | '\u{3164}' | '\u{FFA0}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
+        })
+        .take(max)
+        .collect()
+}
+
 fn has_camera(state: &J) -> bool {
     state.get("cameras").and_then(J::as_array).is_some_and(|a| !a.is_empty())
 }
@@ -397,6 +489,7 @@ pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
                 None => break,
             },
             _ = ping.tick() => {
+                st.ui.expire_asks();
                 if last_heard.elapsed() >= IDLE_LIMIT {
                     break;
                 }
@@ -408,6 +501,13 @@ pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
                     let Ok(m) = serde_json::from_str::<J>(&t) else { continue };
                     match m["type"].as_str() {
                         Some("state") => st.ui.update(id, clean(&m["state"])),
+                        Some("ask") => {
+                            let reply = match st.ui.ask(id, m["text"].as_str().unwrap_or(""), m["camera"].as_u64()) {
+                                Ok(n) => json!({"type": "ask", "id": n, "state": "queued"}),
+                                Err(e) => json!({"type": "ask", "state": "error", "error": e}),
+                            };
+                            ok = send(&mut ws, Message::Text(reply.to_string().into())).await;
+                        }
                         Some("result") => {
                             if let Some(cmd) = m["id"].as_u64() {
                                 let answer = match m["ok"].as_bool() {
@@ -485,6 +585,41 @@ mod tests {
         assert!(hub.command(None, Some("carl"), "notify", json!({})).await.unwrap_err().to_string().contains("von carl"));
         assert_eq!(hub.list(None).len(), 2);
         hub.unregister(hidden);
+    }
+
+    #[test]
+    fn requests_go_to_the_ai_of_their_user_once() {
+        let hub = UiHub::default();
+        let (anna, mut rx_a) = hub.register("anna", json!({"cameras": ["Mikroskop"]})).unwrap();
+        let (bert, _rx_b) = hub.register("bert", json!({})).unwrap();
+        let n = hub.ask(anna, "Was ist\ndas?\u{202E}\u{E0041}\u{200B}", Some(0)).unwrap();
+        hub.ask(bert, "x", Some(9)).unwrap();
+        assert!(hub.take_asks("tester").is_empty());
+        let got = hub.take_asks("ANNA");
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0]["request_id"].as_u64(), got[0]["client_id"].as_u64(), got[0]["user_text"].as_str()), (Some(n), Some(anna), Some("Was istdas?")));
+        assert_eq!(got[0]["cameras"], json!(["Mikroskop"]));
+        // the tab hears that the AI took it; taken once only
+        let m: J = serde_json::from_str(&rx_a.try_recv().unwrap()).unwrap();
+        assert_eq!((m["id"].as_u64(), m["state"].as_str()), (Some(n), Some("taken")));
+        assert!(hub.take_asks("anna").is_empty());
+        // bert's tab has no camera: the index is dropped
+        assert_eq!(hub.take_asks("bert")[0]["camera"], J::Null);
+        // a request nobody takes expires, and its tab hears it
+        let old = hub.ask(anna, "x", None).unwrap();
+        hub.lock().asks.iter_mut().for_each(|a| a.at = Instant::now().checked_sub(ASK_TTL).unwrap());
+        hub.expire_asks();
+        let m: J = serde_json::from_str(&rx_a.try_recv().unwrap()).unwrap();
+        assert_eq!((m["id"].as_u64(), m["state"].as_str()), (Some(old), Some("expired")));
+        assert!(hub.take_asks("anna").is_empty());
+        // a tab may not flood the queue; a closed tab's requests go
+        for _ in 0..ASKS_PER_TAB {
+            hub.ask(anna, "x", None).unwrap();
+        }
+        assert!(hub.ask(anna, "x", None).is_err());
+        hub.unregister(anna);
+        assert!(hub.take_asks("anna").is_empty());
+        assert!(hub.ask(anna, "x", None).is_err());
     }
 
     #[tokio::test]
