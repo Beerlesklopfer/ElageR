@@ -108,16 +108,19 @@ pub struct OrderCreated {
 /// Legt eine Position in der Bestell-Vorschlagliste an (Status „offen“), mit
 /// Lieferant 1 = günstigstes Angebot, Lieferant 2 = zweitgünstigstes.
 pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated> {
-    // a variant moved between the first read and the lock: once more with fresh data
-    match super::stock::retrying(|| create_once(db, actor, n)).await {
-        Err(e) if e.to_string().contains(MOVED_MSG) => super::stock::retrying(|| create_once(db, actor, n)).await,
-        r => r,
+    // None: the variant moved between the first read and the lock – once more
+    // with fresh data
+    for _ in 0..2 {
+        if let Some(r) = super::stock::retrying(|| create_once(db, actor, n)).await? {
+            return Ok(r);
+        }
     }
+    Err(conflict(MOVED_MSG))
 }
 
 const MOVED_MSG: &str = "Variante wurde gerade zu einem anderen Bauteil verschoben – bitte erneut versuchen";
 
-async fn create_once(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated> {
+async fn create_once(db: &Db, actor: &Actor, n: &NewOrder) -> Result<Option<OrderCreated>> {
     let v = crud::get(db, "bauteilvariante", n.variante_id)
         .await?
         .ok_or_else(|| not_found(format!("Variante #{} nicht gefunden", n.variante_id)))?;
@@ -238,7 +241,7 @@ async fn create_once(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreate
         .await?
         .ok_or_else(|| not_found(format!("Variante #{} nicht gefunden", n.variante_id)))?;
     if vl.int("bauteil_id") != v.int("bauteil_id") {
-        return Err(conflict(MOVED_MSG));
+        return Ok(None);
     }
     d.insert("bauteil_id".into(), vl.get("bauteil_id").cloned().unwrap_or(Value::Null));
     // the target place must exist and belong to the variant; delete_entry locks
@@ -259,12 +262,12 @@ async fn create_once(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreate
     }
     let id = crud::insert(&mut tx, "bestellen", &d).await?;
     tx.commit().await?;
-    Ok(OrderCreated {
+    Ok(Some(OrderCreated {
         id,
         lieferant: best.first().and_then(|b| b.text("lieferant")),
         epreis: best.first().and_then(|b| b.float("epreis")),
         menge,
-    })
+    }))
 }
 
 /// Status ändern; setzt SDatum = heute (wie EleLa).

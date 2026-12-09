@@ -29,3 +29,11 @@ path = "reference/elela_v4_schema_sqlite.sql"
 precedence = "override"
 SPDX-FileCopyrightText = "EleLa (MMVisual)"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# DejaVu Sans (Bitstream Vera licence, DejaVu changes public domain), embedded
+# for drawing labels on the server.
+[[annotations]]
+path = "assets/fonts/*.ttf"
+precedence = "override"
+SPDX-FileCopyrightText = "2003 Bitstream, Inc.; DejaVu changes are in the public domain"
+SPDX-License-Identifier = "Bitstream-Vera"

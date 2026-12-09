@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Etiketten zeichnet der Server; KI druckt Kanban-Karten (PR `feat/server-raster`)
+
+- **Alle Etiketten werden auf dem Server gerastert** (Kiste, Inhaltsliste, Projekt, Fachetiketten, Kanban-Karte): Der Druckdialog schickt nur noch Art, Texte und Maße, der Server zeichnet in der Auflösung des Mediums (DejaVu Sans eingebettet), dünnt für die Druckstärke aus, dreht für PT und liefert die Vorschau als PNG. Vorschau und Druck kommen aus derselben Zeichnung. Das Frontend zeichnet keine Etiketten mehr, und `POST /api/printers/print` nimmt keine fertigen Bitmaps mehr an, sondern `etikett`. Neu ist `POST /api/printers/media/{id}/preview`.
+- **KI: `print_kanban`** druckt die Kanban-Karten einer oder mehrerer Varianten ohne offenen Browser, etwa gleich nach dem Anlegen oder Einlagern. Der Drucker ist der für Kanban vorgesehene, das Medium samt Rahmen und Länge das der Karte gemerkte, sonst das des Druckers. Vorher wird geprüft, ob das richtige Medium eingelegt ist. `preview=true` gibt die Karte als Bild zurück.
+- **KI: `print_label`** zeichnet und druckt jedes andere Etikett nach Angaben (auch als Bildvorschau). Werkzeug-Ergebnisse können jetzt Bilder enthalten.
+- Aus dem Review von PR #45: Eine neue Bestellung wiederholt sich nach einem gleichzeitigen Verschieben der Variante ohne Textvergleich der Fehlermeldung; „Bauteil löschen“ sperrt das Bauteil mit einer einzigen exklusiven Abfrage.
+
 ### 2026-12-09 – Aufräumen: leere Lagerplätze löschen, Varianten verschieben, Bauteile zusammenführen (PR `feat/aufraeumen`)
 
 - **Leeren Lagerplatz löschen** (✕ am Lagerplatz, nur bei 0 Stück): abgelehnt, solange Bestand oder Reservierung da ist oder eine offene Bestellposition dorthin eingelagert werden soll. Lagerbewegungen und erledigte Bestellungen bleiben, nur ihr Verweis auf den Platz wird geleert (EleLa-Fremdschlüssel möglich).

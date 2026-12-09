@@ -296,6 +296,7 @@ pub fn router(state: Shared) -> Router {
         .route("/printers/print", post(printers_print).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)))
         .route("/printers/{id}/area", get(printers_area))
         .route("/printers/media/{id}/area", get(medium_area))
+        .route("/printers/media/{id}/preview", post(medium_preview))
         .route("/labels/{table}/{id}", get(labels_list))
         .route("/labels/{table}/{id}/{art}", put(label_save).delete(label_delete))
         .route("/t/{table}", post(generic_create))
@@ -816,6 +817,11 @@ async fn printers_area(State(st): State<Shared>, Path(id): Path<i64>) -> R<J> {
 
 async fn medium_area(State(st): State<Shared>, Path(id): Path<i64>) -> R<domain::printers::PrintArea> {
     Ok(Json(domain::printers::medium_area(&st.db, id).await?))
+}
+
+/// A label drawn by the server for a medium, as PNG pages (print preview).
+async fn medium_preview(State(st): State<Shared>, Path(id): Path<i64>, Json(job): Json<domain::render::Job>) -> R<domain::printers::Preview> {
+    Ok(Json(domain::printers::preview(&st.db, id, &job).await?))
 }
 
 async fn labels_list(State(st): State<Shared>, Path((t, id)): Path<(String, i64)>) -> R<Vec<crate::db::Row>> {

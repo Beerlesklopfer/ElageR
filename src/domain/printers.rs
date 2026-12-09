@@ -1268,8 +1268,8 @@ fn judge(s: &Status, erwartet: &Row, drucker: Option<&str>, fuer: &str) -> (bool
 // ---------------------------------------------------------------------------
 
 /// A label to print: the printer set up, the medium needed (directly, the one
-/// of a box/project label, or else the printer's own) and the bitmap drawn by
-/// the client (width = printable dots across the tape, rows along it).
+/// of a box/project label, or else the printer's own) and what the label
+/// shows. The server draws it for the medium loaded (clients send no bitmaps).
 #[derive(Debug, serde::Deserialize)]
 pub struct PrintRequest {
     pub drucker_id: i64,
@@ -1277,12 +1277,6 @@ pub struct PrintRequest {
     pub tabelle: Option<String>,
     pub ref_id: Option<i64>,
     pub art: Option<String>,
-    /// One label (width/height/data) or several different ones (`pages`, e.g.
-    /// the compartment labels of a box), each printed and cut on its own
-    #[serde(flatten)]
-    pub single: Option<PrintPage>,
-    #[serde(default)]
-    pub pages: Vec<PrintPage>,
     /// The whole set this many times
     #[serde(default)]
     pub copies: Option<i64>,
@@ -1297,6 +1291,9 @@ pub struct PrintRequest {
     /// (with "ende" or "kein": the labels stay on one strip)
     #[serde(default)]
     pub halbschnitt: bool,
+    /// The label, laid out for the medium loaded, see [`super::render`];
+    /// compartment labels give several pages, each printed and cut on its own
+    pub etikett: super::render::Job,
 }
 
 /// PT models with a half cutter.
@@ -1327,15 +1324,6 @@ fn cut_of(req: &PrintRequest, serie: &str, model_code: u8, model: &str) -> Resul
     Ok(raster::Cut { every, at_end, half: req.halbschnitt })
 }
 
-/// One label as drawn by the client.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct PrintPage {
-    pub width: u32,
-    pub height: u32,
-    /// Base64 of the packed rows (MSB first, 1 = black)
-    pub data: String,
-}
-
 /// How dark the medium is printed (its setting `kraeftig`): 0 normal; 1 every
 /// spot heated twice (QL high resolution, rows doubled); 2 and 3 also strokes
 /// 1 or 2 dots thicker on every side. Unset: 3 for cardboard and media to be
@@ -1352,6 +1340,9 @@ fn dense_print(medium: &Row) -> u32 {
 #[derive(Debug, Serialize)]
 pub struct PrintReport {
     pub meldung: String,
+    /// Layout warning of a label drawn on the server (e.g. card too small for its code)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnung: Option<String>,
     /// How many times the whole set was sent
     pub kopien: u8,
     /// Bytes sent to the printer
@@ -1394,7 +1385,6 @@ pub async fn medium_area(db: &Db, id: i64) -> Result<PrintArea> {
 /// Prints a label after checking that the medium needed is loaded: a wrong
 /// tape, an open cover or a missing medium refuses the job with the reason.
 pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
-    use base64::Engine;
     need_tables(db).await?;
     let p = crate::db::crud::get(db, "elager_drucker", req.drucker_id)
         .await?
@@ -1434,25 +1424,19 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
         return Err(invalid("Zweifarbige Rollen (schwarz-rot) druckt ElageR noch nicht"));
     }
     let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
-    let pages: Vec<&PrintPage> = req.single.iter().chain(req.pages.iter()).collect();
-    if pages.is_empty() {
-        return Err(invalid("Kein Etikett zum Drucken: width, height und data eines Etiketts oder pages fehlen bzw. sind unvollständig"));
+    let level = dense_print(&check.erwartet);
+    // laid out for the medium loaded (checked above to be the one needed)
+    let r = super::render::render(&req.etikett, super::render::Geometry { serie: &s.serie, dots: g.dots, length: g.length, dpi: g.dpi }, level.saturating_sub(1))
+        .map_err(|e| invalid(format!("{e:#}")))?;
+    let warnung = r.warn.map(warning_text);
+    let imgs = r.send.iter().map(|m| raster::Bitmap::new(m.w, m.h, m.bits()).map_err(|e| invalid(format!("{e:#}")))).collect::<Result<Vec<_>>>()?;
+    if imgs.is_empty() {
+        return Err(invalid("Das Etikett hat nichts zu drucken (keine Fächer gewählt?)"));
     }
-    if pages.len() * req.copies.unwrap_or(1).clamp(1, 50) as usize > 500 {
+    if imgs.len() * req.copies.unwrap_or(1).clamp(1, 50) as usize > 500 {
         return Err(invalid("Höchstens 500 Etiketten in einem Auftrag"));
     }
-    let imgs = pages
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(p.data.trim())
-                .map_err(|_| invalid(format!("Etikett {}: Bilddaten sind kein gültiges Base64", i + 1)))?;
-            raster::Bitmap::new(p.width, p.height, data).map_err(|e| invalid(format!("Etikett {}: {e:#}", i + 1)))
-        })
-        .collect::<Result<Vec<_>>>()?;
     let copies = req.copies.unwrap_or(1).clamp(1, 50) as u8;
-    let level = dense_print(&check.erwartet);
     let imgs: Vec<raster::Bitmap> = imgs.iter().map(|i| i.thicken(level.saturating_sub(1))).collect();
     let cut = cut_of(req, &s.serie, s.modell_code, &s.modell)?;
     let job = match s.serie.as_str() {
@@ -1468,7 +1452,52 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     let name = text(&p, "bezeichnung").unwrap_or_default();
     let total = imgs.len() * copies as usize;
     let what = if total == 1 { "1 Etikett".to_string() } else { format!("{total} Etiketten") };
-    Ok(PrintReport { meldung: format!("{what} an {name} gesendet"), kopien: copies, bytes })
+    Ok(PrintReport { meldung: format!("{what} an {name} gesendet"), warnung, kopien: copies, bytes })
+}
+
+fn warning_text(w: &str) -> String {
+    match w {
+        "barcode" => "Die Karte ist für Text und Barcode zu klein: Barcode ohne ausreichende Ruhezone oder Zeilen weggelassen – längeres oder breiteres Medium wählen".into(),
+        w => w.into(),
+    }
+}
+
+/// One page of a preview: as the printer prints it (thickened on pale media).
+#[derive(Debug, Serialize)]
+pub struct PreviewPage {
+    pub width: u32,
+    pub height: u32,
+    /// PNG, base64
+    pub png: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Preview {
+    pub seiten: Vec<PreviewPage>,
+    /// Compartment labels: where each sits in the pages (for picking)
+    pub at: Vec<super::render::At>,
+    pub warnung: Option<String>,
+    pub dpi: u32,
+    /// Printable dots across the tape and, for endless tape, the length used
+    pub dots: u32,
+    pub laenge: u32,
+}
+
+/// Draws a label for a medium without printing (the preview of the print dialog).
+pub async fn preview(db: &Db, medium_id: i64, job: &super::render::Job) -> Result<Preview> {
+    use base64::Engine;
+    let area = medium_area(db, medium_id).await?;
+    let m = crate::db::crud::get(db, "elager_medium", medium_id).await?.ok_or_else(|| super::not_found(format!("Medium #{medium_id} nicht gefunden")))?;
+    let spread = dense_print(&m).saturating_sub(1);
+    let g = super::render::Geometry { serie: &area.serie, dots: area.dots, length: area.length, dpi: area.dpi };
+    let r = super::render::render(job, g, spread).map_err(|e| invalid(format!("{e:#}")))?;
+    let seiten = r
+        .shown
+        .iter()
+        .map(|m| Ok(PreviewPage { width: m.w, height: m.h, png: base64::engine::general_purpose::STANDARD.encode(m.png()?) }))
+        .collect::<Result<Vec<_>>>()?;
+    let laenge = area.length.unwrap_or_else(|| super::render::dots(job.laenge.unwrap_or_else(|| super::render::default_length(&job.layout)).clamp(13.0, 300.0), area.dpi));
+    Ok(Preview { seiten, at: r.at, warnung: r.warn.map(warning_text), dpi: area.dpi, dots: area.dots, laenge })
 }
 
 #[cfg(test)]
@@ -1669,20 +1698,18 @@ mod tests {
     }
 
     #[test]
-    fn print_request_single_or_pages() {
-        let one: PrintRequest = serde_json::from_value(serde_json::json!({"drucker_id": 1, "width": 8, "height": 2, "data": "AAA="})).unwrap();
-        assert!(one.single.is_some() && one.pages.is_empty());
-        let many: PrintRequest = serde_json::from_value(serde_json::json!({"drucker_id": 1, "copies": 2,
-            "pages": [{"width": 8, "height": 1, "data": "AA=="}, {"width": 8, "height": 1, "data": "/w=="}]})).unwrap();
-        assert!(many.single.is_none());
-        assert_eq!(many.pages.len(), 2);
-        assert_eq!(many.copies, Some(2));
+    fn print_request_carries_the_label() {
+        let r: PrintRequest = serde_json::from_value(serde_json::json!({"drucker_id": 1, "copies": 2, "etikett": {"art": "fach", "cells": [{"nr": 1, "text": "LED"}]}})).unwrap();
+        assert_eq!(r.etikett.layout.art(), "fach");
+        assert_eq!(r.copies, Some(2));
+        // bitmaps from a client are not taken any more
+        assert!(serde_json::from_value::<PrintRequest>(serde_json::json!({"drucker_id": 1, "width": 8, "height": 2, "data": "AAA="})).is_err());
     }
 
     #[test]
     fn cut_options_are_checked() {
         let req = |v: serde_json::Value| -> PrintRequest {
-            let mut o = serde_json::json!({"drucker_id": 1, "width": 8, "height": 1, "data": "AA=="});
+            let mut o = serde_json::json!({"drucker_id": 1, "etikett": {"art": "kiste", "title": "x"}});
             o.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
             serde_json::from_value(o).unwrap()
         };
