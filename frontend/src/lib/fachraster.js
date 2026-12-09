@@ -56,7 +56,14 @@ export function validJoin([a, b], cols, rows) {
 /** The layout reduced to what exists in a grid of cols × rows (after the box size changed). */
 export function fitLayout(l, cols, rows) {
   const n = cols * rows;
-  const verbunden = l.verbunden.filter((j) => validJoin(j, cols, rows));
+  const taken = new Set();
+  const verbunden = l.verbunden.filter((j) => {
+    if (!validJoin(j, cols, rows)) return false;
+    const m = members(j[0], j[1], cols);
+    if (m.some((x) => taken.has(x))) return false; // overlaps an earlier join after a column change
+    m.forEach((x) => taken.add(x));
+    return true;
+  });
   const covered = new Set(verbunden.flatMap(([a, b]) => members(a, b, cols).slice(1)));
   return {
     gesperrt: new Set([...l.gesperrt].filter((x) => x <= n && !covered.has(x))),

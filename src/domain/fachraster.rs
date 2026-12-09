@@ -323,7 +323,10 @@ pub async fn save(db: &Db, actor: &Actor, kiste_id: i64, input: &LayoutInput) ->
         let Some((cols, nrows)) = k.text("groesse").as_deref().and_then(grid_of) else {
             return Err(invalid("Die Kiste hat kein Fachraster: zuerst in der Größe Spalten × Reihen angeben, z. B. „8x6“"));
         };
-        l.check(cols, nrows)?;
+        if let Err(e) = l.check(cols, nrows) {
+            let kept = [&input.gesperrt, &input.verbunden, &input.geteilt].iter().any(|p| p.is_none()) && stored.is_some();
+            return Err(if kept { invalid(format!("{e} (gespeichertes Raster passt nicht mehr zur Größe: den Teil neu angeben oder mit leerem Text löschen)")) } else { e });
+        }
         let places = tx
             .query(
                 "SELECT k.Lagernr, b.Bezeichnung AS bauteil FROM bauteilkiste k LEFT JOIN bauteil b ON b.ID = k.Bauteil_ID WHERE k.Kiste_ID = ?",
@@ -344,6 +347,11 @@ pub async fn save(db: &Db, actor: &Actor, kiste_id: i64, input: &LayoutInput) ->
             current = Some(id);
         } else {
             crud::delete(&mut tx, TABLE, id).await?;
+        }
+    }
+    for (s, max, what) in [(l.gesperrt_text(), 1000, "Gesperrt"), (l.verbunden_text(), 2000, "Verbunden"), (l.geteilt_text(), 1000, "Geteilt")] {
+        if s.len() > max {
+            return Err(invalid(format!("Raster zu lang: „{what}“ hat {} Zeichen, höchstens {max} passen", s.len())));
         }
     }
     let text = |s: String| if s.is_empty() { Value::Null } else { Value::Text(s) };

@@ -207,7 +207,7 @@
   let saving = $state(false); // one change at a time: each builds on the saved layout
   let menuEl = $state(null);
   let menuReturn = null; // focus goes back here when the menu closes
-  const dragSet = $derived(drag && sorter && drag.from !== drag.to ? new Set(members(...growRect(drag.from, drag.to, layout, sorter.cols), sorter.cols)) : new Set());
+  const dragSet = $derived(drag && sorter && drag.from !== drag.to ? new Set(members(...growRect(drag.from, drag.to, fitLayout(layout, sorter.cols, sorter.rows), sorter.cols), sorter.cols)) : new Set());
   // the stored layout without what the current box size no longer has
   const copyLayout = () => fitLayout(layout, sorter.cols, sorter.rows);
   async function saveLayout(l) {
@@ -261,7 +261,8 @@
     const i = items.indexOf(document.activeElement);
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
-      items[(i + (ev.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
+      const down = ev.key === 'ArrowDown';
+      items[i < 0 ? (down ? 0 : items.length - 1) : (i + (down ? 1 : items.length - 1)) % items.length]?.focus();
     } else if (ev.key === 'Escape' || ev.key === 'Tab') { ev.preventDefault(); closeMenu(); }
   }
   async function act(kind) {

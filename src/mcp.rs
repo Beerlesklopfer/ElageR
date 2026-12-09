@@ -730,7 +730,9 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             }
         }
         "set_box_grid" => {
-            let input = domain::fachraster::LayoutInput { gesperrt: arg_s(a, "blocked"), verbunden: arg_s(a, "joined"), geteilt: arg_s(a, "split") };
+            // unlike arg_s an empty string counts: it clears that part
+            let part = |k: &str| a.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            let input = domain::fachraster::LayoutInput { gesperrt: part("blocked"), verbunden: part("joined"), geteilt: part("split") };
             let l = domain::fachraster::save(db, &actor, need_i(a, "box_id")?, &input).await?;
             json!({"ok": true, "gesperrt": l.gesperrt_text(), "verbunden": l.verbunden_text(), "geteilt": l.geteilt_text()})
         }
@@ -1548,6 +1550,28 @@ mod tests {
         let res = &r["result"];
         let text = res["content"][0]["text"].as_str().unwrap().to_string();
         (res["isError"].as_bool().unwrap(), serde_json::from_str(&text).unwrap_or(J::String(text)))
+    }
+
+    #[tokio::test]
+    async fn box_grid_tool_clears_with_empty_text() {
+        use crate::data;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        for s in crate::db::ddl::raster_statements(db.backend) {
+            let r = db.execute_raw(&s).await;
+            assert!(r.is_ok() || s.starts_with(crate::db::ddl::TRY), "{s}: {r:?}");
+        }
+        db.reload_schema().await.unwrap();
+        let mut tx = db.begin("t").await.unwrap();
+        let k = crate::db::crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Koffer", "groesse" => "8x6"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let st = state(db, false);
+        let (err, v) = call(&st, "set_box_grid", json!({"box_id": k, "blocked": "44 45 46", "split": "1"})).await;
+        assert!(!err && v["gesperrt"] == "44-46" && v["geteilt"] == "1", "{v}");
+        let (err, v) = call(&st, "set_box_grid", json!({"box_id": k, "blocked": ""})).await;
+        assert!(!err && v["gesperrt"] == "" && v["geteilt"] == "1", "{v}");
+        let (err, v) = call(&st, "set_box_grid", json!({"box_id": k, "split": ""})).await;
+        assert!(!err && v["geteilt"] == "", "{v}");
     }
 
     #[tokio::test]

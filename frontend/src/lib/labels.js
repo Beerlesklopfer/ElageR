@@ -142,7 +142,6 @@ export function drawContents(ctx, w, h, dpi, { title = '', cols = 2, rows = 4, c
     ctx.textBaseline = 'top';
     if (c.blocked) {
       // hatched behind its number: nothing goes in here
-      ctx.fillText(c.nr ?? '', x + 6 * u, y + 5 * u);
       ctx.save();
       ctx.beginPath();
       ctx.rect(x, y, cwi, chi);
@@ -151,6 +150,14 @@ export function drawContents(ctx, w, h, dpi, { title = '', cols = 2, rows = 4, c
       for (let d = -chi; d < cwi; d += 14 * u) { ctx.moveTo(x + d, y + chi); ctx.lineTo(x + d + chi, y); }
       ctx.stroke();
       ctx.restore();
+      if (c.nr) {
+        const w = ctx.measureText(String(c.nr)).width;
+        ctx.save();
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(x + 4 * u, y + 3 * u, w + 4 * u, nrH * 0.8 + 4 * u);
+        ctx.restore();
+        ctx.fillText(String(c.nr), x + 6 * u, y + 5 * u);
+      }
       continue;
     }
     ctx.fillText(c.nr ?? '', x + 6 * u, y + 5 * u);
