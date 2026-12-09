@@ -460,13 +460,13 @@
 
 <style>
   .layout { display: grid; grid-template-columns: 300px 1fr; height: 100%; min-height: 0; }
-  .list { display: grid; grid-template-rows: auto 1fr; min-height: 0; border-right: 1px solid var(--line); background: var(--silk); }
+  .list { display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; overflow: hidden; border-right: 1px solid var(--line); background: var(--silk); }
   .tools { display: flex; gap: var(--s2); padding: var(--s3); border-bottom: 1px solid var(--line); }
   .node { display: flex; align-items: stretch; padding-left: calc(var(--depth) * 14px); border-bottom: 1px solid var(--line); }
   .tog { flex: 0 0 22px; border: 0; background: none; cursor: pointer; color: var(--ink-3); padding: 0; }
   .crumbs a { color: var(--ink-2); }
   .subs ul { margin: 0; padding-left: 1.2em; display: grid; gap: 2px; }
-  .prow { display: grid; flex: 1; min-width: 0; width: 100%; text-align: left; border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; border-left: 3px solid transparent; }
+  .prow { display: grid; flex: 1; min-width: 0; width: 100%; text-align: left; border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; border-left: 3px solid transparent; overflow-wrap: anywhere; }
   .prow:hover { background: #eef2f0; }
   .prow.sel { background: var(--copper-tint); border-left-color: var(--copper); }
   .detail { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }
