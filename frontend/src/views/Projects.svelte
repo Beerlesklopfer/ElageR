@@ -370,7 +370,7 @@
                 <td class="mono">{p.symbol ?? ''}</td>
                 <td>{p.wert ?? p.bezeichnung ?? ''}</td>
                 <td class="muted">{p.gehause ?? ''}</td>
-                <td class="withpic"><Photo id={pic(p)} alt={p.bauteil ?? p.wert} />{#if p.bauteil_id}<a href={`#/parts/${p.bauteil_id}`} onclick={partClick(p.bauteil_id, loadDetail)}>{p.bauteil}</a> <span class="muted">{p.variante ?? ''} {p.v_gehause ?? ''}</span>{:else if !locked}<button class="btn small quiet" onclick={() => assignPos(p)}>{t('assign.action')}</button>{:else}<span class="muted">—</span>{/if}</td>
+                <td class="withpic"><Photo id={pic(p)} alt={p.bauteil ?? p.wert} />{#if p.bauteil_id}<a href={`#/parts/${p.bauteil_id}`} onclick={partClick(p.bauteil_id, loadDetail)}>{p.bauteil}</a> <span class="muted">{p.variante ?? ''} {p.v_gehause ?? ''}</span>{:else}<span class="muted">—</span>{/if}{#if !p.bauteilvariante_id && !locked} <button class="btn small quiet" onclick={() => assignPos(p)}>{t('assign.action')}</button>{/if}</td>
                 <td class="num mono">{qty(p.menge)}</td>
                 <td class="num mono" class:miss={p.bauteilvariante_id && (p.verfuegbar ?? 0) < (p.menge ?? 0) * boards}>{p.bauteilvariante_id ? qty(p.verfuegbar) : ''}</td>
                 <td class="num rowbtns">

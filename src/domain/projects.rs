@@ -737,10 +737,18 @@ pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
         data.shift_remove(k);
     }
     let mut tx = db.begin(&actor.user).await?;
-    // Bauteil_ID always follows the variant so EleLa's joins work.
-    if let Some(vid) = data.get("bauteilvariante_id").and_then(Value::as_i64) {
-        let v = crud::lock_ref(&mut tx, "bauteilvariante", vid).await?.ok_or_else(|| not_found(format!("Variante #{vid} nicht gefunden")))?;
-        data.insert("bauteil_id".into(), Value::from(v.int("bauteil_id")));
+    // Bauteil_ID always follows the variant so EleLa's joins work; clearing the
+    // variant clears the part as well.
+    match data.get("bauteilvariante_id") {
+        Some(x) if x.is_null() => {
+            data.insert("bauteil_id".into(), Value::Null);
+        }
+        Some(x) => {
+            let vid = x.as_i64().ok_or_else(|| invalid("bauteilvariante_id: Variantennummer erwartet"))?;
+            let v = crud::lock_ref(&mut tx, "bauteilvariante", vid).await?.ok_or_else(|| not_found(format!("Variante #{vid} nicht gefunden")))?;
+            data.insert("bauteil_id".into(), Value::from(v.int("bauteil_id")));
+        }
+        None => {}
     }
     let id = match id {
         Some(id) => {
@@ -783,12 +791,15 @@ pub async fn assign_positions(db: &Db, actor: &Actor, project_id: i64, ids: &[i6
         }
         None => None,
     };
+    super::revisions::ensure_editable(&mut tx, project_id).await?;
     let mut n = 0;
     for id in ids {
-        let pp = super::revisions::editable_position(&mut tx, id).await?;
+        // foreign positions are refused before their own project is looked at
+        let pp = crud::get_tx(&mut tx, "projektpos", id).await?.ok_or_else(|| not_found(format!("Position #{id} nicht gefunden")))?;
         if pp.int("projekt_id") != Some(project_id) {
             return Err(invalid(format!("Position #{id} gehört nicht zu Projekt #{project_id}")));
         }
+        let pp = super::revisions::editable_position(&mut tx, id).await?;
         if pp.int("bauteilvariante_id") == variant_id && pp.int("bauteil_id") == part_id {
             continue;
         }
@@ -1076,6 +1087,8 @@ mod tests {
         upsert_position(&db, &a, Some(r6), data! {"bauteilvariante_id" => v1k, "bauteil_id" => r10k}).await.unwrap();
         assert_eq!(link(r6).await, (Some(v1k), Some(other)));
         assert!(upsert_position(&db, &a, Some(r6), data! {"bauteilvariante_id" => 9999}).await.is_err());
+        upsert_position(&db, &a, Some(r6), data! {"bauteilvariante_id" => Value::Null}).await.unwrap();
+        assert_eq!(link(r6).await, (None, None));
 
         // frozen projects cannot be changed
         super::super::revisions::freeze(&db, &a, p, &super::super::revisions::NewRevision { version: "1".into(), revision: "A".into(), ..Default::default() }, None).await.unwrap();

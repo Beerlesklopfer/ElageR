@@ -78,7 +78,7 @@
     <tbody>
       {#each sum.lines as l, i (l.variante_id != null ? `v${l.variante_id}` : `x${i}`)}
         <tr class:unlinked={!l.variante_id}>
-          <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`} onclick={partClick(l.bauteil_id, reload)}>{l.bauteil}</a>{:else}{l.bauteil}{#if !locked && l.positions?.length} <button class="btn small quiet" onclick={() => assignLine(l)}>{t('assign.action')}</button>{/if}{/if}</td>
+          <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`} onclick={partClick(l.bauteil_id, reload)}>{l.bauteil}</a>{:else}{l.bauteil}{/if}{#if !locked && !l.variante_id && l.positions?.length} <button class="btn small quiet" onclick={() => assignLine(l)}>{t('assign.action')}</button>{/if}</td>
           <td class="muted">{pkg(l)}</td>
           <td class="small">{l.werte.join(', ')}</td>
           <td class="mono small refs">{l.designators.join(', ')}</td>

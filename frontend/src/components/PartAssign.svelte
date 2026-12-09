@@ -23,6 +23,7 @@
   $effect(() => {
     if (open && target) {
       q = target.query ?? '';
+      parts = [];
       part = null;
       error = null;
     }
@@ -42,16 +43,35 @@
     return () => clearTimeout(timer);
   });
 
+  let pickReq = 0;
   async function pick(p) {
     error = null;
-    try { part = await api.get(`/parts/${p.id}`); } catch (e) { error = e.message; }
+    const k = ++pickReq;
+    try {
+      const r = await api.get(`/parts/${p.id}`);
+      if (k === pickReq && open) part = r;
+    } catch (e) { if (k === pickReq) error = e.message; }
   }
 
-  // KiCad footprints ("SOT-23", "R_0805_2012Metric") against package names ("SOT 23", "0805")
-  const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  // KiCad footprints ("SOT-23", "R_0805_2012Metric", "SOIC-8_3.9x4.9mm") against
+  // package names ("SOT 23", "0805", "SO 8"): the package must match a whole
+  // leading token group of the footprint, so "SOT-23" does not fit "SOT-23-5".
+  const tokens = (s) => String(s ?? '').toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
+  const alias = (x) => x.replace(/^soic/, 'so');
   function fits(v) {
-    const a = norm(v.gehause), b = norm(target?.gehause);
-    return !!a && !!b && (a === b || b.includes(a) || a.includes(b));
+    const pkg = tokens(v.gehause).map(alias).join('');
+    const fp = tokens(target?.gehause).map(alias);
+    if (!pkg || !fp.length) return false;
+    // e.g. R_0805_2012Metric: skip a leading type letter group (R, C, L, D, LED)
+    for (let start = 0; start < Math.min(2, fp.length); start++) {
+      let acc = '';
+      for (let i = start; i < fp.length && acc.length < pkg.length; i++) {
+        acc += fp[i];
+        // a following bare number is a pin count: "SOT 23" is not "SOT-23-5"
+        if (acc === pkg) return !/^\d+$/.test(fp[i + 1] ?? '');
+      }
+    }
+    return false;
   }
   const variants = $derived(part ? [...part.varianten].sort((x, y) => Number(fits(y)) - Number(fits(x))) : []);
 

@@ -11,6 +11,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Bei eingefrorenen Projekten gibt es keine Schaltflächen; das Backend lehnt die Änderung ebenfalls ab.
 - REST `POST /api/projects/{id}/assign` (`positions`, `variante_id`; `null` löst die Zuordnung), KI-Werkzeug `assign_positions` (58 Werkzeuge). Alles oder nichts: Fremde Positionen oder eine fehlende Variante ändern nichts.
 - Beim Bearbeiten einer Position folgt `Bauteil_ID` immer der Variante; eine Variante, die es nicht gibt, wird abgelehnt (vorher still gespeichert).
+- Nach Review: „zuweisen …“ erscheint auch bei Positionen, die beim Import nur ein Bauteil, aber keine Variante bekommen haben. Leert man die Variante beim Bearbeiten, wird auch das Bauteil geleert. Fremde Positionen werden vor einer Prüfung ihres Projekts abgelehnt. Das Löschen einer Variante sperrt sie jetzt exklusiv, bevor es ihre Verwendung zählt; vorher konnte eine gleichzeitige Zuweisung unter PostgreSQL und MySQL auf eine gerade gelöschte Variante zeigen. „Passt zum Footprint“ unterscheidet die Pinzahl („SOT 23“ passt nicht zu SOT-23-5). Eine späte Antwort beim Wechsel des Bauteils überschreibt die Auswahl nicht mehr.
 
 ### 2026-12-08 – Gehäuse-Familien als Baum (PR `feat/gehaeuse-familien`)
 
