@@ -31,8 +31,9 @@ pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest accepted message from a tab.
 pub const MAX_MESSAGE: usize = 64 * 1024;
-/// Largest camera picture accepted (JPEG); the Claude API takes at most 5 MB per image.
-pub const FRAME_MAX: usize = 5 * 1024 * 1024;
+/// Largest camera picture accepted (JPEG): the Claude API takes at most 5 MB of
+/// base64 per image, that is 3.75 MB raw.
+pub const FRAME_MAX: usize = 5 * 1024 * 1024 / 4 * 3;
 /// Pictures per snapshot (one per camera).
 pub const FRAMES_MAX: usize = 4;
 /// Tabs connected at once.

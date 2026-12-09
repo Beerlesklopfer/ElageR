@@ -109,10 +109,11 @@ async function exec(cmd, a, id) {
       const headers = { 'Content-Type': 'image/jpeg', 'X-ElageR-User': encodeURIComponent(session.user || '') };
       if (session.token) headers['Authorization'] = `Bearer ${session.token}`;
       const q = new URLSearchParams({ client: String(remote.clientId), cmd: String(id), key: String(a.key ?? '') });
-      await Promise.all(pics.map(async (p) => {
+      // one after the other: the server keeps the order, which must match `cameras`
+      for (const p of pics) {
         const res = await fetch(`/api/ui/frame?${q}`, { method: 'POST', headers, body: p.blob });
         if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `HTTP ${res.status}`);
-      }));
+      }
       remote.camera = true;
       setTimeout(() => (remote.camera = false), 3000);
       return { frames: pics.length, cameras: pics.map((p) => p.name) };

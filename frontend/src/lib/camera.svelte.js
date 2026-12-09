@@ -8,8 +8,8 @@
 import { t } from './i18n.svelte.js';
 
 const KEY = 'elager.cameras';
-/** the Claude API takes at most 5 MB per picture (server limit, too) */
-const MAX_BYTES = 5 * 1024 * 1024 - 1024;
+/** the Claude API takes at most 5 MB of base64 per picture: 3.75 MB raw (server limit, too) */
+const MAX_BYTES = (5 * 1024 * 1024 / 4) * 3;
 
 export const camera = $state({
   /** available video inputs: {id, label} */
@@ -31,6 +31,8 @@ const streams = new Map();
 const opening = new Map();
 /** cameras allowed at all (remote control on); a stream that arrives after switching off is stopped */
 let enabled = false;
+/** cameras the user (or the remembered choice) wants on; an open that was given up is stopped */
+const wanted = new Set();
 let onChange = () => {};
 
 function loadChosen() {
@@ -83,7 +85,7 @@ async function start(id) {
   video.srcObject = stream;
   await video.play().catch(() => {});
   // switched off meanwhile (remote control off): do not keep the camera running
-  if (!enabled) {
+  if (!enabled || !wanted.has(id)) {
     stream.getTracks().forEach((tr) => tr.stop());
     video.srcObject = null;
     throw new Error(t('camera.needs_remote'));
@@ -111,11 +113,13 @@ export async function toggleCamera(id, on) {
   camera.error = '';
   if (on && !enabled) { camera.error = t('camera.needs_remote'); return; }
   if (on) {
+    wanted.add(id);
     try {
       await open(id);
       if (!camera.chosen.includes(id)) camera.chosen = [...camera.chosen, id].slice(0, 4);
-    } catch (e) { camera.error = errorText(e); }
+    } catch (e) { wanted.delete(id); camera.error = errorText(e); }
   } else {
+    wanted.delete(id);
     close(id);
     camera.chosen = camera.chosen.filter((x) => x !== id);
   }
@@ -145,6 +149,7 @@ export async function resumeCameras() {
   await refreshDevices();
   for (const id of camera.chosen) {
     if (enabled && camera.devices.some((d) => d.id === id)) {
+      wanted.add(id);
       try { await open(id); } catch { /* busy or gone: stays off */ }
     }
   }
@@ -154,6 +159,7 @@ export async function resumeCameras() {
 
 export function stopCameras() {
   enabled = false;
+  wanted.clear();
   for (const id of [...streams.keys()]) close(id);
   sync();
   onChange();
