@@ -320,12 +320,15 @@ fn package_props(id: Option<&str>) -> J {
     p
 }
 
-const SYMBOL_DESC: &str = "KiCad schematic symbol 'Library:Symbol', e.g. 'Regulator_Linear:AMS1117-5.0' (EleLa: bauteilvariante.Library + LibraryRef); null or '' clears it";
+const SYMBOL_DESC: &str = "KiCad schematic symbol 'Library:Symbol', e.g. 'Regulator_Linear:AMS1117-5.0' (EleLa: bauteilvariante.Library + LibraryRef; a bare name leaves the library empty); null or '' clears it";
 const FOOTPRINTS_DESC: &str = "KiCad footprints of the package, each 'Library:Footprint', e.g. ['Package_TO_SOT_SMD:TO-252-2'] (EleLa: gehause.LibraryRef {\"F1\": …}); they apply to every variant with this package. The 3D model comes from the footprint file; a different model for one variant: link_cad_file. [] or null clears them";
 
 /// `symbol` argument → Library + LibraryRef columns of a variant.
 async fn symbol_data(db: &crate::db::Db, a: &J, d: &mut crate::db::crud::Data) -> Result<()> {
     let Some(v) = a.get("symbol") else { return Ok(()) };
+    if a.get("library").is_some() {
+        return Err(domain::invalid("Parameter symbol und library nicht zusammen angeben (symbol setzt die Bibliothek mit)"));
+    }
     let text = match v {
         J::Null => String::new(),
         J::String(s) => s.trim().to_string(),
@@ -380,15 +383,9 @@ async fn footprints_data(db: &crate::db::Db, a: &J, package: Option<i64>, d: &mu
             obj.extend(m.into_iter().filter(|(k, _)| !domain::ecad::is_slot(k)));
         }
     }
-    let mut n = 0;
-    for f in list {
-        loop {
-            n += 1;
-            if !obj.contains_key(&format!("F{n}")) {
-                break;
-            }
-        }
-        obj.insert(format!("F{n}"), J::String(f));
+    // the slots are rewritten in list order: F1, F2, …
+    for (i, f) in list.into_iter().enumerate() {
+        obj.insert(format!("F{}", i + 1), J::String(f));
     }
     d.insert("libraryref".into(), if obj.is_empty() { Value::Null } else { Value::Json(J::Object(obj)) });
     Ok(())
@@ -839,8 +836,12 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             if let Some(s) = arg_s(a, "order_no") {
                 d.insert("bestellnr".into(), Value::Text(s));
             }
-            if let Some(s) = arg_s(a, "note") {
-                d.insert("bemerkung".into(), Value::Text(s));
+            if let Some(s) = arg_s(a, "note").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                let val = Value::Text(s);
+                if let Some((_, max)) = misc::too_long(&*db.schema().await, "bauteiladr", "bemerkung", &val) {
+                    return Err(domain::invalid(format!("Parameter note: höchstens {max} Zeichen")));
+                }
+                d.insert("bemerkung".into(), val);
             }
             for (k, col) in [("unit_price", "epreis"), ("pack_size", "vpemenge"), ("from_quantity", "epmenge")] {
                 if let Some(f) = arg_f(a, k) {

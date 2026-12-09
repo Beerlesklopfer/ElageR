@@ -260,11 +260,13 @@ impl Stock {
                 &[],
             )
             .await?;
+        // older EleLa databases have no gehause.LibraryRef
+        let fp_col = if db.schema().await.has_col("gehause", "libraryref") { "g.LibraryRef" } else { "NULL" };
         let variants = db
             .query(
-                "SELECT v.ID, v.Bauteil_ID, v.Bezeichnung, v.ArtikelNr, v.ArtikelNr2, g.Bezeichnung AS gehause, g.LibraryRef AS gehause_ref, \
+                &format!("SELECT v.ID, v.Bauteil_ID, v.Bezeichnung, v.ArtikelNr, v.ArtikelNr2, g.Bezeichnung AS gehause, {fp_col} AS gehause_ref, \
                  (SELECT COALESCE(SUM(k.Menge), 0) FROM bauteilkiste k WHERE k.BauteilVariante_ID = v.ID) AS menge \
-                 FROM bauteilvariante v LEFT JOIN gehause g ON g.ID = v.Gehause_ID WHERE COALESCE(v.Geloescht, 0) = 0",
+                 FROM bauteilvariante v LEFT JOIN gehause g ON g.ID = v.Gehause_ID WHERE COALESCE(v.Geloescht, 0) = 0"),
                 &[],
             )
             .await?;
@@ -296,7 +298,7 @@ impl Stock {
             out[pi].variants.push(Variant {
                 id,
                 package: v.text("gehause").unwrap_or_default(),
-                footprints: super::ecad::footprint_slots(v.get("gehause_ref")).into_iter().map(|(_, f)| fp_name(&f)).collect(),
+                footprints: super::ecad::footprint_slots(v.get("gehause_ref")).into_iter().map(|(_, f)| fp_name(&f)).filter(|f| !f.is_empty()).collect(),
                 key: v.text("bezeichnung").map(|b| name_key(&b)).unwrap_or_default(),
                 stock: v.float("menge").unwrap_or(0.0),
             });
@@ -318,7 +320,7 @@ impl Stock {
         }
         // the package's own footprints (gehause.LibraryRef) first, then its name
         let fp = fp_name(footprint);
-        let fits = |v: &Variant| !footprint.is_empty() && (v.footprints.contains(&fp) || footprint_fits(footprint, &v.package));
+        let fits = |v: &Variant| !footprint.is_empty() && ((!fp.is_empty() && v.footprints.contains(&fp)) || footprint_fits(footprint, &v.package));
         let best_variant = |p: &Part, only: Option<&str>| -> Option<usize> {
             (0..p.variants.len())
                 .filter(|&i| only.is_none_or(|k| p.variants[i].key == k || p.key == k))
@@ -489,7 +491,7 @@ mod tests {
         let mut variants = variants;
         // package without a name match, known by its footprints (gehause.LibraryRef)
         let mut dpack = v(406, 47, N, "D-PACK", N, 0.0);
-        dpack.insert("gehause_ref".into(), t(r#"{"F1": "Package_TO_SOT_SMD:TO-252-2", "F2": "Package_TO_SOT_SMD:TO-252-3_TabPin2", "note": "x"}"#));
+        dpack.insert("gehause_ref".into(), t(r#"{"F1": "Package_TO_SOT_SMD:TO-252-2", "F2": "Package_TO_SOT_SMD:TO-252-3_TabPin2", "F3": "Lib:", "note": "x"}"#));
         variants.push(dpack);
         Stock::from_rows(&parts, &variants)
     }
@@ -526,6 +528,8 @@ mod tests {
         assert_eq!(s.find("AMS1117CD-5.0", "Package_TO_SOT_SMD:TO-252-3_TabPin2", "", "U2"), Some(Hit { part_id: 47, variant_id: Some(406), by: "name+gehäuse" }));
         assert_eq!(s.find("AMS1117CD-5.0", "to-252-2", "", "U2"), Some(Hit { part_id: 47, variant_id: Some(406), by: "name+gehäuse" }));
         assert_eq!(s.find("AMS1117CD-5.0", "TO-263-2", "", "U2"), Some(Hit { part_id: 47, variant_id: None, by: "name (Gehäuse fehlt)" }));
+        // an empty footprint name never fits
+        assert_eq!(s.find("AMS1117CD-5.0", "X:", "", "U2"), Some(Hit { part_id: 47, variant_id: None, by: "name (Gehäuse fehlt)" }));
         // numbers that look like values are still part numbers outside R designators
         assert_eq!(s.find("1N4148", "D_DO-35", "", "D1").map(|h| h.part_id), Some(42));
         assert_eq!(s.find("555", "DIP-8_W7.62mm", "", "U1").map(|h| h.part_id), Some(43));

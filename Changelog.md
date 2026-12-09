@@ -11,6 +11,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Die Beschreibungen der Felder `library` an Variante und Gehäuse waren irreführend (an der Variante ist es die Symbolbibliothek, am Gehäuse wertet ElageR das Feld nicht als Footprint aus) und sind korrigiert.
 - `add_supplier_offer`: Parameter `note` (EleLa `Bemerkung`), z. B. Shop-Name und Produkt-URL bei Marktplätzen wie AliExpress (der Marktplatz ist der Lieferant).
 - BOM-Import: Eine Variante passt auch, wenn ihr Gehäuse den Footprint der BOM-Zeile in `LibraryRef` führt (mit oder ohne Bibliothek, Groß-/Kleinschreibung egal), z. B. `TO-252-3_TabPin2` ↔ Gehäuse „D-PACK“.
+- Nach Review: Der BOM-Import funktioniert weiter mit älteren EleLa-Datenbanken ohne `gehause.LibraryRef`. Leere Footprint-Namen (`"Lib:"`) passen nie. `symbol` und `library` zusammen werden abgelehnt. `note` wird getrimmt und auf die Spaltenlänge geprüft. `footprints` nummeriert die Slots in Listenreihenfolge neu (F1, F2, …).
 
 ### 2026-12-08 – Gehäuse-Familien als Baum (PR `feat/gehaeuse-familien`)
 
