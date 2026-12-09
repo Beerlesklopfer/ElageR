@@ -4,6 +4,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Angebote und Bestellzeilen über die KI ändern (PR `feat/mcp-angebote-bestellungen`)
+
+- `update_supplier_offer`: Bestellnummer, Preis je VPE, VPE, Staffel „ab“ und Bemerkung eines Lieferantenangebots ändern (`null`/leer löscht Bestellnummer oder Bemerkung).
+- `delete_supplier_offer`: Angebot löschen; abgelehnt, solange eine nicht archivierte Bestellzeile es verwendet (Lieferant 1 oder 2). Dieselbe Prüfung gilt jetzt auch für `DELETE /api/suppliers/{id}` (Oberfläche), das vorher ohne Prüfung löschte.
+- `update_order`: Menge (VPE), Status, Bestellnummer des Lieferanten (`Auftrag`, bündelt die Zeilen einer Bestellung), Bemerkung und Angebot (`supplier_offer_id`, eines der Variante; Bestellnummer, VPE, Preis und Rabatt werden wie beim Anlegen übernommen) einer Bestellzeile ändern; Summen (GPreis) werden neu berechnet. Nicht für archivierte Zeilen; die Menge nicht unter das schon Eingelagerte, das Angebot nicht mehr nach dem ersten Wareneingang.
+- 62 Werkzeuge.
+- Nach Review: Angebote werden beim Zuordnen zu einer Bestellzeile (auch beim Anlegen) gesperrt und beim Löschen exklusiv gesperrt, bevor die Prüfung läuft; so kann ein gleichzeitiges Löschen des Angebots selbst unter PostgreSQL/MySQL keine Bestellzeile ohne Angebot hinterlassen (das Löschen einer ganzen Variante oder eines Bauteils prüft Bestellzeilen weiterhin nicht). `update_order` lehnt Angebote ohne Preis und von gesperrten Lieferanten ab und passt bei schon eingelagerten Zeilen den Status an die neue Menge an (eingelagert/Teillieferung). `update_supplier_offer` zieht EleLas „Preis je Menge“ (EPreisM) mit dem neuen Preis nach.
+- Nach zweitem Review: `create_order` nimmt unter MySQL mit manuellen IDs die ID-Sperre vor der Angebotssperre (keine Verklemmung mit dem Löschen von Varianten/Bauteilen). Wechselt `update_order` auf ein Angebot mit anderer VPE und ist keine Menge angegeben, bleibt die bestellte Stückzahl erhalten (auf ganze VPE aufgerundet). Mengenvergleiche mit Toleranz wie beim Wareneingang.
+
 ### 2026-12-09 – KiCad-Symbol und Footprints über die KI pflegen (PR `feat/cad-felder`)
 
 - `create_variant`/`update_variant`: Parameter `symbol` = „Bibliothek:Symbol“ (z. B. `Regulator_Linear:AMS1117-5.0`), gespeichert wie in EleLa als `bauteilvariante.Library` + `LibraryRef`; `null`/leer löscht beides.

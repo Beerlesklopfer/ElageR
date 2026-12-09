@@ -78,6 +78,9 @@ fn tools() -> Vec<Tool> {
         Tool { name: "set_photo", description: "Make a picture the main picture of a row (photo_id from add_photo or list_photos; a picture of another entry is copied, pictures are never shared); photo_id null removes the main picture (the picture itself stays).", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}, "photo_id": {"type": ["integer", "null"]}}), &["kind", "id", "photo_id"]), read_only: false, destructive: false },
         Tool { name: "delete_photo", description: "Delete a picture; rows that use it as main picture lose it.", schema: || obj(json!({"photo_id": {"type": "integer"}}), &["photo_id"]), read_only: false, destructive: true },
         Tool { name: "add_supplier_offer", description: "Add a supplier offer (order number, unit price per pack, pack size, price break quantity, note) to a variant. Marketplaces (AliExpress, eBay …): the marketplace is the supplier (create_address), the shop name and product URL go into note.", schema: || obj(json!({"variant_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "order_no": {"type": "string"}, "unit_price": {"type": "number"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number"}, "note": {"type": "string", "description": "free text (EleLa Bemerkung), e.g. marketplace shop name and product URL"}}), &["variant_id", "supplier_id"]), read_only: false, destructive: false },
+        Tool { name: "update_supplier_offer", description: "Change a supplier offer by id (offer ids: get_part lieferanten). Only the given fields change; null or '' clears order_no or note. Open order lines keep their copy of number and price: refresh them with update_order supplier_offer_id.", schema: || obj(json!({"offer_id": {"type": "integer"}, "order_no": {"type": ["string", "null"]}, "unit_price": {"type": "number", "description": "price per pack"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number", "description": "price break: from this many packs"}, "note": {"type": ["string", "null"], "description": "free text (EleLa Bemerkung), e.g. shop and URL"}}), &["offer_id"]), read_only: false, destructive: false },
+        Tool { name: "delete_supplier_offer", description: "Delete a supplier offer by id. Refused while an order line that is not archived uses it: switch that line to another offer first (update_order supplier_offer_id). Ask the user before calling.", schema: || obj(json!({"offer_id": {"type": "integer"}}), &["offer_id"]), read_only: false, destructive: true },
+        Tool { name: "update_order", description: "Change an order line: quantity (packs), status (codes as in list_orders), order_no (the supplier's order or reference number, EleLa Auftrag; groups the lines of one order), note, supplier_offer_id (an offer of the line's variant becomes supplier 1: number, pack size, price copied; with a different pack size and no quantity given, the quantity is converted so the ordered pieces stay, rounded up to whole packs). Only the given fields change; totals are recalculated. Not for archived lines; quantity not below what is already stored.", schema: || obj(json!({"order_id": {"type": "integer"}, "quantity": {"type": "number"}, "status": {"type": "integer"}, "order_no": {"type": ["string", "null"]}, "note": {"type": ["string", "null"]}, "supplier_offer_id": {"type": "integer"}}), &["order_id"]), read_only: false, destructive: false },
         Tool { name: "list_orders", description: "Order list (suggestions and open orders) or archive. Status codes: 0 open, 1 ordered, 2 delivered, 3 stored, 4 later, 5 partial delivery, 6 cancelled.", schema: || obj(json!({"archive": {"type": "boolean"}, "status": {"type": "array", "items": {"type": "integer"}}, "supplier_id": {"type": "integer"}, "project_id": {"type": "integer"}, "query": {"type": "string"}}), &[]), read_only: true, destructive: false },
         Tool { name: "create_order", description: "Put a variant on the order list (status open). Picks the cheapest supplier offer for the quantity (packs).", schema: || obj(json!({"variant_id": {"type": "integer"}, "quantity": {"type": "number", "description": "packs (VPE)"}, "project_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "note": {"type": "string"}, "allow_duplicate": {"type": "boolean"}}), &["variant_id"]), read_only: false, destructive: false },
         Tool { name: "set_order_status", description: "Change the status of an order line.", schema: || obj(json!({"order_id": {"type": "integer"}, "status": {"type": "integer"}}), &["order_id", "status"]), read_only: false, destructive: false },
@@ -903,6 +906,87 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             )
             .await?,
         )?,
+        "update_supplier_offer" => {
+            let id = need_i(a, "offer_id")?;
+            if crate::db::crud::get(db, "bauteiladr", id).await?.is_none() {
+                return Err(domain::not_found(format!("Angebot #{id} nicht gefunden")));
+            }
+            let schema = db.schema().await.clone();
+            let mut d = crate::db::crud::Data::new();
+            for (k, col) in [("order_no", "bestellnr"), ("note", "bemerkung")] {
+                match a.get(k) {
+                    None => {}
+                    Some(J::Null) => {
+                        d.insert(col.into(), schema.coerce("bauteiladr", col, Value::Null));
+                    }
+                    Some(J::String(t)) => {
+                        let val = if t.trim().is_empty() { schema.coerce("bauteiladr", col, Value::Null) } else { Value::Text(t.trim().to_string()) };
+                        if let Some((_, max)) = misc::too_long(&schema, "bauteiladr", col, &val) {
+                            return Err(domain::invalid(format!("Parameter {k}: höchstens {max} Zeichen")));
+                        }
+                        d.insert(col.into(), val);
+                    }
+                    Some(_) => return Err(domain::invalid(format!("Parameter {k} muss Text sein"))),
+                }
+            }
+            for (k, col) in [("unit_price", "epreis"), ("pack_size", "vpemenge"), ("from_quantity", "epmenge")] {
+                if a.get(k).is_some() {
+                    let f = finite(a, k).ok_or_else(|| domain::invalid(format!("Parameter {k} muss eine Zahl sein")))?;
+                    if f < 0.0 || (col != "epreis" && f == 0.0) {
+                        return Err(domain::invalid(format!("Parameter {k} muss größer 0 sein")));
+                    }
+                    d.insert(col.into(), Value::Float(f));
+                }
+            }
+            if d.is_empty() {
+                return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
+            }
+            // EleLa's "price per quantity" (EPreisM / MengeEP) stays in step with the new price
+            if let Some(ep) = d.get("epreis").and_then(Value::as_f64) {
+                let old = crate::db::crud::get(db, "bauteiladr", id).await?.unwrap_or_default();
+                if old.float("epreism").is_some() {
+                    let mp = old.float("mengeep").filter(|m| *m > 0.0).unwrap_or(1.0);
+                    d.insert("epreism".into(), Value::Float(ep * mp));
+                }
+            }
+            parts::upsert_supplier(db, &actor, Some(id), d).await?;
+            let offer = crate::db::crud::get(db, "bauteiladr", id).await?.ok_or_else(|| domain::not_found(format!("Angebot #{id} nicht gefunden")))?;
+            json!({"id": id, "offer": offer})
+        }
+        "delete_supplier_offer" => {
+            let id = need_i(a, "offer_id")?;
+            parts::delete_supplier(db, &actor, id).await?;
+            json!({"deleted": id})
+        }
+        "update_order" => {
+            let id = need_i(a, "order_id")?;
+            let text = |k: &str| -> Result<Option<Option<String>>> {
+                match a.get(k) {
+                    None => Ok(None),
+                    Some(J::Null) => Ok(Some(None)),
+                    Some(J::String(t)) => Ok(Some(Some(t.clone()))),
+                    Some(_) => Err(domain::invalid(format!("Parameter {k} muss Text sein"))),
+                }
+            };
+            let menge = match a.get("quantity") {
+                None => None,
+                Some(_) => Some(finite(a, "quantity").ok_or_else(|| domain::invalid("Parameter quantity muss eine Zahl sein"))?),
+            };
+            let change = orders::LineChange {
+                menge,
+                status: match a.get("status") {
+                    None => None,
+                    Some(_) => Some(need_i(a, "status")?),
+                },
+                auftrag: text("order_no")?,
+                bemerkung: text("note")?,
+                angebot_id: match a.get("supplier_offer_id") {
+                    None => None,
+                    Some(_) => Some(need_i(a, "supplier_offer_id")?),
+                },
+            };
+            json!({"order": orders::change_line(db, &actor, id, &change).await?})
+        }
         "set_order_status" => {
             orders::set_status(db, &actor, need_i(a, "order_id")?, need_i(a, "status")?).await?;
             json!({"ok": true})
@@ -1449,6 +1533,65 @@ mod tests {
         assert!(!err, "{v}");
         let offer = crate::db::crud::get(&st.db, "bauteiladr", v["id"].as_i64().unwrap()).await.unwrap().unwrap();
         assert!(offer.text("bemerkung").unwrap().starts_with("FANCOO"));
+        let offer1 = offer.int("id").unwrap();
+
+        // order line: quantity, status, order number, note; totals follow
+        let (err, v) = call(&st, "create_order", json!({"variant_id": var, "quantity": 2, "supplier_id": ali})).await;
+        assert!(!err, "{v}");
+        let line = v["id"].as_i64().unwrap();
+        let (err, v) = call(&st, "update_order", json!({"order_id": line, "quantity": 3, "status": 1, "order_no": " 8123-4567 ", "note": "Marktplatz"})).await;
+        assert!(!err, "{v}");
+        let o = &v["order"];
+        assert_eq!((o["menge"].as_f64(), o["status"].as_i64(), o["auftrag"].as_str(), o["bemerkung"].as_str()), (Some(3.0), Some(1), Some("8123-4567"), Some("Marktplatz")));
+        assert!((o["lief1_gpreis"].as_f64().unwrap() - 3.0 * 5.29).abs() < 1e-9, "{o}");
+        assert!(o["sdatum"].is_string());
+        let (err, v) = call(&st, "update_order", json!({"order_id": line, "quantity": 0})).await;
+        assert!(err, "{v}");
+        let (err, v) = call(&st, "update_order", json!({"order_id": line, "status": 99})).await;
+        assert!(err, "{v}");
+        let (err, v) = call(&st, "update_order", json!({"order_id": line})).await;
+        assert!(err, "nothing to change: {v}");
+
+        // offer: change, second offer, switch the line over, delete
+        let (err, v) = call(&st, "update_supplier_offer", json!({"offer_id": offer1, "unit_price": 4.99, "note": null})).await;
+        assert!(!err, "{v}");
+        assert_eq!(v["offer"]["epreis"], 4.99);
+        assert!(v["offer"]["bemerkung"].is_null());
+        let (err, v) = call(&st, "update_supplier_offer", json!({"offer_id": offer1, "pack_size": 0})).await;
+        assert!(err, "{v}");
+        let (err, v) = call(&st, "add_supplier_offer", json!({"variant_id": var, "supplier_id": ali, "order_no": "1005009999", "unit_price": 3.5, "pack_size": 10})).await;
+        assert!(!err, "{v}");
+        let offer2 = v["id"].as_i64().unwrap();
+        let (err, v) = call(&st, "delete_supplier_offer", json!({"offer_id": offer1})).await;
+        assert!(err && v.as_str().unwrap().contains(&format!("#{line}")), "in use: {v}");
+        let (err, v) = call(&st, "update_order", json!({"order_id": line, "supplier_offer_id": offer2})).await;
+        assert!(!err, "{v}");
+        let o = &v["order"];
+        assert_eq!((o["lief1_bauteiladr_id"].as_i64(), o["lief1_bestellnr"].as_str(), o["lief1_mengevpe"].as_f64()), (Some(offer2), Some("1005009999"), Some(10.0)));
+        // 3 packs of 5 = 15 pieces → 2 packs of 10
+        assert_eq!(o["menge"].as_f64(), Some(2.0), "{o}");
+        assert!((o["lief1_gpreis"].as_f64().unwrap() - 2.0 * 3.5).abs() < 1e-9, "{o}");
+        let other = crate::db::crud::get(&st.db, "bauteiladr", offer2).await.unwrap().unwrap();
+        assert!(other.int("bauteilvariante_id") == Some(var));
+        let (err, v) = call(&st, "update_order", json!({"order_id": line, "supplier_offer_id": 999999})).await;
+        assert!(err, "{v}");
+        // an offer without a price is refused (create never picks one either)
+        let (err, v) = call(&st, "add_supplier_offer", json!({"variant_id": var, "supplier_id": ali, "order_no": "ohne Preis"})).await;
+        assert!(!err, "{v}");
+        let (err, v) = call(&st, "update_order", json!({"order_id": line, "supplier_offer_id": v["id"]})).await;
+        assert!(err && v.as_str().unwrap().contains("keinen Preis"), "{v}");
+        // EleLa's price per quantity follows a new price
+        let mut tx = st.db.begin("t").await.unwrap();
+        crate::db::crud::update(&mut tx, "bauteiladr", offer2, &crate::data! {"epreism" => 35.0, "mengeep" => 10.0}).await.unwrap();
+        tx.commit().await.unwrap();
+        let (err, v) = call(&st, "update_supplier_offer", json!({"offer_id": offer2, "unit_price": 3.0})).await;
+        assert!(!err, "{v}");
+        assert_eq!((v["offer"]["epreis"].as_f64(), v["offer"]["epreism"].as_f64()), (Some(3.0), Some(30.0)));
+        let (err, v) = call(&st, "delete_supplier_offer", json!({"offer_id": offer1})).await;
+        assert!(!err, "{v}");
+        assert!(crate::db::crud::get(&st.db, "bauteiladr", offer1).await.unwrap().is_none());
+        let (err, v) = call(&st, "delete_supplier_offer", json!({"offer_id": offer1})).await;
+        assert!(err, "gone: {v}");
 
         // KiCad symbol at the variant: Library + LibraryRef
         let (err, v) = call(&st, "update_variant", json!({"variant_id": var, "symbol": " Oscillator : ACO-xxxMHz "})).await;
