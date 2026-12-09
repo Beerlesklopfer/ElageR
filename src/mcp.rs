@@ -70,14 +70,14 @@ fn tools() -> Vec<Tool> {
         Tool { name: "create_part", description: "Create a part (name must be unique). type_id is required: an existing category from list_types.", schema: || obj(field_props(PART_FIELDS, None), &["name", "type_id"]), read_only: false, destructive: false },
         Tool { name: "update_part", description: "Change fields of a part by id; only the given fields change (null or an empty string clears a text field; name and type_id cannot be cleared).", schema: || obj(field_props(PART_FIELDS, Some("part_id")), &["part_id"]), read_only: false, destructive: false },
         Tool { name: "create_variant", description: "Create a variant of a part; optional initial stock in a box.", schema: || obj(variant_create_props(), &["part_id"]), read_only: false, destructive: false },
-        Tool { name: "update_variant", description: "Change fields of a variant by id; only the given fields change (null or an empty string clears a field). Stock is changed with book_stock, not here.", schema: || obj(field_props(VARIANT_FIELDS, Some("variant_id")), &["variant_id"]), read_only: false, destructive: false },
-        Tool { name: "create_package", description: "Create a package/footprint (gehause), e.g. DIP 8, SOIC-8, TO-220. Name must be unique (see list_packages).", schema: || obj(field_props(PACKAGE_FIELDS, None), &["name"]), read_only: false, destructive: false },
-        Tool { name: "update_package", description: "Change fields of a package by id; only the given fields change (null or an empty string clears a field; the name cannot be cleared).", schema: || obj(field_props(PACKAGE_FIELDS, Some("package_id")), &["package_id"]), read_only: false, destructive: false },
+        Tool { name: "update_variant", description: "Change fields of a variant by id; only the given fields change (null or an empty string clears a field). Stock is changed with book_stock, not here.", schema: || obj(variant_props("variant_id"), &["variant_id"]), read_only: false, destructive: false },
+        Tool { name: "create_package", description: "Create a package/footprint (gehause), e.g. DIP 8, SOIC-8, TO-220. Name must be unique (see list_packages).", schema: || obj(package_props(None), &["name"]), read_only: false, destructive: false },
+        Tool { name: "update_package", description: "Change fields of a package by id; only the given fields change (null or an empty string clears a field; the name cannot be cleared).", schema: || obj(package_props(Some("package_id")), &["package_id"]), read_only: false, destructive: false },
         Tool { name: "add_photo", description: "Store a picture (JPG, PNG, GIF or BMP, max. 10 MiB) for a part, variant, package, box, address, project or category. Exactly one source: path (file on the server, as for read_file), data (base64) or clipboard: true (the clipboard of the server's desktop session, e.g. after the user copied a picture). The first picture becomes the main picture; main: true makes a later one the main picture. Returns the photo id.", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}, "path": {"type": "string"}, "data": {"type": "string", "description": "base64, optionally as data: URL"}, "clipboard": {"type": "boolean"}, "name": {"type": "string", "description": "caption"}, "main": {"type": "boolean"}}), &["kind", "id"]), read_only: false, destructive: false },
         Tool { name: "list_photos", description: "Pictures of a part, variant, package, box, address, project or category (id, caption, type, main flag; no image data).", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}}), &["kind", "id"]), read_only: true, destructive: false },
         Tool { name: "set_photo", description: "Make a picture the main picture of a row (photo_id from add_photo or list_photos; a picture of another entry is copied, pictures are never shared); photo_id null removes the main picture (the picture itself stays).", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}, "photo_id": {"type": ["integer", "null"]}}), &["kind", "id", "photo_id"]), read_only: false, destructive: false },
         Tool { name: "delete_photo", description: "Delete a picture; rows that use it as main picture lose it.", schema: || obj(json!({"photo_id": {"type": "integer"}}), &["photo_id"]), read_only: false, destructive: true },
-        Tool { name: "add_supplier_offer", description: "Add a supplier offer (order number, unit price per pack, pack size, price break quantity) to a variant.", schema: || obj(json!({"variant_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "order_no": {"type": "string"}, "unit_price": {"type": "number"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number"}}), &["variant_id", "supplier_id"]), read_only: false, destructive: false },
+        Tool { name: "add_supplier_offer", description: "Add a supplier offer (order number, unit price per pack, pack size, price break quantity, note) to a variant. Marketplaces (AliExpress, eBay …): the marketplace is the supplier (create_address), the shop name and product URL go into note.", schema: || obj(json!({"variant_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "order_no": {"type": "string"}, "unit_price": {"type": "number"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number"}, "note": {"type": "string", "description": "free text (EleLa Bemerkung), e.g. marketplace shop name and product URL"}}), &["variant_id", "supplier_id"]), read_only: false, destructive: false },
         Tool { name: "list_orders", description: "Order list (suggestions and open orders) or archive. Status codes: 0 open, 1 ordered, 2 delivered, 3 stored, 4 later, 5 partial delivery, 6 cancelled.", schema: || obj(json!({"archive": {"type": "boolean"}, "status": {"type": "array", "items": {"type": "integer"}}, "supplier_id": {"type": "integer"}, "project_id": {"type": "integer"}, "query": {"type": "string"}}), &[]), read_only: true, destructive: false },
         Tool { name: "create_order", description: "Put a variant on the order list (status open). Picks the cheapest supplier offer for the quantity (packs).", schema: || obj(json!({"variant_id": {"type": "integer"}, "quantity": {"type": "number", "description": "packs (VPE)"}, "project_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "note": {"type": "string"}, "allow_duplicate": {"type": "boolean"}}), &["variant_id"]), read_only: false, destructive: false },
         Tool { name: "set_order_status", description: "Change the status of an order line.", schema: || obj(json!({"order_id": {"type": "integer"}, "status": {"type": "integer"}}), &["order_id", "status"]), read_only: false, destructive: false },
@@ -255,7 +255,7 @@ const VARIANT_FIELDS: &[Field] = &[
     ("smd_marking", "smd_text", F::Text, "SMD marking code"),
     ("unit_price", "epreis", F::Float, "price per piece"),
     ("datasheet", "handbuch", F::Text, "path or URL"),
-    ("library", "library", F::Text, "CAD footprint library"),
+    ("library", "library", F::Text, "KiCad symbol library alone (EleLa Library); prefer symbol"),
     ("pinout", "pinout", F::Text, ""),
     ("barcode", "barcode", F::Text, ""),
     ("ean", "ean", F::Text, "EAN/GTIN"),
@@ -275,7 +275,7 @@ const PACKAGE_FIELDS: &[Field] = &[
     ("pins", "pins", F::Int, "number of pins"),
     ("pitch", "raster", F::Float, "pin pitch in mm, e.g. 2.54"),
     ("smd", "smd", F::Flag, "surface mount"),
-    ("library", "library", F::Text, "CAD footprint, e.g. Package_DIP:DIP-8_W7.62mm"),
+    ("library", "library", F::Text, "EleLa field Library (free text, not read as footprint; use footprints)"),
     ("weight", "gewicht", F::Float, "weight in g"),
     ("datasheet", "handbuch", F::Text, "path or URL of a drawing"),
     ("info", "info", F::Text, "short info"),
@@ -308,8 +308,93 @@ fn field_props(fields: &[Field], id: Option<&str>) -> J {
     J::Object(p)
 }
 
+/// Schema of the variant tools: the fields plus `symbol`.
+fn variant_props(id: &str) -> J {
+    let mut p = field_props(VARIANT_FIELDS, Some(id));
+    p["symbol"] = json!({"type": ["string", "null"], "description": SYMBOL_DESC});
+    p
+}
+
+/// Schema of the package tools: the fields plus `footprints`.
+fn package_props(id: Option<&str>) -> J {
+    let mut p = field_props(PACKAGE_FIELDS, id);
+    p["footprints"] = json!({"type": ["array", "null"], "items": {"type": "string"}, "description": FOOTPRINTS_DESC});
+    p
+}
+
+const SYMBOL_DESC: &str = "KiCad schematic symbol 'Library:Symbol', e.g. 'Regulator_Linear:AMS1117-5.0' (EleLa: bauteilvariante.Library + LibraryRef; a bare name leaves the library empty); null or '' clears it";
+const FOOTPRINTS_DESC: &str = "KiCad footprints of the package, each 'Library:Footprint', e.g. ['Package_TO_SOT_SMD:TO-252-2'] (EleLa: gehause.LibraryRef {\"F1\": …}); they apply to every variant with this package. The 3D model comes from the footprint file; a different model for one variant: link_cad_file. [] or null clears them";
+
+/// `symbol` argument → Library + LibraryRef columns of a variant.
+async fn symbol_data(db: &crate::db::Db, a: &J, d: &mut crate::db::crud::Data) -> Result<()> {
+    let Some(v) = a.get("symbol") else { return Ok(()) };
+    if a.get("library").is_some() {
+        return Err(domain::invalid("Parameter symbol und library nicht zusammen angeben (symbol setzt die Bibliothek mit)"));
+    }
+    let text = match v {
+        J::Null => String::new(),
+        J::String(s) => s.trim().to_string(),
+        _ => return Err(domain::invalid("Parameter symbol muss Text 'Bibliothek:Symbol' sein")),
+    };
+    let (lib, name) = domain::ecad::split_ref(&text);
+    if !text.is_empty() && (name.is_empty() || name.contains(['/', '\\']) || name.contains("..")) {
+        return Err(domain::invalid(format!("Parameter symbol: '{text}' ist kein Symbol 'Bibliothek:Symbol'")));
+    }
+    let schema = db.schema().await;
+    for (col, val) in [("library", lib), ("libraryref", name)] {
+        if !schema.has_col("bauteilvariante", col) {
+            return Err(domain::invalid(format!("Parameter symbol: diese Datenbank hat keine Spalte {col}")));
+        }
+        let val = if val.is_empty() { schema.coerce("bauteilvariante", col, Value::Null) } else { Value::Text(val) };
+        if let Some((_, max)) = misc::too_long(&schema, "bauteilvariante", col, &val) {
+            return Err(domain::invalid(format!("Parameter symbol: {col} höchstens {max} Zeichen")));
+        }
+        d.insert(col.into(), val);
+    }
+    Ok(())
+}
+
+/// `footprints` argument → gehause.LibraryRef (`{"F1": …}`); keys other than
+/// the F<n> slots of an existing package are kept.
+async fn footprints_data(db: &crate::db::Db, a: &J, package: Option<i64>, d: &mut crate::db::crud::Data) -> Result<()> {
+    let Some(v) = a.get("footprints") else { return Ok(()) };
+    let list: Vec<String> = match v {
+        J::Null => vec![],
+        J::Array(xs) => xs
+            .iter()
+            .map(|x| x.as_str().map(|s| s.trim().to_string()).ok_or_else(|| domain::invalid("Parameter footprints: Liste von Texten 'Bibliothek:Footprint'")))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => return Err(domain::invalid("Parameter footprints: Liste von Texten 'Bibliothek:Footprint'")),
+    };
+    for f in &list {
+        let (lib, name) = domain::ecad::split_ref(f);
+        if lib.is_empty() || name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+            return Err(domain::invalid(format!("Parameter footprints: '{f}' ist kein Footprint 'Bibliothek:Footprint'")));
+        }
+    }
+    if !db.schema().await.has_col("gehause", "libraryref") {
+        return Err(domain::invalid("Parameter footprints: diese Datenbank hat keine Spalte gehause.LibraryRef"));
+    }
+    let mut obj = serde_json::Map::new();
+    if let Some(id) = package {
+        let old = db.query_one("SELECT LibraryRef FROM gehause WHERE ID = ?", &[Value::Int(id)]).await?;
+        if let Some(J::Object(m)) = domain::ecad::package_ref_object(old.as_ref().and_then(|r| r.get("libraryref"))) {
+            obj.extend(m.into_iter().filter(|(k, _)| !domain::ecad::is_slot(k)));
+        }
+    }
+    // the slots are rewritten in list order: F1, F2, …
+    for (i, f) in list.into_iter().enumerate() {
+        obj.insert(format!("F{}", i + 1), J::String(f));
+    }
+    d.insert("libraryref".into(), if obj.is_empty() { Value::Null } else { Value::Json(J::Object(obj)) });
+    Ok(())
+}
+
 fn variant_create_props() -> J {
-    let mut p = field_props(VARIANT_FIELDS, Some("part_id"));
+    let mut p = variant_props("part_id");
     for (k, t, d) in [("quantity", "number", "initial stock in pieces"), ("box_id", "integer", "box of the initial storage entry"), ("min_quantity", "number", "minimum quantity of that entry")] {
         p[k] = json!({"type": t, "description": d});
     }
@@ -671,6 +756,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         }
         "create_variant" => {
             let mut d = field_data(db, "bauteilvariante", VARIANT_FIELDS, a).await?;
+            symbol_data(db, a, &mut d).await?;
             let photo = d.shift_remove("foto_id");
             d.insert("bauteil_id".into(), Value::Int(need_i(a, "part_id")?));
             if let Some(i) = arg_i(a, "box_id") {
@@ -689,6 +775,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         "update_variant" => {
             let id = need_i(a, "variant_id")?;
             let mut d = field_data(db, "bauteilvariante", VARIANT_FIELDS, a).await?;
+            symbol_data(db, a, &mut d).await?;
             let photo = d.shift_remove("foto_id");
             if d.is_empty() && photo.is_none() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
@@ -705,6 +792,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         }
         "create_package" => {
             let mut d = field_data(db, "gehause", PACKAGE_FIELDS, a).await?;
+            footprints_data(db, a, None, &mut d).await?;
             let photo = d.shift_remove("foto_id");
             check_photo(db, "package", None, &photo).await?;
             let id = misc::generic_save(db, &actor, "gehause", None, d).await?;
@@ -714,6 +802,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         "update_package" => {
             let id = need_i(a, "package_id")?;
             let mut d = field_data(db, "gehause", PACKAGE_FIELDS, a).await?;
+            footprints_data(db, a, Some(id), &mut d).await?;
             let photo = d.shift_remove("foto_id");
             if d.is_empty() && photo.is_none() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
@@ -769,6 +858,13 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             };
             if let Some(s) = arg_s(a, "order_no") {
                 d.insert("bestellnr".into(), Value::Text(s));
+            }
+            if let Some(s) = arg_s(a, "note").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                let val = Value::Text(s);
+                if let Some((_, max)) = misc::too_long(&*db.schema().await, "bauteiladr", "bemerkung", &val) {
+                    return Err(domain::invalid(format!("Parameter note: höchstens {max} Zeichen")));
+                }
+                d.insert("bemerkung".into(), val);
             }
             for (k, col) in [("unit_price", "epreis"), ("pack_size", "vpemenge"), ("from_quantity", "epmenge")] {
                 if let Some(f) = arg_f(a, k) {
@@ -1344,6 +1440,41 @@ mod tests {
         assert!(err, "{v}");
         let (err, v) = call(&st, "update_part", json!({"part_id": part, "description": "Quarzoszillator 20 MHz"})).await;
         assert!(!err && v["part"]["beschreibung"] == "Quarzoszillator 20 MHz", "{v}");
+
+        // marketplace offer: shop and URL in the note (EleLa Bemerkung)
+        let (err, v) = call(&st, "create_address", json!({"name": "AliExpress", "supplier": true})).await;
+        assert!(!err, "{v}");
+        let ali = v["id"].as_i64().unwrap();
+        let (err, v) = call(&st, "add_supplier_offer", json!({"variant_id": var, "supplier_id": ali, "order_no": "1005004557560422", "unit_price": 5.29, "pack_size": 5, "from_quantity": 1, "note": "FANCOO Electronics https://de.aliexpress.com/item/1005004557560422.html"})).await;
+        assert!(!err, "{v}");
+        let offer = crate::db::crud::get(&st.db, "bauteiladr", v["id"].as_i64().unwrap()).await.unwrap().unwrap();
+        assert!(offer.text("bemerkung").unwrap().starts_with("FANCOO"));
+
+        // KiCad symbol at the variant: Library + LibraryRef
+        let (err, v) = call(&st, "update_variant", json!({"variant_id": var, "symbol": " Oscillator : ACO-xxxMHz "})).await;
+        assert!(!err, "{v}");
+        assert_eq!((v["variant"]["library"].as_str(), v["variant"]["libraryref"].as_str()), (Some("Oscillator"), Some("ACO-xxxMHz")));
+        let (err, v) = call(&st, "update_variant", json!({"variant_id": var, "symbol": "Lib:../x"})).await;
+        assert!(err, "{v}");
+        let (err, v) = call(&st, "update_variant", json!({"variant_id": var, "symbol": null})).await;
+        assert!(!err && v["variant"]["library"].is_null() && v["variant"]["libraryref"].is_null(), "{v}");
+
+        // footprints at the package: gehause.LibraryRef {"F1": …}, other keys stay
+        let geh = |db: crate::db::Db| async move { domain::ecad::package_ref_object(crate::db::crud::get(&db, "gehause", pkg).await.unwrap().unwrap().get("libraryref")) };
+        let mut tx = st.db.begin("t").await.unwrap();
+        crate::db::crud::update(&mut tx, "gehause", pkg, &crate::data! {"libraryref" => r#"{"F1": "Old:Fp", "note": "keep"}"#}).await.unwrap();
+        tx.commit().await.unwrap();
+        let (err, v) = call(&st, "update_package", json!({"package_id": pkg, "footprints": ["Package_DIP:DIP-8_W7.62mm", " Package_DIP:DIP-8_W7.62mm_Socket "]})).await;
+        assert!(!err, "{v}");
+        assert_eq!(geh(st.db.clone()).await, Some(json!({"F1": "Package_DIP:DIP-8_W7.62mm", "F2": "Package_DIP:DIP-8_W7.62mm_Socket", "note": "keep"})));
+        let (err, v) = call(&st, "update_package", json!({"package_id": pkg, "footprints": ["DIP-8"]})).await;
+        assert!(err && v.as_str().unwrap().contains("Bibliothek:Footprint"), "{v}");
+        let (err, v) = call(&st, "update_package", json!({"package_id": pkg, "footprints": []})).await;
+        assert!(!err, "{v}");
+        assert_eq!(geh(st.db.clone()).await, Some(json!({"note": "keep"})));
+        let (err, v) = call(&st, "create_package", json!({"name": "D-PACK", "footprints": ["Package_TO_SOT_SMD:TO-252-2"]})).await;
+        assert!(!err, "{v}");
+        assert_eq!(domain::ecad::package_ref_object(v["package"].get("libraryref").map(|j| crate::db::Value::Text(j.as_str().map(String::from).unwrap_or_else(|| j.to_string()))).as_ref()), Some(json!({"F1": "Package_TO_SOT_SMD:TO-252-2"})));
 
         // pictures: data source, main picture, assignment to another row
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\0IEND\xaeB`\x82";
