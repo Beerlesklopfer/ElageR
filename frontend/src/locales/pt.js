@@ -202,6 +202,7 @@ export default {
   'orders.item': 'Artigo',
   'orders.supplier': 'Fornecedor',
   'orders.packs': 'Embalagens',
+  'overview.ordered': 'Encomendado',
   'orders.received': 'Recebido',
   'orders.order_no': 'N.º de encomenda',
   'orders.total': 'Total',
