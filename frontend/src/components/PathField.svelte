@@ -20,11 +20,15 @@
     target = i;
     open = true;
   }
+  let seq = 0;
   async function picked(server) {
+    const n = ++seq;
+    const row = target; // the row may change while fromServer runs
     const p = await fromServer(server);
+    if (n !== seq) return; // a later pick won
     if (!multi) value = p;
-    else if (target < 0) setRows([...rows, p]);
-    else setRows(rows.map((r, i) => (i === target ? p : r)));
+    else if (row < 0) setRows([...rows, p]);
+    else setRows(rows.map((r, i) => (i === row ? p : r)));
   }
   const start = $derived(toServer(multi ? (rows[target] ?? rows[rows.length - 1] ?? '') : (value || placeholder)));
   const label = t(mode === 'dir' ? 'picker.choose_dir' : 'picker.choose_file');

@@ -8,7 +8,8 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 - **Handbuch-Ordner `($H)`:** EleLas Platzhalter `($H)` steht jetzt für einen lokalen Ordner auf dem Rechner, auf dem ElageR läuft (`--manual-dir`, ElageR.ini `[Dateien] Handbuch`, mit Ordnerauswahl). Der Ordner gilt als freigegebener Ordner. Die Clients im Netz öffnen Datenblätter über ElageR und brauchen keinen Zugriff auf die Freigabe.
 - **`/` und `\` regelt ElageR:** Gespeicherte Pfade werden je Plattform in die lokale Form übersetzt (unter Windows wird aus `//PDC/…` ein UNC-Pfad). In der Oberfläche gewählte Dateien werden wieder in EleLas Form in die Datenbank geschrieben (`($H)\Aktive Bauteile\…`, `($P)\…`, oder über die Pfadübersetzung `\\PDC\…`, `H:\…`), damit EleLa unter Windows sie weiter lesen kann. Neuer Endpunkt `GET /api/files/stored`.
-- **Pfadübersetzung mit `=` im Pfad:** `VON=NACH` wird am letzten `=` getrennt, damit gvfs-Pfade (`smb-share:server=…,share=…`) als VON funktionieren.
+- **Pfadübersetzung mit `=` im Pfad:** gvfs-Pfade (`smb-share:server=…,share=…`) funktionieren als VON und als NACH; getrennt wird vor dem ersten absoluten NACH.
+- Nach dem Review: Zeigen zwei Pfadübersetzungen auf denselben Ordner, wird die für EleLa unter Windows lesbare Form gespeichert (UNC, Laufwerk, Platzhalter vor einem gvfs-Pfad). Greift keine Regel, bleibt der gewählte Pfad stehen (unter Windows kein `\\?\`-Pfad mehr in der Datenbank). Die lokale Seite wird außerhalb von Windows mit Groß-/Kleinschreibung verglichen. `($H)` wird ohne weitere Pfadübersetzung aufgelöst. Die Pfadauswahl schreibt bei schnellem Wechsel in die richtige Zeile. README nennt `--manual-dir`.
 
 ### 2026-12-09 – Kanban-Karten als ein Auftrag, beschäftigter Drucker wird abgewartet (PR `fix/kanban-ein-auftrag`)
 

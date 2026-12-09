@@ -63,6 +63,30 @@ fn plain(p: &Path) -> String {
     s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or_else(|| s.into_owned())
 }
 
+/// Splits `FROM=TO`. Either side may hold a '=' (gvfs: `smb-share:server=…,share=…`):
+/// the split is the first '=' followed by an absolute path or a placeholder, else the last.
+fn split_map(m: &str) -> Option<(&str, &str)> {
+    let looks_abs = |t: &str| {
+        let t = t.trim_start();
+        let b = t.as_bytes();
+        t.starts_with('/') || t.starts_with('\\') || t.starts_with("($") || (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic())
+    };
+    m.match_indices('=')
+        .map(|(i, _)| i)
+        .find(|&i| looks_abs(&m[i + 1..]))
+        .or_else(|| m.rfind('='))
+        .map(|i| (&m[..i], &m[i + 1..]))
+}
+
+/// Local-side prefix match: case-insensitive on Windows only.
+fn starts_with_dir_local(s: &str, prefix: &str) -> bool {
+    if cfg!(windows) {
+        starts_with_dir_ci(s, prefix)
+    } else {
+        s.starts_with(prefix) && (prefix.ends_with('/') || s.len() == prefix.len() || s[prefix.len()..].starts_with('/'))
+    }
+}
+
 /// EleLa's Windows forms: UNC, drive letter, placeholder.
 fn windows_form(p: &str) -> bool {
     let b = p.as_bytes();
@@ -92,10 +116,7 @@ impl FileAccess {
             out.roots.push(c);
         }
         for m in maps {
-            let (from, to) = m
-                // the last '=': EleLa paths may hold one (gvfs: smb-share:server=…,share=…)
-                .rsplit_once('=')
-                .ok_or_else(|| anyhow::anyhow!("--path-map erwartet VON=NACH, erhalten: {m}"))?;
+            let (from, to) = split_map(m).ok_or_else(|| anyhow::anyhow!("--path-map erwartet VON=NACH, erhalten: {m}"))?;
             out.maps.push((norm(from.trim()), norm(to.trim())));
         }
         out.maps.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
@@ -135,8 +156,12 @@ impl FileAccess {
         }
         if starts_with_ci(&s, "($H)") {
             if let Some(h) = &self.handbuch {
-                let rest = s[4..].trim_start_matches(['\\', '/']);
-                s = format!("{}/{}", plain(h).trim_end_matches(['\\', '/']), rest);
+                // a local path already: no --path-map applies to it
+                let rest = norm(s[4..].trim_start_matches(['\\', '/']));
+                let base = norm(&plain(h));
+                let joined = format!("{}/{}", base.trim_end_matches('/'), rest);
+                let p = PathBuf::from(native(joined.trim_end_matches('/')));
+                return p.is_absolute().then_some(p);
             }
         }
         for (token, val) in [("($P)", &ph.projekt), ("($B)", &ph.bauteil)] {
@@ -166,35 +191,37 @@ impl FileAccess {
     /// The form a local path is stored in the database, readable by EleLa on Windows:
     /// below the manuals folder `($H)\…`, below the project or parts folder `($P)\…` /
     /// `($B)\…`, else the path a `--path-map` maps to it (`\\PDC\Users\…`, `H:\…`).
-    /// Windows forms get `\`. A path nothing applies to stays as it is.
-    pub fn stored(&self, local: &str, ph: &Placeholders) -> String {
+    /// Windows forms get `\`. None when nothing applies (the caller keeps the path chosen).
+    pub fn stored(&self, local: &str, ph: &Placeholders) -> Option<String> {
         let l = norm(&plain(Path::new(local.trim())));
         let rel = |base: &str| -> Option<String> {
             let b = base.trim_end_matches('/');
-            (!b.is_empty() && starts_with_dir_ci(&l, b)).then(|| l[b.len()..].trim_start_matches('/').to_string())
+            (!b.is_empty() && starts_with_dir_local(&l, b)).then(|| l[b.len()..].trim_start_matches('/').to_string())
         };
         let join = |token: &str, rest: String| if rest.is_empty() { format!("{token}\\") } else { format!("{token}\\{}", rest.replace('/', "\\")) };
         if let Some(rest) = self.handbuch.as_deref().and_then(|h| rel(&norm(&plain(h)))) {
-            return join("($H)", rest);
+            return Some(join("($H)", rest));
         }
         for (token, val) in [("($P)", &ph.projekt), ("($B)", &ph.bauteil)] {
             let local_base = val.as_deref().filter(|v| !v.trim().is_empty()).and_then(|v| self.translate(v, &Placeholders::default()));
             if let Some(rest) = local_base.and_then(|b| rel(&norm(&plain(&b)))) {
-                return join(token, rest);
+                return Some(join(token, rest));
             }
         }
+        // the longest local prefix; among equal ones a form EleLa on Windows reads
+        // (placeholder, UNC, drive) before a Unix one such as a gvfs mount
         let mut maps: Vec<&(String, String)> = self.maps.iter().collect();
-        maps.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+        maps.sort_by_key(|(from, to)| (std::cmp::Reverse(to.trim_end_matches('/').len()), !windows_form(from)));
         for (from, to) in maps {
             if let Some(rest) = rel(to) {
                 if from.starts_with("($") && from.len() == 4 {
-                    return join(from, rest);
+                    return Some(join(from, rest));
                 }
                 let out = if rest.is_empty() { from.clone() } else { format!("{}/{rest}", from.trim_end_matches('/')) };
-                return if windows_form(from) { out.replace('/', "\\") } else { out };
+                return Some(if windows_form(from) { out.replace('/', "\\") } else { out });
             }
         }
-        local.trim().to_string()
+        None
     }
 
     /// Local, existing path inside a document root – or None.
@@ -478,10 +505,10 @@ mod tests {
         let fm = FileAccess { maps: vec![("//PDC/Users/joerg/EleLa/Bauteile".into(), norm(&plain(&h)))], ..fa.clone() };
         assert_eq!(fm.resolve(r"\\PDC\Users\joerg\EleLa\Bauteile\Aktive Bauteile\74xxx\sn74hct245.pdf", &ph).as_deref(), Some(want.as_path()));
         // back into the database: EleLa's form with backslashes
-        assert_eq!(fa.stored(&want.to_string_lossy(), &ph), r"($H)\Aktive Bauteile\74xxx\sn74hct245.pdf");
-        assert_eq!(fa.stored(&h.to_string_lossy(), &ph), r"($H)\");
+        assert_eq!(fa.stored(&want.to_string_lossy(), &ph).as_deref(), Some(r"($H)\Aktive Bauteile\74xxx\sn74hct245.pdf"));
+        assert_eq!(fa.stored(&h.to_string_lossy(), &ph).as_deref(), Some(r"($H)\"));
         // nothing applies: unchanged
-        assert_eq!(fa.stored("/elsewhere/x.pdf", &ph), "/elsewhere/x.pdf");
+        assert_eq!(fa.stored("/elsewhere/x.pdf", &ph), None);
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -496,13 +523,23 @@ mod tests {
             ..Default::default()
         };
         let ph = Placeholders { projekt: Some(r"\\PDC\Users\joerg\Projekte".into()), bauteil: None };
-        assert_eq!(fa.stored("/srv/pdc/joerg/Projekte/Demo/a.pdf", &ph), r"($P)\Demo\a.pdf");
-        assert_eq!(fa.stored("/mnt/h/Joerg/x.pdf", &ph), r"H:\Joerg\x.pdf");
+        assert_eq!(fa.stored("/srv/pdc/joerg/Projekte/Demo/a.pdf", &ph).as_deref(), Some(r"($P)\Demo\a.pdf"));
+        assert_eq!(fa.stored("/mnt/h/Joerg/x.pdf", &ph).as_deref(), Some(r"H:\Joerg\x.pdf"));
         // the longest local prefix wins; equal length: the first map
-        assert_eq!(fa.stored("/srv/pdc/anna/b.pdf", &ph), r"\\PDC\Users\anna\b.pdf");
-        // a map whose FROM holds '=' (gvfs) is split at the last one
+        assert_eq!(fa.stored("/srv/pdc/anna/b.pdf", &ph).as_deref(), Some(r"\\PDC\Users\anna\b.pdf"));
+        // '=' inside FROM or TO (gvfs): split before the first absolute TO
         let fg = FileAccess::new(&[], &["/run/user/1000/gvfs/smb-share:server=pdc.local,share=users=/srv/pdc".into()]).unwrap();
         assert_eq!(fg.maps, vec![("/run/user/1000/gvfs/smb-share:server=pdc.local,share=users".to_string(), "/srv/pdc".to_string())]);
+        let ft = FileAccess::new(&[], &[r"\\PDC\Users=/run/user/1000/gvfs/smb-share:server=pdc,share=users".into()]).unwrap();
+        assert_eq!(ft.maps, vec![("//PDC/Users".to_string(), "/run/user/1000/gvfs/smb-share:server=pdc,share=users".to_string())]);
+        assert_eq!(split_map("a=b"), Some(("a", "b")));
+        // two maps onto the same folder: the Windows form is stored, whatever the order
+        let fw = FileAccess::new(&[], &["/run/user/1000/gvfs/smb-share:server=pdc.local,share=users=/srv/pdc".into(), r"\\PDC\Users=/srv/pdc".into()]).unwrap();
+        assert_eq!(fw.stored("/srv/pdc/anna/b.pdf", &ph).as_deref(), Some(r"\\PDC\Users\anna\b.pdf"));
+        // the local side is case-sensitive outside Windows
+        if !cfg!(windows) {
+            assert_eq!(fa.stored("/SRV/pdc/x.pdf", &ph), None);
+        }
         // the gvfs form of a stored path resolves like the share
         assert_eq!(
             fa.translate("/run/user/1000/gvfs/smb-share:server=pdc.local,share=users/Joerg//EleLa/x.pdf", &ph),
@@ -519,7 +556,7 @@ mod tests {
         assert_eq!(plain(Path::new("/srv/pdc")), "/srv/pdc");
         let fa = FileAccess { maps: vec![("//PDC/Users".into(), "C:/Daten".into())], ..Default::default() };
         // a Windows server: the canonical form \\?\C:\… maps back to the share
-        assert_eq!(fa.stored(r"\\?\C:\Daten\joerg\a.pdf", &Placeholders::default()), r"\\PDC\Users\joerg\a.pdf");
+        assert_eq!(fa.stored(r"\\?\C:\Daten\joerg\a.pdf", &Placeholders::default()).as_deref(), Some(r"\\PDC\Users\joerg\a.pdf"));
         #[cfg(windows)]
         {
             let fu = FileAccess::default();

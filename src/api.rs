@@ -1031,8 +1031,9 @@ async fn files_stored(State(st): State<Shared>, Query(q): Query<StoredQ>) -> R<J
     let ph = projects::placeholders(&st.db).await?;
     let fa = st.files.clone();
     let stored = tokio::task::spawn_blocking(move || {
-        let local = std::fs::canonicalize(&q.path).map(|c| c.to_string_lossy().into_owned()).unwrap_or(q.path);
-        fa.stored(&local, &ph)
+        // canonical for the comparison only; nothing applies → the path as chosen
+        let local = std::fs::canonicalize(&q.path).map(|c| c.to_string_lossy().into_owned());
+        local.ok().and_then(|l| fa.stored(&l, &ph)).or_else(|| fa.stored(&q.path, &ph)).unwrap_or(q.path)
     })
     .await
     .map_err(anyhow::Error::from)?;
