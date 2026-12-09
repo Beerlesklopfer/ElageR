@@ -234,8 +234,10 @@ pub fn router(state: Shared) -> Router {
         .route("/parts", get(list_parts).post(create_part))
         .route("/parts/{id}", get(get_part).put(update_part).delete(delete_part))
         .route("/parts/{id}/cad", get(get_part_cad))
+        .route("/parts/{id}/merge", post(merge_part))
         .route("/variants", post(create_variant))
         .route("/variants/{id}", put(update_variant).delete(delete_variant))
+        .route("/variants/{id}/move", post(move_variant))
         .route("/variants/{id}/cad-files", post(link_cad_file))
         .route("/cad-files/{id}", axum::routing::delete(unlink_cad_file))
         .route("/suppliers", post(create_supplier))
@@ -246,7 +248,7 @@ pub fn router(state: Shared) -> Router {
         .route("/stock/movements", get(movements))
         .route("/stock/below-min", get(below_min))
         .route("/stock/entries", post(create_stock_entry))
-        .route("/stock/{id}", put(update_stock_entry))
+        .route("/stock/{id}", put(update_stock_entry).delete(delete_stock_entry))
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/{id}", put(update_order).delete(delete_order))
         .route("/orders/{id}/status", post(order_status))
@@ -444,6 +446,19 @@ async fn delete_variant(State(st): State<Shared>, User(a): User, Path(id): Path<
     Ok(ok())
 }
 
+#[derive(Deserialize)]
+struct MoveReq {
+    bauteil_id: i64,
+}
+
+async fn move_variant(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<MoveReq>) -> R<parts::Moved> {
+    Ok(Json(parts::move_variant(&st.db, &a, id, b.bauteil_id).await?))
+}
+
+async fn merge_part(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<MoveReq>) -> R<Vec<parts::Moved>> {
+    Ok(Json(parts::merge_part(&st.db, &a, id, b.bauteil_id).await?))
+}
+
 async fn create_supplier(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {
     let id = parts::upsert_supplier(&st.db, &a, None, data_from_json(&b)?).await?;
     Ok(Json(json!({"id": id})))
@@ -517,6 +532,11 @@ struct NewEntry {
 async fn create_stock_entry(State(st): State<Shared>, User(a): User, Json(b): Json<NewEntry>) -> R<J> {
     let id = stock::create_entry(&st.db, &a, b.variante_id, b.kiste_id, b.lagernr, b.mengemin, b.bezeichnung).await?;
     Ok(Json(json!({"id": id})))
+}
+
+async fn delete_stock_entry(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    let text = stock::delete_entry(&st.db, &a, id).await?;
+    Ok(Json(json!({"ok": true, "deleted": text})))
 }
 
 async fn update_stock_entry(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {

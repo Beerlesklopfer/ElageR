@@ -108,6 +108,16 @@ pub struct OrderCreated {
 /// Legt eine Position in der Bestell-Vorschlagliste an (Status „offen“), mit
 /// Lieferant 1 = günstigstes Angebot, Lieferant 2 = zweitgünstigstes.
 pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated> {
+    // a variant moved between the first read and the lock: once more with fresh data
+    match super::stock::retrying(|| create_once(db, actor, n)).await {
+        Err(e) if e.to_string().contains(MOVED_MSG) => super::stock::retrying(|| create_once(db, actor, n)).await,
+        r => r,
+    }
+}
+
+const MOVED_MSG: &str = "Variante wurde gerade zu einem anderen Bauteil verschoben – bitte erneut versuchen";
+
+async fn create_once(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated> {
     let v = crud::get(db, "bauteilvariante", n.variante_id)
         .await?
         .ok_or_else(|| not_found(format!("Variante #{} nicht gefunden", n.variante_id)))?;
@@ -218,6 +228,27 @@ pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated
     let mut tx = db.begin(&actor.user).await?;
     // MySQL with manual IDs: the ID lock before the offers (lock order, see Db::begin_stock)
     crud::lock_id_param_for(&mut tx, "bestellen").await?;
+    // The part, then the variant again, share-locked (lock order: part before
+    // variant, as move_variant takes them). The part is taken from the locked
+    // variant; if the variant was moved meanwhile, create tries once more.
+    if let Some(b) = v.int("bauteil_id") {
+        crud::lock_ref(&mut tx, "bauteil", b).await?;
+    }
+    let vl = crud::lock_ref(&mut tx, "bauteilvariante", n.variante_id)
+        .await?
+        .ok_or_else(|| not_found(format!("Variante #{} nicht gefunden", n.variante_id)))?;
+    if vl.int("bauteil_id") != v.int("bauteil_id") {
+        return Err(conflict(MOVED_MSG));
+    }
+    d.insert("bauteil_id".into(), vl.get("bauteil_id").cloned().unwrap_or(Value::Null));
+    // the target place must exist and belong to the variant; delete_entry locks
+    // it exclusively and so waits for this order line
+    if let Some(k) = n.bauteilkiste_id {
+        let e = crud::lock_ref(&mut tx, "bauteilkiste", k).await?.ok_or_else(|| not_found(format!("Lagerplatz #{k} nicht gefunden")))?;
+        if e.int("bauteilvariante_id") != Some(n.variante_id) {
+            return Err(invalid(format!("Lagerplatz #{k} gehört nicht zu Variante #{}", n.variante_id)));
+        }
+    }
     // the chosen offers must still exist; the share lock keeps them until commit
     // (delete_supplier locks exclusively and then looks for order lines)
     for b in &best {

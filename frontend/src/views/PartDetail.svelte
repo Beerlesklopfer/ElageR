@@ -19,6 +19,8 @@
   import PathField from '../components/PathField.svelte';
   import CadVariant from '../components/CadVariant.svelte';
   import PhotoManager from '../components/PhotoManager.svelte';
+  import PartMove from '../components/PartMove.svelte';
+  import { partPopup } from '../lib/partpopup.svelte.js';
   import LabelPrint from '../components/LabelPrint.svelte';
 
   let { id, onchange, onclose = null } = $props();
@@ -203,15 +205,17 @@
     const join = (...xs) => xs.map((x) => String(x ?? '').trim()).filter(Boolean).join(' · ');
     const offers = d.lieferanten.filter((s) => s.bauteilvariante_id === v.id || s.bauteilvariante_id == null);
     const offer = offers.find((s) => s.bauteilvariante_id === v.id) ?? offers[0];
-    const places = d.lager.filter((e) => e.bauteilvariante_id === v.id).map((e) => [e.kiste ?? t('storage.without_box'), e.lagernr].filter(Boolean).join(' / '));
+    // compartment first: a long box name is cut at the end, not the compartment
+    const places = d.lager.filter((e) => e.bauteilvariante_id === v.id).map((e) => [e.lagernr ? `${t('storage.compartment')} ${e.lagernr}` : '', e.kiste ?? t('storage.without_box')].filter(Boolean).join(' · '));
     kanbanDefaults = {
       title: d.bauteil.bezeichnung ?? '',
       code: `EL-V${v.id}`,
       // most important first: a small card shows what fits from the top
       rows: [
-        [t('kanban.supplier'), offer ? join(offer.lieferant, offer.bestellnr, offer.vpemenge > 1 ? `${t('supplier.pack')} ${qty(offer.vpemenge)}` : '') : '', t('kanban.supplier_short')],
-        [t('kanban.place'), places.join(', '), t('kanban.place_short')],
+        // the variant (colour, value, package) tells cards of one part apart
         [t('kanban.variant'), join(v.bezeichnung, v.gehause && v.gehause !== v.bezeichnung ? v.gehause : ''), t('kanban.variant_short')],
+        [t('kanban.place'), places.join(', '), t('kanban.place_short')],
+        [t('kanban.supplier'), offer ? join(offer.lieferant, offer.bestellnr, offer.vpemenge > 1 ? `${t('supplier.pack')} ${qty(offer.vpemenge)}` : '') : '', t('kanban.supplier_short')],
         [t('kanban.maker'), join(v.hersteller, v.artikelnr), t('kanban.maker_short')],
         [t('kanban.minimum'), v.menge_min > 0 ? qty(v.menge_min) : '', t('kanban.minimum_short')],
         [t('kanban.reorder'), v.mengebestellen > 0 ? qty(v.mengebestellen) : '', t('kanban.reorder_short')],
@@ -237,6 +241,26 @@
   async function deleteSupplier(s) {
     if (!confirm(t('common.confirm_delete', { name: `${s.lieferant ?? ''} ${s.bestellnr ?? ''}` }))) return;
     try { await api.del(`/suppliers/${s.id}`); toast(t('common.deleted')); refresh(); } catch (e) { fail(e); }
+  }
+
+  // move a variant / merge this part into another
+  let moveOpen = $state(false);
+  let moveSource = $state(null);
+  function moveVariant(v) { moveSource = { kind: 'variant', id: v.id, label: vlabel(v), partId: id }; moveOpen = true; }
+  function mergePart() { moveSource = { kind: 'part', id, label: d.bauteil.bezeichnung, partId: id }; moveOpen = true; }
+  function moved(to) {
+    onchange?.();
+    // after merging, this part is empty: show the one that holds everything now
+    // (in the popup over another page: show it there, keeping that page)
+    if (moveSource?.kind !== 'part') refresh();
+    else if (partPopup.id === id) partPopup.id = to;
+    else go('parts', to);
+  }
+
+  async function deleteEntry(e) {
+    const name = [e.kiste ?? t('storage.without_box'), e.lagernr ? `${t('storage.compartment')} ${e.lagernr}` : '', e.variante ?? ''].filter(Boolean).join(' · ');
+    if (!confirm(t('common.confirm_delete', { name }))) return;
+    try { await api.del(`/stock/${e.id}`); toast(t('common.deleted')); refresh(); } catch (err) { fail(err); }
   }
 
   function newPlace() { placeError = null; placeValues = { variante_id: d.varianten.length === 1 ? d.varianten[0].id : null }; placeOpen = true; }
@@ -293,6 +317,7 @@
         <button class="btn" onclick={discard}>{t('common.discard')}</button>
       {/if}
       <span class="grow"></span>
+      <button class="btn quiet" onclick={mergePart} disabled={!d.varianten.length} title={t('move.title_part')}>{t('move.action_part')}</button>
       <button class="btn quiet danger" onclick={deletePart}>{t('common.delete')}</button>
     </div>
 
@@ -330,6 +355,7 @@
                     <button class="btn small quiet" onclick={() => kanbanCard(v)}>{t('kanban.print')}</button>
                     <button class="btn small quiet" aria-expanded={!!cadOpen[v.id]} onclick={() => (cadOpen[v.id] = !cadOpen[v.id])}>{cadOpen[v.id] ? '▾' : '▸'} {t('cad.toggle')}</button>
                     <button class="btn small quiet" onclick={() => editVariant(v)}>{t('common.edit')}</button>
+                    <button class="btn small quiet" onclick={() => moveVariant(v)} title={t('move.title_variant')}>{t('move.action_variant')}</button>
                     <button class="btn small quiet danger" onclick={() => deleteVariant(v)} aria-label={t('common.delete')}>✕</button>
                   </td>
                 </tr>
@@ -371,6 +397,7 @@
                     <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
                     <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
                     <button class="btn small quiet" onclick={() => editEntry(e)} aria-label={t('storage.entry_settings')}>⋯</button>
+                    {#if !e.menge && !e.mengeres}<button class="btn small quiet danger" onclick={() => deleteEntry(e)} aria-label={t('storage.delete_place')} title={t('storage.delete_place')}>✕</button>{/if}
                   </td>
                 </tr>
               {/each}
@@ -469,6 +496,7 @@
   <FormDialog bind:open={placeOpen} title={t('storage.new_place')} fields={placeFields} values={placeValues} onsave={savePlace} error={placeError} />
   <FormDialog bind:open={entryOpen} title={t('storage.entry_settings')} fields={entryFields} values={entryValues} onsave={saveEntry} />
   <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} variant={stockVariant} boxes={lookups.boxes} ondone={refresh} />
+  <PartMove bind:open={moveOpen} source={moveSource} onmoved={moved} />
 {:else}
   <p class="empty">{t('common.loading')}</p>
 {/if}

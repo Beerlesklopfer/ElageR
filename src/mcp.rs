@@ -88,6 +88,11 @@ fn tools() -> Vec<Tool> {
         Tool { name: "delete_photo", description: "Delete a picture; rows that use it as main picture lose it.", schema: || obj(json!({"photo_id": {"type": "integer"}}), &["photo_id"]), read_only: false, destructive: true },
         Tool { name: "add_supplier_offer", description: "Add a supplier offer (order number, unit price per pack, pack size, price break quantity, note) to a variant. Marketplaces (AliExpress, eBay …): the marketplace is the supplier (create_address), the shop name and product URL go into note.", schema: || obj(json!({"variant_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "order_no": {"type": "string"}, "unit_price": {"type": "number"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number"}, "note": {"type": "string", "description": "free text (EleLa Bemerkung), e.g. marketplace shop name and product URL"}}), &["variant_id", "supplier_id"]), read_only: false, destructive: false },
         Tool { name: "update_supplier_offer", description: "Change a supplier offer by id (offer ids: get_part lieferanten). Only the given fields change; null or '' clears order_no or note. Open order lines keep their copy of number and price: refresh them with update_order supplier_offer_id.", schema: || obj(json!({"offer_id": {"type": "integer"}, "order_no": {"type": ["string", "null"]}, "unit_price": {"type": "number", "description": "price per pack"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number", "description": "price break: from this many packs"}, "note": {"type": ["string", "null"], "description": "free text (EleLa Bemerkung), e.g. shop and URL"}}), &["offer_id"]), read_only: false, destructive: false },
+        Tool { name: "delete_storage_place", description: "Delete an empty storage place (stock entry) by bauteilkiste_id. Refused while it holds or reserves stock (book it out or transfer_stock first) or while an open order line will be stored there. Journal rows stay, their link to the place is cleared. Ask the user before calling.", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}}), &["bauteilkiste_id"]), read_only: false, destructive: true },
+        Tool { name: "move_variant", description: "Move a variant to another part, together with everything that names it: storage places, stock journal, supplier offers, order lines and project rows. Use it when a variant was created under the wrong part or to resolve a duplicate part (see also merge_parts). The old part stays. update_variant cannot change the part.", schema: || obj(json!({"variant_id": {"type": "integer"}, "to_part_id": {"type": "integer", "description": "bauteil_id of the part the variant moves to"}}), &["variant_id", "to_part_id"]), read_only: false, destructive: false },
+        Tool { name: "merge_parts", description: "Merge a duplicate part into another: all variants of from_part_id move (like move_variant, in one transaction) to into_part_id. Rows naming only the part move too; its photos join the target's (the target keeps its main photo). The emptied part stays; delete it afterwards with delete_part. Hard to undo: ask the user before calling.", schema: || obj(json!({"from_part_id": {"type": "integer"}, "into_part_id": {"type": "integer"}}), &["from_part_id", "into_part_id"]), read_only: false, destructive: true },
+        Tool { name: "delete_variant", description: "Delete a variant by id. Refused while it has stock, is used in project positions or has open order lines; its empty storage places, journal and supplier offers go with it. Ask the user before calling.", schema: || obj(json!({"variant_id": {"type": "integer"}}), &["variant_id"]), read_only: false, destructive: true },
+        Tool { name: "delete_part", description: "Delete a part by id with its variants, empty storage places, journal and supplier offers. Refused while it has stock, open order lines (also \"later\") or is used in project positions. Ask the user before calling.", schema: || obj(json!({"part_id": {"type": "integer"}}), &["part_id"]), read_only: false, destructive: true },
         Tool { name: "delete_supplier_offer", description: "Delete a supplier offer by id. Refused while an order line that is not archived uses it: switch that line to another offer first (update_order supplier_offer_id). Ask the user before calling.", schema: || obj(json!({"offer_id": {"type": "integer"}}), &["offer_id"]), read_only: false, destructive: true },
         Tool { name: "update_order", description: "Change an order line: quantity (packs), status (codes as in list_orders), order_no (the supplier's order or reference number, EleLa Auftrag; groups the lines of one order), note, supplier_offer_id (an offer of the line's variant becomes supplier 1: number, pack size, price copied; with a different pack size and no quantity given, the quantity is converted so the ordered pieces stay, rounded up to whole packs). Only the given fields change; totals are recalculated. Not for archived lines; quantity not below what is already stored.", schema: || obj(json!({"order_id": {"type": "integer"}, "quantity": {"type": "number"}, "status": {"type": "integer"}, "order_no": {"type": ["string", "null"]}, "note": {"type": ["string", "null"]}, "supplier_offer_id": {"type": "integer"}}), &["order_id"]), read_only: false, destructive: false },
         Tool { name: "list_orders", description: "Order list (suggestions and open orders) or archive. Status codes: 0 open, 1 ordered, 2 delivered, 3 stored, 4 later, 5 partial delivery, 6 cancelled.", schema: || obj(json!({"archive": {"type": "boolean"}, "status": {"type": "array", "items": {"type": "integer"}}, "supplier_id": {"type": "integer"}, "project_id": {"type": "integer"}, "variant_id": {"type": "integer"}, "query": {"type": "string"}}), &[]), read_only: true, destructive: false },
@@ -1108,6 +1113,23 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             let offer = crate::db::crud::get(db, "bauteiladr", id).await?.ok_or_else(|| domain::not_found(format!("Angebot #{id} nicht gefunden")))?;
             json!({"id": id, "offer": offer})
         }
+        "delete_storage_place" => {
+            let id = need_i(a, "bauteilkiste_id")?;
+            let text = stock::delete_entry(db, &actor, id).await?;
+            json!({"deleted": id, "place": text})
+        }
+        "move_variant" => json!(parts::move_variant(db, &actor, need_i(a, "variant_id")?, need_i(a, "to_part_id")?).await?),
+        "merge_parts" => json!({"moved": parts::merge_part(db, &actor, need_i(a, "from_part_id")?, need_i(a, "into_part_id")?).await?}),
+        "delete_variant" => {
+            let id = need_i(a, "variant_id")?;
+            parts::delete_variant(db, &actor, id).await?;
+            json!({"deleted": id})
+        }
+        "delete_part" => {
+            let id = need_i(a, "part_id")?;
+            parts::delete_part(db, &actor, id).await?;
+            json!({"deleted": id})
+        }
         "delete_supplier_offer" => {
             let id = need_i(a, "offer_id")?;
             parts::delete_supplier(db, &actor, id).await?;
@@ -1550,6 +1572,42 @@ mod tests {
         let res = &r["result"];
         let text = res["content"][0]["text"].as_str().unwrap().to_string();
         (res["isError"].as_bool().unwrap(), serde_json::from_str(&text).unwrap_or(J::String(text)))
+    }
+
+    #[tokio::test]
+    async fn cleanup_tools() {
+        use crate::data;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let mut tx = db.begin("t").await.unwrap();
+        let p1 = crate::db::crud::insert(&mut tx, "bauteil", &data! {"tree_typ_id" => 0, "bezeichnung" => "LTC4658"}).await.unwrap();
+        let p2 = crate::db::crud::insert(&mut tx, "bauteil", &data! {"tree_typ_id" => 0, "bezeichnung" => "LTC-4658 doppelt"}).await.unwrap();
+        let v = crate::db::crud::insert(&mut tx, "bauteilvariante", &data! {"bauteil_id" => p2}).await.unwrap();
+        let k = crate::db::crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Koffer"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let st = state(db.clone(), false);
+        let (err, e) = call(&st, "create_storage_place", json!({"variant_id": v, "box_id": k, "compartment": "38"})).await;
+        assert!(!err, "{e}");
+        let place = e["bauteilkiste_id"].as_i64().unwrap();
+        let (err, r) = call(&st, "update_variant", json!({"variant_id": v, "part_id": p1})).await;
+        // update_variant has no part field: nothing to change or refused, never a silent move
+        assert!(err || crate::db::crud::get(&db, "bauteilvariante", v).await.unwrap().unwrap().int("bauteil_id") == Some(p2), "{r}");
+        let (err, r) = call(&st, "move_variant", json!({"variant_id": v, "to_part_id": p1})).await;
+        assert!(!err && r["to_bauteil_id"] == p1 && r["rows"]["bauteilkiste"] == 1, "{r}");
+        let (err, r) = call(&st, "merge_parts", json!({"from_part_id": p2, "into_part_id": p1})).await;
+        assert!(!err && r["moved"].as_array().unwrap().is_empty(), "{r}");
+        let (err, r) = call(&st, "delete_part", json!({"part_id": p2})).await;
+        assert!(!err && r["deleted"] == p2, "{r}");
+        let (err, r) = call(&st, "delete_storage_place", json!({"bauteilkiste_id": place})).await;
+        assert!(!err && r["place"].as_str().unwrap().contains("Fach 38"), "{r}");
+        let (err, _) = call(&st, "delete_storage_place", json!({"bauteilkiste_id": place})).await;
+        assert!(err);
+        let (err, r) = call(&st, "delete_variant", json!({"variant_id": v})).await;
+        assert!(!err && r["deleted"] == v, "{r}");
+        // a read-only AI may not use them
+        let ro = state(db, true);
+        let (err, _) = call(&ro, "delete_part", json!({"part_id": p1})).await;
+        assert!(err);
     }
 
     #[tokio::test]

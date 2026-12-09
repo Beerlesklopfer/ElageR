@@ -4,6 +4,17 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Aufräumen: leere Lagerplätze löschen, Varianten verschieben, Bauteile zusammenführen (PR `feat/aufraeumen`)
+
+- **Leeren Lagerplatz löschen** (✕ am Lagerplatz, nur bei 0 Stück): abgelehnt, solange Bestand oder Reservierung da ist oder eine offene Bestellposition dorthin eingelagert werden soll. Lagerbewegungen und erledigte Bestellungen bleiben, nur ihr Verweis auf den Platz wird geleert (EleLa-Fremdschlüssel möglich).
+- **Variante verschieben** („Verschieben …“ an der Variante, mit Bauteilsuche): die Variante wandert samt Lagerplätzen, Lagerbewegungen, Lieferantenangeboten, Bestellungen und Projektzeilen zum anderen Bauteil, in einer Transaktion. Das Bauteil einer Variante lässt sich über „Bearbeiten“/`update_variant` nicht mehr ändern – das ließ bisher Lagerplätze und Journal beim alten Bauteil zurück.
+- **Bauteil zusammenführen** („Zusammenführen …“ am Bauteil): alle Varianten eines doppelt angelegten Bauteils gehen zu einem anderen, das leere Bauteil bleibt zum Löschen stehen.
+- API: `DELETE /api/stock/{id}`, `POST /api/variants/{id}/move`, `POST /api/parts/{id}/merge`.
+- KI: neue Tools `delete_storage_place`, `move_variant`, `merge_parts`, `delete_variant`, `delete_part`.
+- Nach dem Review: Bestellpositionen ohne Variante und die Bilder ziehen beim Zusammenführen mit; „Bauteil löschen“ löscht nur Zeilen seiner eigenen Varianten; eine Variante mit offener Bestellposition wird nicht gelöscht; neue Bestellungen nehmen das Bauteil aus der gesperrten Variante (kein Wettlauf mit dem Verschieben); Bestellungen „später“ zählen beim Löschen eines Lagerplatzes als offen.
+- Nach dem zweiten Review: Bilder beim Zusammenführen nach EleLas Bildmodell (das Ziel behält sein Hauptbild, die Bilder der Quelle hängen sich darunter; vorher konnten fremde Bildgruppen umgehängt werden); „Bauteil löschen“ verweigert bei offenen Bestellpositionen und räumt verwaiste Altzeilen mit ab; „später“ zählt überall als noch einzulagern; ein Lagerplatz, für den gerade eine Bestellung angelegt wird, wird nicht gelöscht; neue Bestellungen sperren das Bauteil vor der Variante (und versuchen es nach einem gleichzeitigen Verschieben noch einmal); „Bauteil löschen“ sperrt das Bauteil exklusiv; Zeilen verwaister Varianten ziehen beim Zusammenführen mit.
+- Kanban-Karte: Variante (z. B. Farbe) jetzt in der ersten Zeile, beim Lager das Fach vorn – auf schmalen Karten fielen beide bisher weg.
+
 ### 2026-12-09 – Fachraster: Fächer sperren, verbinden, vorne/hinten teilen (PR `feat/fachraster`)
 
 - **Fachraster einer Kiste**, grafisch mit der Maus in der Lageransicht: Ziehen über mehrere Fächer verbindet sie zu einem (verschiebbare Trennwände, z. B. im WORKZONE-Koffer), Rechtsklick (oder Kontextmenü-Taste) auf ein Fach: **sperren** (z. B. wo der Griff ist), **vorne/hinten teilen** (Allit-Schubladen mit Trenneinsatz), **Verbindung trennen**. Jede Änderung wird sofort gespeichert. Gesperrte Fächer behalten ihre Nummer (schraffiert, ohne Inhalt), ein verbundenes Fach trägt die Nummer seines Fachs links oben, die übrigen Nummern entfallen; ein geteiltes Fach hat die Lagerplätze `15v` (vorne) und `15h` (hinten). Das Raster selbst kommt wie bisher aus der Größe der Kiste („8x6 …“).

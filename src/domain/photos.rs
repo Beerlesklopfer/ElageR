@@ -69,7 +69,7 @@ fn main_of(row: &crate::db::Row) -> Option<i64> {
 /// Makes `new` the head of the picture group of `old` (EleLa: further
 /// pictures point to the main picture): `old` and its other pictures then
 /// point to `new`, `new` itself to nothing.
-async fn rehang(tx: &mut crate::db::Tx, old: Option<i64>, new: i64) -> Result<()> {
+pub(crate) async fn rehang(tx: &mut crate::db::Tx, old: Option<i64>, new: i64) -> Result<()> {
     if let Some(old) = old.filter(|o| *o != new) {
         let ids: Vec<i64> = tx
             .query("SELECT ID FROM foto WHERE (ID_ID = ? OR ID = ?) AND ID <> ?", &[Value::Int(old), Value::Int(old), Value::Int(new)])
