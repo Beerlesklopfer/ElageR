@@ -185,6 +185,9 @@ impl Kind {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Hello {
     pub elager: String,
+    /// Commit the instance was built from ("a1b2c3d4e5[-dirty]"); empty for older builds.
+    #[serde(default)]
+    pub commit: String,
     pub pid: u32,
     /// Database URL without password.
     pub db: String,
@@ -208,6 +211,7 @@ impl Hello {
     pub fn new(db: &str, bind: Option<std::net::SocketAddr>, mode: &str, readonly: bool, ai_readonly: bool) -> Hello {
         Hello {
             elager: env!("CARGO_PKG_VERSION").into(),
+            commit: crate::buildinfo::commit(),
             pid: std::process::id(),
             db: db.into(),
             bind: bind.map(|b| b.to_string()),
@@ -1362,8 +1366,9 @@ pub async fn status() -> Result<()> {
                 n += 1;
                 println!("{}", h.describe());
                 println!(
-                    "    ElageR {} · Benutzer {} · Zustand {} · IPC {}{}",
+                    "    ElageR {}{} · Benutzer {} · Zustand {} · IPC {}{}",
                     h.elager,
+                    if h.commit.is_empty() { String::new() } else { format!(" ({})", h.commit) },
                     h.user,
                     h.state,
                     ep.display(),

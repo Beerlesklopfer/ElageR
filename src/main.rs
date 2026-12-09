@@ -5,6 +5,7 @@
 //! with EleLa (MMVisual), with an AI interface (MCP).
 
 mod api;
+mod buildinfo;
 mod config;
 mod daemon;
 mod db;
@@ -26,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Parser)]
-#[command(name = "elager", version, about = "ElageR – Elektronik-Lagerverwaltung, drop-in kompatibel zu EleLa, mit KI-Schnittstelle (MCP)")]
+#[command(name = "elager", version = buildinfo::long_static(), about = "ElageR – Elektronik-Lagerverwaltung, drop-in kompatibel zu EleLa, mit KI-Schnittstelle (MCP)")]
 struct Cli {
     /// ElageR's own settings file (default: ElageR.ini next to the program if present,
     /// else ~/.config/elager, macOS ~/Library/Application Support/ElageR, Windows %APPDATA%\ElageR).

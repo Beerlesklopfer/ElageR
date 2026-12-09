@@ -382,6 +382,9 @@ pub struct SumLine {
     /// Pieces to order: packs × pack size.
     pub order_qty: f64,
     pub cost: Option<f64>,
+    /// Positions of a line without variant, to link them all at once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub positions: Vec<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -443,6 +446,7 @@ pub async fn summary(db: &Db, id: i64, quantity: f64) -> Result<Summary> {
             piece_price: None,
             order_qty: 0.0,
             cost: None,
+            positions: vec![],
         };
         if l.missing > 0.0 {
             if let Some((o, packs)) = super::parts::best_offer(db, vid, l.missing).await? {
@@ -482,6 +486,7 @@ pub async fn summary(db: &Db, id: i64, quantity: f64) -> Result<Summary> {
             piece_price: None,
             order_qty: 0.0,
             cost: None,
+            positions: vec![],
         });
         e.per_board += menge;
         e.need += menge * quantity;
@@ -490,6 +495,7 @@ pub async fn summary(db: &Db, id: i64, quantity: f64) -> Result<Summary> {
         if let Some(s) = p.text("symbol") {
             e.designators.push(s);
         }
+        e.positions.extend(p.int("id"));
     }
     lines.extend(loose.into_values());
     for l in &mut lines {
@@ -731,13 +737,19 @@ pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
         data.shift_remove(k);
     }
     let mut tx = db.begin(&actor.user).await?;
-    // Fill Bauteil_ID from the variant so EleLa's joins work.
-    if let Some(vid) = data.get("bauteilvariante_id").and_then(Value::as_i64) {
-        if !data.contains_key("bauteil_id") {
-            if let Some(v) = crud::get_tx(&mut tx, "bauteilvariante", vid).await? {
-                data.insert("bauteil_id".into(), Value::from(v.int("bauteil_id")));
-            }
+    id_lock_first(&mut tx).await?;
+    // Bauteil_ID always follows the variant so EleLa's joins work; clearing the
+    // variant clears the part as well.
+    match data.get("bauteilvariante_id") {
+        Some(x) if x.is_null() => {
+            data.insert("bauteil_id".into(), Value::Null);
         }
+        Some(x) => {
+            let vid = x.as_i64().ok_or_else(|| invalid("bauteilvariante_id: Variantennummer erwartet"))?;
+            let v = crud::lock_ref(&mut tx, "bauteilvariante", vid).await?.ok_or_else(|| not_found(format!("Variante #{vid} nicht gefunden")))?;
+            data.insert("bauteil_id".into(), Value::from(v.int("bauteil_id")));
+        }
+        None => {}
     }
     let id = match id {
         Some(id) => {
@@ -760,6 +772,58 @@ pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
     };
     tx.commit().await?;
     Ok(id)
+}
+
+/// MySQL with manual IDs: an insert of a position (new or a version copy)
+/// takes the `param` row lock. Take it before the variant's share lock, as
+/// bookings do (stage 0 of the lock order, see Db::begin_stock), so the two
+/// cannot deadlock.
+async fn id_lock_first(tx: &mut crate::db::Tx) -> Result<()> {
+    let manual = tx.backend == crate::db::Backend::MySql
+        && tx.schema.table("projektpos").and_then(|t| t.col("id")).is_some_and(|c| !c.auto);
+    if manual {
+        crud::lock_id_param(tx).await?;
+    }
+    Ok(())
+}
+
+/// Links BOM positions `ids` of project `project_id` to variant `variant_id`
+/// (and its part), or removes the link with `None`. All or nothing; positions
+/// already linked that way stay untouched. Returns the number changed.
+pub async fn assign_positions(db: &Db, actor: &Actor, project_id: i64, ids: &[i64], variant_id: Option<i64>) -> Result<i64> {
+    if ids.is_empty() {
+        return Err(invalid("Keine Positionen ausgewählt"));
+    }
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut tx = db.begin(&actor.user).await?;
+    id_lock_first(&mut tx).await?;
+    let part_id = match variant_id {
+        Some(vid) => {
+            let v = crud::lock_ref(&mut tx, "bauteilvariante", vid).await?.ok_or_else(|| not_found(format!("Variante #{vid} nicht gefunden")))?;
+            v.int("bauteil_id")
+        }
+        None => None,
+    };
+    super::revisions::ensure_editable(&mut tx, project_id).await?;
+    let mut n = 0;
+    for id in ids {
+        // foreign positions are refused before their own project is looked at
+        let pp = crud::get_tx(&mut tx, "projektpos", id).await?.ok_or_else(|| not_found(format!("Position #{id} nicht gefunden")))?;
+        if pp.int("projekt_id") != Some(project_id) {
+            return Err(invalid(format!("Position #{id} gehört nicht zu Projekt #{project_id}")));
+        }
+        let pp = super::revisions::editable_position(&mut tx, id).await?;
+        if pp.int("bauteilvariante_id") == variant_id && pp.int("bauteil_id") == part_id {
+            continue;
+        }
+        let data = crate::data! {"bauteilvariante_id" => Value::from(variant_id), "bauteil_id" => Value::from(part_id)};
+        super::revisions::update_position(&mut tx, &pp, data).await?;
+        n += 1;
+    }
+    tx.commit().await?;
+    Ok(n)
 }
 
 pub async fn delete_position(db: &Db, actor: &Actor, id: i64) -> Result<()> {
@@ -976,6 +1040,75 @@ pub async fn import_bom(db: &Db, actor: &Actor, id: i64, imp: &BomImport) -> Res
 #[cfg(test)]
 mod tests {
     use super::split_refs;
+
+    #[tokio::test]
+    async fn assign() {
+        use super::*;
+        use crate::data;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("tester");
+        let ins = |t: &'static str, d: Data| {
+            let db = db.clone();
+            async move {
+                let mut tx = db.begin("t").await.unwrap();
+                let id = crud::insert(&mut tx, t, &d).await.unwrap();
+                tx.commit().await.unwrap();
+                id
+            }
+        };
+        let r10k = ins("bauteil", data! {"tree_typ_id" => 0, "bezeichnung" => "R 10 KOhm"}).await;
+        let other = ins("bauteil", data! {"tree_typ_id" => 0, "bezeichnung" => "R 1 KOhm"}).await;
+        let v0805 = ins("bauteilvariante", data! {"bauteil_id" => r10k, "bezeichnung" => "0805"}).await;
+        let v1k = ins("bauteilvariante", data! {"bauteil_id" => other, "bezeichnung" => "0805"}).await;
+        let p = create(&db, &a, data! {"bezeichnung" => "Water Coolant"}).await.unwrap();
+        let q = create(&db, &a, data! {"bezeichnung" => "Anderes"}).await.unwrap();
+        let r5 = upsert_position(&db, &a, None, data! {"projekt_id" => p, "symbol" => "R5", "wert" => "10k", "gehause" => "R_0805"}).await.unwrap();
+        let r6 = upsert_position(&db, &a, None, data! {"projekt_id" => p, "symbol" => "R6", "wert" => "10k", "gehause" => "R_0805"}).await.unwrap();
+        let qx = upsert_position(&db, &a, None, data! {"projekt_id" => q, "symbol" => "R1", "wert" => "10k"}).await.unwrap();
+        let link = |id: i64| {
+            let db = db.clone();
+            async move {
+                let r = crud::get(&db, "projektpos", id).await.unwrap().unwrap();
+                (r.int("bauteilvariante_id"), r.int("bauteil_id"))
+            }
+        };
+
+        // the loose line of the summary names its positions
+        let s = summary(&db, p, 1.0).await.unwrap();
+        assert_eq!(s.lines.len(), 1);
+        let mut ids = s.lines[0].positions.clone();
+        ids.sort_unstable();
+        assert_eq!(ids, [r5, r6]);
+
+        assert_eq!(assign_positions(&db, &a, p, &ids, Some(v0805)).await.unwrap(), 2);
+        assert_eq!(link(r5).await, (Some(v0805), Some(r10k)));
+        assert_eq!(assign_positions(&db, &a, p, &[r5, r6, r5], Some(v0805)).await.unwrap(), 0);
+        let s = summary(&db, p, 1.0).await.unwrap();
+        assert_eq!((s.lines.len(), s.lines[0].variante_id), (1, Some(v0805)));
+        assert!(s.lines[0].positions.is_empty());
+
+        // all or nothing: a position of another project or a missing variant changes nothing
+        assert!(assign_positions(&db, &a, p, &[r5, qx], Some(v1k)).await.unwrap_err().to_string().contains("gehört nicht"));
+        assert_eq!(link(r5).await, (Some(v0805), Some(r10k)));
+        assert!(assign_positions(&db, &a, p, &[r5], Some(9999)).await.is_err());
+        assert!(assign_positions(&db, &a, p, &[], Some(v0805)).await.is_err());
+
+        // null removes the link, part included
+        assert_eq!(assign_positions(&db, &a, p, &[r6], None).await.unwrap(), 1);
+        assert_eq!(link(r6).await, (None, None));
+
+        // editing a position: the part follows the variant, a missing variant is refused
+        upsert_position(&db, &a, Some(r6), data! {"bauteilvariante_id" => v1k, "bauteil_id" => r10k}).await.unwrap();
+        assert_eq!(link(r6).await, (Some(v1k), Some(other)));
+        assert!(upsert_position(&db, &a, Some(r6), data! {"bauteilvariante_id" => 9999}).await.is_err());
+        upsert_position(&db, &a, Some(r6), data! {"bauteilvariante_id" => Value::Null}).await.unwrap();
+        assert_eq!(link(r6).await, (None, None));
+
+        // frozen projects cannot be changed
+        super::super::revisions::freeze(&db, &a, p, &super::super::revisions::NewRevision { version: "1".into(), revision: "A".into(), ..Default::default() }, None).await.unwrap();
+        assert!(assign_positions(&db, &a, p, &[r5], None).await.is_err());
+    }
 
     #[tokio::test]
     async fn tree() {
