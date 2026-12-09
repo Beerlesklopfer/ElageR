@@ -181,6 +181,11 @@ fn line(img: &Bitmap, y: u32, head: u32, offset: u32) -> Vec<u8> {
     out
 }
 
+/// A page's error naming the label when the job has several.
+fn page_error(e: anyhow::Error, page: usize, labels: usize) -> anyhow::Error {
+    if labels > 1 { anyhow::anyhow!("Etikett {}: {e:#}", page % labels + 1) } else { e }
+}
+
 /// The pages of a job: every image in turn, the whole set `copies` times.
 fn sequence(imgs: &[Bitmap], copies: u8) -> Result<Vec<&Bitmap>> {
     if imgs.is_empty() {
@@ -207,7 +212,7 @@ pub fn ql_job(imgs: &[Bitmap], g: &Geometry, copies: u8, dense: bool) -> Result<
     // runs from its last row to its first.
     let offset = QL_HEAD - g.margin - g.dots;
     for (page, img) in pages.iter().enumerate() {
-        let rows = fit(img, g)?;
+        let rows = fit(img, g).map_err(|e| page_error(e, page, imgs.len()))?;
         let lines = rows * rep;
         out.extend_from_slice(&[0x1b, 0x69, 0x61, 0x01]); // raster mode
         out.extend_from_slice(&[0x1b, 0x69, 0x21, 0x00]); // status notifications on
@@ -244,7 +249,7 @@ pub fn pt_job(imgs: &[Bitmap], g: &Geometry, copies: u8) -> Result<Vec<u8>> {
     let mut out = vec![0u8; 100];
     out.extend_from_slice(&[0x1b, 0x40]);
     for (page, img) in pages.iter().enumerate() {
-        let lines = fit(img, g)?;
+        let lines = fit(img, g).map_err(|e| page_error(e, page, imgs.len()))?;
         out.extend_from_slice(&[0x1b, 0x69, 0x61, 0x01]);
         out.extend_from_slice(&[0x1b, 0x69, 0x7a, 0x84, 0x00, g.width_mm, 0x00]);
         out.extend_from_slice(&lines.to_le_bytes());
@@ -385,7 +390,8 @@ mod tests {
         assert_eq!(*job.last().unwrap(), 0x1a);
         // QL: each page checked on its own
         let q = geometry("QL", 62.0, 29.0).unwrap();
-        assert!(ql_job(&[bitmap(696, 271, |_, _| false), bitmap(696, 400, |_, _| false)], &q, 1, false).is_err());
+        let e = ql_job(&[bitmap(696, 271, |_, _| false), bitmap(696, 400, |_, _| false)], &q, 1, false).unwrap_err();
+        assert!(e.to_string().starts_with("Etikett 2:"), "{e}");
         assert!(pt_job(&[], &g, 1).is_err());
     }
 

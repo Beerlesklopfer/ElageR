@@ -142,29 +142,43 @@ export function drawContents(ctx, w, h, dpi, { title = '', cols = 2, rows = 4, c
 }
 
 /**
- * One compartment label at (x, y), w × h dots: the drawer number large and bold
- * on the left, its contents beside it (up to two lines, as large as fits), the
- * cut line around it with `outline`.
+ * One compartment label at (x, y), w × h dots: the drawer number inverted (white
+ * on a black block over the full height, left), its contents beside it (up to
+ * two lines, as large as fits), the cut line around it with `outline`.
  */
 export function drawFach(ctx, x, y, w, h, dpi, { nr = '', text = '', outline = true }) {
   const u = dpi / 300;
   ctx.fillStyle = '#000';
   ctx.strokeStyle = '#000';
+  const lw = outline ? Math.max(1, 2 * u) : 0;
   if (outline) {
-    ctx.lineWidth = Math.max(1, 2 * u);
-    ctx.strokeRect(x + ctx.lineWidth / 2, y + ctx.lineWidth / 2, w - ctx.lineWidth, h - ctx.lineWidth);
+    ctx.lineWidth = lw;
+    ctx.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw);
   }
   const pad = Math.max(2, (outline ? 6 : 3) * u);
   const ih = h - 2 * pad;
   let left = x + pad;
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
-  if (String(nr).trim()) {
-    // the number as an orientation, not filling the field: the contents need the room
-    const px = fitSize(ctx, [String(nr)], 700, w * 0.25, Math.floor(ih * 0.6));
+  const n = String(nr).trim();
+  if (n) {
+    // the block fills the field's height, a narrow white gap inside the outline
+    // keeps the cut line visible between neighbouring fields
+    const gap = outline ? Math.max(2, Math.round(5 * u)) : 0;
+    const bx = x + lw + gap;
+    const by = y + lw + gap;
+    const bh = h - 2 * (lw + gap);
+    // a third smaller than the block would allow: an orientation, the contents need the room
+    const px = fitSize(ctx, [n], 700, w * 0.17, Math.floor(bh * 0.47));
     ctx.font = `700 ${px}px ${FONT}`;
-    ctx.fillText(String(nr), left, y + h / 2);
-    left += ctx.measureText(String(nr)).width + pad * 1.5;
+    const bw = Math.ceil(ctx.measureText(n).width + 2 * Math.max(3, 4 * u));
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.fillText(n, bx + bw / 2, y + h / 2);
+    ctx.fillStyle = '#000';
+    ctx.textAlign = 'left';
+    left = bx + bw + pad;
   }
   const words = String(text).trim().split(/\s+/).filter(Boolean);
   const tw = x + w - pad - left;
@@ -212,7 +226,8 @@ export function fachPages(cells, { across, dpi, pt, dieLength, fw, fh, turn, out
   if (pt || dieLength) {
     cells.forEach((c, i) => {
       // PT: as long as the field, the tape's height; die-cut: the label, the field centred in it
-      const pw = pt ? fwD : across;
+      // (PT: at least Brother's shortest label, 12.7 mm, the field centred)
+      const pw = pt ? Math.max(fwD, dots(13, dpi)) : across;
       const ph = pt ? across : dieLength;
       const w = pt ? fwD : Math.min(fwD, across);
       const h = pt ? across : Math.min(fhD, dieLength);

@@ -337,17 +337,26 @@ impl Conn {
         }
     }
 
+    /// Sends a job. A long job (many labels, each cut) takes as long as the
+    /// printer needs: the limit is 30 s without progress, not for the whole job.
     pub fn send(&mut self, data: &[u8]) -> Result<()> {
+        const STALL: Duration = Duration::from_secs(30);
         match self {
             Conn::File(f) => {
                 // non-blocking: retry while the driver's buffer is full
-                let deadline = Instant::now() + Duration::from_secs(30);
+                let mut deadline = Instant::now() + STALL;
                 let mut rest = data;
                 while !rest.is_empty() {
                     match f.write(rest) {
-                        Ok(n) => rest = &rest[n..],
+                        Ok(n) => {
+                            rest = &rest[n..];
+                            deadline = Instant::now() + STALL;
+                        }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
                             std::thread::sleep(Duration::from_millis(20))
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            bail!("Der Drucker nimmt seit {} s nichts mehr an", STALL.as_secs())
                         }
                         Err(e) => return Err(e.into()),
                     }
@@ -359,7 +368,11 @@ impl Conn {
                 w.flush()?;
                 Ok(())
             }
-            Conn::Serial(p) => Ok(p.write_all(data)?),
+            Conn::Serial(p) => {
+                // each write may wait for the printer (hardware flow control) up to STALL
+                p.set_timeout(STALL)?;
+                Ok(p.write_all(data)?)
+            }
             Conn::Tcp(s) => Ok(s.write_all(data)?),
         }
     }
@@ -1292,6 +1305,7 @@ fn dense_print(medium: &Row) -> u32 {
 #[derive(Debug, Serialize)]
 pub struct PrintReport {
     pub meldung: String,
+    /// How many times the whole set was sent
     pub kopien: u8,
     /// Bytes sent to the printer
     pub bytes: usize,
@@ -1375,7 +1389,10 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
     let pages: Vec<&PrintPage> = req.single.iter().chain(req.pages.iter()).collect();
     if pages.is_empty() {
-        return Err(invalid("Kein Etikett zum Drucken (width/height/data oder pages)"));
+        return Err(invalid("Kein Etikett zum Drucken: width, height und data eines Etiketts oder pages fehlen bzw. sind unvollständig"));
+    }
+    if pages.len() * req.copies.unwrap_or(1).clamp(1, 50) as usize > 500 {
+        return Err(invalid("Höchstens 500 Etiketten in einem Auftrag"));
     }
     let imgs = pages
         .iter()

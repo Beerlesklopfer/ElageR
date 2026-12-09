@@ -12,9 +12,10 @@
   /**
    * pages: [{ w, h, m }] in display orientation; dpi; pt: PT tape (pages run
    * across the screen); tapeMm: tape width; dieCut: die-cut labels (no feed
-   * margin); copies; onpick(page, x, y) with x/y in dots of that page
+   * margin); labelMm: length of a die-cut label (its print area is shorter and
+   * sits in it); copies; onpick(page, x, y) with x/y in dots of that page
    */
-  let { pages = [], dpi = 300, pt = false, tapeMm = 0, dieCut = false, copies = 1, onpick = null } = $props();
+  let { pages = [], dpi = 300, pt = false, tapeMm = 0, dieCut = false, labelMm = 0, copies = 1, onpick = null } = $props();
 
   let real = $state(false);
   let boxW = $state(0);
@@ -29,8 +30,11 @@
   // px per mm: about real size, or the widest page filling the box (not larger than 3× real)
   const REAL = 96 / 25.4;
   // PT labels are short: fit about three of them side by side
-  const k = $derived(real || !boxW ? REAL : Math.min(REAL * 3, (boxW - 24) / (pt ? Math.min(3, pages.length) * (widest + 4) : widest)));
-  const lengthMm = $derived(pages.reduce((s, p) => s + (pt ? pageMm(p).w : pageMm(p).h) + 2 * feedMm, 0) * Math.max(1, copies));
+  // (PT: + about 2 mm for the cut mark between labels)
+  const k = $derived(real || !boxW ? REAL : Math.min(REAL * 3, (boxW - 24) / (pt ? Math.min(3, pages.length) * (widest + 2) : widest)));
+  // along the tape: the page plus feed margins, a die-cut label as long as it is
+  const alongMm = (p) => (pt ? pageMm(p).w + 2 * feedMm : Math.max(labelMm || 0, pageMm(p).h + 2 * feedMm));
+  const lengthMm = $derived(pages.reduce((s, p) => s + alongMm(p), 0) * Math.max(1, copies));
   const count = $derived(pages.length * Math.max(1, copies));
 
   function draw(node, p) {
@@ -59,7 +63,7 @@
       <div
         class="tape"
         style:width={`${(pt ? s.w + 2 * feedMm : tape) * k}px`}
-        style:height={`${(pt ? tape : s.h + 2 * feedMm) * k}px`}
+        style:height={`${(pt ? tape : alongMm(p)) * k}px`}
       >
         <canvas
           use:draw={p}

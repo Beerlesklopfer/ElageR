@@ -37,6 +37,7 @@
   let mediumSel = $state(null); // the medium the labels are laid out and printed for
   let marea = $state(null); // its print area: what is drawn
   let mseq = 0;
+  let mediumError = $state(null); // the chosen medium has no known print area
   let seq = 0; // answers of an earlier printer or opening are dropped
   // compartment labels: field size (mm), fields across the tape, the drawers to print
   let fw = $state(27);
@@ -130,15 +131,15 @@
     const id = mediumSel;
     const p = printerId;
     const st = area; // re-check after every status
-    if (id == null) { marea = null; return; }
-    const n = ++mseq;
+    const n = ++mseq; // also drops answers for a medium chosen before
+    if (id == null) { marea = null; mediumError = null; return; }
     untrack(async () => {
       try {
         const a = await api.get(`/printers/media/${id}/area`);
         if (n !== mseq) return;
         marea = a;
-        error = null;
-      } catch (e) { if (n === mseq) { marea = null; error = e.message; } }
+        mediumError = null;
+      } catch (e) { if (n === mseq) { marea = null; mediumError = e.message; } }
       if (!p || !st) return;
       try {
         const c = await api.post('/printers/check', { drucker_id: p, medium_id: id });
@@ -171,28 +172,41 @@
     return [...groups];
   });
 
-  // draw the job whenever texts, sizes or the medium change
+  // field sizes kept within what the input allows (5–300 mm)
+  const mmIn = (x, dflt) => { const n = Number(x); return Number.isFinite(n) && n > 0 ? Math.min(300, Math.max(5, n)) : dflt; };
+  let drawing = $state(false);
+
+  // draw the job whenever texts, sizes or the medium change; typing is let settle
+  // for a moment, since every page is drawn, thinned and thickened again
   $effect(() => {
     if (!geo || !across) { send = []; shown = []; return; }
     const r = thick;
-    let canvases;
-    if (fach) {
-      const job = fachPages($state.snapshot(cells), { across, dpi: geo.dpi, pt, dieLength: geo.length, fw: Number(fw) || 27, fh: Number(fh) || 12, turn: series && turn && !pt && !geo.length, outline });
-      canvases = job.pages;
-      cellAt = job.at;
-    } else {
-      // PT tapes are narrow: the label is drawn along the tape
-      const opts = { ...$state.snapshot(v), frame: outline, outline };
-      canvases = [pt ? singlePage(kind, along, across, geo.dpi, opts) : singlePage(kind, across, along, geo.dpi, opts)];
-      cellAt = [];
-    }
-    // the server thickens strokes for pale media: send them thinner by as much,
-    // and preview what comes out of the printer
-    // (locals only: reading send here would make the effect depend on its own result)
-    const drawn = canvases.map(maskOf);
-    const out = r ? drawn.map((d) => thin(d, r)) : drawn;
-    send = out;
-    shown = r ? out.map((s) => dilate(s, r)) : drawn;
+    const g = geo;
+    const job = fach
+      ? { cells: $state.snapshot(cells), fw: mmIn(fw, 27), fh: mmIn(fh, 12), turn: series && turn && !pt && !g.length, outline }
+      : { opts: { ...$state.snapshot(v), frame: outline, outline } };
+    const dims = { across, along, pt };
+    drawing = true;
+    const timer = setTimeout(() => {
+      let canvases;
+      if (fach) {
+        const laid = fachPages(job.cells, { across: dims.across, dpi: g.dpi, pt: dims.pt, dieLength: g.length, fw: job.fw, fh: job.fh, turn: job.turn, outline: job.outline });
+        canvases = laid.pages;
+        cellAt = laid.at;
+      } else {
+        // PT tapes are narrow: the label is drawn along the tape
+        canvases = [dims.pt ? singlePage(kind, dims.along, dims.across, g.dpi, job.opts) : singlePage(kind, dims.across, dims.along, g.dpi, job.opts)];
+        cellAt = [];
+      }
+      // the server thickens strokes for pale media: send them thinner by as much,
+      // and preview what comes out of the printer
+      const drawn = canvases.map(maskOf);
+      const out = r ? drawn.map((d) => thin(d, r)) : drawn;
+      send = out;
+      shown = r ? out.map((m) => dilate(m, r)) : drawn;
+      drawing = false;
+    }, 150);
+    return () => clearTimeout(timer);
   });
 
   // a click on a label in the preview: its text field
@@ -224,7 +238,7 @@
         await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, {
           medium_id: mediumId,
           umriss: outline,
-          ...(fach ? { breite: Number(fw) || null, hoehe: Number(fh) || null } : { hoehe: geo.length ? null : Math.round(mm(along, geo.dpi)) }),
+          ...(fach ? { breite: mmIn(fw, null), hoehe: mmIn(fh, null) } : { hoehe: geo.length ? null : Math.round(mm(along, geo.dpi)) }),
         });
       }
       toast(r.meldung);
@@ -265,6 +279,7 @@
           {/each}
         </select>
       </label>
+      {#if mediumError}<p class="small bad">{mediumError}</p>{/if}
       {#if check}<p class="small" class:good={check.ok} class:bad={!check.ok}>{check.meldung}</p>{/if}
 
       {#each fields as [k, l] (k)}
@@ -306,7 +321,7 @@
     </div>
     <div class="preview">
       {#if geo && shown.length}
-        <PrintPreview pages={shown} dpi={geo.dpi} {pt} tapeMm={geo.breite} dieCut={!!geo.length} copies={Math.max(1, Number(copies) || 1)} onpick={pickInPreview} />
+        <PrintPreview pages={shown} dpi={geo.dpi} {pt} tapeMm={geo.breite} dieCut={!!geo.length} labelMm={geo.length ? geo.laenge : 0} copies={Math.max(1, Number(copies) || 1)} onpick={pickInPreview} />
       {:else if geo && fach}
         <div class="empty muted small">{t('print.no_drawer')}</div>
       {:else}
@@ -317,7 +332,7 @@
   {#if error}<p class="bad">{error}</p>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (open = false)}>{t('common.cancel')}</button>
-    <button class="btn primary" onclick={print} disabled={busy || !geo || !printerId || !mediumId || !send.length || !check?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
+    <button class="btn primary" onclick={print} disabled={busy || drawing || !geo || !printerId || !mediumId || !send.length || !check?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
   {/snippet}
 </Modal>
 
