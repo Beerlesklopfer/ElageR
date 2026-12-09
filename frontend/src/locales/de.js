@@ -657,6 +657,8 @@ export default {
   'labels.kind_kanban': "Kanban-Karte",
   'labels.use': "Verwendung",
   'labels.use_hint': "Etikettenarten, die ohne eigene Wahl auf diesen Drucker gehen. Jede Art höchstens bei einem Drucker.",
+  'labels.feed': "Vorschub-Korrektur (%)",
+  'labels.feed_hint': "Nur P-touch (PT), beim QL ohne Wirkung. Wie viel Band der Drucker wirklich vorschiebt, in Prozent der Solllänge (leer = 100). Messen: Streifen aus mehreren Etiketten drucken, ohne den Vorlauf vor dem ersten von Schnitt zu Schnitt messen; neuer Wert = gemessen ÷ bestellt × bisheriger Wert (leer = 100). ElageR streckt die Etiketten entsprechend.",
   'labels.active': "Aktiv",
   'labels.status': "Status",
   'labels.ask': "Status abfragen",

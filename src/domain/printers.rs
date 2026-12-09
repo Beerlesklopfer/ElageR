@@ -501,7 +501,10 @@ fn open_usb(adresse: &str) -> Result<Conn> {
         .ok_or_else(|| anyhow!("Das USB-Gerät hat keine Drucker-Schnittstelle"))?;
     drop(cfg);
     let intf = dev.detach_and_claim_interface(num).wait().context("Drucker-Schnittstelle ist belegt")?;
-    let w = intf.endpoint::<Bulk, Out>(out_ep)?.writer(16384).with_write_timeout(Duration::from_secs(30));
+    // The timeout holds for each transfer: small transfers make it "30 s without
+    // progress" as in Conn::send – a 16 KB one is several PT labels, which a
+    // printer half-cutting a strip may take longer than 30 s to take in.
+    let w = intf.endpoint::<Bulk, Out>(out_ep)?.writer(1024).with_write_timeout(Duration::from_secs(30));
     let r = intf.endpoint::<Bulk, In>(in_ep)?.reader(64).with_read_timeout(Duration::from_millis(200));
     Ok(Conn::Usb { w, r })
 }
@@ -853,10 +856,14 @@ pub async fn media(db: &Db) -> Result<Vec<Row>> {
 /// All printers set up, with the name of their medium.
 pub async fn printers(db: &Db) -> Result<Vec<Row>> {
     need_tables(db).await?;
+    // the feed correction from v9 on (a read-only older database lacks the column)
+    let feed = if db.schema().await.has_col("elager_drucker", "Vorschub") { "d.Vorschub" } else { "NULL AS vorschub" };
     db.query(
-        "SELECT d.ID, d.Bezeichnung, d.Serie, d.Modell, d.Anschluss, d.Adresse, d.Medium_ID, m.Bezeichnung AS medium, \
-         d.Verwendung, d.Aktiv, d.Info FROM elager_drucker d LEFT JOIN elager_medium m ON m.ID = d.Medium_ID \
-         ORDER BY d.Bezeichnung",
+        &format!(
+            "SELECT d.ID, d.Bezeichnung, d.Serie, d.Modell, d.Anschluss, d.Adresse, d.Medium_ID, m.Bezeichnung AS medium, \
+             d.Verwendung, d.Aktiv, d.Info, {feed} FROM elager_drucker d LEFT JOIN elager_medium m ON m.ID = d.Medium_ID \
+             ORDER BY d.Bezeichnung"
+        ),
         &[],
     )
     .await
@@ -1079,6 +1086,24 @@ pub(crate) async fn check_usage(tx: &mut crate::db::Tx, id: Option<i64>, data: &
     }
     data.insert("verwendung".into(), if kinds.is_empty() { Value::Null } else { Value::Text(kinds.join(",")) });
     Ok(())
+}
+
+/// `Vorschub` (v9) as entered: empty is the nominal feed, else a percentage in
+/// [`super::render::FEED_RANGE`], stored as a number.
+pub(crate) fn check_feed(data: &mut crate::db::crud::Data) -> Result<()> {
+    let Some(v) = data.get("vorschub") else { return Ok(()) };
+    if matches!(v, Value::Null) || v.as_str().is_some_and(|t| t.trim().is_empty()) {
+        data.insert("vorschub".into(), Value::Null);
+        return Ok(());
+    }
+    let r = &super::render::FEED_RANGE;
+    match v.as_f64() {
+        Some(f) if r.contains(&f) => {
+            data.insert("vorschub".into(), Value::Float(f));
+            Ok(())
+        }
+        _ => Err(invalid(format!("Vorschub: Prozent des Sollwerts zwischen {} und {} (leer = 100)", r.start(), r.end()))),
+    }
 }
 
 /// The printer a label of kind `art` goes to when none is asked for: the one
@@ -1435,14 +1460,19 @@ fn cut_of(req: &PrintRequest, serie: &str, model_code: u8, model: &str) -> Resul
         "kein" => (0, false),
         x => return Err(invalid(format!("Unbekannte Schnittart „{x}“ (jedes, alle, ende, kein)"))),
     };
+    let mut every = every;
     if req.halbschnitt {
         if serie != "PT" || !PT_HALF_CUT.contains(&model_code) {
             return Err(invalid(format!("{model} hat keinen Halbschnitt (nur PT-E550W, P750W, P710BT)")));
         }
-        // the half cut is the cut between labels that keeps them on one strip:
-        // with the full auto cut on there would be nothing for it to hold
-        if every > 0 {
-            return Err(invalid("Halbschnitt hält die Etiketten auf einem Streifen zusammen: Schnitt „nur am Ende“ oder „kein Schnitt“ wählen"));
+        // The printer half-cuts where its auto cut would cut between labels, so
+        // the auto cut has to be on (tried on a PT-P750W: with it off, the half
+        // cut flag alone gave full cuts). "ende"/"kein" only decide the last cut.
+        if every > 1 {
+            return Err(invalid("Halbschnitt legt alle Etiketten eines Auftrags auf einen Streifen: Schnitt „ende“ oder „kein“ wählen, nicht „alle N“"));
+        }
+        if every == 0 {
+            every = 1;
         }
     }
     Ok(raster::Cut { every, at_end, half: req.halbschnitt })
@@ -1562,8 +1592,11 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     // laid out for the medium loaded (checked above to be the one needed)
     let mut warn = None;
     let mut imgs = Vec::new();
+    // the PT's own feed (v9): lengths along the tape stretched to match
+    let vorschub = p.float("vorschub");
     for job in std::iter::once(&req.etikett).chain(&req.weitere) {
-        let r = render_blocking(job.clone(), s.serie.clone(), g.dots, g.length, g.dpi, level.saturating_sub(1)).await?;
+        let job = super::render::feed_corrected(job, vorschub, s.serie == "PT");
+        let r = render_blocking(job, s.serie.clone(), g.dots, g.length, g.dpi, level.saturating_sub(1)).await?;
         warn = warn.or(r.warn);
         for m in &r.send {
             imgs.push(raster::Bitmap::new(m.w, m.h, m.bits()).map_err(|e| invalid(format!("{e:#}")))?);
@@ -1678,6 +1711,19 @@ pub async fn preview(db: &Db, medium_id: i64, job: &super::render::Job) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feed_is_a_plausible_percentage() {
+        let f = |v: Value| {
+            let mut d = crate::db::crud::Data::new();
+            d.insert("vorschub".into(), v);
+            check_feed(&mut d).map(|_| d["vorschub"].clone())
+        };
+        assert_eq!(f(Value::Text("98,3".into())).unwrap(), Value::Float(98.3));
+        assert_eq!(f(Value::Text(" ".into())).unwrap(), Value::Null);
+        assert_eq!(f(Value::Int(100)).unwrap(), Value::Float(100.0));
+        assert!(f(Value::Float(9.83)).is_err() && f(Value::Text("viel".into())).is_err());
+    }
 
     fn reply(series: u8, model: u8, width: u8, kind: u8, length: u8) -> [u8; 32] {
         let mut b = [0u8; 32];
@@ -1988,8 +2034,12 @@ mod tests {
         assert!(cut(serde_json::json!({"schnitt": "manchmal"}), "QL", 0x37).is_err());
         assert!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "ende"}), "QL", 0x37).is_err(), "QL has no half cutter");
         assert!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "ende"}), "PT", 0x67).is_err(), "P700 has no half cutter");
-        assert!(cut(serde_json::json!({"halbschnitt": true}), "PT", 0x68).is_err(), "full cut after every label");
-        assert_eq!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "ende"}), "PT", 0x68).unwrap(), Cut { every: 0, at_end: true, half: true });
+        // half cut needs the auto cut on: the printer half-cuts where it would cut
+        assert_eq!(cut(serde_json::json!({"halbschnitt": true}), "PT", 0x68).unwrap(), Cut { every: 1, at_end: true, half: true });
+        assert_eq!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "ende"}), "PT", 0x68).unwrap(), Cut { every: 1, at_end: true, half: true });
+        assert_eq!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "kein"}), "PT", 0x68).unwrap(), Cut { every: 1, at_end: false, half: true });
+        // one strip per job: "every N" would be ignored, so it is refused
+        assert!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "alle", "schnitt_alle": 3}), "PT", 0x68).is_err());
     }
 
     #[test]

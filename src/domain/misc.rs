@@ -373,6 +373,7 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
     check_parent(&mut tx, table, id, &mut data).await?;
     if table == "elager_drucker" {
         super::printers::check_usage(&mut tx, id, &mut data).await?;
+        super::printers::check_feed(&mut data)?;
     }
     let saved = async {
         let id = match id {

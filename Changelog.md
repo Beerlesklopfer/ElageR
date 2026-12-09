@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – P-touch: Etiketten als Streifen mit Halbschnitt, Vorschub-Korrektur (PR `feat/pt-kettendruck`)
+
+- **Streifen statt Einzeletiketten:** Mit „Halbschnitt“ (Druckdialog, MCP `print_label` → `half_cut`) druckt ein PT-E550W, P750W oder P710BT alle Etiketten eines Auftrags als ein Band: Vorlauf, Halbschnitt, dann je Etikett ein Halbschnitt und am Ende ein Vollschnitt. Laut Brother-Referenz (Raster Command Reference v1.02) braucht der Halbschnitt den automatischen Schnitt mit `ESC i A` = Anzahl der Etiketten (höchstens 99). „alle N“ zusammen mit Halbschnitt wird abgelehnt.
+- **Etikettenlänge = Länge von Schnitt zu Schnitt:** Der PT legt vor und nach jedem Druck 2 mm Rand an. ElageR zieht die Ränder vom Druckbild ab, ein 23,5-mm-Fachetikett misst also wirklich 23,5 mm. Das kürzeste Druckbild ist Brothers Minimum von 4,4 mm; die alte Untergrenze von 13 mm auf dem PT entfällt. Der Vorlauf vor dem ersten Etikett (rund 24 mm) ist mechanisch und lässt sich nicht verkürzen.
+- **Vorschub-Korrektur je Drucker (Erweiterung v9, `elager_drucker.Vorschub`):** Der PT-P750W schob zu wenig vor: drei 23,5-mm-Etiketten (167 Punkte bei 180 dpi, 23,56 mm) wurden zusammen 69,5 mm lang, rund 98,3 %. In den Druckereinstellungen steht jetzt, wie viel Band der Drucker wirklich vorschiebt (Prozent, leer = 100, erlaubt 90–110). ElageR streckt die Etikettenlängen entsprechend (mit 98,3 % gemessen: 70,6 mm). Die Vorschau bleibt unverändert. Nur PT: Beim QL ist die Länge das Druckbild ohne die Ränder des Druckers, ein Streifen von Schnitt zu Schnitt ergäbe dort einen falschen Wert (Review).
+- USB-Übertragung in 1-KB-Blöcken mit 30 s Zeitlimit ohne Fortschritt, statt eines Zeitlimits für den ganzen Auftrag.
+
 ### 2026-12-09 – KI aus dem Kamera-Popup fragen (PR `feat/ki-anfrage`)
 
 - **„KI fragen“:** Im Kamera-Popup schickt ein Knopf eine Frage an die KI, standardmäßig „Was ist das?“. ElageR legt sie in eine Warteschlange im Speicher, höchstens drei offene je Tab. Nach 15 Minuten verfällt eine Frage, die niemand abgeholt hat. Das Popup zeigt, ob sie wartet, übernommen wurde oder verfallen ist.
