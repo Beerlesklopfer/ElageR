@@ -4,6 +4,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – KI aus dem Kamera-Popup fragen (PR `feat/ki-anfrage`)
+
+- **„KI fragen“:** Im Kamera-Popup schickt ein Knopf eine Frage an die KI, standardmäßig „Was ist das?“. ElageR legt sie in eine Warteschlange im Speicher, höchstens drei offene je Tab. Nach 15 Minuten verfällt eine Frage, die niemand abgeholt hat. Das Popup zeigt, ob sie wartet, übernommen wurde oder verfallen ist.
+- **MCP `ui_requests`:** Die KI fragt regelmäßig nach (z. B. mit `/loop` jede Minute) und bekommt nur die Fragen ihres eigenen Benutzers, jeweils mit Tab (`client_id`) und Kamera. Dann holt sie per `camera_snapshot` das Bild und antwortet mit `ui_notify` oder `ui_open` in diesem Tab. Daten ändert das nicht. Ein Push in die KI-Sitzung (Claude-Code-Channels) ist bewusst nicht eingebaut, die Funktion ist noch eine Vorschau.
+
 ### 2026-12-09 – Kamera als Popup in der Kopfzeile (PR `feat/kamera-popup`)
 
 - Die Kamera-Auswahl ist aus den Einstellungen in ein Popup gewandert. Es öffnet sich über den Kamera-Knopf oben rechts in der Kopfzeile. Ein grüner Punkt am Knopf zeigt, dass die KI eine Kamera nutzen darf; während sie ein Bild aufnimmt, färbt sich der Knopf kupfern. Ist die Fernsteuerung aus, lässt sie sich direkt im Popup einschalten.

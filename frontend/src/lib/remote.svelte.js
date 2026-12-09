@@ -10,6 +10,8 @@ import { t } from './i18n.svelte.js';
 import { cameraNames, takePictures } from './camera.svelte.js';
 
 export const remote = $state({ connected: false, clientId: null, error: '', active: false, camera: false });
+/** the last request to the AI from this tab: {id, state: queued|taken|expired|error, error} */
+export const askState = $state({ id: null, state: '', error: '' });
 // the global search watches this (ui_search)
 export const remoteSearch = $state({ text: '', n: 0 });
 
@@ -54,6 +56,8 @@ function connect() {
       if (m.code === 'token' || m.code === 'network') stopped = true;
     }
     else if (m.type === 'cmd') run(m);
+    else if (m.type === 'ask' && (m.state === 'queued' || m.state === 'error' || m.id === askState.id))
+      Object.assign(askState, { id: m.id ?? askState.id, state: m.state, error: m.error || '' });
   };
   sock.onclose = () => {
     if (ws !== sock) return;
@@ -133,6 +137,14 @@ async function exec(cmd, a, id) {
     default:
       throw new Error(`Unbekannter Befehl: ${cmd}`);
   }
+}
+
+/** Asks the AI (it picks the request up when it next looks, ui_requests). */
+export function askAI(text, camera = null) {
+  if (ws?.readyState !== WebSocket.OPEN) return false;
+  Object.assign(askState, { id: null, state: 'sending', error: '' });
+  send({ type: 'ask', text, camera });
+  return true;
 }
 
 export function startRemote() {

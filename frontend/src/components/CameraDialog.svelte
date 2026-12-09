@@ -7,6 +7,14 @@
   import { t } from '../lib/i18n.svelte.js';
   import { session, saveSession } from '../lib/session.svelte.js';
   import { camera, askPermission, refreshDevices, toggleCamera, cameraStream } from '../lib/camera.svelte.js';
+  import { remote, askState, askAI } from '../lib/remote.svelte.js';
+  let question = $state('');
+  function ask() {
+    if (askAI(question.trim() || t('camera.ask_ai_default'))) question = '';
+  }
+  const askHint = $derived(
+    askState.state === 'error' ? askState.error
+    : askState.state ? t(`camera.ask_${askState.state}`) : t('camera.ask_ai_hint'));
   let { open = $bindable(false) } = $props();
 
   $effect(() => { if (open) untrack(refreshDevices); });
@@ -39,6 +47,13 @@
       <span><button type="button" class="btn small" onclick={askPermission}>{t('camera.ask')}</button>{#if camera.named && camera.devices.length === 0} <span class="hint">{t('camera.none')}</span>{/if}</span>
     {/if}
     <span class="hint">{camera.error || t('camera.hint')}</span>
+    {#if camera.live.length}
+      <div class="ask">
+        <input type="text" bind:value={question} placeholder={t('camera.ask_ai_default')} maxlength="200" onkeydown={(e) => e.key === 'Enter' && ask()} />
+        <button type="button" class="btn" disabled={!remote.connected || askState.state === 'sending' || askState.state === 'queued'} onclick={ask}>{t('camera.ask_ai')}</button>
+      </div>
+      <span class="hint" class:copper={askState.state === 'taken'} role="status">{askHint}</span>
+    {/if}
   {/if}
 {/if}
 </Modal>
@@ -46,5 +61,8 @@
 <style>
   .cams { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s3); }
   .cams li { display: flex; flex-direction: column; gap: 0.35rem; }
+  .ask { display: flex; gap: var(--s2); }
+  .ask input { flex: 1; }
+  .copper { color: var(--copper-2); }
   .cams video { width: 240px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 4px; background: #000; }
 </style>
