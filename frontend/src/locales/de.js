@@ -200,7 +200,7 @@ export default {
   'orders.archive': 'Archiv',
   'orders.item': 'Artikel',
   'orders.supplier': 'Lieferant',
-  'orders.packs': 'VPE',
+  'orders.packs': 'Anzahl',
   'orders.received': 'Erhalten',
   'orders.order_no': 'Bestellnr.',
   'orders.total': 'Summe',

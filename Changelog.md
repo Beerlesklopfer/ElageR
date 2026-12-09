@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Bestellungen: Spalte „Anzahl“ statt doppeltem „VPE“ (PR `fix/bestellung-anzahl`)
+
+- Deutsch: Die bestellte Anzahl (Packungen) heißt jetzt „Anzahl“ statt „VPE“; vorher trugen in der Bestellliste zwei Spalten die Überschrift „VPE“. Betrifft auch Übersicht, Bauteildetail sowie Bearbeiten- und Wareneingangsdialog.
+
 ### 2026-12-09 – Angebote und Bestellzeilen über die KI ändern (PR `feat/mcp-angebote-bestellungen`)
 
 - `update_supplier_offer`: Bestellnummer, Preis je VPE, VPE, Staffel „ab“ und Bemerkung eines Lieferantenangebots ändern (`null`/leer löscht Bestellnummer oder Bemerkung).
