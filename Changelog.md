@@ -12,6 +12,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - API: `DELETE /api/stock/{id}`, `POST /api/variants/{id}/move`, `POST /api/parts/{id}/merge`.
 - KI: neue Tools `delete_storage_place`, `move_variant`, `merge_parts`, `delete_variant`, `delete_part`.
 - Nach dem Review: Bestellpositionen ohne Variante und die Bilder ziehen beim Zusammenführen mit; „Bauteil löschen“ löscht nur Zeilen seiner eigenen Varianten; eine Variante mit offener Bestellposition wird nicht gelöscht; neue Bestellungen nehmen das Bauteil aus der gesperrten Variante (kein Wettlauf mit dem Verschieben); Bestellungen „später“ zählen beim Löschen eines Lagerplatzes als offen.
+- Nach dem zweiten Review: Bilder beim Zusammenführen nach EleLas Bildmodell (das Ziel behält sein Hauptbild, die Bilder der Quelle hängen sich darunter; vorher konnten fremde Bildgruppen umgehängt werden); „Bauteil löschen“ verweigert bei offenen Bestellpositionen und räumt verwaiste Altzeilen mit ab; „später“ zählt überall als noch einzulagern; ein Lagerplatz, für den gerade eine Bestellung angelegt wird, wird nicht gelöscht; neue Bestellungen sperren das Bauteil vor der Variante.
 - Kanban-Karte: Variante (z. B. Farbe) jetzt in der ersten Zeile, beim Lager das Fach vorn – auf schmalen Karten fielen beide bisher weg.
 
 ### 2026-12-09 – Fachraster: Fächer sperren, verbinden, vorne/hinten teilen (PR `feat/fachraster`)

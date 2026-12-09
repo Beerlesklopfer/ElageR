@@ -110,6 +110,13 @@ pub fn all() -> serde_json::Value {
 
 /// Offene Bestellungen laut EleLa-SQL: `Status IN (0,1,5,2)` und nicht archiviert.
 pub const BEST_OFFEN_SET: &str = "(0,1,2,5)";
+/// Bestellpositionen, die noch eingelagert werden: offen samt „später“ (4).
+/// Solange eine davon an einer Variante oder einem Lagerplatz hängt, lässt
+/// sich dieser nicht löschen.
+pub const BEST_EINZULAGERN_SET: &str = "(0,1,2,4,5)";
+pub fn best_einzulagern(status: i64) -> bool {
+    matches!(status, 0 | 1 | 2 | 4 | 5)
+}
 /// Lagereinträge mit diesem `bauteilkiste.Status` zählen nicht als verfügbar (EleLa: `NOT(k.Status IN (1,4))`).
 pub const KISTE_EINTRAG_NICHT_VERFUEGBAR: &str = "(1,4)";
 /// Kisten mit diesem `kiste.Status` zählen nicht als verfügbar (EleLa: Projekt-/Bestückerkisten).

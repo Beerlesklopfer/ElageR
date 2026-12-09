@@ -108,6 +108,10 @@ pub struct OrderCreated {
 /// Legt eine Position in der Bestell-Vorschlagliste an (Status „offen“), mit
 /// Lieferant 1 = günstigstes Angebot, Lieferant 2 = zweitgünstigstes.
 pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated> {
+    super::stock::retrying(|| create_once(db, actor, n)).await
+}
+
+async fn create_once(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated> {
     let v = crud::get(db, "bauteilvariante", n.variante_id)
         .await?
         .ok_or_else(|| not_found(format!("Variante #{} nicht gefunden", n.variante_id)))?;
@@ -218,14 +222,22 @@ pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated
     let mut tx = db.begin(&actor.user).await?;
     // MySQL with manual IDs: the ID lock before the offers (lock order, see Db::begin_stock)
     crud::lock_id_param_for(&mut tx, "bestellen").await?;
-    // The variant again, share-locked: its part is taken from here, so a
-    // variant moved meanwhile (move_variant locks it exclusively) is not
-    // ordered under its old part.
+    // The part, then the variant again, share-locked (lock order: part before
+    // variant, as move_variant takes them). The part is taken from the locked
+    // variant; if the variant was moved meanwhile, the order is refused as busy
+    // (try again).
+    if let Some(b) = v.int("bauteil_id") {
+        crud::lock_ref(&mut tx, "bauteil", b).await?;
+    }
     let vl = crud::lock_ref(&mut tx, "bauteilvariante", n.variante_id)
         .await?
         .ok_or_else(|| not_found(format!("Variante #{} nicht gefunden", n.variante_id)))?;
+    if vl.int("bauteil_id") != v.int("bauteil_id") {
+        return Err(conflict(crate::db::BUSY_MSG));
+    }
     d.insert("bauteil_id".into(), vl.get("bauteil_id").cloned().unwrap_or(Value::Null));
-    // the target place must exist, belong to the variant and stay (delete_entry)
+    // the target place must exist and belong to the variant; delete_entry locks
+    // it exclusively and so waits for this order line
     if let Some(k) = n.bauteilkiste_id {
         let e = crud::lock_ref(&mut tx, "bauteilkiste", k).await?.ok_or_else(|| not_found(format!("Lagerplatz #{k} nicht gefunden")))?;
         if e.int("bauteilvariante_id") != Some(n.variante_id) {

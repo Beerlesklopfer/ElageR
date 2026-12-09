@@ -593,6 +593,27 @@ async fn delete_entry_once(db: &Db, actor: &Actor, id: i64) -> Result<String> {
         Vec::new()
     };
     let entry = lock_entry(&mut tx, id).await?;
+    // An order line being created holds a key-share lock on the place
+    // (crud::lock_ref) that lock_entry's row lock does not wait for on
+    // PostgreSQL: lock it exclusively, then look at the order lines again. A
+    // line that appeared since the snapshot above refuses the delete as busy
+    // (try again): the lines must be locked before the place (lock order).
+    if tx.backend != crate::db::Backend::Sqlite {
+        tx.query("SELECT ID FROM bauteilkiste WHERE ID = ? FOR UPDATE", &p).await?;
+    }
+    let orders = if tx.schema.has_col("bestellen", "BauteilKiste_ID") {
+        let fresh = tx.query("SELECT ID, Status, Archiv FROM bestellen WHERE BauteilKiste_ID = ? ORDER BY ID", &p).await?;
+        let ids = |rows: &[crate::db::Row]| rows.iter().filter_map(|r| r.int("id")).collect::<Vec<_>>();
+        let (mut a, mut b) = (ids(&orders), ids(&fresh));
+        a.sort_unstable();
+        b.sort_unstable();
+        if a != b {
+            return Err(conflict(crate::db::BUSY_MSG));
+        }
+        fresh
+    } else {
+        orders
+    };
     let text = entry_text(&mut tx, &entry).await;
     let menge = entry.float("menge").unwrap_or(0.0);
     if menge.abs() > 1e-9 {
@@ -605,7 +626,7 @@ async fn delete_entry_once(db: &Db, actor: &Actor, id: i64) -> Result<String> {
     // open, ordered, delivered, partly delivered or "later": still to be stored there
     let open = orders
         .iter()
-        .filter(|o| matches!(o.int("status"), Some(0 | 1 | 2 | 4 | 5)) && o.int("archiv").unwrap_or(0) == 0)
+        .filter(|o| o.int("status").is_some_and(super::codes::best_einzulagern) && o.int("archiv").unwrap_or(0) == 0)
         .count();
     if open > 0 {
         return Err(conflict(format!(
@@ -1884,18 +1905,39 @@ mod entry_tests {
         // --- merge: the rest of p2 moves, p2 stays empty and can be deleted
         let mut tx = db.begin("t").await.unwrap();
         let loose = crud::insert(&mut tx, "bestellen", &data! {"bauteil_id" => p2, "status" => 0, "bezeichnung" => "ohne Variante"}).await.unwrap();
-        let open_v2 = crud::insert(&mut tx, "bestellen", &data! {"bauteil_id" => p2, "bauteilvariante_id" => v2, "status" => 0}).await.unwrap();
-        let foto = crud::insert(&mut tx, "foto", &data! {"tabelle" => "bauteil", "id_id" => p2, "bildtyp" => "PNG"}).await.unwrap();
-        crud::update(&mut tx, "bauteil", p2, &data! {"foto_id" => foto}).await.unwrap();
+        // "later" (4) counts as still to be stored
+        let open_v2 = crud::insert(&mut tx, "bestellen", &data! {"bauteil_id" => p2, "bauteilvariante_id" => v2, "status" => 4}).await.unwrap();
+        // EleLa's pictures: main picture = bauteil.Foto_ID (ID_ID NULL), further
+        // ones point to the main picture's ID. Pictures of other rows first, so
+        // picture and part numbers differ.
+        for _ in 0..3 {
+            crud::insert(&mut tx, "foto", &data! {"tabelle" => "kiste", "bildtyp" => "PNG"}).await.unwrap();
+        }
+        let f1 = crud::insert(&mut tx, "foto", &data! {"tabelle" => "bauteil", "bildtyp" => "PNG"}).await.unwrap();
+        crud::update(&mut tx, "bauteil", p1, &data! {"foto_id" => f1}).await.unwrap();
+        let f2 = crud::insert(&mut tx, "foto", &data! {"tabelle" => "bauteil", "bildtyp" => "PNG"}).await.unwrap();
+        let e2 = crud::insert(&mut tx, "foto", &data! {"tabelle" => "bauteil", "id_id" => f2, "bildtyp" => "PNG"}).await.unwrap();
+        crud::update(&mut tx, "bauteil", p2, &data! {"foto_id" => f2}).await.unwrap();
+        // a picture of another group whose head has the part's number
+        assert!(![f1, f2, e2].contains(&p2));
+        let other = crud::insert(&mut tx, "foto", &data! {"tabelle" => "bauteil", "id_id" => p2, "bildtyp" => "PNG"}).await.unwrap();
         tx.commit().await.unwrap();
         // a variant with an open order line is not deleted
         assert!(parts::delete_variant(&db, &a, v2).await.unwrap_err().to_string().contains("offene Bestellposition"));
         let moved = parts::merge_part(&db, &a, p2, p1).await.unwrap();
         assert_eq!(crud::get(&db, "bestellen", loose).await.unwrap().unwrap().int("bauteil_id"), Some(p1));
         assert_eq!(crud::get(&db, "bestellen", open_v2).await.unwrap().unwrap().int("bauteil_id"), Some(p1));
-        assert_eq!(crud::get(&db, "foto", foto).await.unwrap().unwrap().int("id_id"), Some(p1));
-        assert_eq!(crud::get(&db, "bauteil", p1).await.unwrap().unwrap().int("foto_id"), Some(foto));
+        // the target keeps its main picture and takes the source's group under it
+        assert_eq!(crud::get(&db, "bauteil", p1).await.unwrap().unwrap().int("foto_id"), Some(f1));
+        assert_eq!(crud::get(&db, "bauteil", p2).await.unwrap().unwrap().int("foto_id").filter(|f| *f > 0), None);
+        for f in [f2, e2] {
+            assert_eq!(crud::get(&db, "foto", f).await.unwrap().unwrap().int("id_id"), Some(f1));
+        }
+        assert_eq!(crud::get(&db, "foto", f1).await.unwrap().unwrap().int("id_id"), None);
+        assert_eq!(crud::get(&db, "foto", other).await.unwrap().unwrap().int("id_id"), Some(p2));
         assert_eq!(moved.iter().map(|m| m.variante_id).collect::<Vec<_>>(), vec![v2]);
+        // the part with the open ("later") line is not deleted
+        assert!(parts::delete_part(&db, &a, p1).await.unwrap_err().to_string().contains("offene Bestellposition"));
         assert!(parts::merge_part(&db, &a, p1, p1).await.is_err());
         // a stale row (moved variant, old part id) is not deleted with the old part
         let mut tx = db.begin("t").await.unwrap();

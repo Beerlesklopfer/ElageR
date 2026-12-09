@@ -491,12 +491,32 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
             "Bauteil wird in {used} Projektposition(en) verwendet und kann nicht gelöscht werden"
         )));
     }
+    // order lines still to be stored for one of its variants (or the part)
+    if tx.schema.has_col("bestellen", "BauteilVariante_ID") {
+        let open = tx
+            .scalar(
+                &format!(
+                    "SELECT COUNT(*) AS n FROM bestellen WHERE (BauteilVariante_ID IN (SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ?) OR Bauteil_ID = ?) \
+                     AND Status IN {} AND (Archiv = 0 OR Archiv IS NULL)",
+                    codes::BEST_EINZULAGERN_SET
+                ),
+                &[Value::Int(id), Value::Int(id)],
+            )
+            .await?
+            .as_i64()
+            .unwrap_or(0);
+        if open > 0 {
+            return Err(super::conflict(format!("Bauteil hat {open} offene Bestellposition(en) – erst stornieren oder archivieren")));
+        }
+    }
     // Variants are locked above, now the storage entries: no booking from
     // another process can add stock between check and delete. The stock is
     // summed from the locked rows themselves.
     // Rows of this part: those of its variants (whatever Bauteil_ID they carry)
-    // and those naming only the part – not rows of a variant moved elsewhere.
-    const OWN: &str = "(BauteilVariante_ID IN (SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ?) OR (Bauteil_ID = ? AND BauteilVariante_ID IS NULL))";
+    // and those naming only the part or a variant that is gone (old EleLa
+    // data) – not rows of a variant moved elsewhere.
+    const OWN: &str = "(BauteilVariante_ID IN (SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ?) \
+                       OR (Bauteil_ID = ? AND (BauteilVariante_ID IS NULL OR BauteilVariante_ID NOT IN (SELECT ID FROM bauteilvariante))))";
     let p2 = [Value::Int(id), Value::Int(id)];
     let menge: f64 = crud::lock_where(&mut tx, "bauteilkiste", OWN, &p2)
         .await?
@@ -755,18 +775,20 @@ pub async fn merge_part(db: &Db, actor: &Actor, from: i64, to: i64) -> Result<Ve
                 }
             }
         }
-        if tx.schema.has_col("foto", "Tabelle") {
-            for r in crud::lock_where(&mut tx, "foto", "Tabelle = 'bauteil' AND ID_ID = ?", &[Value::Int(from)]).await? {
-                if let Some(rid) = r.int("id") {
-                    crud::update(&mut tx, "foto", rid, &crate::data! {"id_id" => to}).await?;
+        // the part's pictures (EleLa: the main picture is bauteil.Foto_ID,
+        // further ones point to it): the target keeps its main picture and
+        // takes the source's group under it, else the source's becomes its own
+        let src = crud::get_tx(&mut tx, "bauteil", from).await?.and_then(|r| r.int("foto_id")).filter(|f| *f > 0);
+        if let Some(f) = src {
+            let dst = crud::get_tx(&mut tx, "bauteil", to).await?.and_then(|r| r.int("foto_id")).filter(|f| *f > 0);
+            match dst {
+                Some(main) => super::photos::rehang(&mut tx, Some(f), main).await?,
+                None => {
+                    crud::update(&mut tx, "bauteil", to, &crate::data! {"foto_id" => f}).await?;
                 }
             }
-            // the main photo too, if the target has none
-            let src = crud::get_tx(&mut tx, "bauteil", from).await?;
-            let dst = crud::get_tx(&mut tx, "bauteil", to).await?;
-            if let (Some(f), Some(None)) = (src.as_ref().and_then(|s| s.int("foto_id")), dst.as_ref().map(|d| d.int("foto_id"))) {
-                crud::update(&mut tx, "bauteil", to, &crate::data! {"foto_id" => f}).await?;
-            }
+            let null = tx.schema.coerce("bauteil", "foto_id", Value::Null);
+            crud::update(&mut tx, "bauteil", from, &crate::data! {"foto_id" => null}).await?;
         }
         tx.commit().await?;
         Ok(out)
@@ -803,7 +825,7 @@ async fn delete_variant_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
             .scalar(
                 &format!(
                     "SELECT COUNT(*) AS n FROM bestellen WHERE BauteilVariante_ID = ? AND Status IN {} AND (Archiv = 0 OR Archiv IS NULL)",
-                    codes::BEST_OFFEN_SET
+                    codes::BEST_EINZULAGERN_SET
                 ),
                 &p,
             )
