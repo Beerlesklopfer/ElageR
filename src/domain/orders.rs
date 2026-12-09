@@ -19,6 +19,7 @@ pub struct OrderFilter {
     pub status: Option<Vec<i64>>,
     pub lieferant_id: Option<i64>,
     pub projekt_id: Option<i64>,
+    pub variante_id: Option<i64>,
     pub q: Option<String>,
     pub limit: Option<i64>,
 }
@@ -46,6 +47,10 @@ pub async fn list(db: &Db, f: &OrderFilter) -> Result<Vec<Row>> {
     if let Some(pr) = f.projekt_id {
         wh.push("o.Projekt_ID = ?".into());
         p.push(Value::Int(pr));
+    }
+    if let Some(v) = f.variante_id {
+        wh.push("o.BauteilVariante_ID = ?".into());
+        p.push(Value::Int(v));
     }
     if let Some(q) = f.q.as_deref().filter(|q| !q.trim().is_empty()) {
         wh.push("(LOWER(o.Bezeichnung) LIKE ? OR LOWER(o.Auftrag) LIKE ? OR LOWER(o.Lief1_BestellNr) LIKE ? OR LOWER(o.Lief2_BestellNr) LIKE ?)".into());

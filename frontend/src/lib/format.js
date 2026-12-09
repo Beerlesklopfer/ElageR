@@ -34,3 +34,15 @@ export function dateTime(v) {
 export function pic(r) {
   return [r?.bauteil_foto_id, r?.variante_foto_id, r?.foto_id, r?.gehause_foto_id].filter(Boolean);
 }
+
+/**
+ * A quantity typed in German or English ("1,5", "1.000,5", "2.5", " 3 ") as a
+ * number; null when it is no positive finite number.
+ */
+export function parseQty(v) {
+  let s = String(v ?? '').trim().replace(/\s/g, '');
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  if (!/^\d*\.?\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}

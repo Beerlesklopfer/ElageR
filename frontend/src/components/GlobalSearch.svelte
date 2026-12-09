@@ -6,13 +6,17 @@
   import { go } from '../lib/router.svelte.js';
   import { remoteSearch } from '../lib/remote.svelte.js';
   import { untrack } from 'svelte';
+  import KanbanScan from './KanbanScan.svelte';
 
   let q = $state('');
   let hits = $state([]);
+  let hitsFor = ''; // the query the hits belong to
   let open = $state(false);
   let active = $state(0);
   let input;
   let timer;
+  // a scanned Kanban card opens its window right away
+  let kanban = $state({ open: false, variant: null, part: null });
 
   // "/" focuses the search from anywhere (like many dev tools); scanners type + Enter.
   $effect(() => {
@@ -42,7 +46,11 @@
     if (!q.trim()) { hits = []; open = false; return; }
     timer = setTimeout(async () => {
       try {
-        hits = await api.get(`/search${qs({ q, limit: 12 })}`);
+        const asked = q;
+        const got = await api.get(`/search${qs({ q: asked, limit: 12 })}`);
+        if (asked !== q) return; // typed on meanwhile
+        hits = got;
+        hitsFor = asked;
         active = 0;
         open = true;
       } catch { hits = []; }
@@ -55,6 +63,7 @@
     hits = [];
     switch (h.kind) {
       case 'bauteil': case 'variante': case 'bestellnr': go('parts', h.bauteil_id ?? h.id); break;
+      case 'kanban': kanban = { open: true, variant: h.id, part: h.bauteil_id }; break;
       case 'kiste': go('storage', h.id); break;
       case 'projekt': go('projects', h.id); break;
       case 'adresse': go('addresses', h.id); break;
@@ -69,7 +78,14 @@
     else if (e.key === 'Escape') { open = false; input.blur(); }
     else if (e.key === 'Enter') {
       clearTimeout(timer);
-      if (!hits.length && q.trim()) hits = await api.get(`/search${qs({ q, limit: 12 })}`);
+      // a scanner types the whole code and Enter at once: hits of an earlier
+      // input must not be taken for it
+      if (q.trim() && (hitsFor !== q || !hits.length)) {
+        const asked = q;
+        hits = await api.get(`/search${qs({ q: asked, limit: 12 })}`);
+        hitsFor = asked;
+        active = 0;
+      }
       if (hits[active]) pick(hits[active]);
     }
   }
@@ -105,6 +121,8 @@
     </ul>
   {/if}
 </div>
+
+<KanbanScan bind:open={kanban.open} variant={kanban.variant} part={kanban.part} />
 
 <style>
   .search { position: relative; flex: 1; max-width: 720px; display: flex; align-items: center; }

@@ -4,7 +4,7 @@
   import { partClick } from '../lib/partpopup.svelte.js';
   import { api, qs } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
-  import { qty, money, date, pic } from '../lib/format.js';
+  import { qty, money, date, pic, parseQty } from '../lib/format.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
@@ -86,8 +86,11 @@
   async function doReceive(e) {
     e.preventDefault();
     try {
+      // an unreadable quantity must not book the whole rest (no menge = rest)
+      const menge = parseQty(recvQty);
+      if (menge == null) throw new Error(t('kanban.bad_qty'));
       const r = await api.post(`/orders/${recv.id}/receive`, {
-        menge: Number(String(recvQty).replace(',', '.')),
+        menge,
         kiste_id: recvBox ? Number(recvBox) : null,
       });
       toast(t('orders.received_msg', { n: qty(r.stueck) }));
@@ -164,7 +167,7 @@
       <label class="field">{t('orders.packs')} ({t('supplier.pack')} {qty(sup(recv).vpe || 1)})
         <input class="big" type="text" inputmode="decimal" bind:value={recvQty} required />
       </label>
-      <p class="small muted">= {qty(Number(String(recvQty).replace(',', '.')) * (sup(recv).vpe || 1))} {t('storage.pieces')}</p>
+      <p class="small muted">= {qty((parseQty(recvQty) ?? 0) * (sup(recv).vpe || 1))} {t('storage.pieces')}</p>
       <label class="field">{t('storage.box')}
         <select bind:value={recvBox}>
           <option value={null}>{recv.kiste ?? t('orders.box_auto')}</option>

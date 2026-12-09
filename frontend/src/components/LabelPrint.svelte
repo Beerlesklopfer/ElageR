@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Print the labels of a box (front label, contents list for the lid, compartment
-  // labels) or a project. The labels are drawn at the printer's resolution for the
+  // labels), a project or the Kanban card of a variant. The labels are drawn at the printer's resolution for the
   // medium it reports; the print preview shows every page as it comes out. Before
   // printing the server checks that the medium set up for this label is loaded.
   import { untrack, tick } from 'svelte';
@@ -14,9 +14,10 @@
   import { singlePage, fachPages, maskOf, dilate, thin, rotate, bitsOf, thickening, dots, mm } from '../lib/labels.js';
 
   /**
-   * kind: 'kiste' | 'inhalt' | 'fach' | 'projekt'; owner: { tabelle, id };
+   * kind: 'kiste' | 'inhalt' | 'fach' | 'projekt' | 'kanban'; owner: { tabelle, id };
    * defaults: the texts; for 'inhalt' cols, rows, cells; for 'fach' cells
-   * [{ nr, text }] and selected (the drawer numbers to print, null = all)
+   * [{ nr, text }] and selected (the drawer numbers to print, null = all);
+   * for 'kanban' title, rows [[label, value, short label]], note and code
    */
   let { open = $bindable(false), kind = 'kiste', owner, defaults = {} } = $props();
 
@@ -43,6 +44,12 @@
   let fw = $state(27);
   let fh = $state(12);
   let turn = $state(false);
+  // single labels on QL: text across the tape (normal) or along it (turned); null = default
+  let orient = $state(null);
+  // cutting: after every label, every n, only at the end or not at all; PT half cut
+  let cutMode = $state('jedes');
+  let cutN = $state(2);
+  let halfCut = $state(false);
   let picked = $state([]);
   // the job: what is sent (thinned by what the server thickens) and what comes out
   let send = $state.raw([]);
@@ -62,6 +69,8 @@
   const cells = $derived(fach ? (v.cells ?? []).filter((c) => picked.includes(c.nr)) : []);
   // a series (several drawers) may lie across the tape; a reprint of one drawer comes normal
   const series = $derived(cells.length > 1);
+  // default: a Kanban card lies with its long side level, the others across
+  const alongText = $derived(orient ? orient === 'laengs' : kind === 'kanban' && along > across);
 
   // fresh state each time the window opens
   $effect(() => {
@@ -70,6 +79,9 @@
       v = structuredClone($state.snapshot(defaults));
       picked = fach ? (defaults.selected ?? (defaults.cells ?? []).map((c) => c.nr)) : [];
       copies = 1;
+      orient = null;
+      cutMode = 'jedes';
+      halfCut = false;
       error = null;
       check = null;
       area = null;
@@ -95,7 +107,7 @@
         fh = label?.hoehe ?? 12;
         outline = label?.umriss != null ? !!label.umriss : true;
       } else {
-        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : 25);
+        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 30 : 25);
         outline = label?.umriss != null ? !!label.umriss : kind !== 'projekt';
       }
       const pref = printers.find((p) => p.verwendung === kind) ?? printers.find((p) => label?.medium_id && p.medium_id === label.medium_id) ?? printers[0];
@@ -149,6 +161,11 @@
   });
 
   const mediumId = $derived(mediumSel);
+  // PT models with a half cutter (E550W, P750W, P710BT), as the server checks
+  const canHalf = $derived(pt && [0x65, 0x68, 0x76].includes(loaded?.modell_code));
+  // half cuts between labels on one strip (auto cut off), see the server
+  const halfOn = $derived(canHalf && halfCut && cutMode !== 'jedes' && cutMode !== 'alle');
+  const cutEvery = $derived(cutMode === 'jedes' ? 1 : cutMode === 'alle' ? Math.min(255, Math.max(1, Math.round(Number(cutN) || 1))) : 0);
   const thick = $derived(thickening(media.find((m) => m.id === mediumId)));
   // the choice: all media grouped as in the catalogue (series, then kind), by width and length
   const KINDS = ['endlos', 'gestanzt', 'rund', 'tze', 'hse'];
@@ -175,17 +192,18 @@
   // field sizes kept within what the input allows (5–300 mm)
   const mmIn = (x, dflt) => { const n = Number(x); return Number.isFinite(n) && n > 0 ? Math.min(300, Math.max(5, n)) : dflt; };
   let drawing = $state(false);
+  let warning = $state(null); // the layout does not fit (e.g. card too small for its code)
 
   // draw the job whenever texts, sizes or the medium change; typing is let settle
   // for a moment, since every page is drawn, thinned and thickened again
   $effect(() => {
-    if (!geo || !across) { send = []; shown = []; return; }
+    if (!geo || !across) { send = []; shown = []; warning = null; return; }
     const r = thick;
     const g = geo;
     const job = fach
       ? { cells: $state.snapshot(cells), fw: mmIn(fw, 27), fh: mmIn(fh, 12), turn: series && turn && !pt && !g.length, outline }
-      : { opts: { ...$state.snapshot(v), frame: outline, outline } };
-    const dims = { across, along, pt };
+      : { opts: { ...$state.snapshot(v), frame: outline, outline, spread: r } };
+    const dims = { across, along, pt, turnCard: !fach && !pt && alongText };
     drawing = true;
     const timer = setTimeout(() => {
       let canvases;
@@ -194,16 +212,21 @@
         canvases = laid.pages;
         cellAt = laid.at;
       } else {
-        // PT tapes are narrow: the label is drawn along the tape
-        canvases = [dims.pt ? singlePage(kind, dims.along, dims.across, g.dpi, job.opts) : singlePage(kind, dims.across, dims.along, g.dpi, job.opts)];
+        // PT tapes are narrow: the label is drawn along the tape; a Kanban card on
+        // QL lies with its long side across the text too (turned on narrow rolls)
+        canvases = [dims.pt || dims.turnCard ? singlePage(kind, dims.along, dims.across, g.dpi, job.opts) : singlePage(kind, dims.across, dims.along, g.dpi, job.opts)];
         cellAt = [];
       }
       // the server thickens strokes for pale media: send them thinner by as much,
       // and preview what comes out of the printer
       const drawn = canvases.map(maskOf);
+      warning = drawn.some((d) => d.warn === 'barcode') ? t('kanban.too_small') : null;
       const out = r ? drawn.map((d) => thin(d, r)) : drawn;
-      send = out;
-      shown = r ? out.map((m) => dilate(m, r)) : drawn;
+      const seen = r ? out.map((m) => dilate(m, r)) : drawn;
+      // a turned card is laid across the head only now (thinning keeps the
+      // barcode's rectangle, which is given upright)
+      send = dims.turnCard ? out.map(rotate) : out;
+      shown = dims.turnCard ? seen.map(rotate) : seen;
       drawing = false;
     }, 150);
     return () => clearTimeout(timer);
@@ -231,6 +254,9 @@
         drucker_id: printerId,
         copies: Math.min(50, Math.max(1, Math.round(Number(copies) || 1))),
         pages: send.map((m) => bitsOf(pt ? rotate(m) : m)),
+        schnitt: cutMode,
+        ...(cutMode === 'alle' ? { schnitt_alle: cutEvery } : {}),
+        halbschnitt: halfOn,
       };
       body.medium_id = mediumId;
       const r = await api.post('/printers/print', body);
@@ -250,7 +276,7 @@
   const fields = $derived(
     kind === 'projekt'
       ? [['name', t('print.name')], ['subtitle', t('print.subtitle')], ['version', t('print.version')]]
-      : kind === 'fach' ? [] : [['title', t('print.text')], ...(kind === 'kiste' ? [['subtitle', t('print.subtitle')]] : [])],
+      : kind === 'fach' ? [] : kind === 'kanban' ? [['title', t('kanban.part')]] : [['title', t('print.text')], ...(kind === 'kiste' ? [['subtitle', t('print.subtitle')]] : [])],
   );
   const toggle = (nr) => (picked = picked.includes(nr) ? picked.filter((x) => x !== nr) : [...picked, nr]);
 </script>
@@ -281,10 +307,18 @@
       </label>
       {#if mediumError}<p class="small bad">{mediumError}</p>{/if}
       {#if check}<p class="small" class:good={check.ok} class:bad={!check.ok}>{check.meldung}</p>{/if}
+      {#if warning}<p class="small bad">{warning}</p>{/if}
 
       {#each fields as [k, l] (k)}
         <label>{l}<input type="text" bind:value={v[k]} /></label>
       {/each}
+      {#if kind === 'kanban'}
+        {#each v.rows ?? [] as r, i (i)}
+          <label>{r[0]}<input type="text" bind:value={r[1]} /></label>
+        {/each}
+        <label>{t('kanban.note')}<textarea rows="4" bind:value={v.note}></textarea></label>
+        <p class="muted small">{t('kanban.code')}: <span class="mono">{v.code}</span></p>
+      {/if}
       {#if kind === 'inhalt'}
         <p class="muted small">{t('print.cells', { n: (v.cols ?? 0) * (v.rows ?? 0) })}</p>
       {/if}
@@ -315,13 +349,33 @@
       {:else if geo && !geo.length}
         <label>{t('print.length')}<input type="number" min="13" max="300" step="1" bind:value={lengthMm} /></label>
       {/if}
+      {#if geo && !fach && !pt}
+        <label>{t('print.orientation')}
+          <select value={alongText ? 'laengs' : 'quer'} onchange={(e) => (orient = e.currentTarget.value)}>
+            <option value="quer">{t('print.orient_across')}</option>
+            <option value="laengs">{t('print.orient_along')}</option>
+          </select>
+        </label>
+      {/if}
       <label class="row"><input type="checkbox" bind:checked={outline} /> {kind === 'inhalt' || fach ? t('labels.outline') : t('print.frame')}</label>
+      <div class="size">
+        <label>{t('print.cutting')}
+          <select bind:value={cutMode}>
+            <option value="jedes">{t('print.cut_each')}</option>
+            <option value="alle">{t('print.cut_every')}</option>
+            <option value="ende">{t('print.cut_end')}</option>
+            <option value="kein">{pt ? t('print.cut_none_pt') : t('print.cut_none')}</option>
+          </select>
+        </label>
+        {#if cutMode === 'alle'}<label>{t('print.cut_n')}<input type="number" min="1" max="255" step="1" bind:value={cutN} /></label>{/if}
+      </div>
+      {#if canHalf && cutEvery === 0}<label class="row"><input type="checkbox" bind:checked={halfCut} /> {t('print.cut_half')}</label>{/if}
       <label>{t('print.copies')}<input type="number" min="1" max="50" bind:value={copies} /></label>
       <label class="row small"><input type="checkbox" bind:checked={remember} /> {t('print.remember')}</label>
     </div>
     <div class="preview">
       {#if geo && shown.length}
-        <PrintPreview pages={shown} dpi={geo.dpi} {pt} tapeMm={geo.breite} dieCut={!!geo.length} labelMm={geo.length ? geo.laenge : 0} copies={Math.max(1, Number(copies) || 1)} onpick={pickInPreview} />
+        <PrintPreview pages={shown} dpi={geo.dpi} {pt} tapeMm={geo.breite} dieCut={!!geo.length} labelMm={geo.length ? geo.laenge : 0} copies={Math.max(1, Number(copies) || 1)} cutEvery={halfOn ? 1 : cutEvery} half={halfOn} onpick={pickInPreview} />
       {:else if geo && fach}
         <div class="empty muted small">{t('print.no_drawer')}</div>
       {:else}
@@ -332,7 +386,7 @@
   {#if error}<p class="bad">{error}</p>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (open = false)}>{t('common.cancel')}</button>
-    <button class="btn primary" onclick={print} disabled={busy || drawing || !geo || !printerId || !mediumId || !send.length || !check?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
+    <button class="btn primary" onclick={print} disabled={busy || drawing || !!warning || !geo || !printerId || !mediumId || !send.length || !check?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
   {/snippet}
 </Modal>
 

@@ -506,6 +506,14 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     }
     // ElageR's CAD file links of the variants (elager_cad, keyed by IDGUID)
     super::cadfiles::delete_for_variants(&mut tx, "Bauteil_ID = ?", &p).await?;
+    // the variants' labels (Kanban cards, ElageR's own table) go with them
+    if tx.schema.has_table("elager_etikett") {
+        tx.execute(
+            "DELETE FROM elager_etikett WHERE Tabelle = 'bauteilvariante' AND Ref_ID IN (SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ?)",
+            &p,
+        )
+        .await?;
+    }
     for t in ["bauteilbewegung", "bauteiladr", "bauteilkiste", "bauteilvariante"] {
         tx.execute(&format!("DELETE FROM {t} WHERE Bauteil_ID = ?"), &p).await?;
     }
@@ -618,6 +626,9 @@ async fn delete_variant_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
         return Err(super::conflict(format!("Variante hat noch {menge} Stück Bestand – erst ausbuchen")));
     }
     super::cadfiles::delete_for_variants(&mut tx, "ID = ?", &p).await?;
+    if tx.schema.has_table("elager_etikett") {
+        tx.execute("DELETE FROM elager_etikett WHERE Tabelle = 'bauteilvariante' AND Ref_ID = ?", &p).await?;
+    }
     for t in ["bauteilbewegung", "bauteiladr", "bauteilkiste"] {
         tx.execute(&format!("DELETE FROM {t} WHERE BauteilVariante_ID = ?"), &p).await?;
     }

@@ -274,12 +274,180 @@ export function fachPages(cells, { across, dpi, pt, dieLength, fw, fh, turn, out
   return { pages, at };
 }
 
-/** A single label (box, contents list, project) drawn on a fresh canvas. */
+// ---- Kanban card: one card per variant, 8 pt lines and a Code 128 ----
+
+// Code 128 symbols 0–106 as 11 modules (bar = 1); 106 is the stop (13 modules).
+const C128 = [
+  '11011001100', '11001101100', '11001100110', '10010011000', '10010001100', '10001001100', '10011001000', '10011000100', '10001100100', '11001001000',
+  '11001000100', '11000100100', '10110011100', '10011011100', '10011001110', '10111001100', '10011101100', '10011100110', '11001110010', '11001011100',
+  '11001001110', '11011100100', '11001110100', '11101101110', '11101001100', '11100101100', '11100100110', '11101100100', '11100110100', '11100110010',
+  '11011011000', '11011000110', '11000110110', '10100011000', '10001011000', '10001000110', '10110001000', '10001101000', '10001100010', '11010001000',
+  '11000101000', '11000100010', '10110111000', '10110001110', '10001101110', '10111011000', '10111000110', '10001110110', '11101110110', '11010001110',
+  '11000101110', '11011101000', '11011100010', '11011101110', '11101011000', '11101000110', '11100010110', '11101101000', '11101100010', '11100011010',
+  '11101111010', '11001000010', '11110001010', '10100110000', '10100001100', '10010110000', '10010000110', '10000101100', '10000100110', '10110010000',
+  '10110000100', '10011010000', '10011000010', '10000110100', '10000110010', '11000010010', '11001010000', '11110111010', '11000010100', '10001111010',
+  '10100111100', '10010111100', '10010011110', '10111100100', '10011110100', '10011110010', '11110100100', '11110010100', '11110010010', '11011011110',
+  '11011110110', '11110110110', '10101111000', '10100011110', '10001011110', '10111101000', '10111100010', '11110101000', '11110100010', '10111011110',
+  '10111101110', '11101011110', '11110101110', '11010000100', '11010010000', '11010011100', '1100011101011',
+];
+
+/** Modules (1 = bar) of `text` in Code 128 set B (printable ASCII), with checksum. */
+export function code128(text) {
+  const vals = [...text].map((c) => {
+    const v = c.charCodeAt(0) - 32;
+    if (v < 0 || v > 94) throw new Error(`Zeichen „${c}“ ist in Code 128 B nicht darstellbar`);
+    return v;
+  });
+  const sum = vals.reduce((s, v, i) => s + v * (i + 1), 104);
+  return [104, ...vals, sum % 103, 106].map((v) => C128[v]).join('');
+}
+
+/** Words of `text` wrapped to lines no wider than `maxW` (long words are cut). */
+function wrap(ctx, text, maxW) {
+  const lines = [];
+  for (const para of String(text ?? '').split(/\r?\n/)) {
+    let line = '';
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      const next = line ? `${line} ${word}` : word;
+      if (ctx.measureText(next).width <= maxW) { line = next; continue; }
+      if (line) lines.push(line);
+      line = word;
+      while (ctx.measureText(line).width > maxW && line.length > 1) {
+        let k = line.length - 1;
+        while (k > 1 && ctx.measureText(line.slice(0, k)).width > maxW) k--;
+        lines.push(line.slice(0, k));
+        line = line.slice(k);
+      }
+    }
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+/** `text` shortened with an ellipsis to fit `maxW`. */
+function cut(ctx, text, maxW) {
+  if (ctx.measureText(text).width <= maxW) return text;
+  let k = text.length;
+  while (k > 1 && ctx.measureText(`${text.slice(0, k)}…`).width > maxW) k--;
+  return `${text.slice(0, k)}…`;
+}
+
+/**
+ * Kanban card of a variant: part (bold), then label: value lines in 8 pt, the
+ * note wrapped into what room is left, and at the bottom the Code 128 of
+ * `code` with the code in plain text. `rows`: [[label, value, short label], …],
+ * most important first; on the card the short label is used. `spread`: dots the
+ * printer adds to every stroke. Sets canvas.keep (the barcode, not to be thinned)
+ * and canvas.warn = 'barcode' when card and code do not fit together.
+ */
+export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', code = '', outline = true, spread = 0 }) {
+  clear(ctx, w, h);
+  ctx.canvas.keep = null;
+  ctx.canvas.warn = null;
+  const u = dpi / 300;
+  const pt = (n) => Math.round((n * dpi) / 72); // points to dots
+  let pad = Math.round(12 * u);
+  if (outline) {
+    ctx.lineWidth = Math.max(2, Math.round(3 * u));
+    ctx.strokeRect(5 * u, 5 * u, w - 10 * u, h - 10 * u);
+    pad = Math.round(20 * u);
+  }
+  const x = pad;
+  const maxW = w - 2 * pad;
+  const small = pt(8);
+  const lh = Math.round(small * 1.2);
+
+  // the barcode first: it has to fit, the text takes the rest. The printer
+  // thickens every stroke by `spread` dots on pale media; the bars are drawn
+  // narrower by as much (and left out of the thinning, see thin's `keep`), so
+  // bars and gaps come out at their width. A module needs room for that.
+  let bottom = h - pad;
+  if (code) {
+    const mods = code128(code);
+    const quiet = 10;
+    // a module at least twice the spread wide, else the gaps print shut
+    const minMw = Math.max(1, 2 * spread);
+    const fitMw = Math.floor(maxW / (mods.length + 2 * quiet));
+    // full compensation needs 2 × spread + 1 where it fits
+    const mw = Math.max(minMw, Math.min(Math.max(Math.round(4 * u), fitMw >= 2 * spread + 1 ? 2 * spread + 1 : minMw), fitMw));
+    const bw = mods.length * mw;
+    // scanners want a quiet zone of 10 modules; 6 still read reliably
+    if (bw + 2 * 6 * mw > maxW) ctx.canvas.warn = 'barcode';
+    // narrower by what the printer adds, but at least one dot stays: with a
+    // module of exactly 2 × spread a bar still comes out 1 dot wider
+    const narrow = Math.min(2 * spread, mw - 1);
+    const lft = Math.floor(narrow / 2);
+    const bx = Math.round(x + (maxW - bw) / 2); // centred: the quiet zone on both sides
+    const textH = pt(7);
+    // 5–8 mm high: a small card keeps room for its lines
+    const barH = Math.round(Math.min(8, Math.max(5, (mm(h, dpi) * 0.2))) * dpi / 25.4);
+    ctx.font = `400 ${textH}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    const yText = bottom;
+    ctx.fillText(code, bx + bw / 2, yText);
+    const yBar = yText - textH - Math.round(3 * u) - barH;
+    for (let i = 0; i < mods.length; ) {
+      let k = i;
+      while (k < mods.length && mods[k] === mods[i]) k++;
+      if (mods[i] === '1') ctx.fillRect(bx + i * mw + lft, yBar, (k - i) * mw - narrow, barH);
+      i = k;
+    }
+    ctx.canvas.keep = { x: bx, y: yBar, w: bw, h: barH };
+    bottom = yBar - Math.round(6 * u);
+  }
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  let y = pad;
+  if (title) {
+    const big = fitSize(ctx, [title], 700, maxW, pt(mm(h, dpi) < 40 ? 9 : 11));
+    if (y + big <= bottom) {
+      ctx.font = `700 ${big}px ${FONT}`;
+      ctx.fillText(cut(ctx, title, maxW), x, y);
+      y += Math.round(big * 1.25);
+    } else ctx.canvas.warn = 'barcode';
+  }
+  const room = () => y + lh <= bottom;
+  // labels in a column as wide as the widest one
+  ctx.font = `700 ${small}px ${FONT}`;
+  const used = rows.filter(([, v]) => String(v ?? '').trim()).map(([l, v, short]) => [short || l, v]);
+  const lw = used.length ? Math.max(...used.map(([l]) => ctx.measureText(l).width)) + Math.round(8 * u) : 0;
+  // a value too long for its line goes on in the next ones (up to three), never cut
+  // off while there is room: order numbers have to stay whole
+  for (const [l, v] of used) {
+    if (!room()) break;
+    ctx.font = `700 ${small}px ${FONT}`;
+    ctx.fillText(l, x, y);
+    ctx.font = `400 ${small}px ${FONT}`;
+    const lines = wrap(ctx, String(v).trim(), maxW - lw);
+    lines.slice(0, 3).forEach((line, i) => {
+      if (i > 0 && !room()) return;
+      const more = (i === 2 && lines.length > 3) || (i < lines.length - 1 && y + 2 * lh > bottom);
+      ctx.fillText(more ? cut(ctx, `${line} …`, maxW - lw) : line, x + lw, y);
+      y += lh;
+    });
+  }
+  if (String(note ?? '').trim()) {
+    ctx.font = `400 ${small}px ${FONT}`;
+    const lines = wrap(ctx, note, maxW);
+    y += Math.round(lh * 0.25);
+    lines.forEach((line, i) => {
+      if (!room()) return;
+      const last = i < lines.length - 1 && y + 2 * lh > bottom;
+      ctx.fillText(last ? cut(ctx, `${line} …`, maxW) : line, x, y);
+      y += lh;
+    });
+  }
+}
+
+/** A single label (box, contents list, project, Kanban card) drawn on a fresh canvas. */
 export function singlePage(kind, w, h, dpi, opts) {
   const cv = blank(w, h);
   const ctx = cv.getContext('2d');
   if (kind === 'inhalt') drawContents(ctx, w, h, dpi, opts);
   else if (kind === 'projekt') drawProject(ctx, w, h, dpi, opts);
+  else if (kind === 'kanban') drawKanban(ctx, w, h, dpi, opts);
   else drawBox(ctx, w, h, dpi, opts);
   return cv;
 }
@@ -295,7 +463,7 @@ export function maskOf(canvas) {
     const lum = 0.299 * px[4 * i] + 0.587 * px[4 * i + 1] + 0.114 * px[4 * i + 2];
     m[i] = px[4 * i + 3] > 127 && lum < 128 ? 1 : 0;
   }
-  return { w, h, m };
+  return { w, h, m, keep: canvas.keep ?? null, warn: canvas.warn ?? null };
 }
 
 /** Paints the mask on the canvas (black and white), e.g. as the print preview. */
@@ -338,15 +506,17 @@ export function dilate({ w, h, m }, r) {
  * weight. Unlike a plain erosion it never removes a stroke: thin lines and small
  * text keep a core of one dot.
  */
-export function thin({ w, h, m }, r) {
+export function thin({ w, h, m, keep = null, warn = null }, r) {
   const a = Uint8Array.from(m);
+  // `keep`: a rectangle drawn already to its printed width (a barcode)
+  const kept = (x, y) => keep && x >= keep.x && x < keep.x + keep.w && y >= keep.y && y < keep.y + keep.h;
   const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : a[y * w + x]);
   for (let round = 0; round < r; round++) {
     for (let pass = 0; pass < 2; pass++) {
       const del = [];
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
-          if (!a[y * w + x]) continue;
+          if (!a[y * w + x] || kept(x, y)) continue;
           // neighbours P2..P9 clockwise from the top
           const n = [at(x, y - 1), at(x + 1, y - 1), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1), at(x - 1, y + 1), at(x - 1, y), at(x - 1, y - 1)];
           const b = n.reduce((s, v) => s + v, 0);
@@ -362,7 +532,7 @@ export function thin({ w, h, m }, r) {
       for (const i of del) a[i] = 0;
     }
   }
-  return { w, h, m: a };
+  return { w, h, m: a, keep, warn };
 }
 
 /** The mask turned a quarter clockwise (PT: drawn along the tape, printed across the head). */
