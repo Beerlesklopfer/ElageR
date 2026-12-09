@@ -565,6 +565,8 @@ fn label_owner(a: &J) -> Result<Option<(&'static str, i64)>> {
 
 /// Key of a tool result holding PNG pages (base64) returned as image content.
 const IMAGES: &str = "_images";
+/// Preview pages returned as images at most
+const MAX_PREVIEW_PAGES: usize = 10;
 
 fn arg_i(a: &J, k: &str) -> Option<i64> {
     a.get(k).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str()?.parse().ok()))
@@ -701,8 +703,9 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             if arg_b(a, "preview").unwrap_or(false) {
                 let m = medium.ok_or_else(|| domain::invalid("Vorschau: medium_id angeben (oder printer_id mit eigenem Medium)"))?;
                 let p = domain::printers::preview(db, m, &job).await?;
-                let images: Vec<String> = p.seiten.iter().map(|s| s.png.clone()).collect();
-                json!({"seiten": images.len(), "warnung": p.warnung, "at": p.at, IMAGES: images})
+                // a long job: the first pages only, the AI's context is small
+                let images: Vec<String> = p.seiten.iter().take(MAX_PREVIEW_PAGES).map(|s| s.png.clone()).collect();
+                json!({"seiten": p.seiten.len(), "gezeigt": images.len(), "warnung": p.warnung, "at": p.at, IMAGES: images})
             } else {
                 let req = domain::printers::PrintRequest {
                     drucker_id: printer.ok_or_else(|| domain::invalid("printer_id angeben (list_printers)"))?,

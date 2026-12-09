@@ -232,14 +232,22 @@ impl Canvas {
 
 /// Largest font size at which every line fits `max_w`, capped at `max_px`.
 fn fit_size(lines: &[&str], weight: Weight, max_w: f64, max_px: f64) -> f64 {
-    let mut px = max_px.floor();
-    while px > 6.0 {
-        if lines.iter().all(|l| Canvas::measure(l, weight, px) <= max_w) {
-            break;
-        }
-        px -= 1.0;
+    let top = max_px.floor();
+    let fits = |px: f64| lines.iter().all(|l| Canvas::measure(l, weight, px) <= max_w);
+    if top <= 6.0 || fits(top) {
+        return top;
     }
-    px
+    // 6 px is the floor even if the text does not fit there; `hi` never fits
+    let (mut lo, mut hi) = (6.0, top);
+    while hi - lo > 1.0 {
+        let mid = ((lo + hi) / 2.0).floor();
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
 }
 
 struct Item<'a> {
@@ -345,6 +353,47 @@ fn lenient_u32<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u3
         serde_json::Value::String(s) => s.trim().parse::<f64>().map_or(0, |f| f.clamp(0.0, u32::MAX as f64) as u32),
         _ => 0,
     })
+}
+
+/// A count that may be left out or null: then `default`.
+fn count_or(v: serde_json::Value, default: u32) -> u32 {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64().map_or(default, |f| f.clamp(0.0, u32::MAX as f64) as u32),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().map_or(default, |f| f.clamp(0.0, u32::MAX as f64) as u32),
+        _ => default,
+    }
+}
+fn cols_or_two<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    Ok(count_or(serde_json::Value::deserialize(d)?, two()))
+}
+fn rows_or_four<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    Ok(count_or(serde_json::Value::deserialize(d)?, four()))
+}
+
+/// A size in mm as number or text ("30", "12,5"); null or junk: unset.
+fn lenient_mm<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<f64>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().replace(',', ".").parse().ok(),
+        _ => None,
+    }
+    .filter(|f: &f64| f.is_finite()))
+}
+
+/// A switch that may also be left unset (null).
+fn lenient_opt_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<bool>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::Bool(b) => Some(b),
+        serde_json::Value::Number(n) => Some(n.as_f64().is_some_and(|f| f != 0.0)),
+        serde_json::Value::String(s) => Some(matches!(s.trim(), "1" | "true" | "ja")),
+        _ => None,
+    })
+}
+
+/// A text that may be left unset (null).
+fn lenient_opt_text<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(Some(text_of(serde_json::Value::deserialize(d)?)).filter(|s| !s.is_empty()))
 }
 
 fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
@@ -556,13 +605,22 @@ pub struct At {
 /// fields as a grid to cut out (`turn`: fields across the tape, text turned),
 /// pages of at most 300 mm.
 #[allow(clippy::too_many_arguments)]
-pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: Option<u32>, fw: f64, fh: f64, turn: bool, outline: bool) -> (Vec<Canvas>, Vec<At>) {
+pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: Option<u32>, fw: f64, fh: f64, turn: bool, outline: bool) -> Result<(Vec<Canvas>, Vec<At>)> {
     let mut pages = Vec::new();
     let mut at = Vec::new();
     let fw_d = dots(fw, dpi);
     let fh_d = dots(fh, dpi);
+    let too_big = |area: u64| {
+        if area > MAX_AREA {
+            Err(anyhow!("Zu viele oder zu große Fachetiketten für einen Auftrag ({} Megapixel, höchstens {}) – bitte aufteilen", area / 1_000_000, MAX_AREA / 1_000_000))
+        } else {
+            Ok(())
+        }
+    };
     if pt || die_length.is_some() {
         let dl = die_length.unwrap_or(0);
+        let page = if pt { fw_d.max(dots(13.0, dpi)) as u64 * across as u64 } else { across as u64 * dl as u64 };
+        too_big(page * cells.len() as u64)?;
         for (i, c) in cells.iter().enumerate() {
             // PT: as long as the field (at least Brother's shortest label, 12.7
             // mm), the tape's height; die-cut: the label, the field centred in it
@@ -577,13 +635,14 @@ pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: O
             pages.push(cv);
             at.push(At { page: i, x, y, w, h });
         }
-        return (pages, at);
+        return Ok((pages, at));
     }
     let cell_a = across.min(if turn { fh_d } else { fw_d }).max(1);
     let cell_l = (if turn { fw_d } else { fh_d }).max(1);
     let cols = (across / cell_a).max(1);
     let per_page = (cols * (dots(300.0, dpi) / cell_l).max(1)) as usize;
     let x0 = across.saturating_sub(cols * cell_a) / 2;
+    too_big(cells.chunks(per_page).map(|part| across as u64 * dots(13.0, dpi).max((part.len() as u32).div_ceil(cols) * cell_l) as u64).sum())?;
     for part in cells.chunks(per_page) {
         let rows = (part.len() as u32).div_ceil(cols);
         let mut cv = Canvas::new(across, dots(13.0, dpi).max(rows * cell_l));
@@ -602,7 +661,7 @@ pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: O
         }
         pages.push(cv);
     }
-    (pages, at)
+    Ok((pages, at))
 }
 
 // ---- Kanban card: one card per variant, 8 pt lines and a Code 128
@@ -980,9 +1039,9 @@ pub enum Layout {
     Inhalt {
         #[serde(default, deserialize_with = "text_or_number")]
         title: String,
-        #[serde(default = "two", deserialize_with = "lenient_u32")]
+        #[serde(default = "two", deserialize_with = "cols_or_two")]
         cols: u32,
-        #[serde(default = "four", deserialize_with = "lenient_u32")]
+        #[serde(default = "four", deserialize_with = "rows_or_four")]
         rows: u32,
         #[serde(default)]
         cells: Vec<Cell>,
@@ -1008,9 +1067,9 @@ pub enum Layout {
     Fach {
         cells: Vec<Cell>,
         /// Field width and height (mm)
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_mm")]
         fw: Option<f64>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_mm")]
         fh: Option<f64>,
         /// Endless QL: fields across the tape, text turned
         #[serde(default, deserialize_with = "lenient_bool")]
@@ -1020,6 +1079,9 @@ pub enum Layout {
 
 /// Columns and rows of a contents list at most
 const MAX_GRID: u32 = 50;
+/// Dots of all pages of one job together at most: about 7 m of 62 mm tape or
+/// 250 die-cut 62 × 29 mm labels at 300 dpi (a few bytes per dot while drawing)
+const MAX_AREA: u64 = 60_000_000;
 /// Labels of one job at most
 pub const MAX_LABELS: usize = 500;
 /// Characters of a text on a label at most
@@ -1065,8 +1127,8 @@ impl Layout {
                     // a span reaching past the grid is cut at its edge
                     c.col = c.col.min(*cols);
                     c.row = c.row.min(*rows);
-                    c.w = c.w.min(*cols);
-                    c.h = c.h.min(*rows);
+                    c.w = c.w.min(*cols + 1 - c.col.max(1));
+                    c.h = c.h.min(*rows + 1 - c.row.max(1));
                 }
             }
             Layout::Kanban { title, rows, note, code } => {
@@ -1118,14 +1180,14 @@ pub struct Job {
     #[serde(flatten)]
     pub layout: Layout,
     /// Cut line / frame (default: on, except for project labels)
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_opt_bool")]
     pub umriss: Option<bool>,
     /// Length along an endless tape (mm, 13–300)
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_mm")]
     pub laenge: Option<f64>,
     /// "quer" (text across the tape) or "laengs" (turned); default: a Kanban
     /// card lies with its long side level, the others across
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_opt_text")]
     pub ausrichtung: Option<String>,
 }
 
@@ -1173,7 +1235,7 @@ pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
     let outline = job.umriss.unwrap_or(!matches!(job.layout, Layout::Projekt { .. }));
     let (canvases, at, turn_card) = match &job.layout {
         Layout::Fach { cells, fw, fh, turn } => {
-            let (p, at) = fach_pages(cells, across, g.dpi, pt, g.length, fw.unwrap_or(27.0).clamp(5.0, 300.0), fh.unwrap_or(12.0).clamp(5.0, 300.0), *turn && !pt && g.length.is_none(), outline);
+            let (p, at) = fach_pages(cells, across, g.dpi, pt, g.length, fw.unwrap_or(27.0).clamp(5.0, 300.0), fh.unwrap_or(12.0).clamp(5.0, 300.0), *turn && !pt && g.length.is_none(), outline)?;
             (p, at, false)
         }
         layout => {
@@ -1198,8 +1260,9 @@ pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
         }
     };
     let drawn: Vec<Mask> = canvases.iter().map(Canvas::mask).collect();
+    drop(canvases);
     let warn = drawn.iter().find_map(|d| d.warn);
-    let out: Vec<Mask> = drawn.iter().map(|d| if spread > 0 { d.thin(spread) } else { d.clone() }).collect();
+    let out: Vec<Mask> = drawn.into_iter().map(|d| if spread > 0 { d.thin(spread) } else { d }).collect();
     let seen: Vec<Mask> = out.iter().map(|m| m.dilate(spread)).collect();
     let (send, shown) = if turn_card { (out.iter().map(Mask::rotate).collect(), seen.iter().map(Mask::rotate).collect()) } else { (out, seen) };
     // PT: drawn along the tape, printed across the head
@@ -1295,6 +1358,21 @@ mod tests {
         let fach: Job = serde_json::from_value(serde_json::json!({"art": "fach", "cells": [{"nr": 1, "text": words}]})).unwrap();
         render(&fach, g, 0).unwrap();
         assert!(t0.elapsed() < std::time::Duration::from_secs(20), "{:?}", t0.elapsed());
+        // many large fields: refused by their area before drawing
+        let cells: Vec<serde_json::Value> = (0..200).map(|i| serde_json::json!({"nr": i, "text": "x"})).collect();
+        let huge: Job = serde_json::from_value(serde_json::json!({"art": "fach", "cells": cells, "fw": 300, "fh": 300})).unwrap();
+        let t0 = std::time::Instant::now();
+        assert!(render(&huge, g, 0).is_err());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1));
+        // sizes and switches as text or number, null grid: the default
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "fach", "cells": [], "fw": "30", "fh": "12,5", "umriss": 1, "laenge": null, "ausrichtung": null})).unwrap();
+        let Layout::Fach { fw, fh, .. } = &job.layout else { panic!() };
+        assert_eq!((*fw, *fh, job.umriss, job.laenge, job.ausrichtung.as_deref()), (Some(30.0), Some(12.5), Some(true), None, None));
+        let mut job: Job = serde_json::from_value(serde_json::json!({"art": "inhalt", "cols": null, "rows": "3", "cells": [{"nr": 1, "col": 2, "row": 3, "w": 5, "h": 5}]})).unwrap();
+        job.layout.bounded().unwrap();
+        let Layout::Inhalt { cols, rows, cells, .. } = &job.layout else { panic!() };
+        // a span past the grid ends at its edge
+        assert_eq!((*cols, *rows, cells[0].w, cells[0].h), (2, 3, 1, 1));
     }
 
     #[test]

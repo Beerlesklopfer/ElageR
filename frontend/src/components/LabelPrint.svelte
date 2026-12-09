@@ -209,7 +209,7 @@
   let pseq = 0;
   let previewError = $state(null); // the preview could not be drawn (kept apart from print errors)
   $effect(() => {
-    if (!geo || !across || mediumId == null) { ++pseq; shown = []; warning = null; previewError = null; drawing = false; return; }
+    if (!geo || !across || mediumId == null) { ++pseq; shown = []; cellAt = []; warning = null; previewError = null; drawing = false; return; }
     const job = jobOf();
     const id = mediumId;
     const n = ++pseq;
@@ -225,6 +225,7 @@
       } catch (e) {
         if (n !== pseq) return;
         shown = [];
+        cellAt = [];
         previewError = e.message;
       } finally {
         if (n === pseq) drawing = false;

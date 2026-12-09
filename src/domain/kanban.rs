@@ -107,9 +107,10 @@ async fn setup(db: &Db, variant_id: i64, printer: Option<i64>, medium: Option<i6
             .and_then(|p| p.int("id"))
             .ok_or_else(|| invalid("Kein Drucker eingerichtet"))?,
     };
-    // the saved medium only on a printer that holds it (or has none set up)
+    // the saved medium only on a printer that holds it (or has none set up),
+    // whether the printer was asked for or found
     let own = printers.iter().find(|p| p.int("id") == Some(drucker_id)).and_then(|p| p.int("medium_id"));
-    let saved = saved.filter(|m| printer.is_none() || own.is_none() || own == Some(*m));
+    let saved = saved.filter(|m| own.is_none() || own == Some(*m));
     let medium_id = medium.or(saved).or(own);
     Ok(Setup { drucker_id, medium_id })
 }
