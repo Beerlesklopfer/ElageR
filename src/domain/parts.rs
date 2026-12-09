@@ -468,14 +468,17 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     // Lock the part first (lock order, see Db::begin_stock): `create_variant`
     // locks it too, so no variant of another process can appear (uncommitted,
     // invisible to the deletes below) and be left behind without its part.
-    if crud::lock_row(&mut tx, "bauteil", id).await?.is_none() {
-        return Err(not_found(format!("Bauteil #{id} nicht gefunden")));
-    }
+    // Exclusively on PostgreSQL/MySQL: a new order line share-locks the part
+    // (orders::create) and must wait here, not hold a lock the DELETE below
+    // would wait for.
     let p = [Value::Int(id)];
-    // exclusively: a new order line share-locks the part (orders::create) and
-    // must wait here, not hold a lock the DELETE below would wait for
-    if tx.backend != crate::db::Backend::Sqlite {
-        tx.query("SELECT ID FROM bauteil WHERE ID = ? FOR UPDATE", &p).await?;
+    let found = if tx.backend == crate::db::Backend::Sqlite {
+        crud::lock_row(&mut tx, "bauteil", id).await?.is_some()
+    } else {
+        !tx.query("SELECT ID FROM bauteil WHERE ID = ? FOR UPDATE", &p).await?.is_empty()
+    };
+    if !found {
+        return Err(not_found(format!("Bauteil #{id} nicht gefunden")));
     }
     // Lock the variants exclusively before counting uses (lock order: part,
     // variants, storage entries; see Db::begin_stock): writers that link

@@ -55,6 +55,8 @@ fn tools() -> Vec<Tool> {
         Tool { name: "list_boxes", description: "Storage boxes/places (kiste) with number of entries and pieces, size (groesse: columns × rows of the compartment grid) and grid layout (gesperrt = blocked, verbunden = joined, geteilt = split front/back; see set_box_grid).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "list_label_media", description: "Label rolls and tapes for the Brother printers (table elager_medium): series QL/PT, kind (endlos, gestanzt, tze …), material, width/length in mm (length null = endless), print colours, adhesive/removable, 'ausschneiden' (labels to cut out by hand), 'umriss' (print the outline by default), optional linked variant (consumable in stock).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "list_printers", description: "Label printers set up in ElageR (table elager_drucker) with connection (usb, seriell, netz), address, model and medium. With discover=true also searches USB, serial ports and the network (mDNS) for Brother printers (takes a few seconds); found entries carry drucker_id when already set up.", schema: || obj(json!({"discover": {"type": "boolean", "default": false}}), &[]), read_only: true, destructive: false },
+        Tool { name: "print_kanban", description: "Print the Kanban card of one or more variants (part, variant, places, supplier, maker, minimum and reorder quantity, note, Code 128 EL-V<id> that books in and reorders when scanned). The server draws and prints the card itself, no browser needed: do this after creating a variant or booking it into a new place. Printer: printer_id, else the one meant for Kanban cards (verwendung kanban), else the one holding the card's medium, else the first. Medium, frame and length: the card's saved label (set in the print dialog), else medium_id, else the printer's own; the loaded medium is checked first. preview=true prints nothing and returns the card as image(s). Each card reports ok and meldung (and warnung if it is too small for its code).", schema: || obj(json!({"variant_ids": {"type": "array", "items": {"type": "integer"}}, "printer_id": {"type": "integer"}, "medium_id": {"type": "integer"}, "copies": {"type": "integer", "minimum": 1, "maximum": 50}, "preview": {"type": "boolean", "default": false}}), &["variant_ids"]), read_only: false, destructive: false },
+        Tool { name: "print_label", description: "Draw and print any label on the server: art kiste (title, subtitle), inhalt (title, cols, rows, cells [{nr, text, col, row, w, h, blocked}]), projekt (name, subtitle, version), kanban (title, rows [[label, value, short]], note, code) or fach (cells [{nr, text}], fw, fh in mm, turn). umriss: frame/cut line; laenge: mm along an endless tape (13–300); ausrichtung quer|laengs. Prints on printer_id with medium_id (else the printer's own), after checking the medium loaded. preview=true prints nothing and returns the label as image(s) (medium_id or the printer's medium needed). For a variant's Kanban card prefer print_kanban.", schema: || obj(json!({"printer_id": {"type": "integer"}, "medium_id": {"type": "integer"}, "label": {"type": "object", "properties": {"art": {"type": "string", "enum": ["kiste", "inhalt", "projekt", "kanban", "fach"]}}, "required": ["art"]}, "copies": {"type": "integer", "minimum": 1, "maximum": 50}, "cut": {"type": "string", "enum": ["jedes", "alle", "ende", "kein"]}, "preview": {"type": "boolean", "default": false}}), &["label"]), read_only: false, destructive: false },
         Tool { name: "printer_status", description: "Ask a Brother QL/PT printer for its status: model, loaded medium (width, length, kind, tape/print colour), errors (no medium, cover open …) and matching media of the table. Give printer_id, or connection + address (e.g. netz + 192.168.24.174, usb + /dev/usb/lp0, seriell + /dev/ttyUSB0@9600; free connections only when ElageR runs locally or with a token). With medium_id, or box_id / project_id + label_kind, it also checks that the medium needed is loaded (ok, meldung, erwartet). Sends only the status request, prints nothing.", schema: || obj(json!({"printer_id": {"type": "integer"}, "connection": {"type": "string", "enum": ["usb", "seriell", "netz"]}, "address": {"type": "string"}, "medium_id": {"type": "integer"}, "box_id": {"type": "integer"}, "project_id": {"type": "integer"}, "label_kind": {"type": "string", "enum": ["inhalt", "kiste", "fach", "projekt", "geraet"]}}), &[]), read_only: false, destructive: false },
         Tool { name: "import_label_media", description: "Import label media (rolls/tapes) into elager_medium: without csv the Brother QL/PT catalogue shipped with ElageR, or a CSV text (semicolon separated, header bezeichnung;serie;art;material;breite;laenge;druckfarben;farbe;klebend;abloesbar;ausschneiden;umriss;info). Media already there (same name) are left alone. dry_run (default true) only lists what would be created.", schema: || obj(json!({"csv": {"type": "string"}, "dry_run": {"type": "boolean", "default": true}}), &[]), read_only: false, destructive: false },
         Tool { name: "list_labels", description: "Labels set up for a box (kinds inhalt = contents grid, kiste = box label, fach = compartment labels) or a project (projekt, geraet = device plate): medium (elager_medium) the label is printed on, outline yes/no (null = the medium's default), label size in mm. Give box_id or project_id.", schema: || obj(json!({"box_id": {"type": "integer"}, "project_id": {"type": "integer"}}), &[]), read_only: true, destructive: false },
@@ -561,6 +563,11 @@ fn label_owner(a: &J) -> Result<Option<(&'static str, i64)>> {
     }
 }
 
+/// Key of a tool result holding PNG pages (base64) returned as image content.
+const IMAGES: &str = "_images";
+/// Preview pages returned as images at most
+const MAX_PREVIEW_PAGES: usize = 10;
+
 fn arg_i(a: &J, k: &str) -> Option<i64> {
     a.get(k).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str()?.parse().ok()))
 }
@@ -662,6 +669,58 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 out["found"] = serde_json::to_value(domain::printers::discover(db, std::time::Duration::from_millis(2500)).await?)?;
             }
             out
+        }
+        "print_kanban" => {
+            let ids: Vec<i64> = a.get("variant_ids").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+            let (printer, medium) = (arg_i(a, "printer_id"), arg_i(a, "medium_id"));
+            if arg_b(a, "preview").unwrap_or(false) {
+                if ids.is_empty() || ids.len() > 10 {
+                    return Err(domain::invalid("Vorschau: 1 bis 10 Varianten"));
+                }
+                let mut cards = Vec::new();
+                let mut images = Vec::new();
+                for &id in &ids {
+                    let p = domain::kanban::preview(db, id, printer, medium).await?;
+                    images.extend(p.seiten.iter().map(|s| s.png.clone()));
+                    cards.push(json!({"variante_id": id, "warnung": p.warnung, "dpi": p.dpi, "punkte": [p.dots, p.laenge]}));
+                }
+                json!({"karten": cards, IMAGES: images})
+            } else {
+                json!({"karten": domain::kanban::print(db, &ids, printer, medium, arg_i(a, "copies")).await?})
+            }
+        }
+        "print_label" => {
+            let job: domain::render::Job = serde_json::from_value(a.get("label").cloned().unwrap_or(J::Null))
+                .map_err(|e| domain::invalid(format!("label: {e}")))?;
+            let printer = arg_i(a, "printer_id");
+            let medium = match arg_i(a, "medium_id") {
+                Some(m) => Some(m),
+                None => match printer {
+                    Some(p) => crate::db::crud::get(db, "elager_drucker", p).await?.and_then(|r| r.int("medium_id")),
+                    None => None,
+                },
+            };
+            if arg_b(a, "preview").unwrap_or(false) {
+                let m = medium.ok_or_else(|| domain::invalid("Vorschau: medium_id angeben (oder printer_id mit eigenem Medium)"))?;
+                let p = domain::printers::preview(db, m, &job).await?;
+                // a long job: the first pages only, the AI's context is small
+                let images: Vec<String> = p.seiten.iter().take(MAX_PREVIEW_PAGES).map(|s| s.png.clone()).collect();
+                json!({"seiten": p.seiten.len(), "gezeigt": images.len(), "warnung": p.warnung, "at": p.at, IMAGES: images})
+            } else {
+                let req = domain::printers::PrintRequest {
+                    drucker_id: printer.ok_or_else(|| domain::invalid("printer_id angeben (list_printers)"))?,
+                    medium_id: medium,
+                    tabelle: None,
+                    ref_id: None,
+                    art: None,
+                    copies: arg_i(a, "copies"),
+                    schnitt: arg_s(a, "cut"),
+                    schnitt_alle: None,
+                    halbschnitt: false,
+                    etikett: job,
+                };
+                serde_json::to_value(domain::printers::print(db, &req).await?)?
+            }
         }
         "printer_status" => {
             let free = arg_i(a, "printer_id").is_none();
@@ -1397,10 +1456,13 @@ pub async fn handle_in(st: &Shared, sess: &Session, msg: &J) -> Option<J> {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             match call_tool(st, sess, name, &args).await {
-                Ok(v) => Ok(json!({
-                    "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
-                    "isError": false,
-                })),
+                Ok(mut v) => {
+                    // label previews: PNG pages as image content after the text
+                    let images = v.as_object_mut().and_then(|o| o.remove(IMAGES)).and_then(|i| i.as_array().cloned()).unwrap_or_default();
+                    let mut content = vec![json!({"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()})];
+                    content.extend(images.iter().filter_map(|i| i.as_str()).map(|png| json!({"type": "image", "data": png, "mimeType": "image/png"})));
+                    Ok(json!({"content": content, "isError": false}))
+                }
                 // Tool errors are results, so the model can read and react to them.
                 Err(e) => Ok(json!({"content": [{"type": "text", "text": format!("Fehler: {:#}", crate::db::user_error(e))}], "isError": true})),
             }
@@ -1572,6 +1634,37 @@ mod tests {
         let res = &r["result"];
         let text = res["content"][0]["text"].as_str().unwrap().to_string();
         (res["isError"].as_bool().unwrap(), serde_json::from_str(&text).unwrap_or(J::String(text)))
+    }
+
+    /// Kanban card and label previews come back as PNG image content; nothing is printed.
+    #[tokio::test]
+    async fn label_previews_as_images() {
+        use crate::data;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let mut tx = db.begin("t").await.unwrap();
+        let m = crate::db::crud::insert(&mut tx, "elager_medium", &data! {"bezeichnung" => "DK-22205", "serie" => "QL", "art" => "endlos", "breite" => 62}).await.unwrap();
+        // a documentation address: never contacted, previews do not print
+        crate::db::crud::insert(&mut tx, "elager_drucker", &data! {"bezeichnung" => "QL", "serie" => "QL", "anschluss" => "netz", "adresse" => "192.0.2.1", "medium_id" => m, "aktiv" => 1, "verwendung" => "kanban"}).await.unwrap();
+        let p = crate::db::crud::insert(&mut tx, "bauteil", &data! {"tree_typ_id" => 0, "bezeichnung" => "LED 5 mm"}).await.unwrap();
+        let v = crate::db::crud::insert(&mut tx, "bauteilvariante", &data! {"bauteil_id" => p, "bezeichnung" => "grün"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let st = state(db.clone(), false);
+        let raw = |name: &str, args: J| {
+            let st = st.clone();
+            let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+            async move { handle(&st, &req).await.unwrap()["result"].clone() }
+        };
+        let r = raw("print_kanban", json!({"variant_ids": [v], "preview": true})).await;
+        assert_eq!(r["isError"], false, "{r}");
+        assert_eq!(r["content"][1]["type"], "image", "{r}");
+        assert_eq!(r["content"][1]["mimeType"], "image/png");
+        assert!(!r["content"][0]["text"].as_str().unwrap().contains("_images"));
+        let r = raw("print_label", json!({"medium_id": m, "preview": true, "label": {"art": "kiste", "title": "Kiste 20"}})).await;
+        assert_eq!(r["isError"], false, "{r}");
+        assert_eq!(r["content"].as_array().unwrap().len(), 2, "{r}");
+        let r = raw("print_label", json!({"medium_id": m, "preview": true, "label": {"art": "unbekannt"}})).await;
+        assert_eq!(r["isError"], true, "{r}");
     }
 
     #[tokio::test]

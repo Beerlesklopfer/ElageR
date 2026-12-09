@@ -1,0 +1,1449 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Labels drawn on the server: box front, contents list, project, Kanban card
+//! and compartment labels, rasterised at the printer's resolution as 1-bit
+//! pages (threshold 50 %). The width of a page is the printable width across
+//! the tape (dots), its height runs along the tape. What the preview shows is
+//! exactly what the printer gets.
+//!
+//! Text is set in DejaVu Sans (embedded), anti-aliased and then thresholded.
+
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+
+static REGULAR: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
+static BOLD: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf");
+
+fn fonts() -> &'static (FontRef<'static>, FontRef<'static>) {
+    static F: OnceLock<(FontRef<'static>, FontRef<'static>)> = OnceLock::new();
+    F.get_or_init(|| (FontRef::try_from_slice(REGULAR).expect("DejaVuSans.ttf"), FontRef::try_from_slice(BOLD).expect("DejaVuSans-Bold.ttf")))
+}
+
+pub fn mm(dots: f64, dpi: u32) -> f64 {
+    dots * 25.4 / dpi as f64
+}
+pub fn dots(mm_: f64, dpi: u32) -> u32 {
+    (mm_ * dpi as f64 / 25.4).round().max(0.0) as u32
+}
+
+// ---------------------------------------------------------------------------
+// Canvas: coverage of black ink per dot (0 white … 1 black), anti-aliased
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Weight {
+    Regular,
+    Bold,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Align {
+    Left,
+    Center,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Baseline {
+    Top,
+    Middle,
+    Alphabetic,
+}
+
+/// A rectangle (dots) left out of the thinning: drawn already at its printed
+/// width (a barcode).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+pub struct Canvas {
+    pub w: u32,
+    pub h: u32,
+    /// 0 white … 255 black
+    ink: Vec<u8>,
+    /// Ink colour of the next drawing: 1 black, 0 white
+    color: f32,
+    keep: Option<Rect>,
+    warn: Option<&'static str>,
+}
+
+impl Canvas {
+    pub fn new(w: u32, h: u32) -> Canvas {
+        let (w, h) = (w.max(1), h.max(1));
+        Canvas { w, h, ink: vec![0; (w * h) as usize], color: 1.0, keep: None, warn: None }
+    }
+
+    fn blend(&mut self, x: i64, y: i64, a: f32) {
+        if a <= 0.0 || x < 0 || y < 0 || x >= self.w as i64 || y >= self.h as i64 {
+            return;
+        }
+        let i = (y as u32 * self.w + x as u32) as usize;
+        let a = a.min(1.0);
+        let old = self.ink[i] as f32 / 255.0;
+        self.ink[i] = ((old * (1.0 - a) + self.color * a) * 255.0).round() as u8;
+    }
+
+    /// Fills a rectangle; partly covered dots get their share (like a canvas).
+    pub fn fill_rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let (x1, y1) = (x + w, y + h);
+        let (cx0, cy0) = (x.floor().max(0.0) as i64, y.floor().max(0.0) as i64);
+        let (cx1, cy1) = ((x1.ceil() as i64).min(self.w as i64), (y1.ceil() as i64).min(self.h as i64));
+        for py in cy0..cy1 {
+            let fy = ((py + 1) as f64).min(y1) - (py as f64).max(y);
+            if fy <= 0.0 {
+                continue;
+            }
+            for px in cx0..cx1 {
+                let fx = ((px + 1) as f64).min(x1) - (px as f64).max(x);
+                if fx > 0.0 {
+                    self.blend(px, py, (fx * fy) as f32);
+                }
+            }
+        }
+    }
+
+    /// The outline of a rectangle, the line centred on its edge (like a canvas).
+    pub fn stroke_rect(&mut self, x: f64, y: f64, w: f64, h: f64, lw: f64) {
+        let o = lw / 2.0;
+        self.fill_rect(x - o, y - o, w + lw, lw);
+        self.fill_rect(x - o, y + h - o, w + lw, lw);
+        self.fill_rect(x - o, y + o, lw, h - lw);
+        self.fill_rect(x + w - o, y + o, lw, h - lw);
+    }
+
+    /// A straight line of width `lw`, only inside the clip rectangle.
+    fn line_clipped(&mut self, (ax, ay): (f64, f64), (bx, by): (f64, f64), lw: f64, clip: (f64, f64, f64, f64)) {
+        let (cx, cy, cw, ch) = clip;
+        let x0 = (ax.min(bx) - lw).max(cx).floor().max(0.0) as i64;
+        let x1 = ((ax.max(bx) + lw).min(cx + cw).ceil() as i64).min(self.w as i64);
+        let y0 = (ay.min(by) - lw).max(cy).floor().max(0.0) as i64;
+        let y1 = ((ay.max(by) + lw).min(cy + ch).ceil() as i64).min(self.h as i64);
+        let (dx, dy) = (bx - ax, by - ay);
+        let len2 = dx * dx + dy * dy;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let (qx, qy) = (px as f64 + 0.5, py as f64 + 0.5);
+                if qx < cx || qy < cy || qx > cx + cw || qy > cy + ch {
+                    continue;
+                }
+                let t = if len2 > 0.0 { (((qx - ax) * dx + (qy - ay) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                let d = ((qx - ax - t * dx).powi(2) + (qy - ay - t * dy).powi(2)).sqrt();
+                let a = (lw / 2.0 - d + 0.5).clamp(0.0, 1.0);
+                self.blend(px, py, a as f32);
+            }
+        }
+    }
+
+    // ---- text
+
+    fn font(weight: Weight) -> &'static FontRef<'static> {
+        let f = fonts();
+        if weight == Weight::Bold { &f.1 } else { &f.0 }
+    }
+
+    /// The scale at which the font's em is `px` dots (a canvas' font size).
+    fn scale(font: &FontRef<'static>, px: f64) -> PxScale {
+        let upem = font.units_per_em().unwrap_or(2048.0);
+        PxScale::from((px as f32) * font.height_unscaled() / upem)
+    }
+
+    pub fn measure(text: &str, weight: Weight, px: f64) -> f64 {
+        let font = Self::font(weight);
+        let sf = font.as_scaled(Self::scale(font, px));
+        let mut w = 0.0f32;
+        let mut prev = None;
+        for c in text.chars() {
+            let id = sf.glyph_id(c);
+            if let Some(p) = prev {
+                w += sf.kern(p, id);
+            }
+            w += sf.h_advance(id);
+            prev = Some(id);
+        }
+        w as f64
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text(&mut self, text: &str, weight: Weight, px: f64, x: f64, y: f64, align: Align, baseline: Baseline) {
+        if text.is_empty() || px <= 0.0 {
+            return;
+        }
+        let font = Self::font(weight);
+        let scale = Self::scale(font, px);
+        let sf = font.as_scaled(scale);
+        // the em square's top lies ascent/(ascent − descent) of an em above the
+        // baseline (as browsers place textBaseline top/middle)
+        let asc = font.ascent_unscaled() as f64;
+        let desc = font.descent_unscaled() as f64;
+        let em_top = asc / (asc - desc) * px;
+        let base = match baseline {
+            Baseline::Alphabetic => y,
+            Baseline::Top => y + em_top,
+            Baseline::Middle => y + em_top - px / 2.0,
+        };
+        let width = Self::measure(text, weight, px);
+        let mut pen = match align {
+            Align::Left => x,
+            Align::Center => x - width / 2.0,
+        } as f32;
+        let mut prev = None;
+        for c in text.chars() {
+            let id = sf.glyph_id(c);
+            if let Some(p) = prev {
+                pen += sf.kern(p, id);
+            }
+            let g = id.with_scale_and_position(scale, ab_glyph::point(pen, base as f32));
+            if let Some(o) = font.outline_glyph(g) {
+                let b = o.px_bounds();
+                o.draw(|gx, gy, cov| self.blend(b.min.x as i64 + gx as i64, b.min.y as i64 + gy as i64, cov));
+            }
+            pen += sf.h_advance(id);
+            prev = Some(id);
+        }
+    }
+
+    /// Black and white mask (threshold 50 %), with the barcode area and a warning.
+    pub fn mask(&self) -> Mask {
+        Mask { w: self.w, h: self.h, m: self.ink.iter().map(|&a| u8::from(a > 127)).collect(), keep: self.keep, warn: self.warn }
+    }
+
+    /// Copies `src` turned a quarter clockwise into this canvas at (x, y).
+    fn blit_turned(&mut self, src: &Canvas, x: u32, y: u32) {
+        // source (u, v) lands at (x + src.h − 1 − v, y + u)
+        for v in 0..src.h {
+            for u in 0..src.w {
+                let a = src.ink[(v * src.w + u) as usize];
+                let (px, py) = (x + src.h - 1 - v, y + u);
+                if px < self.w && py < self.h {
+                    self.ink[(py * self.w + px) as usize] = a;
+                }
+            }
+        }
+    }
+}
+
+/// Largest font size at which every line fits `max_w`, capped at `max_px`.
+fn fit_size(lines: &[&str], weight: Weight, max_w: f64, max_px: f64) -> f64 {
+    let top = max_px.floor();
+    let fits = |px: f64| lines.iter().all(|l| Canvas::measure(l, weight, px) <= max_w);
+    if top <= 6.0 || fits(top) {
+        return top;
+    }
+    // 6 px is the floor even if the text does not fit there; `hi` never fits
+    let (mut lo, mut hi) = (6.0, top);
+    while hi - lo > 1.0 {
+        let mid = ((lo + hi) / 2.0).floor();
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+struct Item<'a> {
+    text: &'a str,
+    weight: Weight,
+    rel: f64,
+}
+
+/// Text lines centred in a box, each with its own weight and relative size.
+fn centred(cv: &mut Canvas, items: &[Item], x: f64, y: f64, w: f64, h: f64) {
+    let used: Vec<&Item> = items.iter().filter(|i| !i.text.trim().is_empty()).collect();
+    if used.is_empty() {
+        return;
+    }
+    let total: f64 = used.iter().map(|i| i.rel).sum();
+    // first a size from the height, then shrink each line to the width
+    let unit = h * 0.82 / total;
+    let mut sizes: Vec<f64> = used.iter().map(|i| fit_size(&[i.text.trim()], i.weight, w, (unit * i.rel * 0.86).floor())).collect();
+    // the lines below the first stay smaller than it, in their proportion
+    for k in 1..sizes.len() {
+        sizes[k] = sizes[k].min((sizes[0] * used[k].rel / used[0].rel).floor());
+    }
+    let heights: Vec<f64> = sizes.iter().map(|s| s * 1.18).collect();
+    let mut cy = y + (h - heights.iter().sum::<f64>()) / 2.0;
+    for (k, i) in used.iter().enumerate() {
+        cv.text(i.text.trim(), i.weight, sizes[k], x + w / 2.0, cy + heights[k] / 2.0, Align::Center, Baseline::Middle);
+        cy += heights[k];
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layouts
+// ---------------------------------------------------------------------------
+
+/// Box front label: title (bold) and an optional small line, in a double frame.
+pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, frame: bool) {
+    let (w, h) = (cv.w as f64, cv.h as f64);
+    let u = dpi as f64 / 300.0;
+    let mut pad = 10.0 * u;
+    if frame {
+        cv.stroke_rect(7.0 * u, 7.0 * u, w - 14.0 * u, h - 14.0 * u, 6.0 * u);
+        cv.stroke_rect(20.0 * u, 20.0 * u, w - 40.0 * u, h - 40.0 * u, 2.5 * u);
+        pad = 34.0 * u;
+    }
+    let items = [Item { text: title, weight: Weight::Bold, rel: 1.0 }, Item { text: subtitle, weight: Weight::Regular, rel: 0.5 }];
+    centred(cv, &items, pad, pad, w - 2.0 * pad, h - 2.0 * pad);
+}
+
+/// Project label: name (bold), an extra line and the version.
+pub fn draw_project(cv: &mut Canvas, dpi: u32, name: &str, subtitle: &str, version: &str, frame: bool) {
+    let (w, h) = (cv.w as f64, cv.h as f64);
+    let u = dpi as f64 / 300.0;
+    let mut pad = 14.0 * u;
+    if frame {
+        cv.stroke_rect(6.0 * u, 6.0 * u, w - 12.0 * u, h - 12.0 * u, 4.0 * u);
+        pad = 24.0 * u;
+    }
+    let items = [
+        Item { text: name, weight: Weight::Bold, rel: 1.0 },
+        Item { text: subtitle, weight: Weight::Regular, rel: 0.55 },
+        Item { text: version, weight: Weight::Regular, rel: 0.55 },
+    ];
+    centred(cv, &items, pad, pad, w - 2.0 * pad, h - 2.0 * pad);
+}
+
+/// One cell of a contents list. With `col`/`row` (1-based) and `w`/`h` (span)
+/// it follows the box's compartment grid; `blocked` cells are hatched.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Cell {
+    #[serde(default, deserialize_with = "text_or_number")]
+    pub nr: String,
+    #[serde(default, deserialize_with = "text_or_number")]
+    pub text: String,
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub col: u32,
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub row: u32,
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub w: u32,
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub h: u32,
+    #[serde(default, deserialize_with = "lenient_bool")]
+    pub blocked: bool,
+}
+
+/// A text that may come as null (empty), a number or a boolean (written out).
+fn text_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    Ok(text_of(serde_json::Value::deserialize(d)?))
+}
+
+fn text_of(v: serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Null => String::new(),
+        v => v.to_string(),
+    }
+}
+
+/// A count that may come as null (0), a text or a fraction.
+fn lenient_u32<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => n.as_f64().map_or(0, |f| f.clamp(0.0, u32::MAX as f64) as u32),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().map_or(0, |f| f.clamp(0.0, u32::MAX as f64) as u32),
+        _ => 0,
+    })
+}
+
+/// A count that may be left out or null: then `default`.
+fn count_or(v: serde_json::Value, default: u32) -> u32 {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64().map_or(default, |f| f.clamp(0.0, u32::MAX as f64) as u32),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().map_or(default, |f| f.clamp(0.0, u32::MAX as f64) as u32),
+        _ => default,
+    }
+}
+fn cols_or_two<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    Ok(count_or(serde_json::Value::deserialize(d)?, two()))
+}
+fn rows_or_four<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    Ok(count_or(serde_json::Value::deserialize(d)?, four()))
+}
+
+/// A size in mm as number or text ("30", "12,5"); null or junk: unset.
+fn lenient_mm<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<f64>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().replace(',', ".").parse().ok(),
+        _ => None,
+    }
+    .filter(|f: &f64| f.is_finite()))
+}
+
+/// A switch that may also be left unset (null).
+fn lenient_opt_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<bool>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::Bool(b) => Some(b),
+        serde_json::Value::Number(n) => Some(n.as_f64().is_some_and(|f| f != 0.0)),
+        serde_json::Value::String(s) => Some(matches!(s.trim(), "1" | "true" | "ja")),
+        _ => None,
+    })
+}
+
+/// A text that may be left unset (null).
+fn lenient_opt_text<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(Some(text_of(serde_json::Value::deserialize(d)?)).filter(|s| !s.is_empty()))
+}
+
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(b) => b,
+        serde_json::Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        serde_json::Value::String(s) => matches!(s.trim(), "1" | "true" | "ja"),
+        _ => false,
+    })
+}
+
+/// Contents list for the lid: cols × rows cells, each with its number and text.
+pub fn draw_contents(cv: &mut Canvas, dpi: u32, title: &str, cols: u32, rows: u32, cells: &[Cell], outline: bool) {
+    let (w, h) = (cv.w as f64, cv.h as f64);
+    let u = dpi as f64 / 300.0;
+    let (cols, rows) = (cols.max(1), rows.max(1));
+    let m = 6.0 * u;
+    let mut top = m;
+    if !title.trim().is_empty() {
+        let th = (60.0 * u).min(h * 0.14);
+        centred(cv, &[Item { text: title, weight: Weight::Bold, rel: 1.0 }], m, m, w - 2.0 * m, th);
+        top += th;
+    }
+    let cw = (w - 2.0 * m) / cols as f64;
+    let ch = (h - top - m) / rows as f64;
+    let lw = (2.0 * u).max(1.0);
+    if outline {
+        cv.stroke_rect(m, top, w - 2.0 * m, h - top - m, lw);
+    }
+    let nr_h = (ch * 0.32).min(34.0 * u);
+    // the cells laid out: by their own position, else row by row
+    let placed = !cells.is_empty() && cells.iter().all(|c| c.col > 0 && c.row > 0);
+    let units: Vec<Cell> = if placed {
+        cells.iter().map(|c| Cell { w: c.w.max(1), h: c.h.max(1), ..c.clone() }).collect()
+    } else {
+        (0..cols * rows)
+            .map(|i| Cell { col: i % cols + 1, row: i / cols + 1, w: 1, h: 1, ..cells.get(i as usize).cloned().unwrap_or_default() })
+            .collect()
+    };
+    let words: Vec<Vec<&str>> = units.iter().map(|c| if c.blocked { vec![] } else { c.text.split_whitespace().collect() }).collect();
+    let boxes: Vec<(f64, f64)> = units.iter().map(|c| (c.w as f64 * cw - 12.0 * u, c.h as f64 * ch - nr_h - 10.0 * u)).collect();
+    // wraps the words at size px; None if they do not fit the cell
+    let wrap = |k: usize, px: f64| -> Option<Vec<String>> {
+        let (bw, bh) = boxes[k];
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for wd in &words[k] {
+            let next = if cur.is_empty() { wd.to_string() } else { format!("{cur} {wd}") };
+            if cur.is_empty() || Canvas::measure(&next, Weight::Regular, px) <= bw {
+                cur = next;
+            } else {
+                lines.push(std::mem::replace(&mut cur, wd.to_string()));
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        let fits = lines.len() as f64 * px * 1.2 <= bh && lines.iter().all(|l| Canvas::measure(l, Weight::Regular, px) <= bw);
+        fits.then_some(lines)
+    };
+    // one text size for all cells: the largest at which every cell fits
+    let mut px = ((ch - nr_h - 10.0 * u) / 1.2).min(40.0 * u).floor();
+    while px > 6.0 && (0..units.len()).any(|k| !words[k].is_empty() && wrap(k, px).is_none()) {
+        px -= 1.0;
+    }
+    let nr_px = (nr_h * 0.8).floor();
+    for (k, c) in units.iter().enumerate() {
+        let x = m + (c.col - 1) as f64 * cw;
+        let y = top + (c.row - 1) as f64 * ch;
+        let (cwi, chi) = (c.w as f64 * cw, c.h as f64 * ch);
+        if outline {
+            cv.stroke_rect(x, y, cwi, chi, lw);
+        }
+        if c.blocked {
+            // hatched behind its number: nothing goes in here
+            let mut d = -chi;
+            while d < cwi {
+                cv.line_clipped((x + d, y + chi), (x + d + chi, y), lw, (x, y, cwi, chi));
+                d += 14.0 * u;
+            }
+            if !c.nr.is_empty() && c.nr != "0" {
+                let tw = Canvas::measure(&c.nr, Weight::Bold, nr_px);
+                cv.color = 0.0;
+                cv.fill_rect(x + 4.0 * u, y + 3.0 * u, tw + 4.0 * u, nr_px + 4.0 * u);
+                cv.color = 1.0;
+                cv.text(&c.nr, Weight::Bold, nr_px, x + 6.0 * u, y + 5.0 * u, Align::Left, Baseline::Top);
+            }
+            continue;
+        }
+        cv.text(&c.nr, Weight::Bold, nr_px, x + 6.0 * u, y + 5.0 * u, Align::Left, Baseline::Top);
+        if words[k].is_empty() {
+            continue;
+        }
+        let lines = wrap(k, px).unwrap_or_else(|| vec![words[k].join(" ")]);
+        for (i, l) in lines.iter().enumerate() {
+            cv.text(l, Weight::Regular, px, x + 6.0 * u, y + nr_h + 6.0 * u + i as f64 * px * 1.2, Align::Left, Baseline::Top);
+        }
+    }
+}
+
+/// One compartment label at (x, y), w × h dots: the number inverted (white on a
+/// black block over the full height, left), its contents beside it (up to
+/// three lines, as large as fits), the cut line around it with `outline`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_fach(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64, dpi: u32, nr: &str, text: &str, outline: bool) {
+    let u = dpi as f64 / 300.0;
+    let lw = if outline { (2.0 * u).max(1.0) } else { 0.0 };
+    if outline {
+        cv.stroke_rect(x + lw / 2.0, y + lw / 2.0, w - lw, h - lw, lw);
+    }
+    let pad = (if outline { 6.0 } else { 3.0 } * u).max(2.0);
+    let ih = h - 2.0 * pad;
+    let mut left = x + pad;
+    let n = nr.trim();
+    if !n.is_empty() {
+        // the block fills the field's height, a narrow white gap inside the
+        // outline keeps the cut line visible between neighbouring fields
+        let gap = if outline { (5.0 * u).round().max(2.0) } else { 0.0 };
+        let bx = x + lw + gap;
+        let by = y + lw + gap;
+        let bh = h - 2.0 * (lw + gap);
+        // a third smaller than the block would allow: an orientation, the contents need the room
+        let px = fit_size(&[n], Weight::Bold, w * 0.17, (bh * 0.47).floor());
+        let bw = (Canvas::measure(n, Weight::Bold, px) + 2.0 * (4.0 * u).max(3.0)).ceil();
+        cv.fill_rect(bx, by, bw, bh);
+        cv.color = 0.0;
+        cv.text(n, Weight::Bold, px, bx + bw / 2.0, y + h / 2.0, Align::Center, Baseline::Middle);
+        cv.color = 1.0;
+        left = bx + bw + pad;
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let tw = x + w - pad - left;
+    if words.is_empty() || tw < 4.0 {
+        return;
+    }
+    // one, two or three lines: the split that allows the largest text
+    let caps = [0.62, 0.44, 0.29];
+    let all = words.join(" ");
+    let mut px = fit_size(&[&all], Weight::Regular, tw, (ih * caps[0]).floor());
+    let mut lines = vec![all];
+    for parts in 2..=words.len().min(3) {
+        // many words: only the split with lines of about equal length
+        let cands = if words.len() > 12 { vec![balanced(&words, parts)] } else { splits(&words, 0, parts) };
+        for cand in cands {
+            let refs: Vec<&str> = cand.iter().map(String::as_str).collect();
+            let p = fit_size(&refs, Weight::Regular, tw, (ih * caps[parts - 1]).floor());
+            if p > px {
+                px = p;
+                lines = cand;
+            }
+        }
+    }
+    let lh = px * 1.15;
+    let mid = (lines.len() as f64 - 1.0) / 2.0;
+    for (k, l) in lines.iter().enumerate() {
+        cv.text(l, Weight::Regular, px, left, y + h / 2.0 + (k as f64 - mid) * lh, Align::Left, Baseline::Middle);
+    }
+}
+
+/// `words` split into `parts` lines of about the same number of characters.
+fn balanced(words: &[&str], parts: usize) -> Vec<String> {
+    let total: usize = words.iter().map(|w| w.chars().count() + 1).sum();
+    let mut out = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    let mut acc = 0;
+    for (i, w) in words.iter().enumerate() {
+        cur.push(w);
+        acc += w.chars().count() + 1;
+        let left = words.len() - i - 1;
+        if out.len() + 1 < parts && acc * parts >= total * (out.len() + 1) && left >= parts - out.len() - 1 {
+            out.push(cur.join(" "));
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur.join(" "));
+    }
+    out
+}
+
+/// All ways to split `words[from..]` into `parts` lines.
+fn splits(words: &[&str], from: usize, parts: usize) -> Vec<Vec<String>> {
+    if parts == 1 {
+        return vec![vec![words[from..].join(" ")]];
+    }
+    let mut out = Vec::new();
+    for k in from + 1..=words.len() + 1 - parts {
+        for rest in splits(words, k, parts - 1) {
+            let mut v = vec![words[from..k].join(" ")];
+            v.extend(rest);
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// Where a compartment label sits in the pages (for picking in the preview).
+#[derive(Debug, Clone, Serialize)]
+pub struct At {
+    pub page: usize,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// The pages of a compartment label job in display orientation (PT pages run
+/// along the tape). PT and die-cut media: one label per page. Endless QL: the
+/// fields as a grid to cut out (`turn`: fields across the tape, text turned),
+/// pages of at most 300 mm.
+#[allow(clippy::too_many_arguments)]
+pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: Option<u32>, fw: f64, fh: f64, turn: bool, outline: bool) -> Result<(Vec<Canvas>, Vec<At>)> {
+    let mut pages = Vec::new();
+    let mut at = Vec::new();
+    let fw_d = dots(fw, dpi);
+    let fh_d = dots(fh, dpi);
+    let too_big = |area: u64| {
+        if area > MAX_AREA {
+            Err(anyhow!("Zu viele oder zu große Fachetiketten für einen Auftrag ({} Megapixel, höchstens {}) – bitte aufteilen", area / 1_000_000, MAX_AREA / 1_000_000))
+        } else {
+            Ok(())
+        }
+    };
+    if pt || die_length.is_some() {
+        let dl = die_length.unwrap_or(0);
+        let page = if pt { fw_d.max(dots(13.0, dpi)) as u64 * across as u64 } else { across as u64 * dl as u64 };
+        too_big(page * cells.len() as u64)?;
+        for (i, c) in cells.iter().enumerate() {
+            // PT: as long as the field (at least Brother's shortest label, 12.7
+            // mm), the tape's height; die-cut: the label, the field centred in it
+            let pw = if pt { fw_d.max(dots(13.0, dpi)) } else { across };
+            let ph = if pt { across } else { dl };
+            let w = if pt { fw_d } else { fw_d.min(across) };
+            let h = if pt { across } else { fh_d.min(dl) };
+            let mut cv = Canvas::new(pw, ph);
+            let x = (pw - w.min(pw)) / 2;
+            let y = (ph - h.min(ph)) / 2;
+            draw_fach(&mut cv, x as f64, y as f64, w as f64, h as f64, dpi, &c.nr, &c.text, outline);
+            pages.push(cv);
+            at.push(At { page: i, x, y, w, h });
+        }
+        return Ok((pages, at));
+    }
+    let cell_a = across.min(if turn { fh_d } else { fw_d }).max(1);
+    let cell_l = (if turn { fw_d } else { fh_d }).max(1);
+    let cols = (across / cell_a).max(1);
+    let per_page = (cols * (dots(300.0, dpi) / cell_l).max(1)) as usize;
+    let x0 = across.saturating_sub(cols * cell_a) / 2;
+    too_big(cells.chunks(per_page).map(|part| across as u64 * dots(13.0, dpi).max((part.len() as u32).div_ceil(cols) * cell_l) as u64).sum())?;
+    for part in cells.chunks(per_page) {
+        let rows = (part.len() as u32).div_ceil(cols);
+        let mut cv = Canvas::new(across, dots(13.0, dpi).max(rows * cell_l));
+        for (k, c) in part.iter().enumerate() {
+            let k = k as u32;
+            let x = x0 + (k % cols) * cell_a;
+            let y = (k / cols) * cell_l;
+            if turn {
+                let mut sub = Canvas::new(cell_l, cell_a);
+                draw_fach(&mut sub, 0.0, 0.0, cell_l as f64, cell_a as f64, dpi, &c.nr, &c.text, outline);
+                cv.blit_turned(&sub, x, y);
+            } else {
+                draw_fach(&mut cv, x as f64, y as f64, cell_a as f64, cell_l as f64, dpi, &c.nr, &c.text, outline);
+            }
+            at.push(At { page: pages.len(), x, y, w: cell_a, h: cell_l });
+        }
+        pages.push(cv);
+    }
+    Ok((pages, at))
+}
+
+// ---- Kanban card: one card per variant, 8 pt lines and a Code 128
+
+/// Code 128 symbols 0–106 as 11 modules (bar = 1); 106 is the stop (13 modules).
+const C128: [&str; 107] = [
+    "11011001100", "11001101100", "11001100110", "10010011000", "10010001100", "10001001100", "10011001000", "10011000100", "10001100100", "11001001000",
+    "11001000100", "11000100100", "10110011100", "10011011100", "10011001110", "10111001100", "10011101100", "10011100110", "11001110010", "11001011100",
+    "11001001110", "11011100100", "11001110100", "11101101110", "11101001100", "11100101100", "11100100110", "11101100100", "11100110100", "11100110010",
+    "11011011000", "11011000110", "11000110110", "10100011000", "10001011000", "10001000110", "10110001000", "10001101000", "10001100010", "11010001000",
+    "11000101000", "11000100010", "10110111000", "10110001110", "10001101110", "10111011000", "10111000110", "10001110110", "11101110110", "11010001110",
+    "11000101110", "11011101000", "11011100010", "11011101110", "11101011000", "11101000110", "11100010110", "11101101000", "11101100010", "11100011010",
+    "11101111010", "11001000010", "11110001010", "10100110000", "10100001100", "10010110000", "10010000110", "10000101100", "10000100110", "10110010000",
+    "10110000100", "10011010000", "10011000010", "10000110100", "10000110010", "11000010010", "11001010000", "11110111010", "11000010100", "10001111010",
+    "10100111100", "10010111100", "10010011110", "10111100100", "10011110100", "10011110010", "11110100100", "11110010100", "11110010010", "11011011110",
+    "11011110110", "11110110110", "10101111000", "10100011110", "10001011110", "10111101000", "10111100010", "11110101000", "11110100010", "10111011110",
+    "10111101110", "11101011110", "11110101110", "11010000100", "11010010000", "11010011100", "1100011101011",
+];
+
+/// Modules (true = bar) of `text` in Code 128 set B (printable ASCII), with checksum.
+pub fn code128(text: &str) -> Result<Vec<bool>> {
+    let mut vals = Vec::new();
+    for c in text.chars() {
+        let v = c as u32;
+        if !(32..=126).contains(&v) {
+            return Err(anyhow!("Zeichen „{c}“ ist in Code 128 B nicht darstellbar"));
+        }
+        vals.push((v - 32) as usize);
+    }
+    let sum = vals.iter().enumerate().fold(104, |s, (i, v)| s + v * (i + 1));
+    let mut syms = vec![104];
+    syms.extend(&vals);
+    syms.push(sum % 103);
+    syms.push(106);
+    Ok(syms.iter().flat_map(|&s| C128[s].bytes().map(|b| b == b'1')).collect())
+}
+
+/// Words of `text` wrapped to lines no wider than `max_w` (long words are cut).
+fn wrap(text: &str, weight: Weight, px: f64, max_w: f64) -> Vec<String> {
+    let fits = |s: &str| Canvas::measure(s, weight, px) <= max_w;
+    let mut lines = Vec::new();
+    for para in text.lines() {
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if fits(&next) {
+                line = next;
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            line = word.to_string();
+            while !fits(&line) && line.chars().count() > 1 {
+                let chars: Vec<char> = line.chars().collect();
+                // the longest head that fits (at least one character)
+                let k = longest(chars.len(), |k| fits(&chars[..k].iter().collect::<String>())).max(1);
+                lines.push(chars[..k].iter().collect());
+                line = chars[k..].iter().collect();
+            }
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+/// `text` shortened with an ellipsis to fit `max_w`.
+fn cut(text: &str, weight: Weight, px: f64, max_w: f64) -> String {
+    if Canvas::measure(text, weight, px) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let k = longest(chars.len(), |k| Canvas::measure(&format!("{}…", chars[..k].iter().collect::<String>()), weight, px) <= max_w).max(1);
+    format!("{}…", chars[..k].iter().collect::<String>())
+}
+
+/// The largest k in 0..n for which `ok(k)` holds (ok grows false with k), by
+/// halving: text widths grow with every character.
+fn longest(n: usize, ok: impl Fn(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if ok(mid) { lo = mid } else { hi = mid - 1 }
+    }
+    lo
+}
+
+/// A line of a Kanban card: label, value and the short label used on the card.
+#[derive(Debug, Clone, Serialize)]
+pub struct KanbanRow(pub String, pub String, pub Option<String>);
+
+impl<'de> Deserialize<'de> for KanbanRow {
+    /// [label, value, short?]: values may be numbers or null (an AI writes
+    /// quantities as numbers)
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let v = Vec::<serde_json::Value>::deserialize(d)?;
+        if v.len() < 2 || v.len() > 3 {
+            return Err(serde::de::Error::custom("Kanban-Zeile: [Beschriftung, Wert] oder [Beschriftung, Wert, Kurzform]"));
+        }
+        let mut it = v.into_iter().map(text_of);
+        let (l, val) = (it.next().unwrap_or_default(), it.next().unwrap_or_default());
+        Ok(KanbanRow(l, val, it.next().filter(|s| !s.is_empty())))
+    }
+}
+
+/// Kanban card of a variant: part (bold), then label: value lines in 8 pt, the
+/// note wrapped into what room is left, and at the bottom the Code 128 of
+/// `code` with the code in plain text. `spread`: dots the printer adds to every
+/// stroke. Sets the barcode as the area not to be thinned, and the warning
+/// "barcode" when card and code do not fit together.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_kanban(cv: &mut Canvas, dpi: u32, title: &str, rows: &[KanbanRow], note: &str, code: &str, outline: bool, spread: u32) -> Result<()> {
+    let (w, h) = (cv.w as f64, cv.h as f64);
+    let u = dpi as f64 / 300.0;
+    let pt = |n: f64| (n * dpi as f64 / 72.0).round();
+    let mut pad = (12.0 * u).round();
+    if outline {
+        cv.stroke_rect(5.0 * u, 5.0 * u, w - 10.0 * u, h - 10.0 * u, (3.0 * u).round().max(2.0));
+        pad = (20.0 * u).round();
+    }
+    let x = pad;
+    let max_w = w - 2.0 * pad;
+    let small = pt(8.0);
+    let lh = (small * 1.2).round();
+
+    // the barcode first: it has to fit, the text takes the rest. The printer
+    // thickens every stroke by `spread` dots on pale media; the bars are drawn
+    // narrower by as much (and left out of the thinning), so bars and gaps come
+    // out at their width. A module needs room for that.
+    let mut bottom = h - pad;
+    if !code.is_empty() {
+        let mods = code128(code)?;
+        let quiet = 10i64;
+        let s = spread as i64;
+        // a module at least twice the spread wide, else the gaps print shut
+        let min_mw = (2 * s).max(1);
+        let fit_mw = (max_w / (mods.len() as i64 + 2 * quiet) as f64).floor() as i64;
+        // full compensation needs 2 × spread + 1 where it fits
+        let pref = (4.0 * u).round() as i64;
+        let mw = min_mw.max(pref.max(if fit_mw > 2 * s { 2 * s + 1 } else { min_mw }).min(fit_mw));
+        let bw = mods.len() as i64 * mw;
+        // scanners want a quiet zone of 10 modules; 6 still read reliably
+        if (bw + 2 * 6 * mw) as f64 > max_w {
+            cv.warn = Some("barcode");
+        }
+        // narrower by what the printer adds, but at least one dot stays
+        let narrow = (2 * s).min(mw - 1).max(0);
+        let lft = narrow / 2;
+        let bx = (x + (max_w - bw as f64) / 2.0).round();
+        let text_h = pt(7.0);
+        // 5–8 mm high: a small card keeps room for its lines
+        let bar_h = ((mm(h, dpi) * 0.2).clamp(5.0, 8.0) * dpi as f64 / 25.4).round();
+        let y_text = bottom;
+        cv.text(code, Weight::Regular, text_h, bx + bw as f64 / 2.0, y_text, Align::Center, Baseline::Alphabetic);
+        let y_bar = y_text - text_h - (3.0 * u).round() - bar_h;
+        let mut i = 0;
+        while i < mods.len() {
+            let mut k = i;
+            while k < mods.len() && mods[k] == mods[i] {
+                k += 1;
+            }
+            if mods[i] {
+                cv.fill_rect(bx + (i as i64 * mw + lft) as f64, y_bar, ((k - i) as i64 * mw - narrow) as f64, bar_h);
+            }
+            i = k;
+        }
+        // the bars' area clamped to the card: they must not be thinned again
+        let (kx, ky) = (bx.max(0.0), y_bar.max(0.0));
+        let (kx1, ky1) = ((bx + bw as f64).min(w), (y_bar + bar_h).min(h));
+        if kx1 > kx && ky1 > ky {
+            cv.keep = Some(Rect { x: kx as u32, y: ky as u32, w: (kx1 - kx) as u32, h: (ky1 - ky) as u32 });
+        }
+        bottom = y_bar - (6.0 * u).round();
+    }
+
+    let mut y = pad;
+    if !title.is_empty() {
+        let big = fit_size(&[title], Weight::Bold, max_w, pt(if mm(h, dpi) < 40.0 { 9.0 } else { 11.0 }));
+        if y + big <= bottom {
+            cv.text(&cut(title, Weight::Bold, big, max_w), Weight::Bold, big, x, y, Align::Left, Baseline::Top);
+            y += (big * 1.25).round();
+        } else {
+            cv.warn = Some("barcode");
+        }
+    }
+    let room = |y: f64| y + lh <= bottom;
+    // labels in a column as wide as the widest one
+    let used: Vec<(&str, &str)> =
+        rows.iter().filter(|r| !r.1.trim().is_empty()).map(|r| (r.2.as_deref().filter(|s| !s.is_empty()).unwrap_or(&r.0), r.1.trim())).collect();
+    let lw = used.iter().map(|(l, _)| Canvas::measure(l, Weight::Bold, small)).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
+    let lw = lw.map_or(0.0, |m| m + (8.0 * u).round());
+    // a value too long for its line goes on in the next ones (up to three),
+    // never cut off while there is room: order numbers have to stay whole
+    for (l, v) in used {
+        if !room(y) {
+            break;
+        }
+        cv.text(l, Weight::Bold, small, x, y, Align::Left, Baseline::Top);
+        let lines = wrap(v, Weight::Regular, small, max_w - lw);
+        for (i, line) in lines.iter().take(3).enumerate() {
+            if i > 0 && !room(y) {
+                continue;
+            }
+            let more = (i == 2 && lines.len() > 3) || (i + 1 < lines.len() && y + 2.0 * lh > bottom);
+            let shown = if more { cut(&format!("{line} …"), Weight::Regular, small, max_w - lw) } else { line.clone() };
+            cv.text(&shown, Weight::Regular, small, x + lw, y, Align::Left, Baseline::Top);
+            y += lh;
+        }
+    }
+    if !note.trim().is_empty() {
+        let lines = wrap(note, Weight::Regular, small, max_w);
+        y += (lh * 0.25).round();
+        for (i, line) in lines.iter().enumerate() {
+            if !room(y) {
+                continue;
+            }
+            let last = i + 1 < lines.len() && y + 2.0 * lh > bottom;
+            let shown = if last { cut(&format!("{line} …"), Weight::Regular, small, max_w) } else { line.clone() };
+            cv.text(&shown, Weight::Regular, small, x, y, Align::Left, Baseline::Top);
+            y += lh;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 1-bit masks
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct Mask {
+    pub w: u32,
+    pub h: u32,
+    /// m[y * w + x] = 1 for black
+    pub m: Vec<u8>,
+    pub keep: Option<Rect>,
+    pub warn: Option<&'static str>,
+}
+
+impl Mask {
+    /// Strokes thickened by r dots on every side, as the server does for the medium.
+    pub fn dilate(&self, r: u32) -> Mask {
+        if r == 0 {
+            return self.clone();
+        }
+        let (w, h, r) = (self.w as usize, self.h as usize, r as usize);
+        let mut across = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                if self.m[y * w + x] != 0 {
+                    for xx in x.saturating_sub(r)..=(x + r).min(w - 1) {
+                        across[y * w + xx] = 1;
+                    }
+                }
+            }
+        }
+        let mut out = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                if across[y * w + x] != 0 {
+                    for yy in y.saturating_sub(r)..=(y + r).min(h - 1) {
+                        out[yy * w + x] = 1;
+                    }
+                }
+            }
+        }
+        Mask { m: out, ..self.clone() }
+    }
+
+    /// The counterpart to dilate: r layers taken off every stroke (Zhang-Suen
+    /// thinning, r rounds), so that the printer's thickening brings the design
+    /// back to its drawn weight. Unlike a plain erosion it never removes a
+    /// stroke: thin lines and small text keep a core of one dot.
+    pub fn thin(&self, r: u32) -> Mask {
+        let (w, h) = (self.w as i64, self.h as i64);
+        let mut a = self.m.clone();
+        let keep = self.keep;
+        let kept = |x: i64, y: i64| keep.is_some_and(|k| x >= k.x as i64 && x < (k.x + k.w) as i64 && y >= k.y as i64 && y < (k.y + k.h) as i64);
+        for _ in 0..r {
+            for pass in 0..2 {
+                let mut del = Vec::new();
+                {
+                    let at = |x: i64, y: i64| if x < 0 || y < 0 || x >= w || y >= h { 0 } else { a[(y * w + x) as usize] };
+                    for y in 0..h {
+                        for x in 0..w {
+                            if a[(y * w + x) as usize] == 0 || kept(x, y) {
+                                continue;
+                            }
+                            // neighbours P2..P9 clockwise from the top
+                            let n = [at(x, y - 1), at(x + 1, y - 1), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1), at(x - 1, y + 1), at(x - 1, y), at(x - 1, y - 1)];
+                            let b: u8 = n.iter().sum();
+                            if !(2..=6).contains(&b) {
+                                continue;
+                            }
+                            let t = (0..8).filter(|&k| n[k] == 0 && n[(k + 1) % 8] == 1).count();
+                            if t != 1 {
+                                continue;
+                            }
+                            let (p2, p4, p6, p8) = (n[0], n[2], n[4], n[6]);
+                            let stop = if pass == 0 { p2 * p4 * p6 != 0 || p4 * p6 * p8 != 0 } else { p2 * p4 * p8 != 0 || p2 * p6 * p8 != 0 };
+                            if !stop {
+                                del.push((y * w + x) as usize);
+                            }
+                        }
+                    }
+                }
+                for i in del {
+                    a[i] = 0;
+                }
+            }
+        }
+        Mask { m: a, ..self.clone() }
+    }
+
+    /// Turned a quarter clockwise (PT: drawn along the tape, printed across the head).
+    pub fn rotate(&self) -> Mask {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let mut out = vec![0u8; w * h];
+        // source (x, y) lands at (h − 1 − y, x) in the h × w result
+        for y in 0..h {
+            for x in 0..w {
+                out[x * h + (h - 1 - y)] = self.m[y * w + x];
+            }
+        }
+        Mask { w: self.h, h: self.w, m: out, keep: None, warn: self.warn }
+    }
+
+    /// Packed 1-bit rows (MSB first, 1 = black), as the printer module takes them.
+    pub fn bits(&self) -> Vec<u8> {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let rb = w.div_ceil(8);
+        let mut out = vec![0u8; rb * h];
+        for y in 0..h {
+            for x in 0..w {
+                if self.m[y * w + x] != 0 {
+                    out[y * rb + (x >> 3)] |= 0x80 >> (x & 7);
+                }
+            }
+        }
+        out
+    }
+
+    /// A black-and-white PNG (for the preview).
+    pub fn png(&self) -> Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut buf, self.w, self.h);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::One);
+            let mut wr = enc.write_header()?;
+            // PNG: 1 = white in grayscale, so the rows inverted
+            let data: Vec<u8> = self.bits().iter().map(|b| !b).collect();
+            wr.write_image_data(&data)?;
+        }
+        Ok(buf)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A label job: what to draw, laid out for a medium
+// ---------------------------------------------------------------------------
+
+/// What a label shows; `art` names the layout.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "art", rename_all = "lowercase")]
+pub enum Layout {
+    Kiste {
+        #[serde(default, deserialize_with = "text_or_number")]
+        title: String,
+        #[serde(default, deserialize_with = "text_or_number")]
+        subtitle: String,
+    },
+    Inhalt {
+        #[serde(default, deserialize_with = "text_or_number")]
+        title: String,
+        #[serde(default = "two", deserialize_with = "cols_or_two")]
+        cols: u32,
+        #[serde(default = "four", deserialize_with = "rows_or_four")]
+        rows: u32,
+        #[serde(default)]
+        cells: Vec<Cell>,
+    },
+    Projekt {
+        #[serde(default, deserialize_with = "text_or_number")]
+        name: String,
+        #[serde(default, deserialize_with = "text_or_number")]
+        subtitle: String,
+        #[serde(default, deserialize_with = "text_or_number")]
+        version: String,
+    },
+    Kanban {
+        #[serde(default, deserialize_with = "text_or_number")]
+        title: String,
+        #[serde(default)]
+        rows: Vec<KanbanRow>,
+        #[serde(default, deserialize_with = "text_or_number")]
+        note: String,
+        #[serde(default, deserialize_with = "text_or_number")]
+        code: String,
+    },
+    Fach {
+        cells: Vec<Cell>,
+        /// Field width and height (mm)
+        #[serde(default, deserialize_with = "lenient_mm")]
+        fw: Option<f64>,
+        #[serde(default, deserialize_with = "lenient_mm")]
+        fh: Option<f64>,
+        /// Endless QL: fields across the tape, text turned
+        #[serde(default, deserialize_with = "lenient_bool")]
+        turn: bool,
+    },
+}
+
+/// Columns and rows of a contents list at most
+const MAX_GRID: u32 = 50;
+/// Dots of all pages of one job together at most: about 7 m of 62 mm tape or
+/// 250 die-cut 62 × 29 mm labels at 300 dpi (a few bytes per dot while drawing)
+const MAX_AREA: u64 = 60_000_000;
+/// Labels of one job at most
+pub const MAX_LABELS: usize = 500;
+/// Characters of a text on a label at most
+const MAX_TEXT: usize = 300;
+
+fn two() -> u32 {
+    2
+}
+fn four() -> u32 {
+    4
+}
+
+impl Layout {
+    /// Refuses what would take unbounded time or memory to draw, and shortens
+    /// texts to what a label can show.
+    pub fn bounded(&mut self) -> Result<()> {
+        fn clip(s: &mut String, max: usize) {
+            if s.chars().count() > max {
+                *s = s.chars().take(max).collect();
+            }
+        }
+        match self {
+            Layout::Kiste { title, subtitle } => {
+                clip(title, 200);
+                clip(subtitle, 200);
+            }
+            Layout::Projekt { name, subtitle, version } => {
+                clip(name, 200);
+                clip(subtitle, 200);
+                clip(version, 100);
+            }
+            Layout::Inhalt { title, cols, rows, cells } => {
+                if *cols == 0 || *rows == 0 || *cols > MAX_GRID || *rows > MAX_GRID {
+                    return Err(anyhow!("Inhaltsliste: Spalten und Zeilen zwischen 1 und {MAX_GRID}"));
+                }
+                if cells.len() > (MAX_GRID * MAX_GRID) as usize {
+                    return Err(anyhow!("Inhaltsliste: höchstens {} Fächer", MAX_GRID * MAX_GRID));
+                }
+                clip(title, 200);
+                for c in cells.iter_mut() {
+                    clip(&mut c.nr, 10);
+                    clip(&mut c.text, MAX_TEXT);
+                    // a span reaching past the grid is cut at its edge
+                    c.col = c.col.min(*cols);
+                    c.row = c.row.min(*rows);
+                    c.w = c.w.min(*cols + 1 - c.col.max(1));
+                    c.h = c.h.min(*rows + 1 - c.row.max(1));
+                }
+            }
+            Layout::Kanban { title, rows, note, code } => {
+                if rows.len() > 30 {
+                    return Err(anyhow!("Kanban-Karte: höchstens 30 Zeilen"));
+                }
+                clip(title, 200);
+                clip(note, 1000);
+                if code.chars().count() > 80 {
+                    return Err(anyhow!("Barcode: höchstens 80 Zeichen"));
+                }
+                for r in rows.iter_mut() {
+                    clip(&mut r.0, 40);
+                    clip(&mut r.1, MAX_TEXT);
+                    if let Some(s) = r.2.as_mut() {
+                        clip(s, 20);
+                    }
+                }
+            }
+            Layout::Fach { cells, .. } => {
+                if cells.len() > MAX_LABELS {
+                    return Err(anyhow!("Höchstens {MAX_LABELS} Fachetiketten in einem Auftrag"));
+                }
+                for c in cells.iter_mut() {
+                    clip(&mut c.nr, 10);
+                    clip(&mut c.text, MAX_TEXT);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn art(&self) -> &'static str {
+        match self {
+            Layout::Kiste { .. } => "kiste",
+            Layout::Inhalt { .. } => "inhalt",
+            Layout::Projekt { .. } => "projekt",
+            Layout::Kanban { .. } => "kanban",
+            Layout::Fach { .. } => "fach",
+        }
+    }
+}
+
+/// A label to draw: the layout, frame, the length along the tape on endless
+/// media and the orientation.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Job {
+    #[serde(flatten)]
+    pub layout: Layout,
+    /// Cut line / frame (default: on, except for project labels)
+    #[serde(default, deserialize_with = "lenient_opt_bool")]
+    pub umriss: Option<bool>,
+    /// Length along an endless tape (mm, 13–300)
+    #[serde(default, deserialize_with = "lenient_mm")]
+    pub laenge: Option<f64>,
+    /// "quer" (text across the tape) or "laengs" (turned); default: a Kanban
+    /// card lies with its long side level, the others across
+    #[serde(default, deserialize_with = "lenient_opt_text")]
+    pub ausrichtung: Option<String>,
+}
+
+/// Where the label is printed: series, printable dots across, die-cut length, resolution.
+#[derive(Debug, Clone, Copy)]
+pub struct Geometry<'a> {
+    pub serie: &'a str,
+    pub dots: u32,
+    pub length: Option<u32>,
+    pub dpi: u32,
+}
+
+/// The drawn label: pages to send (thinned for the medium, PT turned across
+/// the head), the preview (as the printer prints it) and where compartment
+/// labels sit in the preview.
+pub struct Rendered {
+    pub send: Vec<Mask>,
+    pub shown: Vec<Mask>,
+    pub at: Vec<At>,
+    pub warn: Option<&'static str>,
+}
+
+/// Default length (mm) of a label on endless tape.
+pub fn default_length(layout: &Layout) -> f64 {
+    match layout {
+        Layout::Inhalt { rows, title, .. } => 12.0 * *rows as f64 + if title.trim().is_empty() { 0.0 } else { 6.0 },
+        Layout::Projekt { .. } | Layout::Kanban { .. } => 30.0,
+        _ => 25.0,
+    }
+}
+
+/// Draws a label for a medium. `spread`: dots the printer thickens strokes by
+/// on this medium (see printers::dense_print): the pages are sent thinner by as
+/// much.
+pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
+    if g.dots == 0 || g.dpi == 0 || g.dots > 4000 || g.dpi > 600 {
+        return Err(anyhow!("Medium ohne gültige Druckfläche"));
+    }
+    let mut job = job.clone();
+    job.layout.bounded()?;
+    let job = &job;
+    let pt = g.serie.eq_ignore_ascii_case("PT");
+    let across = g.dots;
+    let along = g.length.unwrap_or_else(|| dots(job.laenge.unwrap_or_else(|| default_length(&job.layout)).clamp(13.0, 300.0), g.dpi));
+    let outline = job.umriss.unwrap_or(!matches!(job.layout, Layout::Projekt { .. }));
+    let (canvases, at, turn_card) = match &job.layout {
+        Layout::Fach { cells, fw, fh, turn } => {
+            let (p, at) = fach_pages(cells, across, g.dpi, pt, g.length, fw.unwrap_or(27.0).clamp(5.0, 300.0), fh.unwrap_or(12.0).clamp(5.0, 300.0), *turn && !pt && g.length.is_none(), outline)?;
+            (p, at, false)
+        }
+        layout => {
+            let along_text = match job.ausrichtung.as_deref() {
+                Some("laengs") => true,
+                Some("quer") => false,
+                _ => matches!(layout, Layout::Kanban { .. }) && along > across,
+            };
+            // PT tapes are narrow: the label is drawn along the tape; a card on
+            // QL with its text along the tape is drawn turned and laid across
+            // the head after thinning
+            let turned = pt || along_text;
+            let mut cv = if turned { Canvas::new(along, across) } else { Canvas::new(across, along) };
+            match layout {
+                Layout::Kiste { title, subtitle } => draw_box(&mut cv, g.dpi, title, subtitle, outline),
+                Layout::Projekt { name, subtitle, version } => draw_project(&mut cv, g.dpi, name, subtitle, version, outline),
+                Layout::Inhalt { title, cols, rows, cells } => draw_contents(&mut cv, g.dpi, title, *cols, *rows, cells, outline),
+                Layout::Kanban { title, rows, note, code } => draw_kanban(&mut cv, g.dpi, title, rows, note, code, outline, spread)?,
+                Layout::Fach { .. } => unreachable!(),
+            }
+            (vec![cv], Vec::new(), !pt && along_text)
+        }
+    };
+    let drawn: Vec<Mask> = canvases.iter().map(Canvas::mask).collect();
+    drop(canvases);
+    let warn = drawn.iter().find_map(|d| d.warn);
+    let out: Vec<Mask> = drawn.into_iter().map(|d| if spread > 0 { d.thin(spread) } else { d }).collect();
+    let seen: Vec<Mask> = out.iter().map(|m| m.dilate(spread)).collect();
+    let (send, shown) = if turn_card { (out.iter().map(Mask::rotate).collect(), seen.iter().map(Mask::rotate).collect()) } else { (out, seen) };
+    // PT: drawn along the tape, printed across the head
+    let send = if pt { send.iter().map(Mask::rotate).collect() } else { send };
+    Ok(Rendered { send, shown, at, warn })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn black(m: &Mask) -> usize {
+        m.m.iter().filter(|&&b| b != 0).count()
+    }
+
+    #[test]
+    fn code128_checksum() {
+        // "EL-V1": start B, values, checksum, stop
+        let m = code128("EL-V1").unwrap();
+        assert_eq!(m.len(), 11 * 7 + 13);
+        assert!(code128("Ä").is_err());
+    }
+
+    #[test]
+    fn text_is_drawn_and_measured() {
+        let w = Canvas::measure("Hallo", Weight::Regular, 40.0);
+        assert!(w > 80.0 && w < 140.0, "{w}");
+        assert!(Canvas::measure("Hallo", Weight::Bold, 40.0) > w);
+        let mut cv = Canvas::new(200, 60);
+        cv.text("Hallo", Weight::Regular, 40.0, 5.0, 5.0, Align::Left, Baseline::Top);
+        let m = cv.mask();
+        assert!(black(&m) > 200);
+        // nothing above the em box, nothing below the canvas
+        assert!(m.m[..200 * 4].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn kanban_card_on_ql() {
+        let job: Job = serde_json::from_value(serde_json::json!({
+            "art": "kanban", "title": "LED 5 mm", "code": "EL-V42",
+            "rows": [["Variante", "grün", "Var."], ["Lager", "Fach 1 · Koffer", "Lager"], ["Leer", "", null]],
+            "note": "Gemeinsame Kathode", "laenge": 30
+        }))
+        .unwrap();
+        // QL 62 mm endless, 300 dpi: 696 dots across, 30 mm along
+        let r = render(&job, Geometry { serie: "QL", dots: 696, length: None, dpi: 300 }, 2).unwrap();
+        assert_eq!(r.send.len(), 1);
+        assert_eq!((r.send[0].w, r.send[0].h), (696, dots(30.0, 300)));
+        assert_eq!(r.warn, None);
+        assert!(black(&r.send[0]) > 1000);
+        // the preview is the thickened page
+        assert!(black(&r.shown[0]) > black(&r.send[0]));
+        // a long card on 29 mm tape is drawn turned
+        let job2 = Job { laenge: Some(60.0), ..job.clone() };
+        let r = render(&job2, Geometry { serie: "QL", dots: 306, length: None, dpi: 300 }, 0).unwrap();
+        assert_eq!((r.send[0].w, r.send[0].h), (306, dots(60.0, 300)));
+        // too small for its code
+        let job3 = Job { laenge: Some(13.0), ..job };
+        let r = render(&job3, Geometry { serie: "QL", dots: 106, length: None, dpi: 300 }, 0).unwrap();
+        assert_eq!(r.warn, Some("barcode"));
+    }
+
+    #[test]
+    fn kanban_rows_with_or_without_short_label() {
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "kanban", "rows": [["Lager", "Fach 1"], ["Variante", "rot", "Var."], ["Min.", "5", null]], "selected": null})).unwrap();
+        let Layout::Kanban { rows, .. } = job.layout else { panic!() };
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].2, None);
+        assert_eq!(rows[1].2.as_deref(), Some("Var."));
+    }
+
+    #[test]
+    fn nulls_numbers_and_limits() {
+        // null texts, numbers as values: taken as text
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "projekt", "name": null, "version": 2})).unwrap();
+        let Layout::Projekt { name, version, .. } = &job.layout else { panic!() };
+        assert_eq!((name.as_str(), version.as_str()), ("", "2"));
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "kanban", "rows": [["Min.", 10, "M"], ["Best.", null]]})).unwrap();
+        let Layout::Kanban { rows, .. } = &job.layout else { panic!() };
+        assert_eq!((rows[0].1.as_str(), rows[1].1.as_str()), ("10", ""));
+        let g = Geometry { serie: "QL", dots: 696, length: None, dpi: 300 };
+        // huge grids and jobs are refused before drawing
+        let big: Job = serde_json::from_value(serde_json::json!({"art": "inhalt", "cols": 70000, "rows": 70000})).unwrap();
+        assert!(render(&big, g, 0).is_err());
+        let cells: Vec<serde_json::Value> = (0..MAX_LABELS + 1).map(|i| serde_json::json!({"nr": i, "text": "x"})).collect();
+        let many: Job = serde_json::from_value(serde_json::json!({"art": "fach", "cells": cells})).unwrap();
+        assert!(render(&many, g, 0).is_err());
+        // long texts without spaces are cut and drawn quickly
+        let t0 = std::time::Instant::now();
+        let long: Job = serde_json::from_value(serde_json::json!({"art": "kanban", "title": "T".repeat(3000), "note": "x".repeat(5000), "code": "EL-V1"})).unwrap();
+        render(&long, g, 2).unwrap();
+        let words = vec!["Wort"; 300].join(" ");
+        let fach: Job = serde_json::from_value(serde_json::json!({"art": "fach", "cells": [{"nr": 1, "text": words}]})).unwrap();
+        render(&fach, g, 0).unwrap();
+        assert!(t0.elapsed() < std::time::Duration::from_secs(20), "{:?}", t0.elapsed());
+        // many large fields: refused by their area before drawing
+        let cells: Vec<serde_json::Value> = (0..200).map(|i| serde_json::json!({"nr": i, "text": "x"})).collect();
+        let huge: Job = serde_json::from_value(serde_json::json!({"art": "fach", "cells": cells, "fw": 300, "fh": 300})).unwrap();
+        let t0 = std::time::Instant::now();
+        assert!(render(&huge, g, 0).is_err());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1));
+        // sizes and switches as text or number, null grid: the default
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "fach", "cells": [], "fw": "30", "fh": "12,5", "umriss": 1, "laenge": null, "ausrichtung": null})).unwrap();
+        let Layout::Fach { fw, fh, .. } = &job.layout else { panic!() };
+        assert_eq!((*fw, *fh, job.umriss, job.laenge, job.ausrichtung.as_deref()), (Some(30.0), Some(12.5), Some(true), None, None));
+        let mut job: Job = serde_json::from_value(serde_json::json!({"art": "inhalt", "cols": null, "rows": "3", "cells": [{"nr": 1, "col": 2, "row": 3, "w": 5, "h": 5}]})).unwrap();
+        job.layout.bounded().unwrap();
+        let Layout::Inhalt { cols, rows, cells, .. } = &job.layout else { panic!() };
+        // a span past the grid ends at its edge
+        assert_eq!((*cols, *rows, cells[0].w, cells[0].h), (2, 3, 1, 1));
+    }
+
+    #[test]
+    fn pt_pages_turned_across_the_head() {
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "kiste", "title": "Kiste 20", "laenge": 40})).unwrap();
+        let r = render(&job, Geometry { serie: "PT", dots: 128, length: None, dpi: 180 }, 0).unwrap();
+        // shown along the tape, sent across the head
+        assert_eq!((r.shown[0].w, r.shown[0].h), (dots(40.0, 180), 128));
+        assert_eq!((r.send[0].w, r.send[0].h), (128, dots(40.0, 180)));
+    }
+
+    #[test]
+    fn contents_and_fach() {
+        let job: Job = serde_json::from_value(serde_json::json!({
+            "art": "inhalt", "title": "Kiste 20", "cols": 2, "rows": 2,
+            "cells": [{"nr": 1, "text": "LED", "col": 1, "row": 1, "w": 2, "h": 1}, {"nr": 3, "col": 1, "row": 2, "blocked": true}, {"nr": "4", "text": "Displays", "col": 2, "row": 2}]
+        }))
+        .unwrap();
+        let r = render(&job, Geometry { serie: "QL", dots: 696, length: None, dpi: 300 }, 0).unwrap();
+        assert!(black(&r.send[0]) > 1000);
+        let job: Job = serde_json::from_value(serde_json::json!({
+            "art": "fach", "fw": 27, "fh": 12, "turn": true,
+            "cells": [{"nr": 1, "text": "LED 5 mm rot"}, {"nr": 2, "text": "Widerstand 10k"}, {"nr": 3, "text": "x"}]
+        }))
+        .unwrap();
+        let r = render(&job, Geometry { serie: "QL", dots: 696, length: None, dpi: 300 }, 0).unwrap();
+        assert_eq!(r.at.len(), 3);
+        assert_eq!(r.send.len(), 1);
+        let png = r.shown[0].png().unwrap();
+        assert!(png.starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn thin_keeps_barcode_and_cores() {
+        let mut cv = Canvas::new(40, 40);
+        cv.fill_rect(5.0, 5.0, 6.0, 30.0);
+        cv.fill_rect(20.0, 5.0, 6.0, 30.0);
+        cv.keep = Some(Rect { x: 18, y: 0, w: 10, h: 40 });
+        let m = cv.mask();
+        let t = m.thin(2);
+        // the kept bar stays whole, the other one loses dots but not all
+        let col = |m: &Mask, x: u32| (0..40).filter(|&y| m.m[(y * 40 + x) as usize] != 0).count();
+        assert_eq!(col(&t, 20), col(&m, 20));
+        assert!(black(&t) < black(&m));
+        assert!((5..11).any(|x| col(&t, x) > 0));
+    }
+
+    /// Writes sample labels as PNG to $RENDER_DUMP (to look at them).
+    #[test]
+    #[ignore]
+    fn dump_samples() {
+        let Ok(dir) = std::env::var("RENDER_DUMP") else { return };
+        let ql = Geometry { serie: "QL", dots: 696, length: None, dpi: 300 };
+        let jobs = [
+            ("kanban", serde_json::json!({"art": "kanban", "title": "LED 5 mm diffus", "code": "EL-V1234",
+                "rows": [["Variante", "grün · THT 5 mm", "Var."], ["Lager", "Fach 1 · WORKZONE Displays, Fach 9 · WORKZONE Displays", "Lager"], ["Lieferant", "Reichelt · LED 5-4500 GN · VPE 10", "Lief."], ["Hersteller", "Kingbright · L-53GD", "Herst."], ["Mindestmenge", "10", "Min."]],
+                "note": "Gemeinsame Kathode, 20 mA, Vf 2,1 V", "laenge": 40}), ql, 2),
+            ("kiste", serde_json::json!({"art": "kiste", "title": "Kiste 20", "subtitle": "WORKZONE Displays", "laenge": 30}), ql, 0),
+            ("inhalt", serde_json::json!({"art": "inhalt", "title": "Kiste 20", "cols": 4, "rows": 3,
+                "cells": [{"nr":1,"text":"LED-Halter 5 mm","col":1,"row":1},{"nr":2,"text":"","col":2,"row":1},{"nr":3,"text":"LCD 20x4 EDT","col":3,"row":1,"w":2},
+                          {"nr":5,"text":"PCF8574","col":1,"row":2},{"nr":6,"col":2,"row":2,"blocked":true},{"nr":7,"text":"Displays grün","col":3,"row":2,"w":2,"h":2},
+                          {"nr":9,"text":"x","col":1,"row":3},{"nr":10,"text":"RPi TFT 3,5 Zoll","col":2,"row":3}], "laenge": 60}), ql, 0),
+            ("fach", serde_json::json!({"art": "fach", "fw": 27, "fh": 12, "cells": [{"nr": 1, "text": "LED 5 mm rot"}, {"nr": 23, "text": "Widerstand 10 kΩ 0,25 W"}]}), ql, 0),
+            ("projekt_pt", serde_json::json!({"art": "projekt", "name": "PiZero-Audio", "subtitle": "Netzwerklautsprecher", "version": "V1.2", "laenge": 50}), Geometry { serie: "PT", dots: 128, length: None, dpi: 180 }, 0),
+        ];
+        for (name, j, g, spread) in jobs {
+            let job: Job = serde_json::from_value(j).unwrap();
+            let r = render(&job, g, spread).unwrap();
+            for (i, m) in r.shown.iter().enumerate() {
+                std::fs::write(format!("{dir}/{name}-{i}.png"), m.png().unwrap()).unwrap();
+            }
+        }
+    }
+}

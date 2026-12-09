@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Kanban cards of variants, put together from the database and printed by the
+//! server (no browser needed): part, variant, places, supplier, maker, minimum
+//! and reorder quantity, note and the Code 128 `EL-V<variant>` that books and
+//! reorders when scanned.
+
+use super::render::{Job, KanbanRow, Layout};
+use super::{invalid, not_found};
+use crate::db::{Db, Row, RowExt, Value};
+use anyhow::Result;
+use serde::Serialize;
+
+/// A quantity as people write it here: up to three decimals, decimal comma.
+fn qty(v: f64) -> String {
+    let s = format!("{:.3}", v);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    s.replace('.', ",")
+}
+
+fn join(xs: &[Option<String>]) -> String {
+    xs.iter().flatten().map(|x| x.trim()).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// The card of a variant, as the part view lays it out (labels in German).
+pub async fn card(db: &Db, variant_id: i64) -> Result<Job> {
+    let v = super::parts::variant_rows(db, "v.ID = ?", &[Value::Int(variant_id)])
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| not_found(format!("Variante #{variant_id} nicht gefunden")))?;
+    let part_id = v.int("bauteil_id").ok_or_else(|| invalid(format!("Variante #{variant_id} hat kein Bauteil")))?;
+    let d = super::parts::part_detail(db, part_id).await?;
+    Ok(card_of(&d.bauteil, &v, &d.lager, &d.lieferanten))
+}
+
+fn card_of(part: &Row, v: &Row, lager: &[Row], offers: &[Row]) -> Job {
+    let id = v.int("id").unwrap_or(0);
+    let mine: Vec<&Row> = offers.iter().filter(|s| s.int("bauteilvariante_id") == Some(id) || s.int("bauteilvariante_id").is_none()).collect();
+    let offer = mine.iter().find(|s| s.int("bauteilvariante_id") == Some(id)).or(mine.first());
+    // compartment first: a long box name is cut at the end, not the compartment
+    let places: Vec<String> = lager
+        .iter()
+        .filter(|e| e.int("bauteilvariante_id") == Some(id))
+        .map(|e| {
+            let fach = e.text("lagernr").filter(|n| !n.trim().is_empty()).map(|n| format!("Fach {}", n.trim()));
+            join(&[fach, Some(e.text("kiste").unwrap_or_else(|| "Ohne Kiste".into()))])
+        })
+        .collect();
+    let gehause = v.text("gehause").filter(|g| Some(g) != v.text("bezeichnung").as_ref());
+    let supplier = offer
+        .map(|o| join(&[o.text("lieferant"), o.text("bestellnr"), o.float("vpemenge").filter(|n| *n > 1.0).map(|n| format!("VPE {}", qty(n)))]))
+        .unwrap_or_default();
+    let pos = |k: &str| v.float(k).filter(|n| *n > 0.0).map(qty).unwrap_or_default();
+    let row = |l: &str, val: String, short: &str| KanbanRow(l.into(), val, Some(short.into()));
+    // most important first: a small card shows what fits from the top
+    let rows = vec![
+        // the variant (colour, value, package) tells cards of one part apart
+        row("Variante", join(&[v.text("bezeichnung"), gehause]), "Var."),
+        row("Lager", places.join(", "), "Lager"),
+        row("Lieferant", supplier, "Lief."),
+        row("Hersteller", join(&[v.text("hersteller"), v.text("artikelnr")]), "Herst."),
+        row("Mindestmenge", pos("menge_min"), "Min."),
+        row("Bestellmenge", pos("mengebestellen"), "Best."),
+    ];
+    let note = [part.text("beschreibung"), v.text("bemerkung")].into_iter().flatten().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+    Job {
+        layout: Layout::Kanban { title: part.text("bezeichnung").unwrap_or_default(), rows, note, code: format!("EL-V{id}") },
+        umriss: None,
+        laenge: None,
+        ausrichtung: None,
+    }
+}
+
+/// Where and how a card is printed: the printer given, else the one meant for
+/// Kanban cards, else the one holding the card's medium, else the first; the
+/// medium given, else the card's saved one, else the printer's own. Frame and
+/// length come from the card's saved label.
+pub struct Setup {
+    pub drucker_id: i64,
+    pub medium_id: Option<i64>,
+}
+
+async fn setup(db: &Db, variant_id: i64, printer: Option<i64>, medium: Option<i64>, job: &mut Job) -> Result<Setup> {
+    let label = super::printers::labels(db, "bauteilvariante", variant_id).await?.into_iter().find(|l| l.text("art").as_deref() == Some("kanban"));
+    if let Some(l) = &label {
+        job.umriss = l.int("umriss").map(|u| u != 0);
+        job.laenge = l.float("hoehe").filter(|h| *h > 0.0);
+    }
+    let saved = label.as_ref().and_then(|l| l.int("medium_id"));
+    let all = super::printers::printers(db).await?;
+    if let Some(p) = printer {
+        match all.iter().find(|r| r.int("id") == Some(p)) {
+            None => return Err(super::not_found(format!("Drucker #{p} nicht gefunden"))),
+            Some(r) if r.int("aktiv") == Some(0) => return Err(invalid(format!("Drucker {} ist abgeschaltet (Einstellungen)", r.text("bezeichnung").unwrap_or_default()))),
+            _ => {}
+        }
+    }
+    let printers: Vec<Row> = all.into_iter().filter(|p| p.int("aktiv") != Some(0)).collect();
+    let drucker_id = match printer {
+        Some(p) => p,
+        None => printers
+            .iter()
+            .find(|p| p.text("verwendung").as_deref() == Some("kanban"))
+            .or_else(|| printers.iter().find(|p| saved.is_some() && p.int("medium_id") == saved))
+            .or(printers.first())
+            .and_then(|p| p.int("id"))
+            .ok_or_else(|| invalid("Kein Drucker eingerichtet"))?,
+    };
+    // the saved medium only on a printer that holds it (or has none set up),
+    // whether the printer was asked for or found
+    let own = printers.iter().find(|p| p.int("id") == Some(drucker_id)).and_then(|p| p.int("medium_id"));
+    let saved = saved.filter(|m| own.is_none() || own == Some(*m));
+    let medium_id = medium.or(saved).or(own);
+    Ok(Setup { drucker_id, medium_id })
+}
+
+#[derive(Debug, Serialize)]
+pub struct Printed {
+    pub variante_id: i64,
+    pub ok: bool,
+    pub meldung: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnung: Option<String>,
+}
+
+/// Prints the cards of the variants given, one after the other. A card that
+/// fails (wrong medium loaded, printer off) is reported, the others still go.
+pub async fn print(db: &Db, variant_ids: &[i64], printer: Option<i64>, medium: Option<i64>, copies: Option<i64>) -> Result<Vec<Printed>> {
+    if variant_ids.is_empty() {
+        return Err(invalid("Welche Varianten? variant_ids angeben"));
+    }
+    if variant_ids.len() > 100 {
+        return Err(invalid("Höchstens 100 Karten in einem Auftrag"));
+    }
+    let mut out = Vec::new();
+    for &vid in variant_ids {
+        let r = async {
+            let mut job = card(db, vid).await?;
+            let s = setup(db, vid, printer, medium, &mut job).await?;
+            let req = super::printers::PrintRequest {
+                drucker_id: s.drucker_id,
+                medium_id: s.medium_id,
+                tabelle: None,
+                ref_id: None,
+                art: None,
+                copies,
+                schnitt: None,
+                schnitt_alle: None,
+                halbschnitt: false,
+                etikett: job,
+            };
+            super::printers::print(db, &req).await
+        }
+        .await;
+        out.push(match r {
+            Ok(rep) => Printed { variante_id: vid, ok: true, meldung: rep.meldung, warnung: rep.warnung },
+            Err(e) => Printed { variante_id: vid, ok: false, meldung: format!("{:#}", crate::db::user_error(e)), warnung: None },
+        });
+    }
+    Ok(out)
+}
+
+/// The card of a variant drawn for the medium it would be printed on, without
+/// printing: the PNG preview.
+pub async fn preview(db: &Db, variant_id: i64, printer: Option<i64>, medium: Option<i64>) -> Result<super::printers::Preview> {
+    let mut job = card(db, variant_id).await?;
+    let s = setup(db, variant_id, printer, medium, &mut job).await?;
+    let m = s.medium_id.ok_or_else(|| invalid("Welches Medium? medium_id angeben oder dem Drucker bzw. der Karte ein Medium zuordnen"))?;
+    super::printers::preview(db, m, &job).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data;
+
+    #[test]
+    fn quantities() {
+        assert_eq!(qty(10.0), "10");
+        assert_eq!(qty(2.5), "2,5");
+        assert_eq!(qty(0.125), "0,125");
+    }
+
+    #[test]
+    fn card_rows() {
+        let part = data! {"bezeichnung" => "LED 5 mm", "beschreibung" => "diffus"};
+        let v = data! {"id" => 7, "bezeichnung" => "grün", "gehause" => "THT 5 mm", "hersteller" => "Kingbright", "artikelnr" => "L-53GD", "menge_min" => 10.0, "mengebestellen" => 0.0, "bemerkung" => "20 mA"};
+        let lager = vec![data! {"bauteilvariante_id" => 7, "lagernr" => "1", "kiste" => "WORKZONE"}];
+        let offers = vec![data! {"bauteilvariante_id" => 9, "lieferant" => "Conrad"}, data! {"bauteilvariante_id" => 7, "lieferant" => "Reichelt", "bestellnr" => "LED 5-4500 GN", "vpemenge" => 10.0}];
+        let job = card_of(&part, &v, &lager, &offers);
+        let Layout::Kanban { title, rows, note, code } = job.layout else { panic!() };
+        assert_eq!((title.as_str(), code.as_str(), note.as_str()), ("LED 5 mm", "EL-V7", "diffus\n20 mA"));
+        let vals: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+        assert_eq!(vals, ["grün · THT 5 mm", "Fach 1 · WORKZONE", "Reichelt · LED 5-4500 GN · VPE 10", "Kingbright · L-53GD", "10", ""]);
+    }
+}

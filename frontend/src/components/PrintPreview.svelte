@@ -7,10 +7,10 @@
   // screen, PT tape across it. Fit to the window or about real size (1 mm = 1 mm
   // at 96 dpi). A click on a label reports the page and the dot it hit.
   import { t } from '../lib/i18n.svelte.js';
-  import { paint, mm } from '../lib/labels.js';
+  import { mm } from '../lib/labels.js';
 
   /**
-   * pages: [{ w, h, m }] in display orientation; dpi; pt: PT tape (pages run
+   * pages: [{ w, h, png }] in display orientation (png: base64, drawn by the server); dpi; pt: PT tape (pages run
    * across the screen); tapeMm: tape width; dieCut: die-cut labels (no feed
    * margin); cutEvery: a cut after every n labels (0 = none between); half: half
    * cuts; labelMm: length of a die-cut label (its print area is shorter and
@@ -40,10 +40,6 @@
   const lengthMm = $derived(pages.reduce((s, p) => s + alongMm(p), 0) * Math.max(1, copies));
   const count = $derived(pages.length * Math.max(1, copies));
 
-  function draw(node, p) {
-    paint(node, p);
-    return { update: (q) => paint(node, q) };
-  }
   function pick(e, i, p) {
     if (!onpick) return;
     const r = e.currentTarget.getBoundingClientRect();
@@ -69,14 +65,15 @@
         style:width={`${(pt ? s.w + 2 * feedMm : tape) * k}px`}
         style:height={`${(pt ? tape : alongMm(p)) * k}px`}
       >
-        <canvas
-          use:draw={p}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+        <img
+          src={`data:image/png;base64,${p.png}`}
           class:pick={!!onpick}
           style:width={`${s.w * k}px`}
           style:height={`${s.h * k}px`}
-          aria-label={`${t('print.preview')} ${i + 1}/${pages.length}`}
+          alt={`${t('print.preview')} ${i + 1}/${pages.length}`}
           onclick={(e) => pick(e, i, p)}
-        ></canvas>
+        />
       </div>
     {/each}
   </div>
@@ -102,9 +99,9 @@
     flex: none; display: flex; align-items: center; justify-content: center;
     background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.18);
   }
-  canvas { display: block; image-rendering: pixelated; }
-  canvas.pick { cursor: pointer; }
-  canvas.pick:hover { outline: 2px solid var(--accent, #3b6ea5); outline-offset: 1px; }
+  img { display: block; image-rendering: pixelated; }
+  img.pick { cursor: pointer; }
+  img.pick:hover { outline: 2px solid var(--accent, #3b6ea5); outline-offset: 1px; }
   /* where the printer cuts */
   .cut { flex: none; align-self: stretch; height: 0; border-top: 2px dashed var(--red, #c62828); margin: 4px 0; }
   .cut.pt { width: 0; height: auto; border-top: 0; border-left: 2px dashed var(--red, #c62828); margin: 0 4px; }

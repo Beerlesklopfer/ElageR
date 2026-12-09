@@ -2,8 +2,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Print the labels of a box (front label, contents list for the lid, compartment
-  // labels), a project or the Kanban card of a variant. The labels are drawn at the printer's resolution for the
-  // medium it reports; the print preview shows every page as it comes out. Before
+  // labels), a project or the Kanban card of a variant. The server draws the labels
+  // at the printer's resolution for the medium chosen (the same drawing the AI
+  // prints with); the print preview shows every page as it comes out. Before
   // printing the server checks that the medium set up for this label is loaded.
   import { untrack, tick } from 'svelte';
   import Modal from './Modal.svelte';
@@ -11,7 +12,7 @@
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
-  import { singlePage, fachPages, maskOf, dilate, thin, rotate, bitsOf, thickening, dots, mm } from '../lib/labels.js';
+  import { dots, mm } from '../lib/labels.js';
 
   /**
    * kind: 'kiste' | 'inhalt' | 'fach' | 'projekt' | 'kanban'; owner: { tabelle, id };
@@ -51,8 +52,7 @@
   let cutN = $state(2);
   let halfCut = $state(false);
   let picked = $state([]);
-  // the job: what is sent (thinned by what the server thickens) and what comes out
-  let send = $state.raw([]);
+  // the preview pages from the server ({ w, h, png }) as the printer prints them
   let shown = $state.raw([]);
   let cellAt = []; // fach: where each printed cell sits, for picking in the preview
   let side = $state();
@@ -87,7 +87,6 @@
       area = null;
       mediumSel = null;
       marea = null;
-      send = [];
       shown = [];
       init();
     });
@@ -166,7 +165,6 @@
   // half cuts between labels on one strip (auto cut off), see the server
   const halfOn = $derived(canHalf && halfCut && cutMode !== 'jedes' && cutMode !== 'alle');
   const cutEvery = $derived(cutMode === 'jedes' ? 1 : cutMode === 'alle' ? Math.min(255, Math.max(1, Math.round(Number(cutN) || 1))) : 0);
-  const thick = $derived(thickening(media.find((m) => m.id === mediumId)));
   // the choice: all media grouped as in the catalogue (series, then kind), by width and length
   const KINDS = ['endlos', 'gestanzt', 'rund', 'tze', 'hse'];
   const kindRank = (a) => { const i = KINDS.indexOf((a ?? '').toLowerCase()); return i < 0 ? KINDS.length : i; };
@@ -194,41 +192,45 @@
   let drawing = $state(false);
   let warning = $state(null); // the layout does not fit (e.g. card too small for its code)
 
-  // draw the job whenever texts, sizes or the medium change; typing is let settle
-  // for a moment, since every page is drawn, thinned and thickened again
+  // the label as the server draws it: layout, texts, frame, length, orientation
+  function jobOf() {
+    if (fach) return { art: 'fach', cells: $state.snapshot(cells), fw: mmIn(fw, 27), fh: mmIn(fh, 12), turn: series && turn, umriss: outline };
+    return {
+      ...$state.snapshot(v),
+      art: kind,
+      umriss: outline,
+      laenge: geo?.length ? null : mmIn(lengthMm, 25),
+      ausrichtung: alongText ? 'laengs' : 'quer',
+    };
+  }
+
+  // the preview whenever texts, sizes or the medium change; typing is let settle
+  // for a moment, the server draws every page again
+  let pseq = 0;
+  let previewError = $state(null); // the preview could not be drawn (kept apart from print errors)
   $effect(() => {
-    if (!geo || !across) { send = []; shown = []; warning = null; return; }
-    const r = thick;
-    const g = geo;
-    const job = fach
-      ? { cells: $state.snapshot(cells), fw: mmIn(fw, 27), fh: mmIn(fh, 12), turn: series && turn && !pt && !g.length, outline }
-      : { opts: { ...$state.snapshot(v), frame: outline, outline, spread: r } };
-    const dims = { across, along, pt, turnCard: !fach && !pt && alongText };
+    if (!geo || !across || mediumId == null) { ++pseq; shown = []; cellAt = []; warning = null; previewError = null; drawing = false; return; }
+    const job = jobOf();
+    const id = mediumId;
+    const n = ++pseq;
     drawing = true;
-    const timer = setTimeout(() => {
-      let canvases;
-      if (fach) {
-        const laid = fachPages(job.cells, { across: dims.across, dpi: g.dpi, pt: dims.pt, dieLength: g.length, fw: job.fw, fh: job.fh, turn: job.turn, outline: job.outline });
-        canvases = laid.pages;
-        cellAt = laid.at;
-      } else {
-        // PT tapes are narrow: the label is drawn along the tape; a Kanban card on
-        // QL lies with its long side across the text too (turned on narrow rolls)
-        canvases = [dims.pt || dims.turnCard ? singlePage(kind, dims.along, dims.across, g.dpi, job.opts) : singlePage(kind, dims.across, dims.along, g.dpi, job.opts)];
+    const timer = setTimeout(async () => {
+      try {
+        const r = await api.post(`/printers/media/${id}/preview`, job);
+        if (n !== pseq) return;
+        shown = r.seiten.map((p) => ({ w: p.width, h: p.height, png: p.png }));
+        cellAt = r.at ?? [];
+        warning = r.warnung ? t('kanban.too_small') : null;
+        previewError = null;
+      } catch (e) {
+        if (n !== pseq) return;
+        shown = [];
         cellAt = [];
+        previewError = e.message;
+      } finally {
+        if (n === pseq) drawing = false;
       }
-      // the server thickens strokes for pale media: send them thinner by as much,
-      // and preview what comes out of the printer
-      const drawn = canvases.map(maskOf);
-      warning = drawn.some((d) => d.warn === 'barcode') ? t('kanban.too_small') : null;
-      const out = r ? drawn.map((d) => thin(d, r)) : drawn;
-      const seen = r ? out.map((m) => dilate(m, r)) : drawn;
-      // a turned card is laid across the head only now (thinning keeps the
-      // barcode's rectangle, which is given upright)
-      send = dims.turnCard ? out.map(rotate) : out;
-      shown = dims.turnCard ? seen.map(rotate) : seen;
-      drawing = false;
-    }, 150);
+    }, 200);
     return () => clearTimeout(timer);
   });
 
@@ -253,7 +255,7 @@
       const body = {
         drucker_id: printerId,
         copies: Math.min(50, Math.max(1, Math.round(Number(copies) || 1))),
-        pages: send.map((m) => bitsOf(pt ? rotate(m) : m)),
+        etikett: jobOf(),
         schnitt: cutMode,
         ...(cutMode === 'alle' ? { schnitt_alle: cutEvery } : {}),
         halbschnitt: halfOn,
@@ -308,6 +310,7 @@
       {#if mediumError}<p class="small bad">{mediumError}</p>{/if}
       {#if check}<p class="small" class:good={check.ok} class:bad={!check.ok}>{check.meldung}</p>{/if}
       {#if warning}<p class="small bad">{warning}</p>{/if}
+      {#if previewError}<p class="small bad">{previewError}</p>{/if}
 
       {#each fields as [k, l] (k)}
         <label>{l}<input type="text" bind:value={v[k]} /></label>
@@ -386,7 +389,7 @@
   {#if error}<p class="bad">{error}</p>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (open = false)}>{t('common.cancel')}</button>
-    <button class="btn primary" onclick={print} disabled={busy || drawing || !!warning || !geo || !printerId || !mediumId || !send.length || !check?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
+    <button class="btn primary" onclick={print} disabled={busy || drawing || !!warning || !geo || !printerId || !mediumId || !shown.length || !check?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
   {/snippet}
 </Modal>
 

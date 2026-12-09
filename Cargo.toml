@@ -44,6 +44,8 @@ konnect-sexp = { git = "https://github.com/mixelpixx/Konnect", rev = "9488e5f097
 nusb = "0.2.9"
 serialport = { version = "4.10.1", default-features = false }
 mdns-sd = "0.22.1"
+ab_glyph = "0.2"
+png = "0.18"
 
 # Detaching from the terminal (setsid) for background operation
 [target.'cfg(unix)'.dependencies]
