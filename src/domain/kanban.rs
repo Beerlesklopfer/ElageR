@@ -178,8 +178,9 @@ pub struct Printed {
 }
 
 /// Prints the cards of the variants given. Cards going to the same label
-/// printer and medium are sent as one job over one connection: a printer busy
-/// with the first cards would refuse each further connection. A card that
+/// printer and medium are sent as one job over one connection (at most 500
+/// labels; copies come card by card): a printer busy with the first cards would
+/// refuse each further connection. A card that
 /// cannot be set up (variant gone, printer off) is reported, the others still go.
 pub async fn print(db: &Db, variant_ids: &[i64], printer: Option<i64>, medium: Option<i64>, copies: Option<i64>) -> Result<Vec<Printed>> {
     if variant_ids.is_empty() {
@@ -188,6 +189,7 @@ pub async fn print(db: &Db, variant_ids: &[i64], printer: Option<i64>, medium: O
     if variant_ids.len() > 100 {
         return Err(invalid("Höchstens 100 Karten in einem Auftrag"));
     }
+    let n = copies.unwrap_or(1).clamp(1, 50) as usize;
     let mut out: Vec<Option<Printed>> = Vec::new();
     // consecutive cards with the same printer and medium: (setup, [(index, variant, job)])
     let mut groups: Vec<(Setup, Vec<(usize, i64, Job)>)> = Vec::new();
@@ -203,14 +205,17 @@ pub async fn print(db: &Db, variant_ids: &[i64], printer: Option<i64>, medium: O
         match r {
             Err(e) => out[i] = Some(Printed { variante_id: vid, ok: false, meldung: format!("{:#}", crate::db::user_error(e)), warnung: None }),
             // a sheet printer: each card on its own (a page each)
+            // copies card by card (A A B B), and at most 500 labels a job
             Ok((s, job)) => match groups.last_mut() {
-                Some((g, cards)) if !s.blatt && !g.blatt && g.drucker_id == s.drucker_id && g.medium_id == s.medium_id => cards.push((i, vid, job)),
+                Some((g, cards)) if !s.blatt && !g.blatt && g.drucker_id == s.drucker_id && g.medium_id == s.medium_id && (cards.len() + 1) * n <= 500 => cards.push((i, vid, job)),
                 _ => groups.push((s, vec![(i, vid, job)])),
             },
         }
     }
     for (s, cards) in groups {
-        let mut jobs = cards.iter().map(|c| c.2.clone());
+        // a sheet printer prints the copies of its one card itself
+        let (each, copies) = if s.blatt { (1, copies) } else { (n, None) };
+        let mut jobs = cards.iter().flat_map(|c| std::iter::repeat_n(c.2.clone(), each));
         let first = jobs.next().expect("a group has a card");
         let req = super::printers::PrintRequest {
             drucker_id: s.drucker_id,

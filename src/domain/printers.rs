@@ -290,6 +290,17 @@ pub enum Conn {
 impl Conn {
     /// Opens the connection described by (`anschluss`, `adresse`).
     pub fn open(anschluss: &str, adresse: &str) -> Result<Conn> {
+        Self::open_for(anschluss, adresse, Duration::ZERO)
+    }
+
+    /// Opens the connection for a job: a network printer that refuses while it
+    /// prints an earlier job is waited for up to `BUSY_WAIT` (a status request
+    /// does not wait: there a refusal means nothing listens).
+    pub fn open_waiting(anschluss: &str, adresse: &str) -> Result<Conn> {
+        Self::open_for(anschluss, adresse, BUSY_WAIT)
+    }
+
+    fn open_for(anschluss: &str, adresse: &str, busy_wait: Duration) -> Result<Conn> {
         let adresse = adresse.trim();
         if adresse.is_empty() {
             bail!("Adresse des Druckers fehlt");
@@ -332,7 +343,7 @@ impl Conn {
                     .next()
                     .ok_or_else(|| anyhow!("Adresse {target} ist nicht auflösbar"))?;
                 // a QL busy printing refuses new connections: wait for it
-                let deadline = Instant::now() + BUSY_WAIT;
+                let deadline = Instant::now() + busy_wait;
                 let s = loop {
                     match std::net::TcpStream::connect_timeout(&addr, TIMEOUT) {
                         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
@@ -1578,7 +1589,7 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     .map_err(|e| invalid(format!("{e:#}")))?;
     let (anschluss, adresse) = (text(&p, "anschluss").unwrap_or_default(), text(&p, "adresse").unwrap_or_default());
     let bytes = job.len();
-    tokio::task::spawn_blocking(move || Conn::open(&anschluss, &adresse)?.send(&job))
+    tokio::task::spawn_blocking(move || Conn::open_waiting(&anschluss, &adresse)?.send(&job))
         .await?
         .map_err(|e| invalid(format!("Senden an den Drucker fehlgeschlagen: {e:#}")))?;
     let name = text(&p, "bezeichnung").unwrap_or_default();
@@ -1762,7 +1773,6 @@ mod tests {
         }
     }
 
-    /// Where a label goes: Verwendung checked, the saved printer, never a guess.
     #[test]
     fn busy_printer_is_waited_for() {
         // a port that refuses at first (nothing listens), then accepts: as a QL
@@ -1777,13 +1787,19 @@ mod tests {
             got
         });
         let t = Instant::now();
-        let mut conn = Conn::open("netz", &format!("127.0.0.1:{port}")).unwrap();
+        let mut conn = Conn::open_waiting("netz", &format!("127.0.0.1:{port}")).unwrap();
         conn.send(b"job").unwrap();
         drop(conn);
         assert_eq!(later.join().unwrap(), b"job");
         assert!(t.elapsed() >= Duration::from_secs(1));
+        // a status request does not wait: refused at once
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let t = Instant::now();
+        assert!(Conn::open("netz", &format!("127.0.0.1:{free}")).is_err());
+        assert!(t.elapsed() < Duration::from_secs(2));
     }
 
+    /// Where a label goes: Verwendung checked, the saved printer, never a guess.
     #[tokio::test]
     async fn target_printer_and_usage() {
         let dir = tempfile::tempdir().unwrap();
