@@ -4,6 +4,16 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Zieldrucker je Etikett und je Etikettenart, großer Deckel auf ganzer Seite (PR `feat/deckel-gross`)
+
+- **Kein Etikett landet mehr zufällig auf dem Bürodrucker.** Bisher nahm ElageR ohne Angabe den ersten Drucker der Liste, und eine Kanban-Karte kam als A4-Seite aus dem Laser. Jetzt gilt: der gewählte Drucker, sonst der beim Etikett gemerkte, sonst der für die Etikettenart eingetragene, sonst eine klare Meldung.
+  - **Je Etikettenart:** „Verwendung“ eines Druckers ist eine Auswahl von Etikettenarten (Inhaltsliste, Kistenetikett, Fachetiketten, Projektetikett, Geräteschild, Kanban-Karte). Jede Art gehört zu höchstens einem Drucker. Unbekannte Arten werden abgelehnt.
+  - **Je Etikett:** Der Druckdialog merkt den Drucker zusammen mit Medium und Einstellungen, auf dem Bürodrucker nur den Drucker. Erweiterung v8: `elager_etikett.Drucker_ID`. Die KI-Werkzeuge `set_label` (`printer_id`, jetzt auch für Kanban-Karten mit `variant_id`) und `list_labels` kennen ihn.
+  - Ist für eine Art nichts festgelegt, wählt der Druckdialog keinen Drucker vor und sagt, wo man ihn einträgt.
+- **Deckel größer als das Papier** (z. B. WORKZONE-Koffer 455 × 355 mm): Die Inhaltsliste füllt die ganze bedruckbare Fläche von A4 quer, mit Umriss, statt abgelehnt zu werden. Die Vorschau warnt „verkleinert“.
+- Nach dem Review: Wird ein Drucker gelöscht, verlieren seine Etiketten den Verweis (eine neu vergebene Nummer übernimmt sie nicht). Der Druckdialog merkt den Drucker nur, wenn er vom eingetragenen abweicht; ein abgeschalteter gemerkter Drucker fällt auf den eingetragenen zurück. Ein gemerktes Band gilt auch dann, wenn beim Drucker versehentlich Papier eingetragen ist. Die Verwendung wird beim Speichern gegen alle Drucker gesperrt geprüft. Alte, unbekannte Werte der Verwendung werden angezeigt.
+- Aus dem Review von PR #48: Ein beim Etikettendrucker versehentlich eingetragenes Papier wird nicht als Band genommen; der Druckdialog erkennt PT-Bänder auch bei Serie mit Leerzeichen oder Kleinschreibung; Test, dass Papier nie an einen Etikettendrucker geht.
+
 ### 2026-12-09 – Schriftlizenz vollständig, Nacharbeiten an Kistenarten und Blattdruck (PR `fix/etiketten-nacharbeit`)
 
 - Lizenz der eingebetteten Schriften DejaVu Sans vollständig: neben Bitstream Vera auch die Arev-Lizenz (Glyphen von Tavmjong Bah). Der Text kommt aus dem DejaVu-Projekt: `assets/fonts/LICENSE`, `LICENSES/LicenseRef-Arev.txt`; `REUSE.toml` lautet jetzt `Bitstream-Vera AND LicenseRef-Arev`. Das README nennt die Schriften.

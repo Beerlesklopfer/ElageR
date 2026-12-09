@@ -24,7 +24,7 @@
 pub mod raster;
 
 use super::invalid;
-use crate::db::{Db, Row, Value};
+use crate::db::{Db, Row, RowExt, Value};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -1017,6 +1017,68 @@ pub async fn status(db: &Db, anschluss: &str, adresse: &str) -> Result<StatusRep
 pub const LABEL_OWNERS: [(&str, &[&str]); 3] =
     [("kiste", &["inhalt", "kiste", "fach"]), ("projekt", &["projekt", "geraet"]), ("bauteilvariante", &["kanban"])];
 
+/// Every kind of label, in the order the settings show them.
+pub fn label_kinds() -> impl Iterator<Item = &'static str> {
+    LABEL_OWNERS.iter().flat_map(|(_, k)| k.iter().copied())
+}
+
+/// The kinds of label a printer is meant for (`Verwendung`, comma separated).
+fn usage_of(row: &Row) -> impl Iterator<Item = String> + '_ {
+    row.text("verwendung").unwrap_or_default().split([',', ';', ' ']).map(|k| k.trim().to_lowercase()).filter(|k| !k.is_empty()).collect::<Vec<_>>().into_iter()
+}
+
+/// Whether a printer is meant for labels of kind `art`.
+pub fn meant_for(row: &Row, art: &str) -> bool {
+    usage_of(row).any(|k| k == art)
+}
+
+/// `Verwendung` as entered, stored checked: known kinds, comma separated, each
+/// kind on one printer only (else a label would go to either).
+pub(crate) async fn check_usage(tx: &mut crate::db::Tx, id: Option<i64>, data: &mut crate::db::crud::Data) -> Result<()> {
+    let Some(v) = data.get("verwendung") else { return Ok(()) };
+    let mut kinds: Vec<String> = Vec::new();
+    for k in v.to_text().unwrap_or_default().split([',', ';', ' ']).map(|k| k.trim().to_lowercase()).filter(|k| !k.is_empty()) {
+        if !label_kinds().any(|l| l == k) {
+            return Err(invalid(format!("Verwendung: '{k}' ist keine Etikettenart ({})", label_kinds().collect::<Vec<_>>().join(", "))));
+        }
+        if !kinds.contains(&k) {
+            kinds.push(k);
+        }
+    }
+    // in the settings' order
+    kinds.sort_by_key(|k| label_kinds().position(|l| l == k));
+    // all printers locked: one getting its first kind meanwhile is seen too
+    let others: Vec<Row> = crate::db::crud::lock_where(tx, "elager_drucker", "ID IS NOT NULL", &[]).await?.into_iter().filter(|o| o.int("id") != id).collect();
+    for k in &kinds {
+        if let Some(o) = others.iter().find(|o| meant_for(o, k)) {
+            return Err(super::conflict(format!(
+                "Für {} ist schon der Drucker „{}“ eingetragen – dort zuerst abwählen",
+                kind_name(k),
+                o.text("bezeichnung").unwrap_or_default()
+            )));
+        }
+    }
+    data.insert("verwendung".into(), if kinds.is_empty() { Value::Null } else { Value::Text(kinds.join(",")) });
+    Ok(())
+}
+
+/// The printer a label of kind `art` goes to when none is asked for: the one
+/// saved with the label, else the one meant for its kind. Never a guess: an
+/// office printer picked by chance would print a sheet of paper.
+pub(crate) fn target(printers: &[Row], art: &str, saved: Option<i64>) -> Result<i64> {
+    let active = |p: &&Row| p.int("aktiv") != Some(0);
+    // a saved printer switched off or removed since: the one meant for the kind
+    if let Some(p) = saved.and_then(|id| printers.iter().filter(active).find(|p| p.int("id") == Some(id))) {
+        return p.int("id").ok_or_else(|| anyhow!("Drucker ohne ID"));
+    }
+    printers.iter().filter(active).find(|p| meant_for(p, art)).and_then(|p| p.int("id")).ok_or_else(|| {
+        invalid(format!(
+            "Für {} ist kein Drucker festgelegt: in den Einstellungen → Etiketten beim Drucker unter Verwendung eintragen oder im Druckdialog wählen und merken",
+            kind_name(art)
+        ))
+    })
+}
+
 /// The kind of label with its article, as it stands in a sentence
 /// („für das Inhaltsetikett“, „für die Kanban-Karte“).
 fn kind_name(art: &str) -> &'static str {
@@ -1061,12 +1123,20 @@ fn check_kind(tabelle: &str, art: Option<&str>) -> Result<()> {
 pub async fn labels(db: &Db, tabelle: &str, ref_id: i64) -> Result<Vec<Row>> {
     need_label_table(db).await?;
     check_kind(tabelle, None)?;
+    // the label's printer from v8 on (a read-only older database lacks the column)
+    let (printer, join) = if db.schema().await.has_col("elager_etikett", "Drucker_ID") {
+        ("e.Drucker_ID, d.Bezeichnung AS drucker", "LEFT JOIN elager_drucker d ON d.ID = e.Drucker_ID")
+    } else {
+        ("NULL AS drucker_id, NULL AS drucker", "")
+    };
     db.query(
         "SELECT e.ID, e.Tabelle, e.Ref_ID, e.Art, e.Medium_ID, m.Bezeichnung AS medium, m.Serie, m.Breite AS medium_breite, \
-         m.Laenge AS medium_laenge, e.Umriss, e.Breite, e.Hoehe, e.Info FROM elager_etikett e \
+         m.Laenge AS medium_laenge, e.Umriss, e.Breite, e.Hoehe, e.Info, {printer} FROM elager_etikett e {join} \
          LEFT JOIN elager_medium m ON m.ID = e.Medium_ID WHERE e.Tabelle = ? AND e.Ref_ID = ? \
          AND COALESCE(e.Ref_GUID, '') = COALESCE((SELECT o.IDGUID FROM {tabelle} o WHERE o.ID = ?), '') ORDER BY e.Art"
             .replace("{tabelle}", tabelle)
+            .replace("{printer}", printer)
+            .replace("{join}", join)
             .as_str(),
         &[Value::Text(tabelle.into()), Value::Int(ref_id), Value::Int(ref_id)],
     )
@@ -1087,6 +1157,9 @@ pub struct LabelInput {
     pub hoehe: Option<Option<f64>>,
     #[serde(default, deserialize_with = "some")]
     pub info: Option<Option<String>>,
+    /// The printer the label goes to (v8)
+    #[serde(default, deserialize_with = "some")]
+    pub drucker_id: Option<Option<i64>>,
 }
 
 /// A present field (also `null`) becomes `Some(..)`, an absent one stays `None`.
@@ -1122,8 +1195,21 @@ pub async fn save_label(db: &Db, actor: &super::Actor, tabelle: &str, ref_id: i6
             return Err(super::not_found(format!("Medium #{m} nicht gefunden")));
         }
     }
+    if let Some(Some(p)) = input.drucker_id {
+        if !tx.schema.has_col("elager_etikett", "Drucker_ID") {
+            return Err(invalid("Den Drucker eines Etiketts kennt erst die ElageR-Erweiterung v8"));
+        }
+        if crate::db::crud::lock_ref(&mut tx, "elager_drucker", p).await?.is_none() {
+            return Err(super::not_found(format!("Drucker #{p} nicht gefunden")));
+        }
+    }
     let mut d = crate::db::crud::Data::new();
     let opt = |v: Option<Value>| v.unwrap_or(Value::Null);
+    if let Some(v) = input.drucker_id {
+        if tx.schema.has_col("elager_etikett", "Drucker_ID") {
+            d.insert("drucker_id".into(), opt(v.map(Value::Int)));
+        }
+    }
     if let Some(v) = input.medium_id {
         d.insert("medium_id".into(), opt(v.map(Value::Int)));
     }
@@ -1491,6 +1577,7 @@ async fn render_blocking(job: super::render::Job, serie: String, dots: u32, leng
 pub(crate) fn warning_text(w: &str) -> String {
     match w {
         "barcode" => "Die Karte ist für Text und Barcode zu klein: Barcode ohne ausreichende Ruhezone oder Zeilen weggelassen – längeres oder breiteres Medium wählen".into(),
+        super::sheet::SHRUNK => "Größer als das Papier: auf die ganze Seite (quer) verkleinert, mit Umriss".into(),
         w => w.into(),
     }
 }
@@ -1651,6 +1738,68 @@ mod tests {
             super::super::misc::generic_delete(&db, &actor, "elager_drucker", p).await.unwrap();
             super::super::misc::generic_delete(&db, &actor, "elager_medium", m).await.unwrap();
         }
+    }
+
+    /// Where a label goes: Verwendung checked, the saved printer, never a guess.
+    #[tokio::test]
+    async fn target_printer_and_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        for st in crate::db::ddl::label_statements(db.backend) {
+            let r = db.execute_raw(&st).await;
+            assert!(r.is_ok() || st.starts_with(crate::db::ddl::TRY), "{st}: {r:?}");
+        }
+        db.reload_schema().await.unwrap();
+        let actor = super::super::Actor::new("test");
+        let save = |id: Option<i64>, v: serde_json::Value| {
+            let (db, actor) = (db.clone(), actor.clone());
+            async move { super::super::misc::generic_save(&db, &actor, "elager_drucker", id, crate::db::crud::data_from_json(&v).unwrap()).await }
+        };
+        let laser = save(None, serde_json::json!({"bezeichnung": "Laser", "serie": "A4", "anschluss": "cups", "adresse": "Q", "aktiv": 1, "verwendung": "Inhalt"})).await.unwrap();
+        let ql = save(None, serde_json::json!({"bezeichnung": "QL", "serie": "QL", "anschluss": "netz", "adresse": "192.0.2.1", "aktiv": 1})).await.unwrap();
+        // stored checked: known kinds, lower case, in order, once
+        let ql_use = save(Some(ql), serde_json::json!({"verwendung": "kanban; fach,kanban kiste"})).await;
+        assert!(ql_use.is_ok());
+        let row = crate::db::crud::get(&db, "elager_drucker", ql).await.unwrap().unwrap();
+        assert_eq!(row.text("verwendung").as_deref(), Some("kiste,fach,kanban"));
+        assert!(save(Some(ql), serde_json::json!({"verwendung": "bauteil"})).await.err().is_some_and(|e| e.to_string().contains("keine Etikettenart")));
+        // a kind on one printer only
+        assert!(save(Some(ql), serde_json::json!({"verwendung": "kanban,inhalt"})).await.err().is_some_and(|e| e.to_string().contains("Laser")));
+        // the laser keeps its own kind when saved again
+        assert!(save(Some(laser), serde_json::json!({"verwendung": "inhalt"})).await.is_ok());
+
+        let all = printers(&db).await.unwrap();
+        assert_eq!(target(&all, "kanban", None).unwrap(), ql);
+        assert_eq!(target(&all, "inhalt", None).unwrap(), laser);
+        // saved with the label: that one, even against the kind
+        assert_eq!(target(&all, "kanban", Some(laser)).unwrap(), laser);
+        // a saved printer removed since: the one meant for the kind
+        assert_eq!(target(&all, "kanban", Some(9999)).unwrap(), ql);
+        // nothing meant for it: an error, never the first printer
+        assert!(target(&all, "projekt", None).err().is_some_and(|e| e.to_string().contains("kein Drucker festgelegt")));
+        // switched off: not taken, a saved one falls back to the one meant for the kind
+        save(Some(ql), serde_json::json!({"aktiv": 0})).await.unwrap();
+        let all = printers(&db).await.unwrap();
+        assert!(target(&all, "kanban", None).is_err());
+        assert!(target(&all, "kanban", Some(ql)).is_err());
+        assert_eq!(target(&all, "inhalt", Some(ql)).unwrap(), laser);
+
+        // the label keeps its printer; null clears it
+        let mut tx = db.begin("test").await.unwrap();
+        let b = crate::db::crud::insert(&mut tx, "bauteil", &crate::data! {"tree_typ_id" => 0, "bezeichnung" => "R"}).await.unwrap();
+        let v = crate::db::crud::insert(&mut tx, "bauteilvariante", &crate::data! {"bauteil_id" => b, "bezeichnung" => "0603"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let input = |v: serde_json::Value| serde_json::from_value::<LabelInput>(v).unwrap();
+        save_label(&db, &actor, "bauteilvariante", v, "kanban", input(serde_json::json!({"drucker_id": ql}))).await.unwrap();
+        let l = labels(&db, "bauteilvariante", v).await.unwrap();
+        assert_eq!((l[0].int("drucker_id"), l[0].text("drucker").as_deref()), (Some(ql), Some("QL")));
+        assert!(save_label(&db, &actor, "bauteilvariante", v, "kanban", input(serde_json::json!({"drucker_id": 9999}))).await.is_err());
+        save_label(&db, &actor, "bauteilvariante", v, "kanban", input(serde_json::json!({"drucker_id": null}))).await.unwrap();
+        assert_eq!(labels(&db, "bauteilvariante", v).await.unwrap()[0].int("drucker_id"), None);
+        // deleting the printer frees its labels: a new printer with the same ID gets none
+        save_label(&db, &actor, "bauteilvariante", v, "kanban", input(serde_json::json!({"drucker_id": ql}))).await.unwrap();
+        super::super::misc::generic_delete(&db, &actor, "elager_drucker", ql).await.unwrap();
+        assert_eq!(labels(&db, "bauteilvariante", v).await.unwrap()[0].int("drucker_id"), None);
     }
 
     /// Labels of a box and a project: upsert by kind, partial changes, wrong

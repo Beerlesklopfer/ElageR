@@ -29,7 +29,8 @@
 //! als Eindeutigkeit (alle Datenbanken gleich) und ein Trigger auf
 //! `bauteilvariante`, der beim Löschen einer Variante (auch durch EleLa) ihre
 //! Zuordnungen entfernt; v4 die Tabellen für den Etikettendruck; v5 die
-//! Druckeinstellung `Kraeftig` am Medium; v6 `elager_fachraster`; v7 `elager_kistenart`. Eine ältere Datenbank wird beim Start (nicht
+//! Druckeinstellung `Kraeftig` am Medium; v6 `elager_fachraster`; v7 `elager_kistenart`; v8 der Zieldrucker
+//! `Drucker_ID` eines gespeicherten Etiketts. Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -40,7 +41,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 7;
+pub const DDL_VERSION: i64 = 8;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -147,7 +148,8 @@ pub async fn install(db: &Db) -> Result<usize> {
 /// Raises an installed older extension to [`DDL_VERSION`] (v1 → v2: table
 /// `elager_cad` with its triggers; v2 → v3: `path_hash`, cleanup trigger; v3 → v4:
 /// the label tables; v4 → v5: `elager_medium.Kraeftig`; v5 → v6: `elager_fachraster`;
-/// v6 → v7: `elager_kistenart`, `elager_fachraster.Kistenart_ID`). Does nothing in read-only mode or without
+/// v6 → v7: `elager_kistenart`, `elager_fachraster.Kistenart_ID`; v7 → v8:
+/// `elager_etikett.Drucker_ID`). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -292,14 +294,16 @@ fn meta_upsert(backend: Backend, version: i64) -> String {
 ///
 /// `elager_drucker`: Serie, Modell (from the interface), Anschluss (usb,
 /// seriell, netz), Adresse (USB serial number, serial port, host[:port]),
-/// Medium_ID, Verwendung (fach, kiste, bauteil …), Aktiv.
+/// Medium_ID, Verwendung (the label kinds it prints, comma separated: kanban,
+/// kiste, fach …; each kind on one printer at most), Aktiv.
 ///
 /// `elager_etikett`: the labels of a box or project (Tabelle 'kiste' |
 /// 'projekt', Ref_ID, Ref_GUID = the owner's IDGUID: a label left behind by a
 /// box deleted elsewhere never shows up at a new box with the same ID), one per Art (kiste: inhalt = contents grid, kiste = box
 /// label, fach = compartment labels; projekt: projekt, geraet = device plate)
 /// with Medium_ID, Umriss (print the outline; NULL = the medium's default) and
-/// Breite/Hoehe of the label in mm (NULL = from the medium). Removed with its box.
+/// Breite/Hoehe of the label in mm (NULL = from the medium) and (v8) Drucker_ID,
+/// the printer it goes to (NULL = the one meant for its kind). Removed with its box.
 pub fn label_statements(backend: Backend) -> Vec<String> {
     let (id, real, ts) = match backend {
         Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME"),
@@ -328,8 +332,13 @@ pub fn label_statements(backend: Backend) -> Vec<String> {
         ),
         format!(
             "CREATE TABLE IF NOT EXISTS elager_etikett ({common}, Tabelle VARCHAR(20) NOT NULL, Ref_ID INTEGER NOT NULL, Ref_GUID VARCHAR(38), Art VARCHAR(20) NOT NULL, \
-             Medium_ID INTEGER, Umriss SMALLINT, Breite {real}, Hoehe {real}, Info VARCHAR(255)){cs}"
+             Medium_ID INTEGER, Umriss SMALLINT, Breite {real}, Hoehe {real}, Info VARCHAR(255), Drucker_ID INTEGER){cs}"
         ),
+        // v8: the label's printer on an older table (fails harmlessly where the column exists)
+        match backend {
+            Backend::Postgres => "ALTER TABLE elager_etikett ADD COLUMN IF NOT EXISTS Drucker_ID INTEGER".into(),
+            _ => format!("{TRY}ALTER TABLE elager_etikett ADD COLUMN Drucker_ID INTEGER"),
+        },
         // one label per owner and kind; MySQL lacks CREATE INDEX IF NOT EXISTS
         match backend {
             Backend::MySql => format!("{TRY}CREATE UNIQUE INDEX elager_etikett_ix ON elager_etikett (Tabelle, Ref_ID, Art)"),

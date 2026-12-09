@@ -74,9 +74,9 @@ fn card_of(part: &Row, v: &Row, lager: &[Row], offers: &[Row]) -> Job {
     }
 }
 
-/// Where and how a label is printed: the printer given, else the one meant for
-/// this kind of label (`verwendung`), else the one holding the label's medium,
-/// else the first; the medium given, else the label's saved one, else the
+/// Where and how a label is printed: the printer given, else the one saved
+/// with the label, else the one meant for this kind of label (`verwendung`),
+/// else none (an error, never a guess); the medium given, else the label's saved one, else the
 /// printer's own. Frame and size come from the label saved for its owner.
 pub struct Setup {
     pub drucker_id: i64,
@@ -89,6 +89,7 @@ pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i
     let art = job.layout.art();
     let label = super::printers::labels(db, tabelle, ref_id).await?.into_iter().find(|l| l.text("art").as_deref() == Some(art));
     let saved = label.as_ref().and_then(|l| l.int("medium_id"));
+    let saved_printer = label.as_ref().and_then(|l| l.int("drucker_id"));
     let all = super::printers::printers(db).await?;
     if let Some(p) = printer {
         match all.iter().find(|r| r.int("id") == Some(p)) {
@@ -97,30 +98,30 @@ pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i
             _ => {}
         }
     }
-    let printers: Vec<Row> = all.into_iter().filter(|p| p.int("aktiv") != Some(0)).collect();
+    let printers: Vec<Row> = all.iter().filter(|p| p.int("aktiv") != Some(0)).cloned().collect();
     let drucker_id = match printer {
         Some(p) => p,
-        None => printers
-            .iter()
-            .find(|p| p.text("verwendung").as_deref() == Some(art))
-            .or_else(|| printers.iter().find(|p| saved.is_some() && p.int("medium_id") == saved))
-            .or(printers.first())
-            .and_then(|p| p.int("id"))
-            .ok_or_else(|| invalid("Kein Drucker eingerichtet"))?,
+        None => super::printers::target(&all, art, saved_printer)?,
     };
+    let own = printers.iter().find(|p| p.int("id") == Some(drucker_id)).and_then(|p| p.int("medium_id"));
+    let blatt = printers.iter().find(|p| p.int("id") == Some(drucker_id)).is_some_and(super::sheet::is_sheet_printer);
+    // paper (saved for the label, or set up at the printer by mistake) does not
+    // go on a label printer
+    let tape = |m: Option<i64>| async move {
+        match m {
+            Some(m) if !blatt => Ok::<_, anyhow::Error>(
+                crate::db::crud::get(db, "elager_medium", m)
+                    .await?
+                    .filter(|r| !r.text("serie").is_some_and(|s| s.trim().eq_ignore_ascii_case(super::render::SHEET)))
+                    .map(|_| m),
+            ),
+            m => Ok(m),
+        }
+    };
+    let own = tape(own).await?;
     // the saved medium only on a printer that holds it (or has none set up),
     // whether the printer was asked for or found
-    let own = printers.iter().find(|p| p.int("id") == Some(drucker_id)).and_then(|p| p.int("medium_id"));
-    let saved = saved.filter(|m| own.is_none() || own == Some(*m));
-    let blatt = printers.iter().find(|p| p.int("id") == Some(drucker_id)).is_some_and(super::sheet::is_sheet_printer);
-    // paper saved for the label does not go on a label printer
-    let saved = match saved {
-        Some(m) if !blatt => crate::db::crud::get(db, "elager_medium", m)
-            .await?
-            .filter(|r| !r.text("serie").is_some_and(|s| s.trim().eq_ignore_ascii_case(super::render::SHEET)))
-            .map(|_| m),
-        s => s,
-    };
+    let saved = tape(saved.filter(|m| own.is_none() || own == Some(*m))).await?;
     let medium_id = medium.or(saved).or(own);
     if let Some(l) = &label {
         job.umriss = l.int("umriss").map(|u| u != 0);
@@ -231,5 +232,36 @@ mod tests {
         assert_eq!((title.as_str(), code.as_str(), note.as_str()), ("LED 5 mm", "EL-V7", "diffus\n20 mA"));
         let vals: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
         assert_eq!(vals, ["grün · THT 5 mm", "Fach 1 · WORKZONE", "Reichelt · LED 5-4500 GN · VPE 10", "Kingbright · L-53GD", "10", ""]);
+    }
+
+    #[tokio::test]
+    async fn paper_never_goes_on_a_label_printer() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = super::super::Actor::new("test");
+        let mut tx = db.begin("t").await.unwrap();
+        let a4 = crate::db::crud::insert(&mut tx, "elager_medium", &data! {"bezeichnung" => "A4", "serie" => " a4 ", "breite" => 210, "laenge" => 297}).await.unwrap();
+        let tape = crate::db::crud::insert(&mut tx, "elager_medium", &data! {"bezeichnung" => "DK-22205", "serie" => "QL", "art" => "endlos", "breite" => 62}).await.unwrap();
+        // paper set up at the label printer by mistake
+        let ql = crate::db::crud::insert(&mut tx, "elager_drucker", &data! {"bezeichnung" => "QL", "serie" => "QL", "anschluss" => "netz", "adresse" => "192.0.2.1", "medium_id" => a4, "aktiv" => 1, "verwendung" => "kanban"}).await.unwrap();
+        let b = crate::db::crud::insert(&mut tx, "bauteil", &data! {"tree_typ_id" => 0, "bezeichnung" => "R"}).await.unwrap();
+        let v = crate::db::crud::insert(&mut tx, "bauteilvariante", &data! {"bauteil_id" => b, "bezeichnung" => "0603"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let mut job = card_of(&data! {"bezeichnung" => "R"}, &data! {"id" => v}, &[], &[]);
+        let s = setup(&db, "bauteilvariante", v, None, None, &mut job).await.unwrap();
+        assert_eq!((s.drucker_id, s.medium_id, s.blatt), (ql, None, false));
+        // paper saved with the card: dropped as well
+        let input = serde_json::from_value::<super::super::printers::LabelInput>(serde_json::json!({"medium_id": a4})).unwrap();
+        super::super::printers::save_label(&db, &actor, "bauteilvariante", v, "kanban", input).await.unwrap();
+        let s = setup(&db, "bauteilvariante", v, None, None, &mut job).await.unwrap();
+        assert_eq!(s.medium_id, None);
+        // a tape saved with the card wins over paper set up at the printer
+        let input = serde_json::from_value::<super::super::printers::LabelInput>(serde_json::json!({"medium_id": tape})).unwrap();
+        super::super::printers::save_label(&db, &actor, "bauteilvariante", v, "kanban", input).await.unwrap();
+        let s = setup(&db, "bauteilvariante", v, None, None, &mut job).await.unwrap();
+        assert_eq!(s.medium_id, Some(tape));
+        // a tape given is used
+        let s = setup(&db, "bauteilvariante", v, None, Some(tape), &mut job).await.unwrap();
+        assert_eq!(s.medium_id, Some(tape));
     }
 }
