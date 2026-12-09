@@ -97,7 +97,11 @@
   function fromServer(p) {
     if (file.id !== 'elela') return p;
     const sp = slash(p); // Windows server: C:\\Data → C:/Data, like the maps
-    const m = [...maps].sort((a, b) => b.to.length - a.to.length).find((x) => under(sp, x.to));
+    // longest local prefix; among equal ones a form EleLa on Windows reads (UNC,
+    // drive, placeholder) before a Unix one such as a gvfs mount (as files::stored)
+    const winForm = (f) => /^(\/\/|[A-Za-z]:|\(\$)/.test(f);
+    const len = (x) => x.to.replace(/\/+$/, '').length;
+    const m = [...maps].sort((a, b) => len(b) - len(a) || winForm(b.from) - winForm(a.from)).find((x) => under(sp, x.to));
     if (!m) return p;
     p = sp;
     const out = m.from + p.slice(m.to.length);

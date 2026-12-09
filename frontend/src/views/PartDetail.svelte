@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   import { untrack } from 'svelte';
-  import { api, qs, storedPath } from '../lib/api.js';
+  import { api, qs, storedPath, localPath } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
   import { qty, money, dateTime } from '../lib/format.js';
   import { go, setLeaveGuard } from '../lib/router.svelte.js';
@@ -69,6 +69,8 @@
   $effect(() => { load(); });
 
   // the part's own fields are edited right in the popup; Save/Discard appear once changed
+  // same list as the server (files::UPLOAD_EXTS)
+  const UPLOAD_ACCEPT = '.pdf,.png,.jpg,.jpeg,.gif,.webp,.txt,.csv,.md,.doc,.docx,.xls,.xlsx,.odt,.ods,.zip,.step,.stp';
   const PART_KEYS = ['bezeichnung', 'tree_typ_id', 'beschreibung', 'info', 'handbuch'];
   let form = $state({});
   let base = {};
@@ -93,6 +95,20 @@
     if (!dirty) return;
     return setLeaveGuard(() => confirm(t('ini.leave')));
   });
+  // datasheet upload into the manuals folder ($H); the server links it to the part
+  let uploading = $state(false);
+  async function uploadDatasheet(e) {
+    const f = e.currentTarget.files?.[0];
+    e.currentTarget.value = '';
+    if (!f || uploading) return;
+    uploading = true;
+    try {
+      const r = await api.upload(`/files/upload${qs({ name: f.name, part_id: id })}`, f);
+      form.handbuch = r.stored; // the reload then counts it as saved
+      await load();
+      toast(t(r.reused ? 'upload.reused' : 'upload.done', { path: r.stored }));
+    } catch (err) { fail(err); } finally { uploading = false; }
+  }
   let saving = $state(false);
   async function savePart(e) {
     e?.preventDefault();
@@ -296,8 +312,14 @@
         </label>
         <div class="row ds">
           <span class="muted small">{t('common.datasheet')}</span>
-          <div class="grow"><PathField mode="file" bind:value={form.handbuch} placeholder="" fromServer={storedPath} /></div>
-          <DocLink href={base.handbuch} />
+          <div class="grow"><PathField mode="file" bind:value={form.handbuch} placeholder="" toServer={localPath} fromServer={storedPath} /></div>
+          {#if app.info?.manuals_enabled}
+            <label class="btn small upload" class:busy={uploading} title={t('upload.hint')}>
+              {uploading ? t('upload.busy') : t('upload.button')}
+              <input type="file" accept={UPLOAD_ACCEPT} disabled={uploading} onchange={uploadDatasheet} />
+            </label>
+          {/if}
+          <DocLink href={d.bauteil.handbuch} />
         </div>
       </form>
       <div class="total">
@@ -533,4 +555,8 @@
   tr.low td { background: var(--amber-tint); }
   .pos { color: var(--green); }
   .neg { color: var(--red); }
+  .upload input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+  .upload { position: relative; }
+  .upload:focus-within { outline: 2px solid var(--focus, currentColor); outline-offset: 2px; }
+  .upload.busy { opacity: .6; }
 </style>

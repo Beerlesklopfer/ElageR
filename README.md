@@ -42,7 +42,7 @@ Wichtige Optionen von `elager serve`:
 | `--ai-user NAME` | Benutzername für KI-Änderungen (Standard `KI-Agent`) |
 | `--doc-root DIR` | Verzeichnis, aus dem Projektunterlagen, PDFs, KiCad-/Gerber-Dateien und Datenblätter ausgeliefert werden dürfen (mehrfach möglich; ohne Angabe kein Dateizugriff) |
 | `--path-map VON=NACH` | EleLa-Pfade übersetzen, z. B. `'\\PDC\Users=/mnt/pdc'` oder `H:=/mnt/h` (mehrfach möglich; ist das Projektverzeichnis in EleLa leer: `'($P)=/srv/projekte'`) |
-| `--manual-dir DIR` | Handbuch-Ordner auf diesem Rechner, für den EleLas `($H)` steht; ElageR liefert die Handbücher daraus selbst aus, die Clients brauchen keinen Zugriff auf die Freigabe. Gilt als `--doc-root` (schaltet den Dateizugriff also auch ohne `--doc-root` ein). ElageR.ini: `[Dateien] Handbuch` |
+| `--manual-dir DIR` | Handbuch-Ordner auf diesem Rechner, für den EleLas `($H)` steht; ElageR liefert die Handbücher daraus selbst aus, die Clients brauchen keinen Zugriff auf die Freigabe. Gilt als `--doc-root` (schaltet den Dateizugriff also auch ohne `--doc-root` ein). ElageR.ini: `[Dateien] Handbuch`. „Hochladen“ in der Bauteilansicht legt Datenblätter unter `($H)\<Typ-Pfad>\` ab, ohne etwas zu überschreiben |
 
 **Hintergrundbetrieb:** `elager serve` startet sich selbst losgelöst vom Terminal neu (Linux/macOS: eigene Sitzung, Windows: ohne Konsole) und wartet, bis der Server antwortet. Schlägt der Start fehl, zeigt es das Ende der Logdatei. Beenden mit `kill <PID>` bzw. `taskkill /F /PID <PID>`. Für systemd (`Type=simple`) oder zur Fehlersuche `-f` verwenden. `elager mcp`, `db` und `new-db` laufen immer im Vordergrund.
 

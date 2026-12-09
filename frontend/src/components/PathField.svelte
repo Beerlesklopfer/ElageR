@@ -6,7 +6,7 @@
   import PathPicker from './PathPicker.svelte';
   import { t } from '../lib/i18n.svelte.js';
 
-  // toServer: stored value → path to open the chooser at; fromServer: chosen path → stored value (may be async)
+  // toServer: stored value → path to open the chooser at; fromServer: chosen path → stored value (both may be async)
   let { value = $bindable(), mode = 'dir', ext = '', multi = false, disabled = false, placeholder = '', id,
     toServer = (v) => v, fromServer = (p) => p } = $props();
 
@@ -16,21 +16,24 @@
   const rows = $derived(multi ? (value ?? '').split(';').map((s) => s.trim()).filter(Boolean) : []);
   const setRows = (r) => (value = r.join(';'));
 
-  function openPicker(i) {
+  let start = $state('');
+  async function openPicker(i) {
     target = i;
+    // toServer may be async (a stored ($H)\… path is resolved by the server)
+    start = await toServer(multi ? (rows[i] ?? rows[rows.length - 1] ?? '') : (value || placeholder));
     open = true;
   }
   let seq = 0;
   async function picked(server) {
     const n = ++seq;
-    const row = target; // the row may change while fromServer runs
+    // the row by its value: rows may change while fromServer runs
+    const old = target < 0 ? null : rows[target];
     const p = await fromServer(server);
     if (n !== seq) return; // a later pick won
     if (!multi) value = p;
-    else if (row < 0) setRows([...rows, p]);
-    else setRows(rows.map((r, i) => (i === row ? p : r)));
+    else if (old === null || !rows.includes(old)) setRows([...rows, p]);
+    else setRows(rows.map((r) => (r === old ? p : r)));
   }
-  const start = $derived(toServer(multi ? (rows[target] ?? rows[rows.length - 1] ?? '') : (value || placeholder)));
   const label = t(mode === 'dir' ? 'picker.choose_dir' : 'picker.choose_file');
 </script>
 

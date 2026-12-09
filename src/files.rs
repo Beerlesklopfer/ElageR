@@ -116,7 +116,9 @@ impl FileAccess {
             out.roots.push(c);
         }
         for m in maps {
-            let (from, to) = split_map(m).ok_or_else(|| anyhow::anyhow!("--path-map erwartet VON=NACH, erhalten: {m}"))?;
+            let (from, to) = split_map(m)
+                .filter(|(f, t)| !f.trim().is_empty() && !t.trim().is_empty())
+                .ok_or_else(|| anyhow::anyhow!("--path-map erwartet VON=NACH, erhalten: {m}"))?;
             out.maps.push((norm(from.trim()), norm(to.trim())));
         }
         out.maps.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
@@ -270,6 +272,87 @@ fn hidden_on_windows(p: &Path) -> bool {
 #[cfg(not(windows))]
 fn hidden_on_windows(_: &Path) -> bool {
     false
+}
+
+/// Largest document accepted by [`save_upload`].
+pub const UPLOAD_MAX: usize = 64 * 1024 * 1024;
+
+/// File types that may be uploaded into the manuals folder. No HTML or SVG: they
+/// would be served from ElageR's own origin and could run script there.
+const UPLOAD_EXTS: [&str; 18] = [
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "csv", "md", "doc", "docx", "xls", "xlsx", "odt", "ods", "zip", "step", "stp",
+];
+
+/// One path segment safe on Windows, macOS and Linux: no separators, no characters
+/// Windows forbids, no leading dot, no trailing dot or space. None if nothing is left.
+fn safe_segment(s: &str) -> Option<String> {
+    let cleaned: String = s
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c })
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim_end_matches(['.', ' ']).to_string();
+    let upper = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && upper.as_bytes()[3].is_ascii_digit());
+    (!cleaned.is_empty() && !reserved).then_some(cleaned)
+}
+
+/// Stores an uploaded document below `dir` (the manuals folder) in the subfolders
+/// `sub` (e.g. the part's type path), created as needed. Never overwrites: the same
+/// content already there is reused, other content gets ` (2)`, ` (3)` … Returns the
+/// file and whether an existing one was reused.
+pub fn save_upload(dir: &Path, sub: &[String], name: &str, bytes: &[u8]) -> anyhow::Result<(PathBuf, bool)> {
+    use std::io::Write;
+    if bytes.is_empty() {
+        anyhow::bail!("Die Datei ist leer");
+    }
+    if bytes.len() > UPLOAD_MAX {
+        anyhow::bail!("Die Datei ist zu groß (höchstens {} MB)", UPLOAD_MAX / 1_048_576);
+    }
+    // only the file name, whatever path the browser sent
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let file = safe_segment(base).ok_or_else(|| anyhow::anyhow!("Ungültiger Dateiname: {name}"))?;
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), e.to_ascii_lowercase()),
+        _ => anyhow::bail!("Dateiname ohne Endung: {file}"),
+    };
+    if !UPLOAD_EXTS.contains(&ext.as_str()) || sensitive_name(&file) {
+        anyhow::bail!("Dateityp .{ext} wird nicht abgelegt (erlaubt: {})", UPLOAD_EXTS.join(", "));
+    }
+    let root = std::fs::canonicalize(dir).map_err(|e| anyhow::anyhow!("Handbuch-Ordner {}: {e}", dir.display()))?;
+    let mut target = root.clone();
+    for s in sub.iter().filter_map(|s| safe_segment(s)) {
+        target.push(s);
+    }
+    std::fs::create_dir_all(&target).map_err(|e| anyhow::anyhow!("Ordner {} lässt sich nicht anlegen: {e}", target.display()))?;
+    // a symlinked subfolder must not lead out of the manuals folder
+    let target = std::fs::canonicalize(&target)?;
+    if !target.starts_with(&root) {
+        anyhow::bail!("Zielordner liegt außerhalb des Handbuch-Ordners");
+    }
+    for n in 1..=100 {
+        let candidate = target.join(if n == 1 { file.clone() } else { format!("{stem} ({n}).{ext}") });
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&candidate);
+                    anyhow::bail!("Datei lässt sich nicht schreiben: {e}");
+                }
+                return Ok((candidate, false));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // same content already stored: use it instead of a copy
+                let same = std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+                    && std::fs::read(&candidate).is_ok_and(|b| b == bytes);
+                if same {
+                    return Ok((candidate, true));
+                }
+            }
+            Err(e) => anyhow::bail!("Datei lässt sich nicht anlegen: {e}"),
+        }
+    }
+    anyhow::bail!("Zu viele Dateien namens {file} im Zielordner")
 }
 
 /// Rough file category for the GUI and the AI: pdf, kicad, gerber, image, cad, doc, archive, other.
@@ -533,6 +616,9 @@ mod tests {
         let ft = FileAccess::new(&[], &[r"\\PDC\Users=/run/user/1000/gvfs/smb-share:server=pdc,share=users".into()]).unwrap();
         assert_eq!(ft.maps, vec![("//PDC/Users".to_string(), "/run/user/1000/gvfs/smb-share:server=pdc,share=users".to_string())]);
         assert_eq!(split_map("a=b"), Some(("a", "b")));
+        // an empty side would match every path
+        assert!(FileAccess::new(&[], &["=/x".into()]).is_err());
+        assert!(FileAccess::new(&[], &["//PDC/Users=".into()]).is_err());
         // two maps onto the same folder: the Windows form is stored, whatever the order
         let fw = FileAccess::new(&[], &["/run/user/1000/gvfs/smb-share:server=pdc.local,share=users=/srv/pdc".into(), r"\\PDC\Users=/srv/pdc".into()]).unwrap();
         assert_eq!(fw.stored("/srv/pdc/anna/b.pdf", &ph).as_deref(), Some(r"\\PDC\Users\anna\b.pdf"));
@@ -564,6 +650,34 @@ mod tests {
             assert_eq!(fu.translate("//PDC/Users/a.pdf", &Placeholders::default()), Some(PathBuf::from(r"\\PDC\Users\a.pdf")));
             assert_eq!(fu.translate(r"H:\Joerg\x.pdf", &Placeholders::default()), Some(PathBuf::from(r"H:\Joerg\x.pdf")));
         }
+    }
+
+    #[test]
+    fn upload_into_manuals_folder() {
+        let base = std::env::temp_dir().join(format!("elager-upload-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let root = base.canonicalize().unwrap();
+        let sub = vec!["Aktive Bauteile".to_string(), "Transceiver".to_string()];
+        let (p, reused) = save_upload(&base, &sub, r"C:\fakepath\cc1101.pdf", b"%PDF-1").unwrap();
+        assert_eq!(p, root.join("Aktive Bauteile").join("Transceiver").join("cc1101.pdf"));
+        assert!(!reused);
+        // same content: reused, no copy
+        assert_eq!(save_upload(&base, &sub, "cc1101.pdf", b"%PDF-1").unwrap(), (p.clone(), true));
+        // other content: never overwritten
+        let (p2, _) = save_upload(&base, &sub, "cc1101.pdf", b"%PDF-2").unwrap();
+        assert_eq!(p2.file_name().unwrap(), "cc1101 (2).pdf");
+        assert_eq!(std::fs::read(&p).unwrap(), b"%PDF-1");
+        // escaping, hidden, unsafe types, Windows names
+        let (p3, _) = save_upload(&base, &["..".into(), "a/../../b".into()], "../../x.pdf", b"x").unwrap();
+        assert!(p3.starts_with(&root), "{}", p3.display());
+        for bad in ["evil.html", "evil.svg", "EleLa.ini", "noext", ".pdf", "CON.pdf", "a.sqlite"] {
+            assert!(save_upload(&base, &[], bad, b"x").is_err(), "{bad}");
+        }
+        assert!(save_upload(&base, &[], "leer.pdf", b"").is_err());
+        assert_eq!(safe_segment("a:b|c?.pdf. ").as_deref(), Some("a_b_c_.pdf"));
+        assert_eq!(safe_segment("COM1"), None);
+        assert_eq!(safe_segment("COMPASS").as_deref(), Some("COMPASS"));
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]

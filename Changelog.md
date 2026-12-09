@@ -4,6 +4,17 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Datenblatt hochladen und im Handbuch-Ordner ablegen (PR `feat/handbuch-upload`)
+
+- **Hochladen:** In der Bauteilansicht steht neben dem Datenblatt ein Knopf „Hochladen“, sobald ein Handbuch-Ordner eingerichtet ist. ElageR legt die Datei unter `($H)\<Typ-Pfad>\` ab (z. B. `($H)\Aktive Bauteile\Transceiver\cc1101.pdf`), legt fehlende Ordner an und trägt sie als Datenblatt ein. So geht es auch von Clients im Netz, ohne Zugriff auf die Freigabe. Endpunkt `POST /api/files/upload?name=…&part_id=…` (oder `variant_id`), Rohdaten im Rumpf, höchstens 64 MB.
+- **Nichts wird überschrieben:** Gleicher Inhalt wird wiederverwendet, anderer bekommt ` (2)`, ` (3)` … Erlaubt sind PDF, Bilder, Office- und Textdateien, ZIP und STEP; kein HTML oder SVG, weil ElageR sie selbst ausliefert. Dateinamen werden für Windows, macOS und Linux bereinigt (verbotene Zeichen, `CON`, `..`, versteckte Namen).
+- Aus dem Review von PR #51:
+  - Die Pfadauswahl öffnet bei einem gespeicherten `($H)\…`, `($P)\…` oder UNC-Pfad im Ordner der Datei (`GET /api/files/local`).
+  - Der Editor für die EleLa.ini schreibt bei zwei Pfadübersetzungen auf denselben Ordner die Windows-Form.
+  - Eine Pfadübersetzung mit leerer Seite wird abgelehnt.
+  - Die Pfadauswahl merkt sich die Zeile über ihren Wert.
+- Der Link zum Datenblatt neben dem Feld erschien in der Bauteilansicht nicht; er zeigt jetzt den gespeicherten Wert.
+
 ### 2026-12-09 – Handbücher liefert ElageR selbst aus (PR `feat/handbuch-proxy`)
 
 - **Handbuch-Ordner `($H)`:** EleLas Platzhalter `($H)` steht jetzt für einen lokalen Ordner auf dem Rechner, auf dem ElageR läuft (`--manual-dir`, ElageR.ini `[Dateien] Handbuch`, mit Ordnerauswahl). Der Ordner gilt als freigegebener Ordner. Die Clients im Netz öffnen Datenblätter über ElageR und brauchen keinen Zugriff auf die Freigabe.

@@ -91,3 +91,9 @@ export const fileUrl = (path, zip = false) => {
 export async function storedPath(path) {
   try { return (await api.get(`/files/stored${qs({ path })}`)).stored ?? path; } catch { return path; }
 }
+
+// Local path of a stored EleLa path, where the folder chooser opens
+export async function localPath(path) {
+  if (!path) return '';
+  try { return (await api.get(`/files/local${qs({ path })}`)).local ?? path; } catch { return path; }
+}
