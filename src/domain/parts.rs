@@ -472,6 +472,15 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
         return Err(not_found(format!("Bauteil #{id} nicht gefunden")));
     }
     let p = [Value::Int(id)];
+    // Lock the variants exclusively before counting uses (lock order: part,
+    // variants, storage entries; see Db::begin_stock): writers that link
+    // positions to a variant hold a key-share lock (crud::lock_ref), which a
+    // plain FOR NO KEY UPDATE on PostgreSQL would not wait for.
+    let excl = match tx.backend {
+        crate::db::Backend::Sqlite => "",
+        _ => " FOR UPDATE",
+    };
+    tx.query(&format!("SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ? ORDER BY ID{excl}"), &p).await?;
     let used = tx
         .scalar("SELECT COUNT(*) AS n FROM projektpos WHERE Bauteil_ID = ?", &p)
         .await?
@@ -482,10 +491,9 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
             "Bauteil wird in {used} Projektposition(en) verwendet und kann nicht gelöscht werden"
         )));
     }
-    // Lock variants, then storage entries (lock order, see Db::begin_stock):
-    // no booking from another process can add stock between check and delete.
-    // The stock is summed from the locked rows themselves.
-    crud::lock_where(&mut tx, "bauteilvariante", "Bauteil_ID = ?", &p).await?;
+    // Variants are locked above, now the storage entries: no booking from
+    // another process can add stock between check and delete. The stock is
+    // summed from the locked rows themselves.
     let menge: f64 = crud::lock_where(&mut tx, "bauteilkiste", "Bauteil_ID = ?", &p)
         .await?
         .iter()

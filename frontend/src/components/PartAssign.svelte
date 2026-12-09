@@ -18,10 +18,13 @@
   let busy = $state(false);
   let error = $state(null);
   let req = 0;
+  let pickReq = 0;
   let timer;
 
   $effect(() => {
     if (open && target) {
+      pickReq++; // answers for the previous dialog are dropped
+      req++;
       q = target.query ?? '';
       parts = [];
       part = null;
@@ -43,7 +46,6 @@
     return () => clearTimeout(timer);
   });
 
-  let pickReq = 0;
   async function pick(p) {
     error = null;
     const k = ++pickReq;
@@ -67,8 +69,9 @@
       let acc = '';
       for (let i = start; i < fp.length && acc.length < pkg.length; i++) {
         acc += fp[i];
-        // a following bare number is a pin count: "SOT 23" is not "SOT-23-5"
-        if (acc === pkg) return !/^\d+$/.test(fp[i + 1] ?? '');
+        // a following bare number is a pin count: "SOT 23" is not "SOT-23-5";
+        // "-3" is the usual count of three-pin packages (TO-220-3, SOT-23-3)
+        if (acc === pkg) return !/^\d+$/.test(fp[i + 1] ?? '') || fp[i + 1] === '3';
       }
     }
     return false;
