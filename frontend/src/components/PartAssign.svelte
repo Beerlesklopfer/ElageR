@@ -76,6 +76,8 @@
     }
     return false;
   }
+  // a variant without its own name is named by its part (EleLa leaves Bezeichnung empty often)
+  const vname = (v) => v.bezeichnung || v.artikelnr || part?.bauteil.bezeichnung || '';
   const variants = $derived(part ? [...part.varianten].sort((x, y) => Number(fits(y)) - Number(fits(x))) : []);
 
   async function assign(variantId) {
@@ -120,7 +122,7 @@
         <ul class="list">
           {#each variants as v (v.id)}
             <li><button type="button" disabled={busy} class:fit={fits(v)} class:cur={v.id === target.variantId} onclick={() => assign(v.id)}>
-              <strong>{v.bezeichnung ?? `#${v.id}`}</strong> <span class="muted small">{v.gehause ?? ''} {v.hersteller ?? ''}</span>
+              <strong>{vname(v)}</strong> <span class="muted small">{[v.gehause, v.hersteller, v.artikelnr && v.artikelnr !== vname(v) ? v.artikelnr : null].filter(Boolean).join(' · ')}</span>
               {#if fits(v)}<span class="tag">{t('assign.fits')}</span>{/if}
               <span class="right muted small">{qty(v.menge)} {t('assign.pcs')}</span>
             </button></li>
