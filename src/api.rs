@@ -285,6 +285,7 @@ pub fn router(state: Shared) -> Router {
         .route("/knowledge", get(knowledge))
         .route("/printers", get(printers_list))
         .route("/printers/media", get(printers_media))
+        .route("/printers/media/import", post(printers_media_import))
         .route("/printers/discover", get(printers_discover))
         .route("/printers/status", post(printers_status))
         .route("/printers/check", post(printers_check))
@@ -726,6 +727,18 @@ async fn printers_list(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
 
 async fn printers_media(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
     Ok(Json(domain::printers::media(&st.db).await?))
+}
+
+#[derive(Deserialize)]
+struct MediaImport {
+    /// CSV text; without it the catalogue shipped with ElageR
+    csv: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn printers_media_import(State(st): State<Shared>, User(a): User, Json(b): Json<MediaImport>) -> R<domain::printers::ImportReport> {
+    Ok(Json(domain::printers::import_media(&st.db, &a, b.csv.as_deref(), b.dry_run).await?))
 }
 
 #[derive(Deserialize)]

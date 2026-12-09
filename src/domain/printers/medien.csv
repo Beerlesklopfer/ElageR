@@ -1,0 +1,105 @@
+bezeichnung;serie;art;material;breite;laenge;druckfarben;farbe;klebend;abloesbar;ausschneiden;umriss;info
+DK-11219;QL;rund;Papier;12;12;schwarz;schwarz auf weiß;1;0;0;0;Rundetikett 12 mm Durchmesser, 1200 Stück
+DK-22214;QL;endlos;Papier;12;;schwarz;schwarz auf weiß;1;0;0;0;Endlos-Papieretikett 12 mm × 30,48 m
+DK-11203;QL;gestanzt;Papier;17;87;schwarz;schwarz auf weiß;1;0;0;0;Hängeregisteretikett 17 × 87 mm, 300 Stück
+DK-11204;QL;gestanzt;Papier;17;54;schwarz;schwarz auf weiß;1;0;0;0;Adressetikett klein 17 × 54 mm, 400 Stück
+DK-11221;QL;gestanzt;Papier;23;23;schwarz;schwarz auf weiß;1;0;0;0;Quadratetikett 23 × 23 mm, 1000 Stück
+DK-11218;QL;rund;Papier;24;24;schwarz;schwarz auf weiß;1;0;0;0;Rundetikett 24 mm Durchmesser, 1000 Stück
+DK-11201;QL;gestanzt;Papier;29;90;schwarz;schwarz auf weiß;1;0;0;0;Standard-Adressetikett 29 × 90 mm, 400 Stück
+DK-11209;QL;gestanzt;Papier;29;62;schwarz;schwarz auf weiß;1;0;0;0;Kleines Adressetikett 29 × 62 mm, 800 Stück
+DK-22210;QL;endlos;Papier;29;;schwarz;schwarz auf weiß;1;0;0;0;Endlos-Papieretikett 29 mm × 30,48 m
+DK-22211;QL;endlos;Film;29;;schwarz;schwarz auf weiß;1;0;0;0;Endlos-Filmetikett 29 mm × 15,24 m
+DK-11208;QL;gestanzt;Papier;38;90;schwarz;schwarz auf weiß;1;0;0;0;Großes Adressetikett 38 × 90 mm, 400 Stück
+DK-22225;QL;endlos;Papier;38;;schwarz;schwarz auf weiß;1;0;0;0;Endlos-Papieretikett 38 mm × 30,48 m
+DK-22223;QL;endlos;Papier;50;;schwarz;schwarz auf weiß;1;0;0;0;Endlos-Papieretikett 50 mm × 30,48 m
+DK-N55224;QL;endlos;Papier;54;;schwarz;schwarz auf weiß;0;0;1;1;Endlos-Papier nicht klebend 54 mm × 30,48 m zum Ausschneiden
+DK-11207;QL;rund;Film;58;58;schwarz;schwarz auf weiß;1;0;0;0;CD/DVD-Etikett rund 58 mm aus Folie, 100 Stück
+DK-11202;QL;gestanzt;Papier;62;100;schwarz;schwarz auf weiß;1;0;0;0;Versand- und Namensschild 62 × 100 mm, 300 Stück
+DK-22113;QL;endlos;Film;62;;schwarz;schwarz auf transparent;1;0;0;0;Endlos-Filmetikett transparent 62 mm, Länge nicht verifiziert
+DK-22205;QL;endlos;Papier;62;;schwarz;schwarz auf weiß;1;0;0;0;Endlos-Papieretikett 62 mm × 30,48 m
+DK-22212;QL;endlos;Film;62;;schwarz;schwarz auf weiß;1;0;0;0;Endlos-Filmetikett 62 mm × 15,24 m
+DK-22251;QL;endlos;Papier;62;;schwarz-rot;schwarz und rot auf weiß;1;0;0;0;Zweifarbiges Endlos-Papieretikett 62 mm × 15,24 m
+DK-22606;QL;endlos;Film;62;;schwarz;schwarz auf gelb;1;0;0;0;Endlos-Filmetikett gelb 62 mm, Länge nicht verifiziert
+DK-44205;QL;endlos;Papier;62;;schwarz;schwarz auf weiß;1;1;0;0;Endlos-Papieretikett ablösbar 62 mm × 30,48 m
+DK-44605;QL;endlos;Papier;62;;schwarz;schwarz auf gelb;1;1;0;0;Endlos-Papieretikett ablösbar gelb 62 mm × 30,48 m
+DK-11240;QL;gestanzt;Papier;102;51;schwarz;schwarz auf weiß;1;0;0;0;Etikett 102 × 51 mm, 600 Stück, Maße quellenabhängig
+DK-11241;QL;gestanzt;Papier;102;152;schwarz;schwarz auf weiß;1;0;0;0;Großes Versandetikett 102 × 152 mm, 200 Stück
+DK-22243;QL;endlos;Papier;102;;schwarz;schwarz auf weiß;1;0;0;0;Endlos-Papieretikett 102 mm × 30,48 m, nur bestimmte QL-Modelle
+DK-22246;QL;endlos;Papier;103;;schwarz;schwarz auf weiß;1;0;0;0;Endlos-Papieretikett 103 mm × 30,48 m, nur QL-1100/1110
+TZe-N201;PT;tze;Kunststoff;3.5;;schwarz;schwarz auf weiß;1;0;0;0;nicht laminiert, 8 m
+HSe-211E;PT;hse;Schrumpfschlauch;5.28;;schwarz;schwarz auf weiß;0;0;0;0;Schrumpfschlauch 3:1, 1,5 m
+HSe-211;PT;hse;Schrumpfschlauch;5.8;;schwarz;schwarz auf weiß;0;0;0;0;Schrumpfschlauch 2:1, 1,5 m
+TZe-111;PT;tze;Kunststoff;6;;schwarz;schwarz auf transparent;1;0;0;0;Standardband laminiert 6 mm × 8 m
+TZe-211;PT;tze;Kunststoff;6;;schwarz;schwarz auf weiß;1;0;0;0;Standardband laminiert 6 mm × 8 m
+TZe-315;PT;tze;Kunststoff;6;;weiß;weiß auf schwarz;1;0;0;0;Standardband laminiert 6 mm × 8 m
+TZe-411;PT;tze;Kunststoff;6;;schwarz;schwarz auf rot;1;0;0;0;Standardband laminiert 6 mm × 8 m
+TZe-511;PT;tze;Kunststoff;6;;schwarz;schwarz auf blau;1;0;0;0;Standardband laminiert 6 mm × 8 m
+TZe-611;PT;tze;Kunststoff;6;;schwarz;schwarz auf gelb;1;0;0;0;Standardband laminiert 6 mm × 8 m
+TZe-711;PT;tze;Kunststoff;6;;schwarz;schwarz auf grün;1;0;0;0;Standardband laminiert 6 mm × 8 m
+HSe-221;PT;hse;Schrumpfschlauch;8.8;;schwarz;schwarz auf weiß;0;0;0;0;Schrumpfschlauch 2:1, 1,5 m
+HSe-221E;PT;hse;Schrumpfschlauch;9.0;;schwarz;schwarz auf weiß;0;0;0;0;Schrumpfschlauch 3:1, 1,5 m
+TZe-121;PT;tze;Kunststoff;9;;schwarz;schwarz auf transparent;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-125;PT;tze;Kunststoff;9;;weiß;weiß auf transparent;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-221;PT;tze;Kunststoff;9;;schwarz;schwarz auf weiß;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-222;PT;tze;Kunststoff;9;;rot;rot auf weiß;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-223;PT;tze;Kunststoff;9;;blau;blau auf weiß;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-324;PT;tze;Kunststoff;9;;gold;gold auf schwarz;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-325;PT;tze;Kunststoff;9;;weiß;weiß auf schwarz;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-421;PT;tze;Kunststoff;9;;schwarz;schwarz auf rot;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-521;PT;tze;Kunststoff;9;;schwarz;schwarz auf blau;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-525;PT;tze;Kunststoff;9;;weiß;weiß auf blau;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-621;PT;tze;Kunststoff;9;;schwarz;schwarz auf gelb;1;0;0;0;Standardband laminiert 9 mm × 8 m
+TZe-721;PT;tze;Kunststoff;9;;schwarz;schwarz auf grün;1;0;0;0;Standardband laminiert 9 mm × 8 m
+HSe-231E;PT;hse;Schrumpfschlauch;11.2;;schwarz;schwarz auf weiß;0;0;0;0;Schrumpfschlauch 3:1, 1,5 m
+HSe-231;PT;hse;Schrumpfschlauch;11.7;;schwarz;schwarz auf weiß;0;0;0;0;Schrumpfschlauch 2:1, 1,5 m
+TZe-131;PT;tze;Kunststoff;12;;schwarz;schwarz auf transparent;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-135;PT;tze;Kunststoff;12;;weiß;weiß auf transparent;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-231;PT;tze;Kunststoff;12;;schwarz;schwarz auf weiß;1;0;0;0;laminiert, 8 m
+TZe-232;PT;tze;Kunststoff;12;;rot;rot auf weiß;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-233;PT;tze;Kunststoff;12;;blau;blau auf weiß;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-334;PT;tze;Kunststoff;12;;gold;gold auf schwarz;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-335;PT;tze;Kunststoff;12;;weiß;weiß auf schwarz;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-431;PT;tze;Kunststoff;12;;schwarz;schwarz auf rot;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-531;PT;tze;Kunststoff;12;;schwarz;schwarz auf blau;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-535;PT;tze;Kunststoff;12;;weiß;weiß auf blau;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-631;PT;tze;Kunststoff;12;;schwarz;schwarz auf gelb;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-731;PT;tze;Kunststoff;12;;schwarz;schwarz auf grün;1;0;0;0;Standardband laminiert 12 mm × 8 m
+TZe-FA3;PT;tze;Stoff;12;;blau;blau auf weiß;1;0;0;0;Stoffband zum Aufbügeln, 3 m
+TZe-FX231;PT;tze;Kunststoff;12;;schwarz;schwarz auf weiß;1;0;0;0;flexibles Laminat zum Umwickeln von Kabeln
+TZe-S231;PT;tze;Kunststoff;12;;schwarz;schwarz auf weiß;1;0;0;0;starker Kleber für raue Oberflächen
+HSe-241;PT;hse;Schrumpfschlauch;17.7;;schwarz;schwarz auf weiß;0;0;0;0;Schrumpfschlauch 2:1, 1,5 m, nur laut Datenblatt
+TZe-141;PT;tze;Kunststoff;18;;schwarz;schwarz auf transparent;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-145;PT;tze;Kunststoff;18;;weiß;weiß auf transparent;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-241;PT;tze;Kunststoff;18;;schwarz;schwarz auf weiß;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-242;PT;tze;Kunststoff;18;;rot;rot auf weiß;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-243;PT;tze;Kunststoff;18;;blau;blau auf weiß;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-344;PT;tze;Kunststoff;18;;gold;gold auf schwarz;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-345;PT;tze;Kunststoff;18;;weiß;weiß auf schwarz;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-441;PT;tze;Kunststoff;18;;schwarz;schwarz auf rot;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-541;PT;tze;Kunststoff;18;;schwarz;schwarz auf blau;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-545;PT;tze;Kunststoff;18;;weiß;weiß auf blau;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-641;PT;tze;Kunststoff;18;;schwarz;schwarz auf gelb;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-741;PT;tze;Kunststoff;18;;schwarz;schwarz auf grün;1;0;0;0;Standardband laminiert 18 mm × 8 m
+TZe-SE4;PT;tze;Kunststoff;18;;schwarz;schwarz auf weiß;1;0;0;0;Sicherheitslaminat, Manipulation sichtbar
+HSe-251E;PT;hse;Schrumpfschlauch;21;;schwarz;schwarz auf weiß;0;0;0;0;Schrumpfschlauch 3:1, 1,5 m
+HSe-251;PT;hse;Schrumpfschlauch;23.6;;schwarz;schwarz auf weiß;0;0;0;0;Schrumpfschlauch 2:1, 1,5 m
+TZe-151;PT;tze;Kunststoff;24;;schwarz;schwarz auf transparent;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-155;PT;tze;Kunststoff;24;;weiß;weiß auf transparent;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-251;PT;tze;Kunststoff;24;;schwarz;schwarz auf weiß;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-252;PT;tze;Kunststoff;24;;rot;rot auf weiß;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-253;PT;tze;Kunststoff;24;;blau;blau auf weiß;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-354;PT;tze;Kunststoff;24;;gold;gold auf schwarz;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-355;PT;tze;Kunststoff;24;;weiß;weiß auf schwarz;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-451;PT;tze;Kunststoff;24;;schwarz;schwarz auf rot;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-551;PT;tze;Kunststoff;24;;schwarz;schwarz auf blau;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-555;PT;tze;Kunststoff;24;;weiß;weiß auf blau;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-651;PT;tze;Kunststoff;24;;schwarz;schwarz auf gelb;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-751;PT;tze;Kunststoff;24;;schwarz;schwarz auf grün;1;0;0;0;Standardband laminiert 24 mm × 8 m
+TZe-M355;PT;tze;Kunststoff;24;;weiß;weiß auf mattschwarz;1;0;0;0;matt laminiert, weiß auf schwarz
+TZe-161;PT;tze;Kunststoff;36;;schwarz;schwarz auf transparent;1;0;0;0;Standardband laminiert 36 mm × 8 m (36 mm nur für breite PT-Modelle)
+TZe-261;PT;tze;Kunststoff;36;;schwarz;schwarz auf weiß;1;0;0;0;Standardband laminiert 36 mm × 8 m (36 mm nur für breite PT-Modelle)
+TZe-365;PT;tze;Kunststoff;36;;weiß;weiß auf schwarz;1;0;0;0;Standardband laminiert 36 mm × 8 m (36 mm nur für breite PT-Modelle)
+TZe-461;PT;tze;Kunststoff;36;;schwarz;schwarz auf rot;1;0;0;0;Standardband laminiert 36 mm × 8 m (36 mm nur für breite PT-Modelle)
+TZe-561;PT;tze;Kunststoff;36;;schwarz;schwarz auf blau;1;0;0;0;Standardband laminiert 36 mm × 8 m (36 mm nur für breite PT-Modelle)
+TZe-661;PT;tze;Kunststoff;36;;schwarz;schwarz auf gelb;1;0;0;0;Standardband laminiert 36 mm × 8 m (36 mm nur für breite PT-Modelle)
+TZe-761;PT;tze;Kunststoff;36;;schwarz;schwarz auf grün;1;0;0;0;Standardband laminiert 36 mm × 8 m (36 mm nur für breite PT-Modelle)

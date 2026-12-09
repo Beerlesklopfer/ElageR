@@ -828,6 +828,105 @@ fn size_text(breite: f64, laenge: f64, art: &str) -> String {
     if art.is_empty() { size } else { format!("{size} {art}") }
 }
 
+// ---------------------------------------------------------------------------
+// Media catalogue (CSV) and its import
+// ---------------------------------------------------------------------------
+
+/// Brother's QL/PT media as shipped with ElageR (`printers/medien.csv`).
+pub const CATALOGUE: &str = include_str!("printers/medien.csv");
+
+/// Columns of a media CSV (semicolon separated, header line first).
+const CSV_COLUMNS: [&str; 13] =
+    ["bezeichnung", "serie", "art", "material", "breite", "laenge", "druckfarben", "farbe", "klebend", "abloesbar", "ausschneiden", "umriss", "info"];
+
+/// Rows of a media CSV as table data. The header names the columns (any order,
+/// unknown ones ignored, `bezeichnung` and `serie` required); numbers take dot
+/// or comma; flags 0/1, ja/nein, true/false; an empty cell is NULL.
+pub fn parse_media_csv(csv: &str) -> Result<Vec<crate::db::crud::Data>> {
+    let mut lines = csv.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
+    let Some((_, head)) = lines.next() else { return Err(invalid("Die CSV ist leer")) };
+    let cell = |c: &str| c.trim().trim_matches('"').trim().to_string();
+    let head: Vec<String> = head.trim_start_matches('\u{feff}').split(';').map(|c| cell(c).to_lowercase()).collect();
+    for need in ["bezeichnung", "serie"] {
+        if !head.iter().any(|h| h == need) {
+            return Err(invalid(format!("Der CSV fehlt die Spalte {need} (Kopfzeile: {})", CSV_COLUMNS.join(";"))));
+        }
+    }
+    let mut out = Vec::new();
+    for (n, line) in lines {
+        let row = n + 1;
+        let cells: Vec<String> = line.split(';').map(cell).collect();
+        let mut d = crate::db::crud::Data::new();
+        for (h, v) in head.iter().zip(cells.iter()) {
+            if !CSV_COLUMNS.contains(&h.as_str()) {
+                continue;
+            }
+            let val = if v.is_empty() {
+                Value::Null
+            } else {
+                match h.as_str() {
+                    "breite" | "laenge" => Value::Float(
+                        v.replace(',', ".").parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0 && *x < 1000.0)
+                            .ok_or_else(|| invalid(format!("Zeile {row}: {h} „{v}“ ist kein Maß in mm")))?,
+                    ),
+                    "klebend" | "abloesbar" | "ausschneiden" | "umriss" => Value::Int(match v.to_lowercase().as_str() {
+                        "1" | "ja" | "true" | "x" => 1,
+                        "0" | "nein" | "false" => 0,
+                        _ => return Err(invalid(format!("Zeile {row}: {h} „{v}“ ist nicht 0 oder 1"))),
+                    }),
+                    "serie" => match v.to_uppercase().as_str() {
+                        s @ ("QL" | "PT") => Value::Text(s.into()),
+                        _ => return Err(invalid(format!("Zeile {row}: Serie „{v}“ (QL oder PT)"))),
+                    },
+                    _ => Value::Text(v.clone()),
+                }
+            };
+            d.insert(h.clone(), val);
+        }
+        if d.get("bezeichnung").and_then(Value::to_text).is_none_or(|b| b.is_empty()) {
+            return Err(invalid(format!("Zeile {row}: Bezeichnung fehlt")));
+        }
+        if d.get("serie").is_none_or(|v| matches!(v, Value::Null)) {
+            return Err(invalid(format!("Zeile {row}: Serie fehlt")));
+        }
+        out.push(d);
+    }
+    Ok(out)
+}
+
+/// Result of [`import_media`].
+#[derive(Debug, Serialize)]
+pub struct ImportReport {
+    /// Newly created (or, in a dry run, to be created)
+    pub neu: Vec<String>,
+    /// Already in the table by name: left as they are
+    pub vorhanden: Vec<String>,
+    pub probelauf: bool,
+}
+
+/// Imports media from a CSV (`None`: the catalogue shipped with ElageR).
+/// Media already in the table (same name, case ignored) stay untouched;
+/// `dry_run` only reports what would be created.
+pub async fn import_media(db: &Db, actor: &super::Actor, csv: Option<&str>, dry_run: bool) -> Result<ImportReport> {
+    need_tables(db).await?;
+    let rows = parse_media_csv(csv.unwrap_or(CATALOGUE))?;
+    let mut known: std::collections::HashSet<String> =
+        media(db).await?.iter().filter_map(|r| text(r, "bezeichnung")).map(|b| b.trim().to_lowercase()).collect();
+    let mut rep = ImportReport { neu: vec![], vorhanden: vec![], probelauf: dry_run };
+    for d in rows {
+        let name = d.get("bezeichnung").and_then(Value::to_text).unwrap_or_default().trim().to_string();
+        if !known.insert(name.to_lowercase()) {
+            rep.vorhanden.push(name);
+            continue;
+        }
+        if !dry_run {
+            super::misc::generic_save(db, actor, "elager_medium", None, d).await.map_err(|e| invalid(format!("{name}: {e:#}")))?;
+        }
+        rep.neu.push(name);
+    }
+    Ok(rep)
+}
+
 /// Status of a connection plus the matching media of the table.
 #[derive(Debug, Serialize)]
 pub struct StatusReport {
@@ -1290,6 +1389,48 @@ mod tests {
         pt.insert("breite".into(), Value::Float(3.5));
         assert!(medium_fits(&parse_status(&reply(0x30, 0x68, 4, 0x01, 0)).unwrap(), &pt));
         assert!(!medium_fits(&parse_status(&reply(0x30, 0x68, 6, 0x01, 0)).unwrap(), &pt));
+    }
+
+    #[test]
+    fn catalogue_parses() {
+        let rows = parse_media_csv(CATALOGUE).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for r in &rows {
+            let b = r.get("bezeichnung").and_then(Value::to_text).unwrap();
+            assert!(seen.insert(b.to_lowercase()), "{b} twice in the catalogue");
+        }
+        let csv = "bezeichnung;serie;breite;laenge;klebend;extra\nDK-11204;ql;17;54;1;x\n# comment\n\nTZe-231;PT;12,0;;ja;\n";
+        let rows = parse_media_csv(csv).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get("serie").and_then(Value::to_text).as_deref(), Some("QL"));
+        assert_eq!(rows[1].get("breite").and_then(Value::as_f64), Some(12.0));
+        assert!(matches!(rows[1].get("laenge"), Some(Value::Null)));
+        assert!(rows[0].get("extra").is_none());
+        assert!(parse_media_csv("bezeichnung;breite\nX;3").is_err(), "serie column needed");
+        assert!(parse_media_csv("bezeichnung;serie\nX;HP").is_err());
+        assert!(parse_media_csv("bezeichnung;serie;breite\nX;QL;breit").is_err());
+        assert!(parse_media_csv("bezeichnung;serie\n;QL").is_err());
+    }
+
+    #[tokio::test]
+    async fn imports_media_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        for st in crate::db::ddl::label_statements(db.backend) {
+            db.execute_raw(&st).await.unwrap();
+        }
+        db.reload_schema().await.unwrap();
+        let actor = super::super::Actor::new("test");
+        let csv = "bezeichnung;serie;art;breite;klebend\nDK-N55224;QL;endlos;54;0\nDK-22205;QL;endlos;62;1\n";
+        let dry = import_media(&db, &actor, Some(csv), true).await.unwrap();
+        assert_eq!(dry.neu.len(), 2);
+        assert!(media(&db).await.unwrap().is_empty(), "dry run writes nothing");
+        super::super::misc::generic_save(&db, &actor, "elager_medium", None, crate::db::crud::data_from_json(&serde_json::json!({"bezeichnung": "dk-n55224", "serie": "QL"})).unwrap()).await.unwrap();
+        let rep = import_media(&db, &actor, Some(csv), false).await.unwrap();
+        assert_eq!((rep.neu, rep.vorhanden), (vec!["DK-22205".to_string()], vec!["DK-N55224".to_string()]));
+        assert_eq!(media(&db).await.unwrap().len(), 2);
+        let again = import_media(&db, &actor, Some(csv), false).await.unwrap();
+        assert!(again.neu.is_empty());
     }
 
     #[test]
