@@ -207,13 +207,14 @@
     kanbanDefaults = {
       title: d.bauteil.bezeichnung ?? '',
       code: `EL-V${v.id}`,
+      // most important first: a small card shows what fits from the top
       rows: [
-        [t('kanban.variant'), join(v.bezeichnung, v.gehause && v.gehause !== v.bezeichnung ? v.gehause : '')],
-        [t('kanban.maker'), join(v.hersteller, v.artikelnr)],
-        [t('kanban.supplier'), offer ? join(offer.lieferant, offer.bestellnr, offer.vpemenge > 1 ? `${t('supplier.pack')} ${qty(offer.vpemenge)}` : '') : ''],
-        [t('kanban.place'), places.join(', ')],
-        [t('kanban.minimum'), v.menge_min > 0 ? qty(v.menge_min) : ''],
-        [t('kanban.reorder'), v.mengebestellen > 0 ? qty(v.mengebestellen) : ''],
+        [t('kanban.supplier'), offer ? join(offer.lieferant, offer.bestellnr, offer.vpemenge > 1 ? `${t('supplier.pack')} ${qty(offer.vpemenge)}` : '') : '', t('kanban.supplier_short')],
+        [t('kanban.place'), places.join(', '), t('kanban.place_short')],
+        [t('kanban.variant'), join(v.bezeichnung, v.gehause && v.gehause !== v.bezeichnung ? v.gehause : ''), t('kanban.variant_short')],
+        [t('kanban.maker'), join(v.hersteller, v.artikelnr), t('kanban.maker_short')],
+        [t('kanban.minimum'), v.menge_min > 0 ? qty(v.menge_min) : '', t('kanban.minimum_short')],
+        [t('kanban.reorder'), v.mengebestellen > 0 ? qty(v.mengebestellen) : '', t('kanban.reorder_short')],
       ],
       note: [d.bauteil.beschreibung, v.bemerkung].map((x) => String(x ?? '').trim()).filter(Boolean).join('\n'),
     };

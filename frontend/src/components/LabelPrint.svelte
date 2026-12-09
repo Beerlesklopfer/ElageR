@@ -17,7 +17,7 @@
    * kind: 'kiste' | 'inhalt' | 'fach' | 'projekt' | 'kanban'; owner: { tabelle, id };
    * defaults: the texts; for 'inhalt' cols, rows, cells; for 'fach' cells
    * [{ nr, text }] and selected (the drawer numbers to print, null = all);
-   * for 'kanban' title, rows [[label, value]], note and code
+   * for 'kanban' title, rows [[label, value, short label]], note and code
    */
   let { open = $bindable(false), kind = 'kiste', owner, defaults = {} } = $props();
 
@@ -44,6 +44,8 @@
   let fw = $state(27);
   let fh = $state(12);
   let turn = $state(false);
+  // single labels on QL: text across the tape (normal) or along it (turned); null = default
+  let orient = $state(null);
   let picked = $state([]);
   // the job: what is sent (thinned by what the server thickens) and what comes out
   let send = $state.raw([]);
@@ -63,6 +65,8 @@
   const cells = $derived(fach ? (v.cells ?? []).filter((c) => picked.includes(c.nr)) : []);
   // a series (several drawers) may lie across the tape; a reprint of one drawer comes normal
   const series = $derived(cells.length > 1);
+  // default: a Kanban card lies with its long side level, the others across
+  const alongText = $derived(orient ? orient === 'laengs' : kind === 'kanban' && along > across);
 
   // fresh state each time the window opens
   $effect(() => {
@@ -71,6 +75,7 @@
       v = structuredClone($state.snapshot(defaults));
       picked = fach ? (defaults.selected ?? (defaults.cells ?? []).map((c) => c.nr)) : [];
       copies = 1;
+      orient = null;
       error = null;
       check = null;
       area = null;
@@ -96,7 +101,7 @@
         fh = label?.hoehe ?? 12;
         outline = label?.umriss != null ? !!label.umriss : true;
       } else {
-        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 45 : 25);
+        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 30 : 25);
         outline = label?.umriss != null ? !!label.umriss : kind !== 'projekt';
       }
       const pref = printers.find((p) => p.verwendung === kind) ?? printers.find((p) => label?.medium_id && p.medium_id === label.medium_id) ?? printers[0];
@@ -186,7 +191,7 @@
     const job = fach
       ? { cells: $state.snapshot(cells), fw: mmIn(fw, 27), fh: mmIn(fh, 12), turn: series && turn && !pt && !g.length, outline }
       : { opts: { ...$state.snapshot(v), frame: outline, outline } };
-    const dims = { across, along, pt };
+    const dims = { across, along, pt, turnCard: !fach && !pt && alongText };
     drawing = true;
     const timer = setTimeout(() => {
       let canvases;
@@ -195,13 +200,14 @@
         canvases = laid.pages;
         cellAt = laid.at;
       } else {
-        // PT tapes are narrow: the label is drawn along the tape
-        canvases = [dims.pt ? singlePage(kind, dims.along, dims.across, g.dpi, job.opts) : singlePage(kind, dims.across, dims.along, g.dpi, job.opts)];
+        // PT tapes are narrow: the label is drawn along the tape; a Kanban card on
+        // QL lies with its long side across the text too (turned on narrow rolls)
+        canvases = [dims.pt || dims.turnCard ? singlePage(kind, dims.along, dims.across, g.dpi, job.opts) : singlePage(kind, dims.across, dims.along, g.dpi, job.opts)];
         cellAt = [];
       }
       // the server thickens strokes for pale media: send them thinner by as much,
       // and preview what comes out of the printer
-      const drawn = canvases.map(maskOf);
+      const drawn = canvases.map(maskOf).map((m) => (dims.turnCard ? rotate(m) : m));
       const out = r ? drawn.map((d) => thin(d, r)) : drawn;
       send = out;
       shown = r ? out.map((m) => dilate(m, r)) : drawn;
@@ -322,6 +328,14 @@
         </div>
       {:else if geo && !geo.length}
         <label>{t('print.length')}<input type="number" min="13" max="300" step="1" bind:value={lengthMm} /></label>
+      {/if}
+      {#if geo && !fach && !pt}
+        <label>{t('print.orientation')}
+          <select value={alongText ? 'laengs' : 'quer'} onchange={(e) => (orient = e.currentTarget.value)}>
+            <option value="quer">{t('print.orient_across')}</option>
+            <option value="laengs">{t('print.orient_along')}</option>
+          </select>
+        </label>
       {/if}
       <label class="row"><input type="checkbox" bind:checked={outline} /> {kind === 'inhalt' || fach ? t('labels.outline') : t('print.frame')}</label>
       <label>{t('print.copies')}<input type="number" min="1" max="50" bind:value={copies} /></label>

@@ -335,7 +335,8 @@ function cut(ctx, text, maxW) {
 /**
  * Kanban card of a variant: part (bold), then label: value lines in 8 pt, the
  * note wrapped into what room is left, and at the bottom the Code 128 of
- * `code` with the code in plain text. `rows`: [[label, value], …].
+ * `code` with the code in plain text. `rows`: [[label, value, short label], …],
+ * most important first; on the card the short label is used.
  */
 export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', code = '', outline = true }) {
   clear(ctx, w, h);
@@ -360,7 +361,8 @@ export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', c
     const mw = Math.max(1, Math.min(Math.round(4 * u), Math.floor(maxW / (mods.length + 2 * quiet))));
     const bw = mods.length * mw;
     const textH = pt(7);
-    const barH = Math.max(Math.round(Math.min(h * 0.28, 8 * dpi / 25.4)), Math.round(4 * dpi / 25.4));
+    // 5–8 mm high: a small card keeps room for its lines
+    const barH = Math.round(Math.min(8, Math.max(5, (mm(h, dpi) * 0.2))) * dpi / 25.4);
     ctx.font = `400 ${textH}px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
@@ -375,7 +377,7 @@ export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', c
   ctx.textBaseline = 'top';
   let y = pad;
   if (title) {
-    const big = fitSize(ctx, [title], 700, maxW, pt(11));
+    const big = fitSize(ctx, [title], 700, maxW, pt(mm(h, dpi) < 40 ? 9 : 11));
     ctx.font = `700 ${big}px ${FONT}`;
     ctx.fillText(cut(ctx, title, maxW), x, y);
     y += Math.round(big * 1.25);
@@ -383,15 +385,22 @@ export function drawKanban(ctx, w, h, dpi, { title = '', rows = [], note = '', c
   const room = () => y + lh <= bottom;
   // labels in a column as wide as the widest one
   ctx.font = `700 ${small}px ${FONT}`;
-  const used = rows.filter(([, v]) => String(v ?? '').trim());
+  const used = rows.filter(([, v]) => String(v ?? '').trim()).map(([l, v, short]) => [short || l, v]);
   const lw = used.length ? Math.max(...used.map(([l]) => ctx.measureText(l).width)) + Math.round(8 * u) : 0;
+  // a value too long for its line goes on in the next ones (up to three), never cut
+  // off while there is room: order numbers have to stay whole
   for (const [l, v] of used) {
     if (!room()) break;
     ctx.font = `700 ${small}px ${FONT}`;
     ctx.fillText(l, x, y);
     ctx.font = `400 ${small}px ${FONT}`;
-    ctx.fillText(cut(ctx, String(v).trim(), maxW - lw), x + lw, y);
-    y += lh;
+    const lines = wrap(ctx, String(v).trim(), maxW - lw);
+    lines.slice(0, 3).forEach((line, i) => {
+      if (i > 0 && !room()) return;
+      const more = (i === 2 && lines.length > 3) || (i < lines.length - 1 && y + 2 * lh > bottom);
+      ctx.fillText(more ? cut(ctx, `${line} …`, maxW - lw) : line, x + lw, y);
+      y += lh;
+    });
   }
   if (String(note ?? '').trim()) {
     ctx.font = `400 ${small}px ${FONT}`;
