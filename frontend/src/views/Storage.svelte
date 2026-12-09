@@ -15,6 +15,7 @@
   import StockDialog from '../components/StockDialog.svelte';
   import { parseSize, formatSize } from '../lib/boxsize.js';
   import LabelPrint from '../components/LabelPrint.svelte';
+  import { parseLayout, layoutTexts, drawers, fachOf, members, rect, joinOf } from '../lib/fachraster.js';
 
   let boxes = $state([]);
   let filter = $state('');
@@ -31,12 +32,16 @@
   let printOpen = $state(false);
   let printKind = $state('kiste');
   let printDrawers = $state(null); // compartment labels: the drawers to print (null = all)
-  const cellText = (c) => c.label || [...new Set(c.items.map((e) => e.bauteil))].join(', ');
+  const textOf = (c) => c.label || [...new Set(c.items.map((e) => e.bauteil))].join(', ');
+  // a drawer split front/back: both halves in one text
+  const cellText = (c) => c.halves ? c.halves.filter((x) => x.items.length).map((x) => `${x.half}: ${textOf(x)}`).join(' ') : textOf(c);
+  // compartment labels: one per drawer, two for a split one, none for a blocked one
+  const fachCells = (cells) => cells.filter((c) => !c.blocked).flatMap((c) => c.halves ? c.halves.map((x) => ({ nr: x.nr, text: textOf(x) })) : [{ nr: c.nr, text: textOf(c) }]);
   const printDefaults = $derived(
     printKind === 'inhalt' && sorter
-      ? { title: box?.bezeichnung ?? '', cols: sorter.cols, rows: sorter.rows, cells: sorter.cells.map((c) => ({ nr: c.nr, text: cellText(c) })) }
+      ? { title: box?.bezeichnung ?? '', cols: sorter.cols, rows: sorter.rows, cells: sorter.cells.map((c) => ({ nr: c.nr, text: c.blocked ? '' : cellText(c), col: c.col, row: c.row, w: c.w, h: c.h, blocked: c.blocked })) }
       : printKind === 'fach' && sorter
-        ? { cells: sorter.cells.map((c) => ({ nr: c.nr, text: cellText(c) })), selected: printDrawers }
+        ? { cells: fachCells(sorter.cells), selected: printDrawers }
         : { title: box?.bezeichnung ?? '', subtitle: '' },
   );
   function printLabel(kind, drawers = null) { printKind = kind; printDrawers = drawers; printOpen = true; }
@@ -89,7 +94,9 @@
 
   // Sorter view: the box size ("5x10 Einschübe" = 5 columns × 10 rows) gives the
   // drawers, numbered row by row from the top left (01, 02 …) like their stickers;
-  // an entry sits in the drawer its compartment number (Lagernr) names.
+  // an entry sits in the drawer its compartment number (Lagernr) names. The
+  // box's layout blocks, joins and splits drawers (see lib/fachraster.js).
+  const layout = $derived(parseLayout(box));
   const sorter = $derived.by(() => {
     if (grid || !box) return null;
     // Groesse: "5x10 Einschübe, 230x420 mm" (see lib/boxsize.js).
@@ -97,17 +104,21 @@
     if (!cols || !rows || cols > 20 || rows > 40) return null;
     // With the front size known, drawers keep their real proportions (width : height).
     const ar = w > 0 && h > 0 ? Math.min(6, Math.max(0.3, (w / cols) / (h / rows))) : null;
-    const n = cols * rows;
-    const width = Math.max(2, String(n).length);
-    const cells = Array.from({ length: n }, (_, i) => ({ nr: String(i + 1).padStart(width, '0'), items: [] }));
+    const cells = drawers(cols, rows, layout);
+    const byN = new Map(cells.map((c) => [c.n, c]));
     const rest = [];
     for (const e of contents) {
-      const f = String(e.lagernr ?? '').trim();
-      const k = /^\d+$/.test(f) ? Number(f) : 0;
-      if (k >= 1 && k <= n) cells[k - 1].items.push(e);
+      const f = fachOf(e.lagernr);
+      const c = f && byN.get(f.nr);
+      const half = c?.halves?.find((x) => x.half === f.half);
+      if (c && !c.blocked && (half || (!c.halves && !f.half))) { c.items.push(e); half?.items.push(e); }
       else rest.push(e);
     }
-    for (const c of cells) c.label = c.items.map((e) => e.bezeichnung?.trim()).find(Boolean) ?? '';
+    const labelOf = (x) => x.items.map((e) => e.bezeichnung?.trim()).find(Boolean) ?? '';
+    for (const c of cells) {
+      c.label = labelOf(c);
+      for (const x of c.halves ?? []) x.label = labelOf(x);
+    }
     // Contents that fit no drawer at all mean the size is not a drawer layout.
     if (contents.length && rest.length === contents.length) return null;
     // The whole front should about fit the screen height (width = 80vh × w : h), but never
@@ -187,6 +198,69 @@
     ];
   }
   const cellOf = (e) => sorter?.cells.find((c) => c.items.includes(e)) ?? null;
+  const drawerLabels = (c) => (c.halves ? c.halves.map((x) => x.nr) : [c.nr]);
+
+  // Managing the grid with the mouse, saved at once: drag across drawers to join
+  // them, right click (or the context menu key) for block, split front/back, separate.
+  let drag = $state(null); // { from, to } compartment numbers
+  let menu = $state(null); // { c, x, y }
+  const dragSet = $derived(drag && sorter && drag.from !== drag.to ? new Set(members(...rect(drag.from, drag.to, sorter.cols), sorter.cols)) : new Set());
+  const copyLayout = () => ({ gesperrt: new Set(layout.gesperrt), verbunden: layout.verbunden.map((j) => [...j]), geteilt: new Set(layout.geteilt) });
+  async function saveLayout(l) {
+    try { await api.put(`/boxes/${sel}/raster`, layoutTexts(l)); await loadBoxes(); } catch (e) { fail(e); }
+  }
+  function startDrag(ev, c) {
+    if (ev.button !== 0 || ev.pointerType === 'touch' || !(sel > 0)) return;
+    // links and buttons inside keep their own clicks unless the pointer moves on
+    drag = { from: c.n, to: c.n };
+  }
+  function overDrag(c) { if (drag && c.n !== drag.to) drag.to = c.n; }
+  async function endDrag() {
+    const d = drag;
+    drag = null;
+    if (!d || d.from === d.to || !sorter) return;
+    const cols = sorter.cols;
+    const [a, b] = rect(d.from, d.to, cols);
+    const ms = members(a, b, cols);
+    const l = copyLayout();
+    if (ms.some((x) => l.gesperrt.has(x))) return fail(t('storage.join_blocked'));
+    // joins inside the rectangle merge into it; one sticking out is refused
+    for (const j of [...l.verbunden]) {
+      const jm = members(j[0], j[1], cols);
+      if (!jm.some((x) => ms.includes(x))) continue;
+      if (!jm.every((x) => ms.includes(x))) return fail(t('storage.join_overlap'));
+      l.verbunden = l.verbunden.filter((k) => k !== j);
+    }
+    ms.slice(1).forEach((x) => l.geteilt.delete(x));
+    l.verbunden.push([a, b]);
+    await saveLayout(l);
+  }
+  function openMenu(ev, c) {
+    if (!(sel > 0)) return;
+    ev.preventDefault();
+    // from the keyboard the event has no pointer position: below the drawer
+    const r = ev.currentTarget.getBoundingClientRect();
+    const x = ev.clientX || r.left + 8, y = ev.clientY || r.top + 24;
+    menu = { c, x: Math.min(x, innerWidth - 240), y: Math.min(y, innerHeight - 180) };
+  }
+  async function act(kind) {
+    const c = menu.c;
+    menu = null;
+    const l = copyLayout();
+    const cols = sorter.cols;
+    const join = joinOf(l, c.n, cols);
+    if (kind === 'block') {
+      // a joined drawer: all its compartments
+      const ms = join ? members(join[0], join[1], cols) : [c.n];
+      l.verbunden = l.verbunden.filter((j) => j !== join);
+      ms.forEach((x) => { l.gesperrt.add(x); l.geteilt.delete(x); });
+    } else if (kind === 'unblock') l.gesperrt.delete(c.n);
+    else if (kind === 'split') l.geteilt.add(c.n);
+    else if (kind === 'unsplit') l.geteilt.delete(c.n);
+    else if (kind === 'separate') l.verbunden = l.verbunden.filter((j) => j !== join);
+    await saveLayout(l);
+  }
+  function windowKey(ev) { if (ev.key === 'Escape') { menu = null; drag = null; } }
   function stock(mode, e) { stockMode = mode; stockEntry = { ...e, kiste: box?.bezeichnung }; stockOpen = true; }
   const low = (e) => e.mengemin > 0 && e.mengemin >= (e.menge ?? 0);
 </script>
@@ -255,17 +329,32 @@
       {#if sorter}
         <div class="trayscroll" style:max-width={sorter.fit}><div class="tray sorter" style:--cols={sorter.cols} role="list" style:--ar={sorter.ar} class:prop={sorter.ar} aria-label={t('storage.drawers')}>
           {#each sorter.cells as c (c.nr)}
-            <div class="cell drawer" role="listitem" aria-label={`${t('storage.drawer')} ${c.nr}${c.label ? ' – ' + c.label : ''}`} class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
-              <button type="button" class="dhead" onclick={() => openDrawer(c)} title={drawerTitle(c)}><span class="dnr mono">{c.nr}</span>{#if c.label}<span class="dlabel">{c.label}</span>{/if}</button>
-              {#each c.items as e (e.id)}
-                <a class="ditem" class:low={low(e)} href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(c, e))} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} onfocus={() => (hover = e.id)} onblur={() => (hover = null)} title={`${e.bauteil} ${e.variante ?? ''} ${e.gehause ?? ''}`}>
-                  <span class="cname">{e.bauteil}{#if e.gehause} <span class="dgeh">{e.gehause}</span>{/if}</span>
-                  <span class="cqty mono">{qty(e.menge)}</span>
-                </a>
-              {/each}
+            <!-- svelte-ignore a11y_no_noninteractive_element_interactions (the menu also opens from the drawer's button by keyboard) -->
+            <div class="cell drawer" role="listitem" aria-label={`${t('storage.drawer')} ${c.nr}${c.blocked ? ': ' + t('storage.blocked') : c.label ? ' – ' + c.label : ''}`}
+              style:grid-column={`${c.col} / span ${c.w}`} style:grid-row={`${c.row} / span ${c.h}`}
+              class:span={c.w * c.h > 1} class:blocked={c.blocked} class:dragsel={dragSet.has(c.n)}
+              class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}
+              onpointerdown={(ev) => startDrag(ev, c)} onpointerenter={() => overDrag(c)} oncontextmenu={(ev) => openMenu(ev, c)}>
+              {#if c.blocked}
+                <button type="button" class="dhead" onclick={(ev) => openMenu(ev, c)} title={t('storage.blocked')}><span class="dnr mono">{c.nr}</span></button>
+              {:else}
+                <button type="button" class="dhead" onclick={() => openDrawer(c)} title={drawerTitle(c)}><span class="dnr mono">{c.nr}</span>{#if c.label}<span class="dlabel">{c.label}</span>{/if}</button>
+                {#each c.halves ?? [{ half: '', items: c.items }] as x (x.half)}
+                  <div class:half={x.half}>
+                    {#if x.half}<span class="hnr small">{x.half === 'v' ? t('storage.front') : t('storage.back')}{#if x.label} – {x.label}{/if}</span>{/if}
+                    {#each x.items as e (e.id)}
+                      <a class="ditem" draggable="false" class:low={low(e)} href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(c, e))} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} onfocus={() => (hover = e.id)} onblur={() => (hover = null)} title={`${e.bauteil} ${e.variante ?? ''} ${e.gehause ?? ''}`}>
+                        <span class="cname">{e.bauteil}{#if e.gehause} <span class="dgeh">{e.gehause}</span>{/if}</span>
+                        <span class="cqty mono">{qty(e.menge)}</span>
+                      </a>
+                    {/each}
+                  </div>
+                {/each}
+              {/if}
             </div>
           {/each}
         </div></div>
+        {#if sel > 0}<p class="muted small">{t('storage.grid_hint')}</p>{/if}
         {#if sorter.rest.length}<p class="muted small">{t('storage.no_drawer', { n: sorter.rest.length })}</p>{/if}
       {/if}
 
@@ -298,9 +387,25 @@
   </section>
 </div>
 
+<svelte:window onpointerup={endDrag} onkeydown={windowKey} onpointerdown={(ev) => { if (menu && !ev.target.closest?.('.gridmenu')) menu = null; }} />
+{#if menu}
+  <div class="gridmenu" role="menu" style:left={`${menu.x}px`} style:top={`${menu.y}px`} aria-label={`${t('storage.drawer')} ${menu.c.nr}`}>
+    {#if menu.c.blocked}
+      <button type="button" role="menuitem" onclick={() => act('unblock')}>{t('storage.menu_unblock')}</button>
+    {:else}
+      <button type="button" role="menuitem" onclick={() => act('block')} disabled={menu.c.items.length > 0}>{t('storage.menu_block')}</button>
+      {#if menu.c.halves}
+        <button type="button" role="menuitem" onclick={() => act('unsplit')} disabled={menu.c.items.length > 0}>{t('storage.menu_unsplit')}</button>
+      {:else}
+        <button type="button" role="menuitem" onclick={() => act('split')} disabled={menu.c.items.length > 0}>{t('storage.menu_split')}</button>
+      {/if}
+      {#if menu.c.w * menu.c.h > 1}<button type="button" role="menuitem" onclick={() => act('separate')}>{t('storage.menu_separate')}</button>{/if}
+    {/if}
+  </div>
+{/if}
 <Window bind:open={drawerOpen} width={820} trail={drawer ? [{ label: box?.bezeichnung ?? '', onclick: () => (drawerOpen = false) }, { label: drawerTitle(drawer) }] : []}>
   {#if drawer}
-    <div class="drawerbar"><button class="btn small" onclick={() => printLabel('fach', [drawer.nr])}>{t('print.drawer_label')}</button></div>
+    <div class="drawerbar"><button class="btn small" onclick={() => printLabel('fach', drawerLabels(drawer))}>{t('print.drawer_label')}</button></div>
     {#if drawer.items.length}
       <table class="data">
         <thead><tr><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th></th></tr></thead>
@@ -363,6 +468,19 @@
   .tray.sorter { grid-template-columns: repeat(var(--cols), minmax(120px, 1fr)); }
   .drawer { align-content: start; min-height: 72px; }
   .tray.sorter.prop .drawer { aspect-ratio: var(--ar); min-height: auto; }
+  .tray.sorter.prop .drawer.span { aspect-ratio: auto; }
+  .tray.sorter { grid-auto-rows: minmax(72px, auto); user-select: none; }
+  .drawer.blocked { background: repeating-linear-gradient(135deg, #2f3a37 0 8px, #3a4643 8px 16px); }
+  .drawer.blocked .dnr { color: #6f807b; text-decoration: line-through; }
+  .drawer.dragsel { box-shadow: inset 0 0 0 3px var(--copper); }
+  .half { border-top: 1px dashed var(--line); padding-top: 2px; display: grid; gap: 2px; }
+  .cell:not(.filled) .half { border-top-color: #56645f; }
+  .hnr { color: var(--ink-3); font-weight: 700; }
+  .cell:not(.filled) .hnr { color: #9fb0ab; }
+  .gridmenu { position: fixed; z-index: 50; display: grid; min-width: 200px; padding: 4px; background: var(--silk); border: 1px solid var(--line); border-radius: var(--r-m); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); }
+  .gridmenu button { text-align: left; border: 0; background: none; padding: 6px 10px; border-radius: 3px; font: inherit; cursor: pointer; color: var(--ink); }
+  .gridmenu button:hover:not(:disabled), .gridmenu button:focus-visible { background: var(--copper-tint); }
+  .gridmenu button:disabled { color: var(--ink-3); cursor: default; }
   .dhead { display: flex; gap: 6px; align-items: baseline; min-width: 0; border: 0; background: none; padding: 0; margin: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 2px; }
   .dhead:hover .dnr { color: var(--copper-2); }
   .dhead:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }

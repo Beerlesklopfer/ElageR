@@ -8,6 +8,7 @@ pub mod bommatch;
 pub mod cadfiles;
 pub mod codes;
 pub mod ecad;
+pub mod fachraster;
 pub mod kicad;
 pub mod misc;
 pub mod orders;

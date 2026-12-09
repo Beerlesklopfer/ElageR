@@ -411,6 +411,7 @@ async fn create_entry_once(
         .ok_or_else(|| not_found(format!("Variante #{variante_id} nicht gefunden")))?;
     crud::lock_box(&mut tx, kiste_id).await?;
     check_fach_len(&tx, &lagernr)?;
+    super::fachraster::check_place(&mut tx, kiste_id, lagernr.as_deref()).await?;
     if let Some(other) = place_taken(&mut tx, variante_id, kiste_id, &lagernr, None).await? {
         return Err(place_conflict(&mut tx, variante_id, kiste_id, &lagernr, other).await);
     }
@@ -485,6 +486,7 @@ async fn transfer_once(
     // Zielplatz: vorhandener Eintrag gleicher Variante in der Zielkiste (und Fach), sonst neu.
     let nach_lagernr = norm_fach(nach_lagernr);
     check_fach_len(&tx, &nach_lagernr)?;
+    super::fachraster::check_place(&mut tx, nach_kiste_id, nach_lagernr.as_deref()).await?;
     // Target: chosen among *all* places of the variant in the target box,
     // the source included, so that "same place" is decided by the same rule.
     let in_box: Vec<&Row> = entries.iter().filter(|t| t.int("kiste_id") == Some(nach_kiste_id)).collect();
@@ -644,10 +646,13 @@ async fn update_place_once(db: &Db, actor: &Actor, id: i64, mut data: Data) -> R
         data.insert("lagernr".into(), v);
     }
     if let Some(k) = kiste {
-        if data.contains_key("kiste_id") {
+        let moved = Some(k) != entry.int("kiste_id") || fach != norm_fach(entry.text("lagernr"));
+        if data.contains_key("kiste_id") || moved {
             crud::lock_box(&mut tx, k).await?;
         }
-        let moved = Some(k) != entry.int("kiste_id") || fach != norm_fach(entry.text("lagernr"));
+        if moved {
+            super::fachraster::check_place(&mut tx, k, fach.as_deref()).await?;
+        }
         if let (true, Some(vid)) = (moved, entry.int("bauteilvariante_id")) {
             if let Some(other) = place_taken(&mut tx, vid, k, &fach, Some(id)).await? {
                 return Err(place_conflict(&mut tx, vid, k, &fach, other).await);

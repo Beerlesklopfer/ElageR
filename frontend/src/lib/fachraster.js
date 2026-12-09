@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Compartment grid of a box (see src/domain/fachraster.rs): the grid from Groesse
+// ("8x6" = 8 columns × 6 rows, numbered row by row from the top left), plus
+// blocked compartments (keep their number, hold nothing), joins (rectangle from
+// top left a to bottom right b, one compartment numbered a) and compartments
+// split front/back (places <nr>v and <nr>h).
+
+const list = (s) => String(s ?? '').split(/[\s,;]+/).filter(Boolean);
+
+/** Reads the stored texts of a box row (gesperrt, verbunden, geteilt). */
+export function parseLayout(box) {
+  const gesperrt = new Set();
+  for (const p of list(box?.gesperrt)) {
+    const [a, b] = p.split('-').map(Number);
+    for (let i = a; i <= (b || a); i++) if (i > 0) gesperrt.add(i);
+  }
+  const verbunden = list(box?.verbunden).map((p) => p.split('-').map(Number)).filter(([a, b]) => a > 0 && b > a);
+  const geteilt = new Set(list(box?.geteilt).map(Number).filter((n) => n > 0));
+  return { gesperrt, verbunden, geteilt };
+}
+
+/** The texts to store ("44 45 46", "3-4 11-13", "15 16"). */
+export function layoutTexts(l) {
+  const nums = (s) => [...s].sort((a, b) => a - b).join(' ');
+  return {
+    gesperrt: nums(l.gesperrt),
+    verbunden: [...l.verbunden].sort((x, y) => x[0] - y[0]).map(([a, b]) => `${a}-${b}`).join(' '),
+    geteilt: nums(l.geteilt),
+  };
+}
+
+const pos = (nr, cols) => ({ r: Math.floor((nr - 1) / cols), c: (nr - 1) % cols });
+
+/** Compartment numbers of the join a–b. */
+export function members(a, b, cols) {
+  const p = pos(a, cols), q = pos(b, cols);
+  const out = [];
+  for (let r = p.r; r <= q.r; r++) for (let c = p.c; c <= q.c; c++) out.push(r * cols + c + 1);
+  return out;
+}
+
+/** The join a–b spanned by two compartments clicked in any order. */
+export function rect(x, y, cols) {
+  const p = pos(x, cols), q = pos(y, cols);
+  const r0 = Math.min(p.r, q.r), r1 = Math.max(p.r, q.r), c0 = Math.min(p.c, q.c), c1 = Math.max(p.c, q.c);
+  return [r0 * cols + c0 + 1, r1 * cols + c1 + 1];
+}
+
+/** The join containing compartment nr, if any. */
+export function joinOf(l, nr, cols) {
+  return l.verbunden.find(([a, b]) => members(a, b, cols).includes(nr)) ?? null;
+}
+
+/** Compartment number and half of a Lagernr ("07" → {nr: 7, half: ''}, "15v" → {nr: 15, half: 'v'}). */
+export function fachOf(lagernr) {
+  const m = /^\s*(\d+)\s*([vh])?\s*$/i.exec(String(lagernr ?? ''));
+  return m ? { nr: Number(m[1]), half: (m[2] ?? '').toLowerCase() } : null;
+}
+
+/**
+ * Drawers of a grid with the layout applied: one per compartment except those
+ * covered by a join; each with its grid position and span, `blocked`, and for a
+ * split one `halves` [{ nr: '15v', items }, { nr: '15h', items }].
+ */
+export function drawers(cols, rows, l) {
+  const width = Math.max(2, String(cols * rows).length);
+  const nrText = (n) => String(n).padStart(width, '0');
+  const covered = new Set();
+  const span = new Map();
+  for (const [a, b] of l.verbunden) {
+    const m = members(a, b, cols);
+    m.slice(1).forEach((x) => covered.add(x));
+    const p = pos(a, cols), q = pos(b, cols);
+    span.set(a, { w: q.c - p.c + 1, h: q.r - p.r + 1 });
+  }
+  const out = [];
+  for (let n = 1; n <= cols * rows; n++) {
+    if (covered.has(n)) continue;
+    const p = pos(n, cols);
+    const s = span.get(n) ?? { w: 1, h: 1 };
+    const d = { n, nr: nrText(n), col: p.c + 1, row: p.r + 1, w: s.w, h: s.h, blocked: l.gesperrt.has(n), items: [], halves: null };
+    if (l.geteilt.has(n) && !d.blocked) d.halves = ['v', 'h'].map((x) => ({ half: x, nr: d.nr + x, items: [] }));
+    out.push(d);
+  }
+  return out;
+}

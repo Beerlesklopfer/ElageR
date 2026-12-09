@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Fachraster: Fächer sperren, verbinden, vorne/hinten teilen (PR `feat/fachraster`)
+
+- **Fachraster einer Kiste**, grafisch mit der Maus in der Lageransicht: Ziehen über mehrere Fächer verbindet sie zu einem (verschiebbare Trennwände, z. B. im WORKZONE-Koffer), Rechtsklick (oder Kontextmenü-Taste) auf ein Fach: **sperren** (z. B. wo der Griff ist), **vorne/hinten teilen** (Allit-Schubladen mit Trenneinsatz), **Verbindung trennen**. Jede Änderung wird sofort gespeichert. Gesperrte Fächer behalten ihre Nummer (schraffiert, ohne Inhalt), ein verbundenes Fach trägt die Nummer seines Fachs links oben, die übrigen Nummern entfallen; ein geteiltes Fach hat die Lagerplätze `15v` (vorne) und `15h` (hinten). Das Raster selbst kommt wie bisher aus der Größe der Kiste („8x6 …“).
+- ElageR weist Lagerplätze in gesperrten oder überdeckten Fächern und in geteilten Fächern ohne `v`/`h` ab (Anlegen, Umziehen, Umbuchen), ebenso ein Raster, das ein belegtes Fach sperren, überdecken oder seine Teilung ändern würde.
+- Inhaltsetikett nach dem Raster (verbundene Fächer breit, gesperrte schraffiert); Fachetiketten ohne gesperrte Fächer, für geteilte je eines für vorne und hinten.
+- **ElageR-Erweiterung v6**: neue Tabelle `elager_fachraster` (ein Datensatz je Kiste; `Gesperrt` „44 45 46“, `Verbunden` „3-4 11-13“, `Geteilt` „15 16“), beim ersten Start der neuen Version auch in der Produktions-PostgreSQL angelegt; EleLa bleibt unberührt. API: `PUT /api/boxes/{id}/raster`, die Kistenliste liefert das Raster mit. KI: neues Tool `set_box_grid`, `list_boxes` mit Raster.
+
 ### 2026-12-09 – Kanban-Karten: Nachbestellen und Einlagern per Barcode (PR `feat/kanban`)
 
 - **Kanban-Karte je Variante**: „Kanban-Karte“ an der Variante (Bauteilansicht) druckt eine Begleitkarte für die Kiste mit Bauteil, Variante und Gehäuse, Hersteller und Artikel-Nr., Lieferant mit Bestell-Nr. und VPE, Lagerplätzen, Mindest- und Bestellmenge, Beschreibung und Bemerkung (8 pt, mehrzeilig, die Bemerkung umbrochen in den freien Platz) und unten einem **Code 128** mit `EL-V<Variante>`. Die Zeilen stehen nach Wichtigkeit (Lieferant mit Bestell-Nr., Lager, Variante, Hersteller, Mengen) und brechen um statt abgeschnitten zu werden; auf der Karte mit kurzen Beschriftungen, damit eine kleine Karte (Vorgabe 30 mm lang, z. B. 50 × 30 mm für die Fächer der roten Sortimentskästen) das Wichtigste trägt. Alle Zeilen sind im Druckdialog änderbar; Medium, Rahmen und Länge werden als Etikett der Variante gemerkt.

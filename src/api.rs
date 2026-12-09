@@ -277,6 +277,7 @@ pub fn router(state: Shared) -> Router {
         .route("/search", get(do_search))
         .route("/boxes", get(boxes))
         .route("/boxes/{id}/contents", get(box_contents))
+        .route("/boxes/{id}/raster", put(box_raster))
         .route("/packages", get(packages))
         .route("/packages/families", get(package_families))
         .route("/packages/families/rename", post(package_family_rename))
@@ -823,6 +824,10 @@ async fn boxes(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
 async fn box_contents(State(st): State<Shared>, Path(id): Path<i64>) -> R<Vec<crate::db::Row>> {
     // id 0 = entries without a box
     Ok(Json(misc::box_contents(&st.db, if id == 0 { None } else { Some(id) }).await?))
+}
+
+async fn box_raster(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<domain::fachraster::LayoutInput>) -> R<domain::fachraster::Layout> {
+    Ok(Json(domain::fachraster::save(&st.db, &a, id, &b).await?))
 }
 
 #[derive(Deserialize)]

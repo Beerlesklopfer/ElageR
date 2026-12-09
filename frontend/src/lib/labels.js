@@ -87,7 +87,9 @@ export function drawProject(ctx, w, h, dpi, { name = '', subtitle = '', version 
 /**
  * Contents list for the lid: cols × rows cells (numbered row by row from the top
  * left, like the drawers), each with its number and text. `outline` draws the
- * cut line around the whole grid and the cell borders.
+ * cut line around the whole grid and the cell borders. Cells carrying `col`,
+ * `row` (1-based), `w`, `h` (span) and `blocked` follow the box's compartment grid
+ * (joined compartments span several cells, blocked ones are hatched).
  */
 export function drawContents(ctx, w, h, dpi, { title = '', cols = 2, rows = 4, cells = [], outline = true }) {
   clear(ctx, w, h);
@@ -104,40 +106,57 @@ export function drawContents(ctx, w, h, dpi, { title = '', cols = 2, rows = 4, c
   ctx.lineWidth = Math.max(1, 2 * u);
   if (outline) ctx.strokeRect(m, top, w - 2 * m, h - top - m);
   const nrH = Math.min(ch * 0.32, 34 * u);
-  const boxW = cw - 12 * u;
-  const boxH = ch - nrH - 10 * u;
+  // the cells laid out: by their own position, else row by row
+  const placed = cells.length && cells.every((c) => c.col > 0 && c.row > 0);
+  const units = placed
+    ? cells.map((c) => ({ ...c, w: c.w || 1, h: c.h || 1 }))
+    : Array.from({ length: cols * rows }, (_, i) => ({ ...(cells[i] ?? {}), col: (i % cols) + 1, row: Math.floor(i / cols) + 1, w: 1, h: 1 }));
+  for (const c of units) {
+    c.boxW = c.w * cw - 12 * u;
+    c.boxH = c.h * ch - nrH - 10 * u;
+    c.words = c.blocked ? [] : String(c.text ?? '').trim().split(/\s+/).filter(Boolean);
+  }
   // wraps the words at size px; null if they do not fit the cell
-  const wrap = (words, px) => {
+  const wrap = (c, px) => {
     ctx.font = `400 ${px}px ${FONT}`;
     const lines = [];
     let cur = '';
-    for (const wd of words) {
+    for (const wd of c.words) {
       const next = cur ? `${cur} ${wd}` : wd;
-      if (ctx.measureText(next).width <= boxW || !cur) cur = next;
+      if (ctx.measureText(next).width <= c.boxW || !cur) cur = next;
       else { lines.push(cur); cur = wd; }
     }
     if (cur) lines.push(cur);
-    return lines.length * px * 1.2 <= boxH && lines.every((l) => ctx.measureText(l).width <= boxW) ? lines : null;
+    return lines.length * px * 1.2 <= c.boxH && lines.every((l) => ctx.measureText(l).width <= c.boxW) ? lines : null;
   };
-  const texts = Array.from({ length: cols * rows }, (_, i) => String(cells[i]?.text ?? '').trim().split(/\s+/).filter(Boolean));
   // one text size for all cells: the largest at which every cell fits
-  let px = Math.floor(Math.min(boxH / 1.2, 40 * u));
-  while (px > 6 && texts.some((wds) => wds.length && !wrap(wds, px))) px--;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const x = m + c * cw;
-      const y = top + r * ch;
-      if (outline) ctx.strokeRect(x, y, cw, ch);
-      ctx.font = `700 ${Math.floor(nrH * 0.8)}px ${FONT}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      ctx.fillText(cells[r * cols + c]?.nr ?? '', x + 6 * u, y + 5 * u);
-      const wds = texts[r * cols + c];
-      if (!wds.length) continue;
-      const lines = wrap(wds, px) ?? [wds.join(' ')];
-      ctx.font = `400 ${px}px ${FONT}`;
-      lines.forEach((l, k) => ctx.fillText(l, x + 6 * u, y + nrH + 6 * u + k * px * 1.2));
+  let px = Math.floor(Math.min((ch - nrH - 10 * u) / 1.2, 40 * u));
+  while (px > 6 && units.some((c) => c.words.length && !wrap(c, px))) px--;
+  for (const c of units) {
+    const x = m + (c.col - 1) * cw;
+    const y = top + (c.row - 1) * ch;
+    const cwi = c.w * cw, chi = c.h * ch;
+    if (outline) ctx.strokeRect(x, y, cwi, chi);
+    if (c.blocked) {
+      // hatched: nothing goes in here
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, cwi, chi);
+      ctx.clip();
+      ctx.lineWidth = Math.max(1, 2 * u);
+      for (let d = -chi; d < cwi; d += 14 * u) { ctx.moveTo(x + d, y + chi); ctx.lineTo(x + d + chi, y); }
+      ctx.stroke();
+      ctx.restore();
+      continue;
     }
+    ctx.font = `700 ${Math.floor(nrH * 0.8)}px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(c.nr ?? '', x + 6 * u, y + 5 * u);
+    if (!c.words.length) continue;
+    const lines = wrap(c, px) ?? [c.words.join(' ')];
+    ctx.font = `400 ${px}px ${FONT}`;
+    lines.forEach((l, k) => ctx.fillText(l, x + 6 * u, y + nrH + 6 * u + k * px * 1.2));
   }
 }
 
