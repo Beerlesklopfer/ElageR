@@ -441,9 +441,7 @@ async fn update_supplier(State(st): State<Shared>, User(a): User, Path(id): Path
 }
 
 async fn delete_supplier(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
-    let mut tx = st.db.begin(&a.user).await?;
-    crate::db::crud::delete(&mut tx, "bauteiladr", id).await?;
-    tx.commit().await?;
+    parts::delete_supplier(&st.db, &a, id).await?;
     Ok(ok())
 }
 

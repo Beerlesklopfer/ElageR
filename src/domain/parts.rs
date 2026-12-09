@@ -655,6 +655,28 @@ pub fn normalize_supplier(data: &mut Data, existing: Option<&Row>) {
     }
 }
 
+/// Deletes a supplier offer. Refused while an order line that is not archived
+/// still refers to it (as supplier 1 or 2): change that line's offer first.
+pub async fn delete_supplier(db: &Db, actor: &Actor, id: i64) -> Result<()> {
+    let mut tx = db.begin(&actor.user).await?;
+    if crud::lock_row(&mut tx, "bauteiladr", id).await?.is_none() {
+        return Err(not_found(format!("Angebot #{id} nicht gefunden")));
+    }
+    let used = tx
+        .query(
+            "SELECT ID FROM bestellen WHERE (Lief1_BauteilAdr_ID = ? OR Lief2_BauteilAdr_ID = ?) AND COALESCE(Archiv, 0) = 0 ORDER BY ID",
+            &[Value::Int(id), Value::Int(id)],
+        )
+        .await?;
+    if !used.is_empty() {
+        let ids: Vec<String> = used.iter().filter_map(|r| r.int("id")).map(|i| format!("#{i}")).collect();
+        return Err(super::conflict(format!("Angebot #{id} wird in Bestellposition {} verwendet – erst dort ein anderes Angebot wählen", ids.join(", "))));
+    }
+    crud::delete(&mut tx, "bauteiladr", id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn upsert_supplier(db: &Db, actor: &Actor, id: Option<i64>, mut data: Data) -> Result<i64> {
     let mut tx = db.begin(&actor.user).await?;
     let existing = match id {

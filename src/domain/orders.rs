@@ -238,6 +238,117 @@ pub async fn set_status(db: &Db, actor: &Actor, id: i64, status: i64) -> Result<
     Ok(())
 }
 
+/// Change of an order line: only the given parts change.
+#[derive(Debug, Default)]
+pub struct LineChange {
+    /// Ordered packs (VPE).
+    pub menge: Option<f64>,
+    pub status: Option<i64>,
+    /// Order number at the supplier (Auftrag); Some(None) clears it.
+    pub auftrag: Option<Option<String>>,
+    /// Some(None) clears the note.
+    pub bemerkung: Option<Option<String>>,
+    /// Supplier offer (bauteiladr) of the line's variant: becomes supplier 1, its
+    /// order number, pack size, price and discount are copied as in `create`.
+    pub angebot_id: Option<i64>,
+}
+
+/// Changes an order line in one transaction and returns it. Totals (GPreis)
+/// follow quantity, price and discount.
+pub async fn change_line(db: &Db, actor: &Actor, id: i64, c: &LineChange) -> Result<Row> {
+    let mut tx = db.begin(&actor.user).await?;
+    let o = crud::lock_row(&mut tx, "bestellen", id)
+        .await?
+        .ok_or_else(|| not_found(format!("Bestellposition #{id} nicht gefunden")))?;
+    if o.int("archiv").unwrap_or(0) != 0 {
+        return Err(conflict(format!("Bestellposition #{id} ist archiviert")));
+    }
+    if c.menge.is_none() && c.status.is_none() && c.auftrag.is_none() && c.bemerkung.is_none() && c.angebot_id.is_none() {
+        return Err(invalid("Keine Änderung angegeben"));
+    }
+    let stored = o.float("lager_mengevpesum").unwrap_or(0.0);
+    let mut d = Data::new();
+    if let Some(m) = c.menge {
+        if !m.is_finite() || m <= 0.0 {
+            return Err(invalid("Menge muss größer 0 sein"));
+        }
+        if m < stored {
+            return Err(conflict(format!("Bestellposition #{id}: {stored} VPE sind schon eingelagert, die Menge kann nicht kleiner werden")));
+        }
+        d.insert("menge".into(), Value::Float(m));
+    }
+    if let Some(st) = c.status {
+        if !codes::BESTELL_STATUS.iter().any(|x| x.code == st) {
+            return Err(invalid(format!("Unbekannter Bestellstatus {st}")));
+        }
+        d.insert("status".into(), Value::Int(st));
+        d.insert("sdatum".into(), Value::Text(today().format("%Y-%m-%d").to_string()));
+    }
+    for (col, v) in [("auftrag", &c.auftrag), ("bemerkung", &c.bemerkung)] {
+        if let Some(v) = v {
+            let val = match v.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => Value::Text(s.to_string()),
+                None => tx.schema.coerce("bestellen", col, Value::Null),
+            };
+            if let Some((_, max)) = super::misc::too_long(&tx.schema, "bestellen", col, &val) {
+                return Err(invalid(format!("{col}: höchstens {max} Zeichen")));
+            }
+            d.insert(col.into(), val);
+        }
+    }
+    // the line as it will be, for the totals
+    let mut cur = o.clone();
+    if let Some(aid) = c.angebot_id {
+        if stored > 0.0 {
+            return Err(conflict(format!("Bestellposition #{id} ist schon (teilweise) eingelagert; das Angebot bleibt")));
+        }
+        let a = tx
+            .query_one(
+                "SELECT a.*, l.Rabatt AS adr_rabatt FROM bauteiladr a LEFT JOIN adr l ON l.ID = a.Adr_ID WHERE a.ID = ?",
+                &[Value::Int(aid)],
+            )
+            .await?
+            .ok_or_else(|| not_found(format!("Angebot #{aid} nicht gefunden")))?;
+        if a.int("bauteilvariante_id") != o.int("bauteilvariante_id") {
+            return Err(invalid(format!("Angebot #{aid} gehört nicht zur Variante dieser Bestellposition")));
+        }
+        let vpe = a.float("vpemenge").filter(|v| *v > 0.0).unwrap_or(1.0);
+        let rab = a.float("rabatt").or(a.float("adr_rabatt"));
+        let set: [(&str, Value); 6] = [
+            ("lief1_adr_id", Value::from(a.int("adr_id"))),
+            ("lief1_bauteiladr_id", Value::Int(aid)),
+            ("lief1_bestellnr", Value::from(a.text("bestellnr"))),
+            ("lief1_mengevpe", Value::Float(vpe)),
+            ("lief1_epreis", Value::from(a.float("epreis"))),
+            ("lief1_rabatt", Value::from(rab)),
+        ];
+        for (k, v) in set {
+            cur.insert(k.into(), v.clone());
+            d.insert(k.into(), v);
+        }
+        d.insert("lief_mengevpe".into(), Value::Float(vpe));
+        d.insert("uselief12".into(), Value::Int(1));
+        // supplier 2 of the same supplier would be a stale copy of the old offer
+        if o.int("lief2_adr_id").is_some() && o.int("lief2_adr_id") == a.int("adr_id") {
+            for k in ["lief2_adr_id", "lief2_bauteiladr_id", "lief2_bestellnr", "lief2_mengevpe", "lief2_epreis", "lief2_rabatt", "lief2_gpreis"] {
+                d.insert(k.into(), tx.schema.coerce("bestellen", k, Value::Null));
+                cur.shift_remove(k);
+            }
+        }
+    }
+    let menge = c.menge.or(o.float("menge")).unwrap_or(0.0);
+    for p in ["lief1_", "lief2_"] {
+        if let Some(ep) = cur.float(&format!("{p}epreis")) {
+            let rab = cur.float(&format!("{p}rabatt")).unwrap_or(0.0);
+            d.insert(format!("{p}gpreis"), Value::Float(ep * menge * (1.0 - rab / 100.0)));
+        }
+    }
+    crud::update(&mut tx, "bestellen", id, &d).await?;
+    let row = crud::get_tx(&mut tx, "bestellen", id).await?.unwrap_or_default();
+    tx.commit().await?;
+    Ok(row)
+}
+
 pub async fn update(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Result<()> {
     if data.contains_key("status") {
         data.insert("sdatum".into(), Value::Text(today().format("%Y-%m-%d").to_string()));
