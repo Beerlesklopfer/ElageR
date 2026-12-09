@@ -7,6 +7,7 @@
   import { t } from '../lib/i18n.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import FormDialog from './FormDialog.svelte';
+  import Modal from './Modal.svelte';
 
   let printers = $state([]);
   let media = $state([]);
@@ -58,12 +59,38 @@
     { key: 'abloesbar', label: t('labels.removable'), type: 'checkbox' },
     { key: 'ausschneiden', label: t('labels.cut_out'), type: 'checkbox' },
     { key: 'umriss', label: t('labels.outline'), type: 'checkbox' },
+    { key: 'kraeftig', label: t('labels.dense'), type: 'select', numeric: true, hint: t('labels.dense_hint'), options: [0, 1, 2, 3].map((k) => ({ value: k, label: t(`labels.dense_${k}`) })) },
     { key: 'info', label: t('common.info'), wide: true, max: 255 },
   ]);
   let mOpen = $state(false);
   let mValues = $state({});
   let mId = $state(null);
   let mError = $state(null);
+  // import: the catalogue shipped with ElageR or a CSV file; a dry run first shows what comes
+  let imp = $state({ open: false, csv: null, report: null, busy: false });
+  let csvInput;
+  async function importPreview(csv = null) {
+    try {
+      const report = await api.post('/printers/media/import', { csv, dry_run: true });
+      if (!report.neu.length) { toast(t('labels.import_nothing')); return; }
+      imp = { open: true, csv, report, busy: false };
+    } catch (e) { fail(e); }
+  }
+  async function importFile(ev) {
+    const f = ev.target.files?.[0];
+    ev.target.value = '';
+    if (f) await importPreview(await f.text());
+  }
+  async function importRun() {
+    imp.busy = true;
+    try {
+      const r = await api.post('/printers/media/import', { csv: imp.csv, dry_run: false });
+      toast(t('labels.import_done', { n: r.neu.length }));
+      imp.open = false;
+      await load();
+    } catch (e) { fail(e); imp.busy = false; }
+  }
+
   function newMedium(preset = {}) { mId = null; mValues = preset; mError = null; mOpen = true; }
   function editMedium(m) { mId = m.id; mValues = { ...m }; mError = null; mOpen = true; }
   async function saveMedium(v) {
@@ -192,6 +219,9 @@
   <section class="panel">
     <header class="bar">
       <h2>{t('labels.media')}</h2>
+      <button class="btn" onclick={() => importPreview()}>{t('labels.import')}</button>
+      <button class="btn" onclick={() => csvInput.click()}>{t('labels.import_csv')}</button>
+      <input type="file" accept=".csv,text/csv" hidden bind:this={csvInput} onchange={importFile} />
       <button class="btn" onclick={() => newMedium()}>{t('labels.new_medium')}</button>
     </header>
     {#if media.length}
@@ -207,7 +237,7 @@
               <td class="mono">{size(m)}{#if m.breite && !m.laenge} <span class="muted">{t('labels.endless')}</span>{/if}</td>
               <td>{m.farbe ?? ''}{#if m.druckfarben === 'schwarz-rot'} <span class="muted">({t('labels.black_red')})</span>{/if}</td>
               <td class="small">
-                {[m.klebend ? t('labels.adhesive') : t('labels.not_adhesive'), m.abloesbar ? t('labels.removable') : '', m.ausschneiden ? t('labels.cut_out') : '', m.umriss ? t('labels.outline') : ''].filter(Boolean).join(' · ')}
+                {[m.klebend ? t('labels.adhesive') : t('labels.not_adhesive'), m.abloesbar ? t('labels.removable') : '', m.ausschneiden ? t('labels.cut_out') : '', m.umriss ? t('labels.outline') : '', m.kraeftig ? `${t('labels.dense_short')} ${m.kraeftig}` : ''].filter(Boolean).join(' · ')}
               </td>
             </tr>
           {/each}
@@ -218,6 +248,18 @@
     {/if}
   </section>
 {/if}
+
+<Modal bind:open={imp.open} title={t('labels.import_title')} width={520}>
+  {#if imp.report}
+    <p><strong>{t('labels.import_new', { n: imp.report.neu.length })}</strong></p>
+    <p class="small names">{imp.report.neu.join(', ')}</p>
+    {#if imp.report.vorhanden.length}<p class="muted small">{t('labels.import_known', { n: imp.report.vorhanden.length })}</p>{/if}
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (imp.open = false)}>{t('common.cancel')}</button>
+    <button class="btn primary" onclick={importRun} disabled={imp.busy}>{t('labels.import_go', { n: imp.report?.neu.length ?? 0 })}</button>
+  {/snippet}
+</Modal>
 
 <FormDialog bind:open={mOpen} title={mId ? t('common.edit') : t('labels.new_medium')} fields={mediumFields} values={mValues} onsave={saveMedium} ondelete={mId ? delMedium : null} error={mError} />
 <FormDialog bind:open={pOpen} title={pId ? t('common.edit') : t('labels.new_printer')} fields={printerFields} values={pValues} onsave={savePrinter} ondelete={pId ? delPrinter : null} error={pError} />
@@ -232,4 +274,5 @@
   .good { color: var(--green, #2e7d32); font-weight: 700; }
   .bad { color: var(--red); }
   tr.off td { opacity: 0.55; }
+  .names { max-height: 12rem; overflow: auto; }
 </style>

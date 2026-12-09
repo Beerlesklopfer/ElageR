@@ -285,9 +285,12 @@ pub fn router(state: Shared) -> Router {
         .route("/knowledge", get(knowledge))
         .route("/printers", get(printers_list))
         .route("/printers/media", get(printers_media))
+        .route("/printers/media/import", post(printers_media_import))
         .route("/printers/discover", get(printers_discover))
         .route("/printers/status", post(printers_status))
         .route("/printers/check", post(printers_check))
+        .route("/printers/print", post(printers_print))
+        .route("/printers/{id}/area", get(printers_area))
         .route("/labels/{table}/{id}", get(labels_list))
         .route("/labels/{table}/{id}/{art}", put(label_save).delete(label_delete))
         .route("/t/{table}", post(generic_create))
@@ -729,6 +732,18 @@ async fn printers_media(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
 }
 
 #[derive(Deserialize)]
+struct MediaImport {
+    /// CSV text; without it the catalogue shipped with ElageR
+    csv: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn printers_media_import(State(st): State<Shared>, User(a): User, Json(b): Json<MediaImport>) -> R<domain::printers::ImportReport> {
+    Ok(Json(domain::printers::import_media(&st.db, &a, b.csv.as_deref(), b.dry_run).await?))
+}
+
+#[derive(Deserialize)]
 struct DiscoverQ {
     /// How long to listen for network printers (ms, default 2500, at most 10000)
     wait: Option<u64>,
@@ -758,6 +773,20 @@ async fn printers_check(State(st): State<Shared>, Json(b): Json<domain::printers
         server_tools_allowed(&st)?;
     }
     Ok(Json(domain::printers::check_loaded(&st.db, &b).await?))
+}
+
+/// Prints a label drawn by the client (after the medium check).
+async fn printers_print(State(st): State<Shared>, Json(b): Json<domain::printers::PrintRequest>) -> R<domain::printers::PrintReport> {
+    Ok(Json(domain::printers::print(&st.db, &b).await?))
+}
+
+/// Status of a printer set up plus the printable area of its loaded medium.
+async fn printers_area(State(st): State<Shared>, Path(id): Path<i64>) -> R<J> {
+    let p = misc::generic_get(&st.db, "elager_drucker", id).await?;
+    let t = |k: &str| p.get(k).and_then(crate::db::Value::to_text).unwrap_or_default();
+    let rep = domain::printers::status(&st.db, &t("anschluss"), &t("adresse")).await?;
+    let area = domain::printers::area_of(&rep.status).ok();
+    Ok(Json(json!({ "status": rep, "area": area })))
 }
 
 async fn labels_list(State(st): State<Shared>, Path((t, id)): Path<(String, i64)>) -> R<Vec<crate::db::Row>> {

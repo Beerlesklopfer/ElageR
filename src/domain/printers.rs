@@ -19,6 +19,8 @@
 //!   (Brother OID `1.3.6.1.4.1.2435.3.3.9.1.6.1.0` holds the same 32 bytes);
 //!   older models (QL-7xx) do not answer the status request on port 9100.
 
+pub mod raster;
+
 use super::invalid;
 use crate::db::{Db, Row, Value};
 use anyhow::{anyhow, bail, Context, Result};
@@ -39,7 +41,7 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 pub struct Status {
     /// "QL" or "PT"
     pub serie: String,
-    /// Model name if the code is known, else e.g. "PT (Code 0x68)"
+    /// Model name if the code is known, else e.g. "PT (Code 0x69)"
     pub modell: String,
     pub modell_code: u8,
     /// Readable errors (empty = ready)
@@ -68,6 +70,18 @@ pub struct MediumInfo {
 }
 
 /// QL model codes from Brother's raster command reference (status byte 4).
+/// PT models with the 128-pin, 180-dpi head that ElageR's PT raster is made for
+/// (status model codes from Brother's raster references and ptouch-print). The
+/// 360-dpi models (PT-P900/P950NW, P910BT …) get no print jobs.
+const PT_MODELS: &[(u8, &str)] = &[
+    (0x64, "PT-H500"),
+    (0x65, "PT-E550W"),
+    (0x66, "PT-E500"),
+    (0x67, "PT-P700"),
+    (0x68, "PT-P750W"),
+    (0x76, "PT-P710BT"),
+];
+
 const QL_MODELS: &[(u8, &str)] = &[
     (0x31, "QL-560"),
     (0x32, "QL-570"),
@@ -197,7 +211,7 @@ pub fn parse_status(b: &[u8]) -> Result<Status> {
     let code = b[4];
     let modell = match serie {
         "QL" => QL_MODELS.iter().find(|(c, _)| *c == code).map(|(_, m)| m.to_string()),
-        _ => None,
+        _ => PT_MODELS.iter().find(|(c, _)| *c == code).map(|(_, m)| m.to_string()),
     }
     .unwrap_or_else(|| format!("{serie} (Code {code:#04x})"));
     let mut fehler = Vec::new();
@@ -828,6 +842,115 @@ fn size_text(breite: f64, laenge: f64, art: &str) -> String {
     if art.is_empty() { size } else { format!("{size} {art}") }
 }
 
+// ---------------------------------------------------------------------------
+// Media catalogue (CSV) and its import
+// ---------------------------------------------------------------------------
+
+/// Brother's QL/PT media as shipped with ElageR (`printers/medien.csv`).
+pub const CATALOGUE: &str = include_str!("printers/medien.csv");
+
+/// Columns of a media CSV (semicolon separated, header line first).
+const CSV_COLUMNS: [&str; 14] =
+    ["bezeichnung", "serie", "art", "material", "breite", "laenge", "druckfarben", "farbe", "klebend", "abloesbar", "ausschneiden", "umriss", "kraeftig", "info"];
+
+/// Rows of a media CSV as table data. The header names the columns (any order,
+/// unknown ones ignored, `bezeichnung` and `serie` required); numbers take dot
+/// or comma; flags 0/1, ja/nein, true/false; an empty cell is NULL.
+pub fn parse_media_csv(csv: &str) -> Result<Vec<crate::db::crud::Data>> {
+    let mut lines = csv.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
+    let Some((_, head)) = lines.next() else { return Err(invalid("Die CSV ist leer")) };
+    let cell = |c: &str| c.trim().trim_matches('"').trim().to_string();
+    let head: Vec<String> = head.trim_start_matches('\u{feff}').split(';').map(|c| cell(c).to_lowercase()).collect();
+    for need in ["bezeichnung", "serie"] {
+        if !head.iter().any(|h| h == need) {
+            return Err(invalid(format!("Der CSV fehlt die Spalte {need} (Kopfzeile: {})", CSV_COLUMNS.join(";"))));
+        }
+    }
+    let mut out = Vec::new();
+    for (n, line) in lines {
+        let row = n + 1;
+        let cells: Vec<String> = line.split(';').map(cell).collect();
+        let mut d = crate::db::crud::Data::new();
+        for (h, v) in head.iter().zip(cells.iter()) {
+            if !CSV_COLUMNS.contains(&h.as_str()) {
+                continue;
+            }
+            let val = if v.is_empty() {
+                Value::Null
+            } else {
+                match h.as_str() {
+                    "breite" | "laenge" => Value::Float(
+                        v.replace(',', ".").parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0 && *x < 1000.0)
+                            .ok_or_else(|| invalid(format!("Zeile {row}: {h} „{v}“ ist kein Maß in mm")))?,
+                    ),
+                    "kraeftig" => Value::Int(
+                        v.parse::<i64>().ok().filter(|k| (0..=3).contains(k)).ok_or_else(|| invalid(format!("Zeile {row}: kraeftig „{v}“ ist keine Stufe 0–3")))?,
+                    ),
+                    "klebend" | "abloesbar" | "ausschneiden" | "umriss" => Value::Int(match v.to_lowercase().as_str() {
+                        "1" | "ja" | "true" | "x" => 1,
+                        "0" | "nein" | "false" => 0,
+                        _ => return Err(invalid(format!("Zeile {row}: {h} „{v}“ ist nicht 0 oder 1"))),
+                    }),
+                    "serie" => match v.to_uppercase().as_str() {
+                        s @ ("QL" | "PT") => Value::Text(s.into()),
+                        _ => return Err(invalid(format!("Zeile {row}: Serie „{v}“ (QL oder PT)"))),
+                    },
+                    _ => {
+                        // the column sizes of elager_medium: the dry run must refuse what the import would
+                        let max = match h.as_str() { "art" | "druckfarben" => 20, "material" => 30, "bezeichnung" | "farbe" => 50, _ => 255 };
+                        if v.chars().count() > max {
+                            return Err(invalid(format!("Zeile {row}: {h} ist länger als {max} Zeichen")));
+                        }
+                        Value::Text(v.clone())
+                    }
+                }
+            };
+            d.insert(h.clone(), val);
+        }
+        if d.get("bezeichnung").and_then(Value::to_text).is_none_or(|b| b.is_empty()) {
+            return Err(invalid(format!("Zeile {row}: Bezeichnung fehlt")));
+        }
+        if d.get("serie").is_none_or(|v| matches!(v, Value::Null)) {
+            return Err(invalid(format!("Zeile {row}: Serie fehlt")));
+        }
+        out.push(d);
+    }
+    Ok(out)
+}
+
+/// Result of [`import_media`].
+#[derive(Debug, Serialize)]
+pub struct ImportReport {
+    /// Newly created (or, in a dry run, to be created)
+    pub neu: Vec<String>,
+    /// Already in the table by name: left as they are
+    pub vorhanden: Vec<String>,
+    pub probelauf: bool,
+}
+
+/// Imports media from a CSV (`None`: the catalogue shipped with ElageR).
+/// Media already in the table (same name, case ignored) stay untouched;
+/// `dry_run` only reports what would be created.
+pub async fn import_media(db: &Db, actor: &super::Actor, csv: Option<&str>, dry_run: bool) -> Result<ImportReport> {
+    need_tables(db).await?;
+    let rows = parse_media_csv(csv.unwrap_or(CATALOGUE))?;
+    let mut known: std::collections::HashSet<String> =
+        media(db).await?.iter().filter_map(|r| text(r, "bezeichnung")).map(|b| b.trim().to_lowercase()).collect();
+    let mut rep = ImportReport { neu: vec![], vorhanden: vec![], probelauf: dry_run };
+    for d in rows {
+        let name = d.get("bezeichnung").and_then(Value::to_text).unwrap_or_default().trim().to_string();
+        if !known.insert(name.to_lowercase()) {
+            rep.vorhanden.push(name);
+            continue;
+        }
+        if !dry_run {
+            super::misc::generic_save(db, actor, "elager_medium", None, d).await.map_err(|e| invalid(format!("{name}: {e:#}")))?;
+        }
+        rep.neu.push(name);
+    }
+    Ok(rep)
+}
+
 /// Status of a connection plus the matching media of the table.
 #[derive(Debug, Serialize)]
 pub struct StatusReport {
@@ -1115,6 +1238,128 @@ fn judge(s: &Status, erwartet: &Row, drucker: Option<&str>, fuer: &str) -> (bool
     }
 }
 
+// ---------------------------------------------------------------------------
+// Printing
+// ---------------------------------------------------------------------------
+
+/// A label to print: the printer set up, the medium needed (directly, the one
+/// of a box/project label, or else the printer's own) and the bitmap drawn by
+/// the client (width = printable dots across the tape, rows along it).
+#[derive(Debug, serde::Deserialize)]
+pub struct PrintRequest {
+    pub drucker_id: i64,
+    pub medium_id: Option<i64>,
+    pub tabelle: Option<String>,
+    pub ref_id: Option<i64>,
+    pub art: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    /// Base64 of the packed rows (MSB first, 1 = black)
+    pub data: String,
+    #[serde(default)]
+    pub copies: Option<i64>,
+}
+
+/// How dark the medium is printed (its setting `kraeftig`): 0 normal; 1 every
+/// spot heated twice (QL high resolution, rows doubled); 2 and 3 also strokes
+/// 1 or 2 dots thicker on every side. Unset: 3 for cardboard and media to be
+/// cut out (tried on DK-N55224 at the QL-720NW), else 0.
+fn dense_print(medium: &Row) -> u32 {
+    match medium.get("kraeftig").and_then(Value::as_i64) {
+        Some(k) => k.clamp(0, 3) as u32,
+        None if text(medium, "material").is_some_and(|m| m.to_lowercase().contains("karton"))
+            || medium.get("ausschneiden").and_then(Value::as_i64) == Some(1) => 3,
+        None => 0,
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PrintReport {
+    pub meldung: String,
+    pub kopien: u8,
+    /// Bytes sent to the printer
+    pub bytes: usize,
+}
+
+/// Printable area of a printer's loaded medium: what the bitmap must match.
+#[derive(Debug, Serialize)]
+pub struct PrintArea {
+    pub serie: String,
+    pub dots: u32,
+    pub length: Option<u32>,
+    pub dpi: u32,
+    pub breite: u8,
+    pub laenge: u8,
+}
+
+pub fn area_of(s: &Status) -> Result<PrintArea> {
+    let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
+    Ok(PrintArea { serie: s.serie.clone(), dots: g.dots, length: g.length, dpi: g.dpi, breite: g.width_mm, laenge: g.length_mm })
+}
+
+/// Prints a label after checking that the medium needed is loaded: a wrong
+/// tape, an open cover or a missing medium refuses the job with the reason.
+pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
+    use base64::Engine;
+    need_tables(db).await?;
+    let p = crate::db::crud::get(db, "elager_drucker", req.drucker_id)
+        .await?
+        .ok_or_else(|| super::not_found(format!("Drucker #{} nicht gefunden", req.drucker_id)))?;
+    let medium_id = match (req.medium_id, &req.tabelle) {
+        (Some(m), _) => Some(m),
+        (None, Some(_)) => None,
+        (None, None) => p.get("medium_id").and_then(Value::as_i64),
+    };
+    if medium_id.is_none() && req.tabelle.is_none() {
+        return Err(invalid("Welches Medium? medium_id angeben oder dem Drucker ein Medium zuordnen"));
+    }
+    let check = check_loaded(
+        db,
+        &CheckRequest {
+            drucker_id: Some(req.drucker_id),
+            anschluss: None,
+            adresse: None,
+            medium_id,
+            tabelle: req.tabelle.clone(),
+            ref_id: req.ref_id,
+            art: req.art.clone(),
+        },
+    )
+    .await?;
+    if !check.ok {
+        return Err(super::conflict(check.meldung));
+    }
+    let s = &check.eingelegt.status;
+    if s.serie == "PT" && !PT_MODELS.iter().any(|(c, _)| *c == s.modell_code) {
+        return Err(invalid(format!("Auf {} druckt ElageR nicht: unterstützt sind PT-Drucker mit 180 dpi (PT-P700, P750W, E550W, P710BT, E500, H500)", s.modell)));
+    }
+    if s.medium.art.starts_with("schrumpfschlauch") || text(&check.erwartet, "art").is_some_and(|a| a.eq_ignore_ascii_case("hse")) {
+        return Err(invalid("Schrumpfschlauch druckt ElageR noch nicht (andere Druckfläche als TZe-Band)"));
+    }
+    if text(&check.erwartet, "druckfarben").is_some_and(|f| f.contains("rot")) {
+        return Err(invalid("Zweifarbige Rollen (schwarz-rot) druckt ElageR noch nicht"));
+    }
+    let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
+    let data = base64::engine::general_purpose::STANDARD.decode(req.data.trim()).map_err(|_| invalid("Bilddaten sind kein gültiges Base64"))?;
+    let img = raster::Bitmap::new(req.width, req.height, data).map_err(|e| invalid(format!("{e:#}")))?;
+    let copies = req.copies.unwrap_or(1).clamp(1, 50) as u8;
+    let level = dense_print(&check.erwartet);
+    let img = img.thicken(level.saturating_sub(1));
+    let job = match s.serie.as_str() {
+        "QL" => raster::ql_job(&img, &g, copies, level > 0),
+        _ => raster::pt_job(&img, &g, copies),
+    }
+    .map_err(|e| invalid(format!("{e:#}")))?;
+    let (anschluss, adresse) = (text(&p, "anschluss").unwrap_or_default(), text(&p, "adresse").unwrap_or_default());
+    let bytes = job.len();
+    tokio::task::spawn_blocking(move || Conn::open(&anschluss, &adresse)?.send(&job))
+        .await?
+        .map_err(|e| invalid(format!("Senden an den Drucker fehlgeschlagen: {e:#}")))?;
+    let name = text(&p, "bezeichnung").unwrap_or_default();
+    let what = if copies == 1 { "1 Etikett".to_string() } else { format!("{copies} Etiketten") };
+    Ok(PrintReport { meldung: format!("{what} an {name} gesendet"), kopien: copies, bytes })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1142,7 +1387,7 @@ mod tests {
         b[25] = 0x08;
         b[9] = 0x10;
         let s = parse_status(&b).unwrap();
-        assert_eq!((s.serie.as_str(), s.modell.as_str()), ("PT", "PT (Code 0x68)"));
+        assert_eq!((s.serie.as_str(), s.modell.as_str()), ("PT", "PT-P750W"));
         assert_eq!(s.medium.art, "tze");
         assert_eq!(s.medium.bandfarbe.as_deref(), Some("weiß"));
         assert_eq!(s.medium.textfarbe.as_deref(), Some("schwarz"));
@@ -1221,7 +1466,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::test_db(dir.path()).await;
         for st in crate::db::ddl::label_statements(db.backend) {
-            db.execute_raw(&st).await.unwrap();
+            // a TRY statement (v5 column on a fresh table) may fail
+            let r = db.execute_raw(&st).await;
+            assert!(r.is_ok() || st.starts_with(crate::db::ddl::TRY), "{st}: {r:?}");
         }
         db.reload_schema().await.unwrap();
         let actor = super::super::Actor::new("test");
@@ -1290,6 +1537,66 @@ mod tests {
         pt.insert("breite".into(), Value::Float(3.5));
         assert!(medium_fits(&parse_status(&reply(0x30, 0x68, 4, 0x01, 0)).unwrap(), &pt));
         assert!(!medium_fits(&parse_status(&reply(0x30, 0x68, 6, 0x01, 0)).unwrap(), &pt));
+    }
+
+    #[test]
+    fn catalogue_parses() {
+        let rows = parse_media_csv(CATALOGUE).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for r in &rows {
+            let b = r.get("bezeichnung").and_then(Value::to_text).unwrap();
+            assert!(seen.insert(b.to_lowercase()), "{b} twice in the catalogue");
+        }
+        // the cardboard roll prints dark by its own setting
+        let karton = rows.iter().find(|r| r.get("bezeichnung").and_then(Value::to_text).as_deref() == Some("DK-N55224")).unwrap();
+        assert_eq!(karton.get("kraeftig").and_then(Value::as_i64), Some(3));
+        let row = |k: Value, material: &str| -> Row {
+            let mut r = Row::new();
+            r.insert("kraeftig".into(), k);
+            r.insert("material".into(), Value::Text(material.into()));
+            r
+        };
+        assert_eq!(dense_print(&row(Value::Null, "Karton")), 3);
+        assert_eq!(dense_print(&row(Value::Null, "Papier")), 0);
+        assert_eq!(dense_print(&row(Value::Int(0), "Karton")), 0);
+        assert_eq!(dense_print(&row(Value::Int(1), "Papier")), 1);
+        assert_eq!(dense_print(&row(Value::Int(9), "Papier")), 3);
+        let csv = "bezeichnung;serie;breite;laenge;klebend;extra\nDK-11204;ql;17;54;1;x\n# comment\n\nTZe-231;PT;12,0;;ja;\n";
+        let rows = parse_media_csv(csv).unwrap();
+        assert_eq!(rows.len(), 2);
+        let long = format!("bezeichnung;serie\n{};QL\n", "x".repeat(51));
+        assert!(parse_media_csv(&long).unwrap_err().to_string().contains("länger als 50"));
+        assert_eq!(rows[0].get("serie").and_then(Value::to_text).as_deref(), Some("QL"));
+        assert_eq!(rows[1].get("breite").and_then(Value::as_f64), Some(12.0));
+        assert!(matches!(rows[1].get("laenge"), Some(Value::Null)));
+        assert!(rows[0].get("extra").is_none());
+        assert!(parse_media_csv("bezeichnung;breite\nX;3").is_err(), "serie column needed");
+        assert!(parse_media_csv("bezeichnung;serie\nX;HP").is_err());
+        assert!(parse_media_csv("bezeichnung;serie;breite\nX;QL;breit").is_err());
+        assert!(parse_media_csv("bezeichnung;serie\n;QL").is_err());
+    }
+
+    #[tokio::test]
+    async fn imports_media_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        for st in crate::db::ddl::label_statements(db.backend) {
+            // a TRY statement (v5 column on a fresh table) may fail
+            let r = db.execute_raw(&st).await;
+            assert!(r.is_ok() || st.starts_with(crate::db::ddl::TRY), "{st}: {r:?}");
+        }
+        db.reload_schema().await.unwrap();
+        let actor = super::super::Actor::new("test");
+        let csv = "bezeichnung;serie;art;breite;klebend\nDK-N55224;QL;endlos;54;0\nDK-22205;QL;endlos;62;1\n";
+        let dry = import_media(&db, &actor, Some(csv), true).await.unwrap();
+        assert_eq!(dry.neu.len(), 2);
+        assert!(media(&db).await.unwrap().is_empty(), "dry run writes nothing");
+        super::super::misc::generic_save(&db, &actor, "elager_medium", None, crate::db::crud::data_from_json(&serde_json::json!({"bezeichnung": "dk-n55224", "serie": "QL"})).unwrap()).await.unwrap();
+        let rep = import_media(&db, &actor, Some(csv), false).await.unwrap();
+        assert_eq!((rep.neu, rep.vorhanden), (vec!["DK-22205".to_string()], vec!["DK-N55224".to_string()]));
+        assert_eq!(media(&db).await.unwrap().len(), 2);
+        let again = import_media(&db, &actor, Some(csv), false).await.unwrap();
+        assert!(again.neu.is_empty());
     }
 
     #[test]
