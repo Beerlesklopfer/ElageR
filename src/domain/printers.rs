@@ -1796,7 +1796,8 @@ mod tests {
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let t = Instant::now();
         assert!(Conn::open("netz", &format!("127.0.0.1:{free}")).is_err());
-        assert!(t.elapsed() < Duration::from_secs(2));
+        // Windows retries a refused SYN for about 2 s
+        assert!(t.elapsed() < Duration::from_secs(5));
     }
 
     /// Where a label goes: Verwendung checked, the saved printer, never a guess.
