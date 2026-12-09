@@ -14,6 +14,7 @@
   import PhotoManager from '../components/PhotoManager.svelte';
   import StockDialog from '../components/StockDialog.svelte';
   import { parseSize, formatSize } from '../lib/boxsize.js';
+  import LabelPrint from '../components/LabelPrint.svelte';
 
   let boxes = $state([]);
   let filter = $state('');
@@ -26,6 +27,20 @@
   let stockEntry = $state(null);
   let hover = $state(null);
   let drawerNr = $state(null);
+  // label printing: front label or contents list of the box shown
+  let printOpen = $state(false);
+  let printKind = $state('kiste');
+  const printDefaults = $derived(
+    printKind === 'inhalt' && sorter
+      ? {
+          title: box?.bezeichnung ?? '',
+          cols: sorter.cols,
+          rows: sorter.rows,
+          cells: sorter.cells.map((c) => ({ nr: c.nr, text: c.label || [...new Set(c.items.map((e) => e.bauteil))].join(', ') })),
+        }
+      : { title: box?.bezeichnung ?? '', subtitle: '' },
+  );
+  function printLabel(kind) { printKind = kind; printOpen = true; }
   let boxError = $state(null);
 
   // route.id: box id, "0" = entries without box
@@ -211,6 +226,8 @@
           <p class="muted">{t('storage.entries')}: {contents.length} · {t('storage.pieces')}: {qty(contents.reduce((s, e) => s + (e.menge ?? 0), 0))}</p>
         </div>
         {#if sel > 0}
+          <button class="btn" onclick={() => printLabel('kiste')}>{t('print.box_label')}</button>
+          {#if sorter}<button class="btn" onclick={() => printLabel('inhalt')}>{t('print.contents')}</button>{/if}
           <button class="btn" onclick={editBox}>{t('common.edit')}</button>
           <button class="btn quiet danger" onclick={deleteBox} disabled={contents.length > 0}>{t('common.delete')}</button>
         {/if}
@@ -309,6 +326,7 @@
   {/if}
 </Window>
 <FormDialog bind:open={boxOpen} title={editId ? t('common.edit') : t('storage.new_box')} fields={boxFields} values={boxValues} error={boxError} onsave={saveBox} />
+{#if sel > 0}<LabelPrint bind:open={printOpen} kind={printKind} owner={{ tabelle: 'kiste', id: sel }} defaults={printDefaults} />{/if}
 <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} ondone={refresh} />
 
 <style>

@@ -19,6 +19,8 @@
 //!   (Brother OID `1.3.6.1.4.1.2435.3.3.9.1.6.1.0` holds the same 32 bytes);
 //!   older models (QL-7xx) do not answer the status request on port 9100.
 
+pub mod raster;
+
 use super::invalid;
 use crate::db::{Db, Row, Value};
 use anyhow::{anyhow, bail, Context, Result};
@@ -1212,6 +1214,104 @@ fn judge(s: &Status, erwartet: &Row, drucker: Option<&str>, fuer: &str) -> (bool
     } else {
         (true, format!("Im {wer} liegt das richtige Medium {soll}{fuer}"))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Printing
+// ---------------------------------------------------------------------------
+
+/// A label to print: the printer set up, the medium needed (directly, the one
+/// of a box/project label, or else the printer's own) and the bitmap drawn by
+/// the client (width = printable dots across the tape, rows along it).
+#[derive(Debug, serde::Deserialize)]
+pub struct PrintRequest {
+    pub drucker_id: i64,
+    pub medium_id: Option<i64>,
+    pub tabelle: Option<String>,
+    pub ref_id: Option<i64>,
+    pub art: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    /// Base64 of the packed rows (MSB first, 1 = black)
+    pub data: String,
+    #[serde(default)]
+    pub copies: Option<u8>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PrintReport {
+    pub meldung: String,
+    pub kopien: u8,
+    /// Bytes sent to the printer
+    pub bytes: usize,
+}
+
+/// Printable area of a printer's loaded medium: what the bitmap must match.
+#[derive(Debug, Serialize)]
+pub struct PrintArea {
+    pub serie: String,
+    pub dots: u32,
+    pub length: Option<u32>,
+    pub dpi: u32,
+    pub breite: u8,
+    pub laenge: u8,
+}
+
+pub fn area_of(s: &Status) -> Result<PrintArea> {
+    let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
+    Ok(PrintArea { serie: s.serie.clone(), dots: g.dots, length: g.length, dpi: g.dpi, breite: g.width_mm, laenge: g.length_mm })
+}
+
+/// Prints a label after checking that the medium needed is loaded: a wrong
+/// tape, an open cover or a missing medium refuses the job with the reason.
+pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
+    use base64::Engine;
+    need_tables(db).await?;
+    let p = crate::db::crud::get(db, "elager_drucker", req.drucker_id)
+        .await?
+        .ok_or_else(|| super::not_found(format!("Drucker #{} nicht gefunden", req.drucker_id)))?;
+    let medium_id = match (req.medium_id, &req.tabelle) {
+        (Some(m), _) => Some(m),
+        (None, Some(_)) => None,
+        (None, None) => p.get("medium_id").and_then(Value::as_i64),
+    };
+    if medium_id.is_none() && req.tabelle.is_none() {
+        return Err(invalid("Welches Medium? medium_id angeben oder dem Drucker ein Medium zuordnen"));
+    }
+    let check = check_loaded(
+        db,
+        &CheckRequest {
+            drucker_id: Some(req.drucker_id),
+            anschluss: None,
+            adresse: None,
+            medium_id,
+            tabelle: req.tabelle.clone(),
+            ref_id: req.ref_id,
+            art: req.art.clone(),
+        },
+    )
+    .await?;
+    if !check.ok {
+        return Err(super::conflict(check.meldung));
+    }
+    let s = &check.eingelegt.status;
+    let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
+    let data = base64::engine::general_purpose::STANDARD.decode(req.data.trim()).map_err(|_| invalid("Bilddaten sind kein gültiges Base64"))?;
+    let img = raster::Bitmap::new(req.width, req.height, data).map_err(|e| invalid(format!("{e:#}")))?;
+    let copies = req.copies.unwrap_or(1).clamp(1, 50);
+    let job = match s.serie.as_str() {
+        "QL" => raster::ql_job(&img, &g, copies),
+        _ => raster::pt_job(&img, &g, copies),
+    }
+    .map_err(|e| invalid(format!("{e:#}")))?;
+    let (anschluss, adresse) = (text(&p, "anschluss").unwrap_or_default(), text(&p, "adresse").unwrap_or_default());
+    let bytes = job.len();
+    tokio::task::spawn_blocking(move || Conn::open(&anschluss, &adresse)?.send(&job))
+        .await?
+        .map_err(|e| invalid(format!("Senden an den Drucker fehlgeschlagen: {e:#}")))?;
+    let name = text(&p, "bezeichnung").unwrap_or_default();
+    let what = if copies == 1 { "1 Etikett".to_string() } else { format!("{copies} Etiketten") };
+    Ok(PrintReport { meldung: format!("{what} an {name} gesendet"), kopien: copies, bytes })
 }
 
 #[cfg(test)]

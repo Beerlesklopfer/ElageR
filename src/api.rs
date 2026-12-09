@@ -289,6 +289,8 @@ pub fn router(state: Shared) -> Router {
         .route("/printers/discover", get(printers_discover))
         .route("/printers/status", post(printers_status))
         .route("/printers/check", post(printers_check))
+        .route("/printers/print", post(printers_print))
+        .route("/printers/{id}/area", get(printers_area))
         .route("/labels/{table}/{id}", get(labels_list))
         .route("/labels/{table}/{id}/{art}", put(label_save).delete(label_delete))
         .route("/t/{table}", post(generic_create))
@@ -771,6 +773,20 @@ async fn printers_check(State(st): State<Shared>, Json(b): Json<domain::printers
         server_tools_allowed(&st)?;
     }
     Ok(Json(domain::printers::check_loaded(&st.db, &b).await?))
+}
+
+/// Prints a label drawn by the client (after the medium check).
+async fn printers_print(State(st): State<Shared>, Json(b): Json<domain::printers::PrintRequest>) -> R<domain::printers::PrintReport> {
+    Ok(Json(domain::printers::print(&st.db, &b).await?))
+}
+
+/// Status of a printer set up plus the printable area of its loaded medium.
+async fn printers_area(State(st): State<Shared>, Path(id): Path<i64>) -> R<J> {
+    let p = misc::generic_get(&st.db, "elager_drucker", id).await?;
+    let t = |k: &str| p.get(k).and_then(crate::db::Value::to_text).unwrap_or_default();
+    let rep = domain::printers::status(&st.db, &t("anschluss"), &t("adresse")).await?;
+    let area = domain::printers::area_of(&rep.status).ok();
+    Ok(Json(json!({ "status": rep, "area": area })))
 }
 
 async fn labels_list(State(st): State<Shared>, Path((t, id)): Path<(String, i64)>) -> R<Vec<crate::db::Row>> {

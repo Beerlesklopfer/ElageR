@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Etikettendruck, Teil 2: Drucken, Medienkatalog (PR `feat/etikettenmedien`)
+
+- **Drucken auf Brother QL und PT**: Kistenetikett (Text und zweite Zeile im Doppelrahmen, wie die vorhandenen Frontetiketten), Inhaltsliste für den Deckel (Fächer zeilenweise von oben links nummeriert, mit Bezeichnung oder Teilen, Umriss zum Ausschneiden) und Projektetikett (Name, Zusatzzeile, Version). Die Buttons sitzen in der Kistenansicht und im Projekt. Die Vorschau zeigt genau die Punkte, die gedruckt werden, in der Auflösung des Druckers für das eingelegte Medium.
+- Vor dem Druck prüft ElageR, ob das Medium des Etiketts eingelegt ist; falsches Band, offener Deckel oder fehlendes Medium verhindern den Druck mit Begründung. Medium, Umriss und Länge werden auf Wunsch als Etikett der Kiste bzw. des Projekts gemerkt.
+- Eigener Rasterdruck (QL 300 dpi über alle Endlos- und gestanzten DK-Formate bis 62 mm, PT 180 dpi für TZe 3,5–24 mm) über USB, seriell oder Netz (Port 9100). Am QL-720NW geprüft; PT und das Breitformat 102 mm sind noch ungetestet bzw. nicht unterstützt. API: `GET /api/printers/{id}/area`, `POST /api/printers/print`.
+- **Medienkatalog**: 104 Brother-Medien (DK-Rollen, TZe-Bänder, HSe-Schrumpfschläuche) liegen als `src/domain/printers/medien.csv` bei. Einstellungen → Etikettendruck → „Katalog importieren“ oder „CSV importieren“ legt nach einem Probelauf nur die fehlenden an. KI: `import_label_media` (70 Werkzeuge).
+
 ### 2026-12-09 – Etikettendruck, Teil 1: Drucker, Medien, Etiketten je Kiste und Projekt (PR `feat/etikettendruck`)
 
 - **ElageR-Erweiterung v4** mit drei neuen Tabellen (EleLa bleibt unberührt): `elager_medium` für Rollen und Bänder mit ihren Eigenschaften (Serie QL/PT, Art, Material, Breite/Länge, Druckfarben, Farbe, klebend, ablösbar, zum Ausschneiden, Umriss drucken, optional verknüpfte Variante als Verbrauchsmaterial) und `elager_drucker` für die eingerichteten Drucker (Modell, Anschluss USB/seriell/Netz, Adresse, Medium, Verwendung) sowie `elager_etikett` für die Etiketten einer Kiste (Inhalt, Kiste, Fach) oder eines Projekts (Projekt, Gerät) mit ihrem Medium, Umriss und Größe; sie verschwinden mit ihrer Kiste. Eine bestehende Datenbank wird beim ersten Start der neuen Version gehoben, auch die Produktions-PostgreSQL.

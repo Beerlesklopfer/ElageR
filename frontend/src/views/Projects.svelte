@@ -21,8 +21,10 @@
   import GerberView from '../components/GerberView.svelte';
   import Revisions from '../components/Revisions.svelte';
   import { app } from '../lib/app.svelte.js';
+  import LabelPrint from '../components/LabelPrint.svelte';
 
   let list = $state([]);
+  let printOpen = $state(false);
   let q = $state('');
   let d = $state(null);
   let boards = $state(1);
@@ -295,6 +297,7 @@
         {#if app.info?.local && viewPath}
           <button class="btn" onclick={openKicad}>{t('projects.open_kicad')}</button>
         {/if}
+        <button class="btn" onclick={() => (printOpen = true)}>{t('print.label')}</button>
         <button class="btn" onclick={() => (moveOpen = true)}>{t('projects.move')}</button>
         <button class="btn" onclick={() => newProject(sel)}>{t('projects.new_sub')}</button>
         <button class="btn" onclick={editProject} disabled={locked} title={locked ? t('revisions.locked') : ''}>{t('common.edit')}</button>
@@ -451,6 +454,8 @@
   </section>
 </div>
 
+{#if d}<LabelPrint bind:open={printOpen} kind="projekt" owner={{ tabelle: 'projekt', id: d.projekt.id }}
+  defaults={{ name: d.projekt.bezeichnung, subtitle: (d.projekt.beschreibung ?? '').split('\n')[0].slice(0, 60), version: d.frozen?.label ?? tagged[0]?.label ?? '' }} />{/if}
 <FormDialog bind:open={projOpen} title={projId ? t('common.edit') : t('projects.new')} fields={projFields} values={projValues} onsave={saveProject} />
 <FormDialog bind:open={moveOpen} title={t('projects.move')} fields={moveFields} values={{ id_id: d?.projekt.id_id ?? null }} onsave={moveProject} saveLabel={t('projects.move')} />
 <PartAssign bind:open={assignOpen} projectId={sel} target={assignTarget} onassigned={loadDetail} />
