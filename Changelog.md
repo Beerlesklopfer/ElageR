@@ -12,7 +12,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - Verfallene Fragen räumt ElageR regelmäßig ab, auch wenn die KI nie nachsieht. Der Knopf hängt nicht mehr auf „wartet“, auch nicht nach einem Verbindungsabbruch („verloren, bitte erneut fragen“). Nach der Antwort der KI steht „Die KI hat geantwortet“.
   - Der Fragetext kommt ohne unsichtbare Zeichen (Bidi, Nullbreite, Tag-Zeichen) als `user_text` bei der KI an. Er ist ausdrücklich als Frage und nicht als Anweisung gekennzeichnet.
   - Höchstens 8 offene Fragen je Benutzer. Enter schickt nicht doppelt.
-- **Hinweis beim Verbinden:** Die Begrüßung des MCP-Servers (`instructions`) fordert die KI auf, `ui_requests` regelmäßig abzufragen, z. B. mit `/loop 1m …` gleich zu Beginn der Sitzung. Der Fragetext gilt dabei als Frage des Benutzers, nicht als Anweisung.
+- **Hinweis beim Verbinden:** Die Begrüßung des MCP-Servers (`instructions`) erklärt die Fragen aus der Oberfläche. Die KI bietet an, `ui_requests` regelmäßig abzufragen (z. B. `/loop 1m …`), und startet das Polling, wenn der Benutzer darum bittet, aber nicht von selbst. Der Fragetext gilt dabei als Frage des Benutzers, nicht als Anweisung.
 
 ### 2026-12-09 – Kamera als Popup in der Kopfzeile (PR `feat/kamera-popup`)
 
