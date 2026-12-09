@@ -69,6 +69,8 @@ fn card_of(part: &Row, v: &Row, lager: &[Row], offers: &[Row]) -> Job {
         umriss: None,
         laenge: None,
         ausrichtung: None,
+        breite: None,
+        hoehe: None,
     }
 }
 
@@ -79,6 +81,8 @@ fn card_of(part: &Row, v: &Row, lager: &[Row], offers: &[Row]) -> Job {
 pub struct Setup {
     pub drucker_id: i64,
     pub medium_id: Option<i64>,
+    /// An office printer: the label goes on a sheet of paper
+    pub blatt: bool,
 }
 
 pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i64>, medium: Option<i64>, job: &mut Job) -> Result<Setup> {
@@ -92,7 +96,12 @@ pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i
                 *fw = size("breite").or(*fw);
                 *fh = size("hoehe").or(*fh);
             }
-            _ => job.laenge = size("hoehe"),
+            _ => {
+                job.laenge = size("hoehe");
+                // on a sheet: the size of the job (a box kind's lid) first
+                job.breite = job.breite.or(size("breite"));
+                job.hoehe = job.hoehe.or(size("hoehe"));
+            }
         }
     }
     let saved = label.as_ref().and_then(|l| l.int("medium_id"));
@@ -120,7 +129,8 @@ pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i
     let own = printers.iter().find(|p| p.int("id") == Some(drucker_id)).and_then(|p| p.int("medium_id"));
     let saved = saved.filter(|m| own.is_none() || own == Some(*m));
     let medium_id = medium.or(saved).or(own);
-    Ok(Setup { drucker_id, medium_id })
+    let blatt = printers.iter().find(|p| p.int("id") == Some(drucker_id)).is_some_and(super::sheet::is_sheet_printer);
+    Ok(Setup { drucker_id, medium_id, blatt })
 }
 
 /// Prints a label laid out by the server on the printer and medium set up.
@@ -142,6 +152,9 @@ pub(crate) async fn print_job(db: &Db, s: &Setup, job: Job, copies: Option<i64>)
 
 /// The preview of a label on the medium set up.
 pub(crate) async fn preview_job(db: &Db, s: &Setup, job: &Job) -> Result<super::printers::Preview> {
+    if s.blatt {
+        return super::sheet::preview(db, s.medium_id, job).await;
+    }
     let m = s.medium_id.ok_or_else(|| invalid("Welches Medium? medium_id angeben oder dem Drucker bzw. dem Etikett ein Medium zuordnen"))?;
     super::printers::preview(db, m, job).await
 }

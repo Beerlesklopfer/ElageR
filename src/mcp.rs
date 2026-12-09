@@ -56,8 +56,8 @@ fn tools() -> Vec<Tool> {
         Tool { name: "list_label_media", description: "Label rolls and tapes for the Brother printers (table elager_medium): series QL/PT, kind (endlos, gestanzt, tze …), material, width/length in mm (length null = endless), print colours, adhesive/removable, 'ausschneiden' (labels to cut out by hand), 'umriss' (print the outline by default), optional linked variant (consumable in stock).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "list_printers", description: "Label printers set up in ElageR (table elager_drucker) with connection (usb, seriell, netz), address, model and medium. With discover=true also searches USB, serial ports and the network (mDNS) for Brother printers (takes a few seconds); found entries carry drucker_id when already set up.", schema: || obj(json!({"discover": {"type": "boolean", "default": false}}), &[]), read_only: true, destructive: false },
         Tool { name: "print_kanban", description: "Print the Kanban card of one or more variants (part, variant, places, supplier, maker, minimum and reorder quantity, note, Code 128 EL-V<id> that books in and reorders when scanned). The server draws and prints the card itself, no browser needed: do this after creating a variant or booking it into a new place. Printer: printer_id, else the one meant for Kanban cards (verwendung kanban), else the one holding the card's medium, else the first. Medium, frame and length: the card's saved label (set in the print dialog), else medium_id, else the printer's own; the loaded medium is checked first. preview=true prints nothing and returns the card as image(s). Each card reports ok and meldung (and warnung if it is too small for its code).", schema: || obj(json!({"variant_ids": {"type": "array", "items": {"type": "integer"}}, "printer_id": {"type": "integer"}, "medium_id": {"type": "integer"}, "copies": {"type": "integer", "minimum": 1, "maximum": 50}, "preview": {"type": "boolean", "default": false}}), &["variant_ids"]), read_only: false, destructive: false },
-        Tool { name: "print_box_label", description: "Print a label of a box, put together by the server from the database like the storage view: inhalt (contents list for the lid, after the box's compartment grid: joined compartments wide, blocked ones hatched), kiste (front label) or fach (compartment labels; drawers: compartment numbers like \"07\" or \"15v\", empty = all). Printer: printer_id, else the one meant for this kind (verwendung), else the one holding the label's medium, else the first. Medium, frame and size: the box's saved label (set_label), else medium_id, else the printer's own; the loaded medium is checked first. preview=true prints nothing and returns the label as image(s).", schema: || obj(json!({"box_id": {"type": "integer"}, "label_kind": {"type": "string", "enum": ["inhalt", "kiste", "fach"]}, "drawers": {"type": "array", "items": {"type": "string"}}, "printer_id": {"type": "integer"}, "medium_id": {"type": "integer"}, "copies": {"type": "integer", "minimum": 1, "maximum": 50}, "preview": {"type": "boolean", "default": false}}), &["box_id", "label_kind"]), read_only: false, destructive: false },
-        Tool { name: "print_label", description: "Draw and print any label on the server: art kiste (title, subtitle), inhalt (title, cols, rows, cells [{nr, text, col, row, w, h, blocked}]), projekt (name, subtitle, version), kanban (title, rows [[label, value, short]], note, code) or fach (cells [{nr, text}], fw, fh in mm, turn). umriss: frame/cut line; laenge: mm along an endless tape (13–300); ausrichtung quer|laengs. Prints on printer_id with medium_id (else the printer's own), after checking the medium loaded. preview=true prints nothing and returns the label as image(s) (medium_id or the printer's medium needed). For a variant's Kanban card prefer print_kanban.", schema: || obj(json!({"printer_id": {"type": "integer"}, "medium_id": {"type": "integer"}, "label": {"type": "object", "properties": {"art": {"type": "string", "enum": ["kiste", "inhalt", "projekt", "kanban", "fach"]}}, "required": ["art"]}, "copies": {"type": "integer", "minimum": 1, "maximum": 50}, "cut": {"type": "string", "enum": ["jedes", "alle", "ende", "kein"]}, "preview": {"type": "boolean", "default": false}}), &["label"]), read_only: false, destructive: false },
+        Tool { name: "print_box_label", description: "Print a label of a box, put together by the server from the database like the storage view: inhalt (contents list for the lid, after the box's compartment grid: joined compartments wide, blocked ones hatched), kiste (front label) or fach (compartment labels; drawers: compartment numbers like \"07\" or \"15v\", empty = all). Printer: printer_id, else the one meant for this kind (verwendung), else the one holding the label's medium, else the first. Medium, frame and size: the box's saved label (set_label), else medium_id, else the printer's own; the loaded medium is checked first. preview=true prints nothing and returns the label as image(s). On an office printer (CUPS queue, series A4) the contents list is printed at the inside lid size of the box's kind (Kistenart, set_box_grid box_kind_id), else the saved label size, with a cut line around it; compartment labels as a grid to cut.", schema: || obj(json!({"box_id": {"type": "integer"}, "label_kind": {"type": "string", "enum": ["inhalt", "kiste", "fach"]}, "drawers": {"type": "array", "items": {"type": "string"}}, "printer_id": {"type": "integer"}, "medium_id": {"type": "integer"}, "copies": {"type": "integer", "minimum": 1, "maximum": 50}, "preview": {"type": "boolean", "default": false}}), &["box_id", "label_kind"]), read_only: false, destructive: false },
+        Tool { name: "print_label", description: "Draw and print any label on the server: art kiste (title, subtitle), inhalt (title, cols, rows, cells [{nr, text, col, row, w, h, blocked}]), projekt (name, subtitle, version), kanban (title, rows [[label, value, short]], note, code) or fach (cells [{nr, text}], fw, fh in mm, turn). umriss: frame/cut line; laenge: mm along an endless tape (13–300); ausrichtung quer|laengs; breite, hoehe: size in mm on a sheet of paper (office printer). Prints on printer_id with medium_id (else the printer's own), after checking the medium loaded. preview=true prints nothing and returns the label as image(s) (medium_id or the printer's medium needed). For a variant's Kanban card prefer print_kanban.", schema: || obj(json!({"printer_id": {"type": "integer"}, "medium_id": {"type": "integer"}, "label": {"type": "object", "properties": {"art": {"type": "string", "enum": ["kiste", "inhalt", "projekt", "kanban", "fach"]}}, "required": ["art"]}, "copies": {"type": "integer", "minimum": 1, "maximum": 50}, "cut": {"type": "string", "enum": ["jedes", "alle", "ende", "kein"]}, "preview": {"type": "boolean", "default": false}}), &["label"]), read_only: false, destructive: false },
         Tool { name: "printer_status", description: "Ask a Brother QL/PT printer for its status: model, loaded medium (width, length, kind, tape/print colour), errors (no medium, cover open …) and matching media of the table. Give printer_id, or connection + address (e.g. netz + 192.168.24.174, usb + /dev/usb/lp0, seriell + /dev/ttyUSB0@9600; free connections only when ElageR runs locally or with a token). With medium_id, or box_id / project_id + label_kind, it also checks that the medium needed is loaded (ok, meldung, erwartet). Sends only the status request, prints nothing.", schema: || obj(json!({"printer_id": {"type": "integer"}, "connection": {"type": "string", "enum": ["usb", "seriell", "netz"]}, "address": {"type": "string"}, "medium_id": {"type": "integer"}, "box_id": {"type": "integer"}, "project_id": {"type": "integer"}, "label_kind": {"type": "string", "enum": ["inhalt", "kiste", "fach", "projekt", "geraet"]}}), &[]), read_only: false, destructive: false },
         Tool { name: "import_label_media", description: "Import label media (rolls/tapes) into elager_medium: without csv the Brother QL/PT catalogue shipped with ElageR, or a CSV text (semicolon separated, header bezeichnung;serie;art;material;breite;laenge;druckfarben;farbe;klebend;abloesbar;ausschneiden;umriss;info). Media already there (same name) are left alone. dry_run (default true) only lists what would be created.", schema: || obj(json!({"csv": {"type": "string"}, "dry_run": {"type": "boolean", "default": true}}), &[]), read_only: false, destructive: false },
         Tool { name: "list_labels", description: "Labels set up for a box (kinds inhalt = contents grid, kiste = box label, fach = compartment labels) or a project (projekt, geraet = device plate): medium (elager_medium) the label is printed on, outline yes/no (null = the medium's default), label size in mm. Give box_id or project_id.", schema: || obj(json!({"box_id": {"type": "integer"}, "project_id": {"type": "integer"}}), &[]), read_only: true, destructive: false },
@@ -569,6 +569,14 @@ const IMAGES: &str = "_images";
 /// Preview pages returned as images at most
 const MAX_PREVIEW_PAGES: usize = 10;
 
+/// A label preview as a tool result: a long job shows its first pages only,
+/// the AI's context is small.
+fn preview_json(p: domain::printers::Preview) -> J {
+    let images: Vec<String> = p.seiten.iter().take(MAX_PREVIEW_PAGES).map(|s| s.png.clone()).collect();
+    let at: Vec<&domain::render::At> = p.at.iter().filter(|a| a.page < images.len()).collect();
+    json!({"seiten": p.seiten.len(), "gezeigt": images.len(), "warnung": p.warnung, "dpi": p.dpi, "at": at, IMAGES: images})
+}
+
 fn arg_i(a: &J, k: &str) -> Option<i64> {
     a.get(k).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str()?.parse().ok()))
 }
@@ -700,9 +708,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 .unwrap_or_default();
             let (printer, medium) = (arg_i(a, "printer_id"), arg_i(a, "medium_id"));
             if arg_b(a, "preview").unwrap_or(false) {
-                let p = domain::boxlabel::preview(db, id, &art, &drawers, printer, medium).await?;
-                let images: Vec<String> = p.seiten.iter().map(|s| s.png.clone()).collect();
-                json!({"seiten": images.len(), "warnung": p.warnung, "dpi": p.dpi, IMAGES: images})
+                preview_json(domain::boxlabel::preview(db, id, &art, &drawers, printer, medium).await?)
             } else {
                 serde_json::to_value(domain::boxlabel::print(db, id, &art, &drawers, printer, medium, arg_i(a, "copies")).await?)?
             }
@@ -711,19 +717,18 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             let job: domain::render::Job = serde_json::from_value(a.get("label").cloned().unwrap_or(J::Null))
                 .map_err(|e| domain::invalid(format!("label: {e}")))?;
             let printer = arg_i(a, "printer_id");
-            let medium = match arg_i(a, "medium_id") {
-                Some(m) => Some(m),
-                None => match printer {
-                    Some(p) => crate::db::crud::get(db, "elager_drucker", p).await?.and_then(|r| r.int("medium_id")),
-                    None => None,
-                },
+            let row = match printer {
+                Some(p) => crate::db::crud::get(db, "elager_drucker", p).await?,
+                None => None,
             };
+            let medium = arg_i(a, "medium_id").or_else(|| row.as_ref().and_then(|r| r.int("medium_id")));
             if arg_b(a, "preview").unwrap_or(false) {
+                // an office printer: the sheet (its medium's paper, else A4)
+                if row.as_ref().is_some_and(domain::sheet::is_sheet_printer) {
+                    return Ok(preview_json(domain::sheet::preview(db, medium, &job).await?));
+                }
                 let m = medium.ok_or_else(|| domain::invalid("Vorschau: medium_id angeben (oder printer_id mit eigenem Medium)"))?;
-                let p = domain::printers::preview(db, m, &job).await?;
-                // a long job: the first pages only, the AI's context is small
-                let images: Vec<String> = p.seiten.iter().take(MAX_PREVIEW_PAGES).map(|s| s.png.clone()).collect();
-                json!({"seiten": p.seiten.len(), "gezeigt": images.len(), "warnung": p.warnung, "at": p.at, IMAGES: images})
+                preview_json(domain::printers::preview(db, m, &job).await?)
             } else {
                 let req = domain::printers::PrintRequest {
                     drucker_id: printer.ok_or_else(|| domain::invalid("printer_id angeben (list_printers)"))?,
@@ -1705,6 +1710,18 @@ mod tests {
         assert!(r["content"][0]["text"].as_str().unwrap().contains("kein Fachraster"), "{r}");
         let r = raw("print_box_label", json!({"box_id": plain, "label_kind": "kiste", "medium_id": m, "preview": true})).await;
         assert_eq!(r["isError"], false, "{r}");
+        // an office printer for contents lists: the lid of the box's kind on A4
+        let mut tx = db.begin("t").await.unwrap();
+        let kind = crate::db::crud::insert(&mut tx, "elager_kistenart", &data! {"bezeichnung" => "Sortimentskasten", "spalten" => 4, "zeilen" => 3, "deckel_breite" => 120.0, "deckel_hoehe" => 85.0}).await.unwrap();
+        crate::db::crud::insert(&mut tx, "elager_fachraster", &data! {"kiste_id" => k, "kistenart_id" => kind}).await.unwrap();
+        crate::db::crud::insert(&mut tx, "elager_drucker", &data! {"bezeichnung" => "Laser", "serie" => "A4", "anschluss" => "cups", "adresse" => "Test_Queue", "verwendung" => "inhalt", "aktiv" => 1}).await.unwrap();
+        tx.commit().await.unwrap();
+        let r = raw("print_box_label", json!({"box_id": k, "label_kind": "inhalt", "preview": true})).await;
+        assert_eq!(r["isError"], false, "{r}");
+        use base64::Engine;
+        let png = base64::engine::general_purpose::STANDARD.decode(r["content"][1]["data"].as_str().unwrap()).unwrap();
+        let wh = |o: usize| u32::from_be_bytes(png[o..o + 4].try_into().unwrap());
+        assert_eq!((wh(16), wh(20)), (2480, 3508), "an A4 page at 300 dpi");
     }
 
     #[tokio::test]

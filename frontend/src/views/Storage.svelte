@@ -39,7 +39,12 @@
   const fachCells = (cells) => cells.filter((c) => !c.blocked).flatMap((c) => c.halves ? c.halves.map((x) => ({ nr: x.nr, text: textOf(x) })) : [{ nr: c.nr, text: textOf(c) }]);
   const printDefaults = $derived(
     printKind === 'inhalt' && sorter
-      ? { title: box?.bezeichnung ?? '', cols: sorter.cols, rows: sorter.rows, cells: sorter.cells.map((c) => ({ nr: c.nr, text: c.blocked ? '' : cellText(c), col: c.col, row: c.row, w: c.w, h: c.h, blocked: c.blocked })) }
+      ? {
+          title: box?.bezeichnung ?? '', cols: sorter.cols, rows: sorter.rows,
+          cells: sorter.cells.map((c) => ({ nr: c.nr, text: c.blocked ? '' : cellText(c), col: c.col, row: c.row, w: c.w, h: c.h, blocked: c.blocked })),
+          // the inside lid of the box's kind: the size of the list on a sheet of paper
+          lid: box?.deckel_breite > 0 && box?.deckel_hoehe > 0 ? [box.deckel_breite, box.deckel_hoehe] : null,
+        }
       : printKind === 'fach' && sorter
         ? { cells: fachCells(sorter.cells), selected: printDrawers }
         : { title: box?.bezeichnung ?? '', subtitle: '' },

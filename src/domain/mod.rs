@@ -21,6 +21,7 @@ pub mod render;
 pub mod projects;
 pub mod revisions;
 pub mod search;
+pub mod sheet;
 pub mod stock;
 
 use crate::db::{Row, Value};

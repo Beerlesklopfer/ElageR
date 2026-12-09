@@ -47,6 +47,9 @@
   let turn = $state(false);
   // single labels on QL: text across the tape (normal) or along it (turned); null = default
   let orient = $state(null);
+  // single labels on a sheet of paper (office printer): width and height in mm
+  let sheetW = $state(100);
+  let sheetH = $state(60);
   // cutting: after every label, every n, only at the end or not at all; PT half cut
   let cutMode = $state('jedes');
   let cutN = $state(2);
@@ -58,8 +61,14 @@
   let side = $state();
 
   const title = $derived(t(`print.title_${kind}`));
+  // an office printer (CUPS queue): labels on sheets of paper, its medium's or A4
+  const sheet = $derived(!!area?.blatt);
+  const A4 = { serie: 'A4', dots: 2480, length: 3508, dpi: 300, breite: 210, laenge: 297 };
+  const isSheetMedium = (m) => (m?.serie ?? '').toUpperCase() === 'A4';
   // laid out for the medium chosen, whatever is loaded right now
-  const geo = $derived(marea);
+  const geo = $derived(sheet ? (marea?.serie === 'A4' ? marea : A4) : marea);
+  // ready to print: the queue takes jobs, or the medium needed is loaded
+  const ready = $derived(sheet ? area.blatt : check);
   const loaded = $derived(area?.status);
   const pt = $derived(geo?.serie === 'PT');
   const fach = $derived(kind === 'fach');
@@ -107,6 +116,9 @@
         outline = label?.umriss != null ? !!label.umriss : true;
       } else {
         lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 30 : 25);
+        // on a sheet: the lid of the box's kind, else the saved size
+        sheetW = defaults.lid?.[0] ?? label?.breite ?? (kind === 'inhalt' ? 100 : 62);
+        sheetH = defaults.lid?.[1] ?? label?.hoehe ?? lengthMm;
         outline = label?.umriss != null ? !!label.umriss : kind !== 'projekt';
       }
       const pref = printers.find((p) => p.verwendung === kind) ?? printers.find((p) => label?.medium_id && p.medium_id === label.medium_id) ?? printers[0];
@@ -126,10 +138,17 @@
       const a = await api.get(`/printers/${printerId}/area`);
       if (n !== seq) return;
       area = a;
+      const own = printers.find((p) => p.id === printerId)?.medium_id ?? null;
+      if (a.blatt) {
+        // a sheet: paper from the table (series A4) if one is set up, else A4
+        const ok = (id) => isSheetMedium(media.find((m) => m.id === id));
+        mediumSel = ok(mediumSel) ? mediumSel : ok(label?.medium_id) ? label.medium_id : ok(own) ? own : null;
+        return;
+      }
+      if (isSheetMedium(media.find((m) => m.id === mediumSel))) mediumSel = null;
       // first status: the medium set up for the label, else the printer's own if it
       // matches what is loaded, else the first match, else the printer's own
       if (mediumSel == null) {
-        const own = printers.find((p) => p.id === printerId)?.medium_id ?? null;
         const matches = a.status?.medien ?? [];
         mediumSel = label?.medium_id ?? (matches.includes(own) ? own : (matches[0] ?? own));
       }
@@ -151,7 +170,7 @@
         marea = a;
         mediumError = null;
       } catch (e) { if (n === mseq) { marea = null; mediumError = e.message; } }
-      if (!p || !st) return;
+      if (!p || !st || st.blatt) return;
       try {
         const c = await api.post('/printers/check', { drucker_id: p, medium_id: id });
         if (n === mseq) check = c;
@@ -179,7 +198,8 @@
         (a.laenge ?? 0) - (b.laenge ?? 0) ||
         (a.bezeichnung ?? '').localeCompare(b.bezeichnung ?? ''),
     );
-    for (const m of sorted) {
+    // an office printer takes paper, a label printer tape and labels
+    for (const m of sorted.filter((m) => isSheetMedium(m) === sheet)) {
       const g = `${(m.serie ?? '').toUpperCase()}${m.art ? ` · ${m.art}` : ''}`;
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g).push(m);
@@ -189,14 +209,17 @@
 
   // field sizes kept within what the input allows (5–300 mm)
   const mmIn = (x, dflt) => { const n = Number(x); return Number.isFinite(n) && n > 0 ? Math.min(300, Math.max(5, n)) : dflt; };
+  const sheetMm = (x, dflt) => { const n = Number(x); return Number.isFinite(n) && n > 0 ? Math.min(1000, Math.max(10, n)) : dflt; };
   let drawing = $state(false);
   let warning = $state(null); // the layout does not fit (e.g. card too small for its code)
 
   // the label as the server draws it: layout, texts, frame, length, orientation
   function jobOf() {
     if (fach) return { art: 'fach', cells: $state.snapshot(cells), fw: mmIn(fw, 27), fh: mmIn(fh, 12), turn: series && turn, umriss: outline };
+    const { lid, ...texts } = $state.snapshot(v);
+    if (sheet) return { ...texts, art: kind, umriss: outline, breite: sheetMm(sheetW, 100), hoehe: sheetMm(sheetH, 60) };
     return {
-      ...$state.snapshot(v),
+      ...texts,
       art: kind,
       umriss: outline,
       laenge: geo?.length ? null : mmIn(lengthMm, 25),
@@ -209,14 +232,15 @@
   let pseq = 0;
   let previewError = $state(null); // the preview could not be drawn (kept apart from print errors)
   $effect(() => {
-    if (!geo || !across || mediumId == null) { ++pseq; shown = []; cellAt = []; warning = null; previewError = null; drawing = false; return; }
+    if (!geo || !across || !printerId || (mediumId == null && !sheet)) { ++pseq; shown = []; cellAt = []; warning = null; previewError = null; drawing = false; return; }
     const job = jobOf();
-    const id = mediumId;
+    const body = { medium_id: mediumId, etikett: job };
+    const p = printerId;
     const n = ++pseq;
     drawing = true;
     const timer = setTimeout(async () => {
       try {
-        const r = await api.post(`/printers/media/${id}/preview`, job);
+        const r = await api.post(`/printers/${p}/preview`, body);
         if (n !== pseq) return;
         shown = r.seiten.map((p) => ({ w: p.width, h: p.height, png: p.png }));
         cellAt = r.at ?? [];
@@ -256,17 +280,17 @@
         drucker_id: printerId,
         copies: Math.min(50, Math.max(1, Math.round(Number(copies) || 1))),
         etikett: jobOf(),
-        schnitt: cutMode,
-        ...(cutMode === 'alle' ? { schnitt_alle: cutEvery } : {}),
-        halbschnitt: halfOn,
+        ...(sheet ? {} : { schnitt: cutMode, ...(cutMode === 'alle' ? { schnitt_alle: cutEvery } : {}), halbschnitt: halfOn }),
       };
       body.medium_id = mediumId;
       const r = await api.post('/printers/print', body);
-      if (remember && mediumId) {
+      if (remember && (mediumId || sheet)) {
         await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, {
           medium_id: mediumId,
           umriss: outline,
-          ...(fach ? { breite: mmIn(fw, null), hoehe: mmIn(fh, null) } : { hoehe: geo.length ? null : Math.round(mm(along, geo.dpi)) }),
+          ...(fach
+            ? { breite: mmIn(fw, null), hoehe: mmIn(fh, null) }
+            : sheet ? { breite: sheetMm(sheetW, null), hoehe: sheetMm(sheetH, null) } : { hoehe: geo.length ? null : Math.round(mm(along, geo.dpi)) }),
         });
       }
       toast(r.meldung);
@@ -299,7 +323,7 @@
       {:else if asking}<p class="muted small">{t('labels.asking')}</p>{/if}
       <label>{t('print.medium')}
         <select bind:value={mediumSel}>
-          <option value={null} disabled>{t('common.choose')}</option>
+          <option value={null} disabled={!sheet}>{sheet ? t('print.paper_default') : t('common.choose')}</option>
           {#each mediaBySeries as [serie, list] (serie)}
             <optgroup label={serie}>
               {#each list as m (m.id)}<option value={m.id}>{m.bezeichnung}{m.breite ? ` · ${m.breite}${m.laenge ? ` × ${m.laenge}` : ''} mm` : ''}{m.id === label?.medium_id ? ` (${t('print.saved')})` : ''}</option>{/each}
@@ -308,7 +332,7 @@
         </select>
       </label>
       {#if mediumError}<p class="small bad">{mediumError}</p>{/if}
-      {#if check}<p class="small" class:good={check.ok} class:bad={!check.ok}>{check.meldung}</p>{/if}
+      {#if ready}<p class="small" class:good={ready.ok} class:bad={!ready.ok}>{ready.meldung}</p>{/if}
       {#if warning}<p class="small bad">{warning}</p>{/if}
       {#if previewError}<p class="small bad">{previewError}</p>{/if}
 
@@ -330,7 +354,7 @@
           <label>{t('print.field_width')}<input type="number" min="5" max="300" step="0.5" bind:value={fw} /></label>
           <label>{t('print.field_height')}<input type="number" min="5" max="300" step="0.5" bind:value={fh} /></label>
         </div>
-        {#if geo && !pt && !geo.length && series}<label class="row"><input type="checkbox" bind:checked={turn} /> {t('print.turn')}</label>{/if}
+        {#if geo && !pt && !geo.length && !sheet && series}<label class="row"><input type="checkbox" bind:checked={turn} /> {t('print.turn')}</label>{/if}
         <div class="drawers">
           <div class="dhead small">
             <span>{t('print.drawers', { n: picked.length, of: (v.cells ?? []).length })}</span>
@@ -349,10 +373,16 @@
             {/each}
           </ul>
         </div>
+      {:else if sheet}
+        <div class="size">
+          <label>{t('print.sheet_width')}<input type="number" min="10" max="1000" step="0.5" bind:value={sheetW} /></label>
+          <label>{t('print.sheet_height')}<input type="number" min="10" max="1000" step="0.5" bind:value={sheetH} /></label>
+        </div>
+        {#if kind === 'inhalt'}<p class="muted small">{v.lid ? t('print.lid_of_kind') : t('print.lid_none')}</p>{/if}
       {:else if geo && !geo.length}
         <label>{t('print.length')}<input type="number" min="13" max="300" step="1" bind:value={lengthMm} /></label>
       {/if}
-      {#if geo && !fach && !pt}
+      {#if geo && !fach && !pt && !sheet}
         <label>{t('print.orientation')}
           <select value={alongText ? 'laengs' : 'quer'} onchange={(e) => (orient = e.currentTarget.value)}>
             <option value="quer">{t('print.orient_across')}</option>
@@ -361,7 +391,7 @@
         </label>
       {/if}
       <label class="row"><input type="checkbox" bind:checked={outline} /> {kind === 'inhalt' || fach ? t('labels.outline') : t('print.frame')}</label>
-      <div class="size">
+      {#if !sheet}<div class="size">
         <label>{t('print.cutting')}
           <select bind:value={cutMode}>
             <option value="jedes">{t('print.cut_each')}</option>
@@ -371,14 +401,14 @@
           </select>
         </label>
         {#if cutMode === 'alle'}<label>{t('print.cut_n')}<input type="number" min="1" max="255" step="1" bind:value={cutN} /></label>{/if}
-      </div>
+      </div>{/if}
       {#if canHalf && cutEvery === 0}<label class="row"><input type="checkbox" bind:checked={halfCut} /> {t('print.cut_half')}</label>{/if}
       <label>{t('print.copies')}<input type="number" min="1" max="50" bind:value={copies} /></label>
       <label class="row small"><input type="checkbox" bind:checked={remember} /> {t('print.remember')}</label>
     </div>
     <div class="preview">
       {#if geo && shown.length}
-        <PrintPreview pages={shown} dpi={geo.dpi} {pt} tapeMm={geo.breite} dieCut={!!geo.length} labelMm={geo.length ? geo.laenge : 0} copies={Math.max(1, Number(copies) || 1)} cutEvery={halfOn ? 1 : cutEvery} half={halfOn} onpick={pickInPreview} />
+        <PrintPreview pages={shown} dpi={geo.dpi} {pt} {sheet} tapeMm={geo.breite} dieCut={!!geo.length} labelMm={geo.length ? geo.laenge : 0} copies={Math.max(1, Number(copies) || 1)} cutEvery={sheet ? 0 : halfOn ? 1 : cutEvery} half={halfOn} onpick={pickInPreview} />
       {:else if geo && fach}
         <div class="empty muted small">{t('print.no_drawer')}</div>
       {:else}
@@ -389,7 +419,7 @@
   {#if error}<p class="bad">{error}</p>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (open = false)}>{t('common.cancel')}</button>
-    <button class="btn primary" onclick={print} disabled={busy || drawing || !!warning || !geo || !printerId || !mediumId || !shown.length || !check?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
+    <button class="btn primary" onclick={print} disabled={busy || drawing || !!warning || !geo || !printerId || (!mediumId && !sheet) || !shown.length || !ready?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
   {/snippet}
 </Modal>
 

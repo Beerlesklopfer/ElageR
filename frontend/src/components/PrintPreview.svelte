@@ -14,9 +14,9 @@
    * across the screen); tapeMm: tape width; dieCut: die-cut labels (no feed
    * margin); cutEvery: a cut after every n labels (0 = none between); half: half
    * cuts; labelMm: length of a die-cut label (its print area is shorter and
-   * sits in it); copies; onpick(page, x, y) with x/y in dots of that page
+   * sits in it); sheet: sheets of paper (counted as pages); copies; onpick(page, x, y) with x/y in dots of that page
    */
-  let { pages = [], dpi = 300, pt = false, tapeMm = 0, dieCut = false, labelMm = 0, copies = 1, cutEvery = 1, half = false, onpick = null } = $props();
+  let { pages = [], dpi = 300, pt = false, sheet = false, tapeMm = 0, dieCut = false, labelMm = 0, copies = 1, cutEvery = 1, half = false, onpick = null } = $props();
   // a cut between page i - 1 and page i (every `cutEvery` labels; 0 = none between)
   const cutBefore = (i) => i > 0 && cutEvery > 0 && i % cutEvery === 0;
 
@@ -49,7 +49,7 @@
 
 <div class="pv">
   <div class="bar small">
-    <span>{t(count === 1 ? 'print.summary_one' : 'print.summary', { n: count, mm: Math.round(lengthMm) })}</span>
+    <span>{sheet ? t(count === 1 ? 'print.sheets_one' : 'print.sheets', { n: count }) : t(count === 1 ? 'print.summary_one' : 'print.summary', { n: count, mm: Math.round(lengthMm) })}</span>
     <span class="seg" role="group" aria-label={t('print.scale')}>
       <button type="button" class="btn small" class:on={!real} onclick={() => (real = false)}>{t('print.scale_fit')}</button>
       <button type="button" class="btn small" class:on={real} onclick={() => (real = true)}>{t('print.scale_real')}</button>

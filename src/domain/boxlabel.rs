@@ -17,6 +17,8 @@ use std::collections::{BTreeSet, HashSet};
 /// what is stored in it (front/back halves of a split one apart).
 #[derive(Debug, Clone)]
 pub struct Drawer {
+    /// The compartment number (`nr` is it as written, e.g. "07")
+    #[cfg_attr(not(test), allow(dead_code))]
     pub n: u32,
     pub nr: String,
     pub col: u32,
@@ -115,26 +117,37 @@ pub fn drawers(groesse: &str, raster: &Raster, contents: &[Row]) -> Option<(u32,
     Some((cols, rows, out))
 }
 
-/// The box row, its compartment layout and its contents.
-async fn load(db: &Db, box_id: i64) -> Result<(Row, Raster, Vec<Row>)> {
+/// The box row, its compartment layout, its contents and the lid size of its
+/// kind (mm, inside), if one is set.
+async fn load(db: &Db, box_id: i64) -> Result<(Row, Raster, Vec<Row>, Option<(f64, f64)>)> {
     let k = crate::db::crud::get(db, "kiste", box_id).await?.ok_or_else(|| not_found(format!("Kiste #{box_id} nicht gefunden")))?;
     let mut raster = Raster::default();
-    if db.schema().await.has_table("elager_fachraster") {
+    let mut lid = None;
+    let schema = db.schema().await;
+    if schema.has_table("elager_fachraster") {
         let rows = db.query("SELECT * FROM elager_fachraster WHERE Kiste_ID = ?", &[Value::Int(box_id)]).await?;
         let guid = k.text("idguid");
         if let Some(r) = rows.iter().find(|r| r.text("kiste_guid").is_none() || r.text("kiste_guid") == guid) {
             raster = Raster::parse(r.text("gesperrt").as_deref(), r.text("verbunden").as_deref(), r.text("geteilt").as_deref()).unwrap_or_default();
+            if let (Some(kind), true) = (r.int("kistenart_id"), schema.has_table("elager_kistenart")) {
+                if let Some(a) = crate::db::crud::get(db, "elager_kistenart", kind).await? {
+                    let mm = |c: &str| a.float(c).filter(|v| *v > 0.0);
+                    lid = mm("deckel_breite").zip(mm("deckel_hoehe"));
+                }
+            }
         }
     }
     let contents = super::misc::box_contents(db, Some(box_id)).await?;
-    Ok((k, raster, contents))
+    Ok((k, raster, contents, lid))
 }
 
 /// A label of the box: `kiste` (front), `inhalt` (contents list for the lid)
 /// or `fach` (compartment labels; `drawers`: the compartment numbers to print,
 /// e.g. "07" or "15v", empty = all).
 pub async fn job(db: &Db, box_id: i64, art: &str, drawers_wanted: &[String]) -> Result<Job> {
-    let (k, raster, contents) = load(db, box_id).await?;
+    let (k, raster, contents, lid) = load(db, box_id).await?;
+    // the lid size is that of the contents list only
+    let lid = lid.filter(|_| art == "inhalt");
     let title = k.text("bezeichnung").unwrap_or_default();
     let grid = || drawers(&k.text("groesse").unwrap_or_default(), &raster, &contents).ok_or_else(|| invalid(format!("Kiste „{title}“ hat kein Fachraster (Größe „Spalten x Zeilen“, z. B. 8x6)")));
     let layout = match art {
@@ -172,7 +185,7 @@ pub async fn job(db: &Db, box_id: i64, art: &str, drawers_wanted: &[String]) -> 
         }
         a => return Err(invalid(format!("Unbekannte Etikettenart '{a}' für Kisten (kiste, inhalt, fach)"))),
     };
-    Ok(Job { layout, umriss: None, laenge: None, ausrichtung: None })
+    Ok(Job { layout, umriss: None, laenge: None, ausrichtung: None, breite: lid.map(|l| l.0), hoehe: lid.map(|l| l.1) })
 }
 
 /// Prints a label of the box on the printer and medium set up for it.

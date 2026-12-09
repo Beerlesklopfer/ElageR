@@ -298,6 +298,7 @@ pub fn router(state: Shared) -> Router {
         .route("/printers/{id}/area", get(printers_area))
         .route("/printers/media/{id}/area", get(medium_area))
         .route("/printers/media/{id}/preview", post(medium_preview))
+        .route("/printers/{id}/preview", post(printer_preview))
         .route("/labels/{table}/{id}", get(labels_list))
         .route("/labels/{table}/{id}/{art}", put(label_save).delete(label_delete))
         .route("/t/{table}", post(generic_create))
@@ -811,6 +812,11 @@ async fn printers_print(State(st): State<Shared>, Json(b): Json<domain::printers
 async fn printers_area(State(st): State<Shared>, Path(id): Path<i64>) -> R<J> {
     let p = misc::generic_get(&st.db, "elager_drucker", id).await?;
     let t = |k: &str| p.get(k).and_then(crate::db::Value::to_text).unwrap_or_default();
+    // an office printer: no medium to report, only whether its queue takes jobs
+    if domain::sheet::is_sheet_printer(&p) {
+        let (ok, meldung) = domain::sheet::queue_state(&t("adresse")).await;
+        return Ok(Json(json!({ "status": null, "area": null, "blatt": { "ok": ok, "meldung": meldung } })));
+    }
     let rep = domain::printers::status(&st.db, &t("anschluss"), &t("adresse")).await?;
     let area = domain::printers::area_of(&rep.status).ok();
     Ok(Json(json!({ "status": rep, "area": area })))
@@ -823,6 +829,18 @@ async fn medium_area(State(st): State<Shared>, Path(id): Path<i64>) -> R<domain:
 /// A label drawn by the server for a medium, as PNG pages (print preview).
 async fn medium_preview(State(st): State<Shared>, Path(id): Path<i64>, Json(job): Json<domain::render::Job>) -> R<domain::printers::Preview> {
     Ok(Json(domain::printers::preview(&st.db, id, &job).await?))
+}
+
+#[derive(serde::Deserialize)]
+struct PrinterPreview {
+    medium_id: Option<i64>,
+    etikett: domain::render::Job,
+}
+
+/// A label drawn for a printer (an office printer: on sheets; else on the
+/// medium given or the printer's own), as PNG pages.
+async fn printer_preview(State(st): State<Shared>, Path(id): Path<i64>, Json(b): Json<PrinterPreview>) -> R<domain::printers::Preview> {
+    Ok(Json(domain::printers::preview_on(&st.db, id, b.medium_id, &b.etikett).await?))
 }
 
 async fn labels_list(State(st): State<Shared>, Path((t, id)): Path<(String, i64)>) -> R<Vec<crate::db::Row>> {

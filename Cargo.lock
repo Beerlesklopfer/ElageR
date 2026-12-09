@@ -616,6 +616,7 @@ dependencies = [
  "clap",
  "csv",
  "encoding_rs",
+ "flate2",
  "futures-util",
  "indexmap",
  "konnect-sexp",
