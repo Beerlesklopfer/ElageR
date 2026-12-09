@@ -8,6 +8,7 @@ version = 1
 [[annotations]]
 path = [
   "**/*.json",
+  "**/*.csv",
   "Cargo.lock",
   "**/*.md",
   ".gitignore",
