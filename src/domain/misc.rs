@@ -20,6 +20,8 @@ pub const GENERIC_TABLES: &[(&str, &str)] = &[
     ("tree_typ", "bezeichnung"),
     ("bauteilverwandt", "bezeichnung"),
     ("projektdoku", "bezeichnung"),
+    ("elager_medium", "bezeichnung"),
+    ("elager_drucker", "bezeichnung"),
 ];
 
 /// Columns of `adr` never handed out to the AI interface or the generic GET and
@@ -486,6 +488,7 @@ fn references(table: &str) -> &'static [Ref] {
             ("projekteinzel", "Kiste_ID", "", "Einzelgerät", "Einzelgeräte"),
         ],
         "gehause" => &[("bauteilvariante", "Gehause_ID", "", "Variante", "Varianten")],
+        "elager_medium" => &[("elager_drucker", "Medium_ID", "", "Drucker", "Drucker")],
         "adr" => &[
             ("bauteiladr", "Adr_ID", "", "Lieferantenangebot", "Lieferantenangebote"),
             ("bauteilvariante", "Adr_ID", "", "Variante (als Hersteller)", "Varianten (als Hersteller)"),

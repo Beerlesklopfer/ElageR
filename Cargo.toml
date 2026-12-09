@@ -41,6 +41,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 
 # KiCad file parsing (schematics), from Konnect – AGPL-3.0, pinned
 konnect-sexp = { git = "https://github.com/mixelpixx/Konnect", rev = "9488e5f09717cb508cb25779dc16586d1f06f758" }
+brother_ql = { version = "3.0.7", default-features = false }
+nusb = "0.2.9"
+serialport = { version = "4.10.1", default-features = false }
+mdns-sd = "0.22.1"
 
 # Detaching from the terminal (setsid) for background operation
 [target.'cfg(unix)'.dependencies]

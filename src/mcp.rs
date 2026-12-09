@@ -53,6 +53,9 @@ fn tools() -> Vec<Tool> {
         Tool { name: "list_parts", description: "List parts with total stock. Filters: type (incl. subtypes), free text, only in stock, only below minimum.", schema: || obj(json!({"type_id": {"type": "integer"}, "query": {"type": "string"}, "in_stock_only": {"type": "boolean"}, "below_minimum": {"type": "boolean"}, "limit": {"type": "integer", "default": 50}, "offset": {"type": "integer"}}), &[]), read_only: true, destructive: false },
         Tool { name: "get_part", description: "Full detail of a part: variants with stock and their CAD files (cad_files: STEP, SolidCraft … linked to the variant, with id, kind, exists), storage places (bauteilkiste entries), supplier offers and prices, recent movements, projects using it, open orders.", schema: || obj(json!({"part_id": {"type": "integer"}}), &["part_id"]), read_only: true, destructive: false },
         Tool { name: "list_boxes", description: "Storage boxes/places (kiste) with number of entries and pieces.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "list_label_media", description: "Label rolls and tapes for the Brother printers (table elager_medium): series QL/PT, kind (endlos, gestanzt, tze …), material, width/length in mm (length null = endless), print colours, adhesive/removable, 'ausschneiden' (labels to cut out by hand), 'umriss' (print the outline by default), optional linked variant (consumable in stock).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "list_printers", description: "Label printers set up in ElageR (table elager_drucker) with connection (usb, seriell, netz), address, model and medium. With discover=true also searches USB, serial ports and the network (mDNS) for Brother printers (takes a few seconds); found entries carry drucker_id when already set up.", schema: || obj(json!({"discover": {"type": "boolean", "default": false}}), &[]), read_only: true, destructive: false },
+        Tool { name: "printer_status", description: "Ask a Brother QL/PT printer for its status: model, loaded medium (width, length, kind, tape/print colour), errors (no medium, cover open …) and matching media of the table. Give printer_id, or connection + address (e.g. netz + 192.168.24.174, usb + /dev/usb/lp0, seriell + /dev/ttyUSB0@9600). Prints nothing.", schema: || obj(json!({"printer_id": {"type": "integer"}, "connection": {"type": "string", "enum": ["usb", "seriell", "netz"]}, "address": {"type": "string"}}), &[]), read_only: true, destructive: false },
         Tool { name: "box_contents", description: "What lies in a box (0 = entries without box).", schema: || obj(json!({"box_id": {"type": "integer"}}), &["box_id"]), read_only: true, destructive: false },
         Tool { name: "below_minimum", description: "Storage entries whose quantity is at or below their minimum quantity, with quantity already on order.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "recent_movements", description: "Latest stock movements of all parts.", schema: || obj(json!({"limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
@@ -630,6 +633,28 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             d
         }
         "list_boxes" => rows(misc::boxes(db).await?),
+        "list_label_media" => rows(domain::printers::media(db).await?),
+        "list_printers" => {
+            let mut out = json!({"printers": rows(domain::printers::printers(db).await?)});
+            if arg_b(a, "discover").unwrap_or(false) {
+                out["found"] = serde_json::to_value(domain::printers::discover(db, std::time::Duration::from_millis(2500)).await?)?;
+            }
+            out
+        }
+        "printer_status" => {
+            let (conn, addr) = match arg_i(a, "printer_id") {
+                Some(id) => {
+                    let p = misc::generic_get(db, "elager_drucker", id).await?;
+                    let t = |k: &str| p.get(k).and_then(Value::to_text).unwrap_or_default();
+                    (t("anschluss"), t("adresse"))
+                }
+                None => (
+                    arg_s(a, "connection").ok_or_else(|| domain::invalid("printer_id oder connection + address angeben"))?,
+                    arg_s(a, "address").ok_or_else(|| domain::invalid("Parameter address fehlt"))?,
+                ),
+            };
+            serde_json::to_value(domain::printers::status(db, &conn, &addr).await?)?
+        }
         "box_contents" => {
             let id = need_i(a, "box_id")?;
             rows(misc::box_contents(db, if id == 0 { None } else { Some(id) }).await?)

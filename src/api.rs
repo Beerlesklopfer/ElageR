@@ -283,6 +283,10 @@ pub fn router(state: Shared) -> Router {
         .route("/packages/family", post(package_family_set))
         .route("/addresses", get(addresses))
         .route("/knowledge", get(knowledge))
+        .route("/printers", get(printers_list))
+        .route("/printers/media", get(printers_media))
+        .route("/printers/discover", get(printers_discover))
+        .route("/printers/status", post(printers_status))
         .route("/t/{table}", post(generic_create))
         .route("/t/{table}/{id}", get(generic_get).put(generic_update).delete(generic_delete))
         .route("/photos/{id}", get(photo).delete(photo_delete))
@@ -711,6 +715,35 @@ async fn delete_position(State(st): State<Shared>, User(a): User, Path(id): Path
 
 async fn do_search(State(st): State<Shared>, Query(q): Query<SearchQ>) -> R<Vec<search::Hit>> {
     Ok(Json(search::search(&st.db, q.q.as_deref().unwrap_or(""), q.limit.unwrap_or(30)).await?))
+}
+
+async fn printers_list(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(domain::printers::printers(&st.db).await?))
+}
+
+async fn printers_media(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(domain::printers::media(&st.db).await?))
+}
+
+#[derive(Deserialize)]
+struct DiscoverQ {
+    /// How long to listen for network printers (ms, default 2500, at most 10000)
+    wait: Option<u64>,
+}
+
+async fn printers_discover(State(st): State<Shared>, Query(q): Query<DiscoverQ>) -> R<Vec<domain::printers::Found>> {
+    let wait = std::time::Duration::from_millis(q.wait.unwrap_or(2500).min(10_000));
+    Ok(Json(domain::printers::discover(&st.db, wait).await?))
+}
+
+#[derive(Deserialize)]
+struct PrinterAddr {
+    anschluss: String,
+    adresse: String,
+}
+
+async fn printers_status(State(st): State<Shared>, Json(b): Json<PrinterAddr>) -> R<domain::printers::StatusReport> {
+    Ok(Json(domain::printers::status(&st.db, &b.anschluss, &b.adresse).await?))
 }
 
 async fn boxes(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {

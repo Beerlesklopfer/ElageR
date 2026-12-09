@@ -13,12 +13,15 @@
 //! * `elager_session` – nur SQLite: Benutzer der laufenden Transaktion
 //! * `elager_cad`     – (ab v2) CAD-Dateien, die direkt an einer Variante hängen
 //!   (EleLa hat dafür kein Feld); Zeit/Benutzer und Audit pflegen Trigger
+//! * `elager_medium`  – (ab v4) Etikettenrollen und -bänder (Brother QL/PT) mit
+//!   ihren Eigenschaften
+//! * `elager_drucker` – (ab v4) eingerichtete Etikettendrucker
 //! * `elager_temp`    – Upgrade-Marker (siehe `db::guard`)
 //!
 //! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
 //! als Eindeutigkeit (alle Datenbanken gleich) und ein Trigger auf
 //! `bauteilvariante`, der beim Löschen einer Variante (auch durch EleLa) ihre
-//! Zuordnungen entfernt. Eine ältere Datenbank wird beim Start (nicht
+//! Zuordnungen entfernt; v4 die Tabellen für den Etikettendruck. Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -29,7 +32,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 3;
+pub const DDL_VERSION: i64 = 4;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -174,6 +177,7 @@ pub async fn run(db: &Db, statements: &[String]) -> Result<()> {
 /// Statements of the upgrade to the current version (each idempotent).
 pub fn upgrade_statements(backend: Backend) -> Vec<String> {
     let mut v = cad_statements(backend);
+    v.extend(label_statements(backend));
     v.push(meta_upsert(backend, DDL_VERSION));
     v
 }
@@ -255,6 +259,46 @@ fn meta_upsert(backend: Backend, version: i64) -> String {
         Backend::Postgres => format!("{head} ON CONFLICT (name) DO UPDATE SET val = GREATEST(elager_meta.val, EXCLUDED.val)"),
         Backend::MySql => format!("{head} ON DUPLICATE KEY UPDATE val = GREATEST(COALESCE(val, 0), VALUES(val))"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// elager_medium, elager_drucker (v4): label printing
+// ---------------------------------------------------------------------------
+
+/// Label media and printers. They follow EleLa's conventions (ID, IDGUID,
+/// IDGUIDT, AendDatum, Bezeichnung), so the generic endpoints keep them like
+/// EleLa's own tables; ElageR fills the maintenance fields itself.
+///
+/// `elager_medium`: Serie QL/PT; Art (endlos, gestanzt, tze, hse …); Material
+/// (Papier, Film, Karton …); Breite/Laenge in mm (Laenge NULL = endless);
+/// Druckfarben (schwarz, schwarz-rot); Farbe (text on background); Klebend,
+/// Abloesbar, Ausschneiden (labels to be cut out by hand), Umriss (print the
+/// outline by default); Variante_GUID optionally links the consumable to a
+/// part variant in stock.
+///
+/// `elager_drucker`: Serie, Modell (from the interface), Anschluss (usb,
+/// seriell, netz), Adresse (USB serial number, serial port, host[:port]),
+/// Medium_ID, Verwendung (fach, kiste, bauteil …), Aktiv.
+pub fn label_statements(backend: Backend) -> Vec<String> {
+    let (id, real, ts) = match backend {
+        Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME"),
+        Backend::Postgres => ("ID BIGSERIAL PRIMARY KEY", "DOUBLE PRECISION", "TIMESTAMP(3)"),
+        Backend::MySql => ("ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", "DOUBLE", "DATETIME(3)"),
+    };
+    let common = format!("{id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}");
+    vec![
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_medium ({common}, Bezeichnung VARCHAR(50) NOT NULL, \
+             Serie VARCHAR(4) NOT NULL, Art VARCHAR(20), Material VARCHAR(30), Breite {real}, Laenge {real}, \
+             Druckfarben VARCHAR(20), Farbe VARCHAR(50), Klebend SMALLINT, Abloesbar SMALLINT, \
+             Ausschneiden SMALLINT, Umriss SMALLINT, Variante_GUID VARCHAR(38), Info VARCHAR(255))"
+        ),
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_drucker ({common}, Bezeichnung VARCHAR(100) NOT NULL, \
+             Serie VARCHAR(4), Modell VARCHAR(50), Anschluss VARCHAR(10), Adresse VARCHAR(200), \
+             Medium_ID INTEGER, Verwendung VARCHAR(50), Aktiv SMALLINT, Info VARCHAR(255))"
+        ),
+    ]
 }
 
 // ---------------------------------------------------------------------------

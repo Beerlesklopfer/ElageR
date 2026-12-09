@@ -4,6 +4,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Etikettendruck, Teil 1: Drucker und Medien (PR `feat/etikettendruck`)
+
+- **ElageR-Erweiterung v4** mit zwei neuen Tabellen (EleLa bleibt unberührt): `elager_medium` für Rollen und Bänder mit ihren Eigenschaften (Serie QL/PT, Art, Material, Breite/Länge, Druckfarben, Farbe, klebend, ablösbar, zum Ausschneiden, Umriss drucken, optional verknüpfte Variante als Verbrauchsmaterial) und `elager_drucker` für die eingerichteten Drucker (Modell, Anschluss USB/seriell/Netz, Adresse, Medium, Verwendung). Eine bestehende Datenbank wird beim ersten Start der neuen Version gehoben, auch die Produktions-PostgreSQL.
+- **Drucker finden**: Brother-Drucker an USB (bei Bindung an den Linux-Druckertreiber als `/dev/usb/lpN`, sonst direkt), serielle Schnittstellen und im Netz per mDNS.
+- **Statusabfrage** (druckt nichts): Modell, eingelegtes Medium (Breite, Länge, Art, Band- und Schriftfarbe bei PT), Fehler wie „Deckel offen“ oder „Kein Medium“. Netzwerkdrucker werden per SNMP gefragt (die QL-7xx antworten auf Port 9100 nicht), sonst über den Rohport. Das gemeldete Medium wird den eingetragenen Medien zugeordnet; fehlt es, legt ein Klick es mit den gemeldeten Werten an.
+- **Einstellungen → Etikettendruck**: Drucker suchen, Status abfragen, gefundene Drucker übernehmen (Modell, Anschluss und eingelegtes Medium vorbelegt), Medien und Drucker bearbeiten.
+- **KI-Schnittstelle**: `list_label_media`, `list_printers` (mit `discover`) und `printer_status` (67 Werkzeuge).
+- Neue Abhängigkeiten: `nusb` (USB ohne libusb), `serialport`, `mdns-sd`, `brother_ql` (QL-Raster für Teil 2).
+
 ### 2026-12-09 – Bauteil-Fenster in Fenstergröße (PR `feat/bauteilfenster`)
 
 - Ein Bauteil öffnet sich als Fenster (bis 1200 px breit) statt im Vollbild; die grüne Ampel oder ein Doppelklick auf die Titelleiste schaltet weiter auf Vollbild. Jedes Bauteil startet wieder in Fenstergröße.

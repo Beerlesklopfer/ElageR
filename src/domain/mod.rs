@@ -13,6 +13,7 @@ pub mod misc;
 pub mod orders;
 pub mod parts;
 pub mod photos;
+pub mod printers;
 pub mod projects;
 pub mod revisions;
 pub mod search;
