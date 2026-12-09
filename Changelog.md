@@ -4,6 +4,17 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Bauteile Projektpositionen zuweisen (PR `feat/bauteil-zuweisen`)
+
+- **Stückliste**: Positionen ohne Bauteil haben in der Spalte „Bauteil im Lager“ die Schaltfläche **zuweisen …**, zugeordnete Positionen die Schaltfläche **Bauteil** zum Ändern. Der Dialog sucht ein Bauteil (vorbelegt mit dem Wert der Position) und zeigt seine Varianten; Varianten, deren Gehäuse zum KiCad-Footprint passt, stehen oben und sind markiert. **Zuordnung lösen** entfernt die Verknüpfung.
+- **Summen-BOM**: Eine Zeile ohne Variante (gleicher Wert und Footprint) lässt sich mit **zuweisen …** auf einmal zuweisen, z. B. alle 10k-Widerstände.
+- Bei eingefrorenen Projekten gibt es keine Schaltflächen; das Backend lehnt die Änderung ebenfalls ab.
+- REST `POST /api/projects/{id}/assign` (`positions`, `variante_id`; `null` löst die Zuordnung), KI-Werkzeug `assign_positions` (58 Werkzeuge). Alles oder nichts: Fremde Positionen oder eine fehlende Variante ändern nichts.
+- Beim Bearbeiten einer Position folgt `Bauteil_ID` immer der Variante; eine Variante, die es nicht gibt, wird abgelehnt (vorher still gespeichert).
+- Nach Review: „zuweisen …“ erscheint auch bei Positionen, die beim Import nur ein Bauteil, aber keine Variante bekommen haben. Leert man die Variante beim Bearbeiten, wird auch das Bauteil geleert. Fremde Positionen werden vor einer Prüfung ihres Projekts abgelehnt. Das Löschen einer Variante sperrt sie jetzt exklusiv, bevor es ihre Verwendung zählt; vorher konnte eine gleichzeitige Zuweisung unter PostgreSQL und MySQL auf eine gerade gelöschte Variante zeigen. „Passt zum Footprint“ unterscheidet die Pinzahl („SOT 23“ passt nicht zu SOT-23-5). Eine späte Antwort beim Wechsel des Bauteils überschreibt die Auswahl nicht mehr.
+- Nach zweitem Review: Auch das Löschen eines Bauteils sperrt dessen Varianten exklusiv, bevor es ihre Verwendung zählt (gleiche Lücke wie beim Löschen einer Variante). Unter MySQL mit manuellen IDs nehmen Positionsänderung und Zuweisung die ID-Sperre (`param`) vor der Variantensperre, wie Buchungen; so können sie sich nicht gegenseitig verklemmen. „Passt zum Footprint“ akzeptiert die übliche Pinzahl 3 (TO-220-3, SOT-23-3). Wird der Dialog geschlossen und wieder geöffnet, verwirft er Antworten aus dem vorherigen Dialog.
+- Varianten ohne eigenen Namen erscheinen im Dialog mit Artikelnummer oder Bauteilname statt mit ihrer internen Nummer (z. B. „SN75176B · SO 08“ statt „#348“); Hersteller und Artikelnummer stehen daneben.
+
 ### 2026-12-08 – Gehäuse-Familien als Baum (PR `feat/gehaeuse-familien`)
 
 - Gehäuse haben Familien, wie EleLa sie schon im Feld **Typ** führt: als Pfad mit „/“ (z. B. `IC/DIP` = Familie DIP unter IC). Kein Schemaeingriff, EleLa sieht dieselben Werte.
