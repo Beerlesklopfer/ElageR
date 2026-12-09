@@ -691,6 +691,8 @@ export default {
   'revisions.working_copy': "Version de travail",
   'revisions.preparing': "Préparation de la version …",
   'revisions.viewing': "Affichage de la version validée {v} (copie en lecture seule, pas la version de travail).",
+  'settings.build_time': "Compilé",
+  'settings.build_dirty': "modifications non validées",
   'assign.title': "Attribuer un composant",
   'assign.action': "attribuer …",
   'assign.change': "Composant",
