@@ -5,7 +5,6 @@
   import { session, saveSession } from '../lib/session.svelte.js';
   import { app } from '../lib/app.svelte.js';
   import { remote } from '../lib/remote.svelte.js';
-  import { camera, askPermission, refreshDevices, toggleCamera, cameraStream } from '../lib/camera.svelte.js';
   import AuditTable from '../components/AuditTable.svelte';
   import IniEditor from '../components/IniEditor.svelte';
   import LabelSettings from '../components/LabelSettings.svelte';
@@ -13,14 +12,6 @@
   import { api } from '../lib/api.js';
   import { setLeaveGuard } from '../lib/router.svelte.js';
   $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; session.remote; saveSession(); });
-
-  $effect(() => { if (tab === 'general') refreshDevices(); });
-  // live preview of a running camera
-  function preview(node, id) {
-    const set = (i) => { node.srcObject = cameraStream(i); };
-    set(id);
-    return { update: set, destroy: () => { node.srcObject = null; } };
-  }
 
   const tabs = ['general', 'labels', 'boxes', 'elager', 'elela'];
   const iniTab = (k) => k === 'elager' || k === 'elela';
@@ -85,26 +76,6 @@
       <span><input type="checkbox" bind:checked={session.remote} /> {t('remote.allow')}</span>
       <span class="hint">{remote.error ? remote.error : remote.connected ? t('remote.connected_hint') : t('remote.allow_hint')}</span>
     </label>
-    <div class="field camera">{t('camera.title')}
-      {#if !camera.supported}<span class="hint">{t('camera.unsupported')}</span>
-      {:else if !camera.secure}<span class="hint">{t('camera.insecure')}</span>
-      {:else if !session.remote}<span class="hint">{t('camera.needs_remote')}</span>
-      {:else}
-        {#if camera.named && camera.devices.length}
-          <ul class="cams">
-            {#each camera.devices as d (d.id)}
-              <li>
-                <label><input type="checkbox" checked={camera.live.includes(d.id)} onchange={async (e) => { const el = e.currentTarget; await toggleCamera(d.id, el.checked); el.checked = camera.live.includes(d.id); }} /> {d.label}</label>
-                {#if camera.live.includes(d.id)}<video use:preview={d.id} autoplay muted playsinline></video>{/if}
-              </li>
-            {/each}
-          </ul>
-        {:else}
-          <span><button type="button" class="btn small" onclick={askPermission}>{t('camera.ask')}</button>{#if camera.named && camera.devices.length === 0} <span class="hint">{t('camera.none')}</span>{/if}</span>
-        {/if}
-        <span class="hint">{camera.error || t('camera.hint')}</span>
-      {/if}
-    </div>
     <label class="field">{t('settings.ini')}
       <input type="text" class="mono" bind:value={session.ini} placeholder={app.info?.ini_path ?? '/path/to/EleLa.ini'} spellcheck="false" />
       <span class="hint">{t('settings.ini_hint')}</span>
@@ -137,9 +108,6 @@
 </div>
 
 <style>
-  .cams { list-style: none; margin: 0.25rem 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.75rem; }
-  .cams li { display: flex; flex-direction: column; gap: 0.35rem; }
-  .cams video { width: 220px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 4px; background: #000; }
   .page { padding: var(--s5); display: grid; gap: var(--s4); max-width: 1100px; align-content: start; }
   .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line-2); }
   .tabs button { border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; font: inherit; }
