@@ -1252,12 +1252,24 @@ pub struct PrintRequest {
     pub tabelle: Option<String>,
     pub ref_id: Option<i64>,
     pub art: Option<String>,
+    /// One label (width/height/data) or several different ones (`pages`, e.g.
+    /// the compartment labels of a box), each printed and cut on its own
+    #[serde(flatten)]
+    pub single: Option<PrintPage>,
+    #[serde(default)]
+    pub pages: Vec<PrintPage>,
+    /// The whole set this many times
+    #[serde(default)]
+    pub copies: Option<i64>,
+}
+
+/// One label as drawn by the client.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PrintPage {
     pub width: u32,
     pub height: u32,
     /// Base64 of the packed rows (MSB first, 1 = black)
     pub data: String,
-    #[serde(default)]
-    pub copies: Option<i64>,
 }
 
 /// How dark the medium is printed (its setting `kraeftig`): 0 normal; 1 every
@@ -1293,8 +1305,25 @@ pub struct PrintArea {
 }
 
 pub fn area_of(s: &Status) -> Result<PrintArea> {
-    let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
-    Ok(PrintArea { serie: s.serie.clone(), dots: g.dots, length: g.length, dpi: g.dpi, breite: g.width_mm, laenge: g.length_mm })
+    area_for(&s.serie, s.medium.breite as f64, s.medium.laenge as f64)
+}
+
+fn area_for(serie: &str, breite: f64, laenge: f64) -> Result<PrintArea> {
+    let g = raster::geometry(serie, breite, laenge).map_err(|e| invalid(format!("{e:#}")))?;
+    Ok(PrintArea { serie: serie.to_string(), dots: g.dots, length: g.length, dpi: g.dpi, breite: g.width_mm, laenge: g.length_mm })
+}
+
+/// The print area of a medium from the table (series, width, length), so a
+/// label can be laid out for it before it is loaded.
+pub async fn medium_area(db: &Db, id: i64) -> Result<PrintArea> {
+    need_tables(db).await?;
+    let m = crate::db::crud::get(db, "elager_medium", id).await?.ok_or_else(|| super::not_found(format!("Medium #{id} nicht gefunden")))?;
+    let serie = text(&m, "serie").unwrap_or_default().to_uppercase();
+    let num = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    if num("breite") <= 0.0 {
+        return Err(invalid(format!("Medium {} hat keine Breite", text(&m, "bezeichnung").unwrap_or_default())));
+    }
+    area_for(&serie, num("breite"), num("laenge"))
 }
 
 /// Prints a label after checking that the medium needed is loaded: a wrong
@@ -1340,14 +1369,26 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
         return Err(invalid("Zweifarbige Rollen (schwarz-rot) druckt ElageR noch nicht"));
     }
     let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
-    let data = base64::engine::general_purpose::STANDARD.decode(req.data.trim()).map_err(|_| invalid("Bilddaten sind kein gültiges Base64"))?;
-    let img = raster::Bitmap::new(req.width, req.height, data).map_err(|e| invalid(format!("{e:#}")))?;
+    let pages: Vec<&PrintPage> = req.single.iter().chain(req.pages.iter()).collect();
+    if pages.is_empty() {
+        return Err(invalid("Kein Etikett zum Drucken (width/height/data oder pages)"));
+    }
+    let imgs = pages
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(p.data.trim())
+                .map_err(|_| invalid(format!("Etikett {}: Bilddaten sind kein gültiges Base64", i + 1)))?;
+            raster::Bitmap::new(p.width, p.height, data).map_err(|e| invalid(format!("Etikett {}: {e:#}", i + 1)))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let copies = req.copies.unwrap_or(1).clamp(1, 50) as u8;
     let level = dense_print(&check.erwartet);
-    let img = img.thicken(level.saturating_sub(1));
+    let imgs: Vec<raster::Bitmap> = imgs.iter().map(|i| i.thicken(level.saturating_sub(1))).collect();
     let job = match s.serie.as_str() {
-        "QL" => raster::ql_job(&img, &g, copies, level > 0),
-        _ => raster::pt_job(&img, &g, copies),
+        "QL" => raster::ql_job(&imgs, &g, copies, level > 0),
+        _ => raster::pt_job(&imgs, &g, copies),
     }
     .map_err(|e| invalid(format!("{e:#}")))?;
     let (anschluss, adresse) = (text(&p, "anschluss").unwrap_or_default(), text(&p, "adresse").unwrap_or_default());
@@ -1356,7 +1397,8 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
         .await?
         .map_err(|e| invalid(format!("Senden an den Drucker fehlgeschlagen: {e:#}")))?;
     let name = text(&p, "bezeichnung").unwrap_or_default();
-    let what = if copies == 1 { "1 Etikett".to_string() } else { format!("{copies} Etiketten") };
+    let total = imgs.len() * copies as usize;
+    let what = if total == 1 { "1 Etikett".to_string() } else { format!("{total} Etiketten") };
     Ok(PrintReport { meldung: format!("{what} an {name} gesendet"), kopien: copies, bytes })
 }
 
@@ -1537,6 +1579,17 @@ mod tests {
         pt.insert("breite".into(), Value::Float(3.5));
         assert!(medium_fits(&parse_status(&reply(0x30, 0x68, 4, 0x01, 0)).unwrap(), &pt));
         assert!(!medium_fits(&parse_status(&reply(0x30, 0x68, 6, 0x01, 0)).unwrap(), &pt));
+    }
+
+    #[test]
+    fn print_request_single_or_pages() {
+        let one: PrintRequest = serde_json::from_value(serde_json::json!({"drucker_id": 1, "width": 8, "height": 2, "data": "AAA="})).unwrap();
+        assert!(one.single.is_some() && one.pages.is_empty());
+        let many: PrintRequest = serde_json::from_value(serde_json::json!({"drucker_id": 1, "copies": 2,
+            "pages": [{"width": 8, "height": 1, "data": "AA=="}, {"width": 8, "height": 1, "data": "/w=="}]})).unwrap();
+        assert!(many.single.is_none());
+        assert_eq!(many.pages.len(), 2);
+        assert_eq!(many.copies, Some(2));
     }
 
     #[test]

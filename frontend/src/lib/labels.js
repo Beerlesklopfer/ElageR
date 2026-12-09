@@ -141,6 +141,129 @@ export function drawContents(ctx, w, h, dpi, { title = '', cols = 2, rows = 4, c
   }
 }
 
+/**
+ * One compartment label at (x, y), w × h dots: the drawer number large and bold
+ * on the left, its contents beside it (up to two lines, as large as fits), the
+ * cut line around it with `outline`.
+ */
+export function drawFach(ctx, x, y, w, h, dpi, { nr = '', text = '', outline = true }) {
+  const u = dpi / 300;
+  ctx.fillStyle = '#000';
+  ctx.strokeStyle = '#000';
+  if (outline) {
+    ctx.lineWidth = Math.max(1, 2 * u);
+    ctx.strokeRect(x + ctx.lineWidth / 2, y + ctx.lineWidth / 2, w - ctx.lineWidth, h - ctx.lineWidth);
+  }
+  const pad = Math.max(2, (outline ? 6 : 3) * u);
+  const ih = h - 2 * pad;
+  let left = x + pad;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  if (String(nr).trim()) {
+    // the number as an orientation, not filling the field: the contents need the room
+    const px = fitSize(ctx, [String(nr)], 700, w * 0.25, Math.floor(ih * 0.6));
+    ctx.font = `700 ${px}px ${FONT}`;
+    ctx.fillText(String(nr), left, y + h / 2);
+    left += ctx.measureText(String(nr)).width + pad * 1.5;
+  }
+  const words = String(text).trim().split(/\s+/).filter(Boolean);
+  const tw = x + w - pad - left;
+  if (!words.length || tw < 4) return;
+  // one line if it fits large enough, else two lines
+  const one = fitSize(ctx, [words.join(' ')], 400, tw, Math.floor(ih * 0.62));
+  let lines = [words.join(' ')];
+  let px = one;
+  if (words.length > 1 && one < ih * 0.4) {
+    let best = null;
+    for (let k = 1; k < words.length; k++) {
+      const two = [words.slice(0, k).join(' '), words.slice(k).join(' ')];
+      const p2 = fitSize(ctx, two, 400, tw, Math.floor(ih * 0.44));
+      if (!best || p2 > best.px) best = { px: p2, lines: two };
+    }
+    if (best.px > one) ({ px, lines } = best);
+  }
+  ctx.font = `400 ${px}px ${FONT}`;
+  const lh = px * 1.15;
+  lines.forEach((l, k) => ctx.fillText(l, left, y + h / 2 + (k - (lines.length - 1) / 2) * lh));
+}
+
+function blank(w, h) {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  const ctx = c.getContext('2d');
+  clear(ctx, c.width, c.height);
+  return c;
+}
+
+/**
+ * The pages of a compartment label job as canvases in display orientation (as
+ * the preview shows them; PT pages run along the tape). `cells`: [{ nr, text }]
+ * in print order. PT and die-cut media: one label per page. Endless QL: the
+ * fields as a grid to cut out (`turn`: fields across the tape, text turned),
+ * pages of at most 300 mm. Returns { pages, at } where at[i] = [{ page, x, y, w, h }]
+ * gives where cell i sits (for picking in the preview).
+ */
+export function fachPages(cells, { across, dpi, pt, dieLength, fw, fh, turn, outline }) {
+  const pages = [];
+  const at = [];
+  const fwD = dots(fw, dpi);
+  const fhD = dots(fh, dpi);
+  if (pt || dieLength) {
+    cells.forEach((c, i) => {
+      // PT: as long as the field, the tape's height; die-cut: the label, the field centred in it
+      const pw = pt ? fwD : across;
+      const ph = pt ? across : dieLength;
+      const w = pt ? fwD : Math.min(fwD, across);
+      const h = pt ? across : Math.min(fhD, dieLength);
+      const cv = blank(pw, ph);
+      const x = (pw - w) / 2;
+      const y = (ph - h) / 2;
+      drawFach(cv.getContext('2d'), x, y, w, h, dpi, { ...c, outline });
+      pages.push(cv);
+      at.push({ page: i, x, y, w, h });
+    });
+    return { pages, at };
+  }
+  const cellA = Math.min(across, turn ? fhD : fwD);
+  const cellL = turn ? fwD : fhD;
+  const cols = Math.max(1, Math.floor(across / cellA));
+  const perPage = cols * Math.max(1, Math.floor(dots(300, dpi) / cellL));
+  const x0 = Math.floor((across - cols * cellA) / 2);
+  for (let first = 0; first < cells.length; first += perPage) {
+    const part = cells.slice(first, first + perPage);
+    const rows = Math.ceil(part.length / cols);
+    const cv = blank(across, Math.max(dots(13, dpi), rows * cellL));
+    const ctx = cv.getContext('2d');
+    part.forEach((c, k) => {
+      const x = x0 + (k % cols) * cellA;
+      const y = Math.floor(k / cols) * cellL;
+      if (turn) {
+        ctx.save();
+        ctx.translate(x + cellA, y);
+        ctx.rotate(Math.PI / 2);
+        drawFach(ctx, 0, 0, cellL, cellA, dpi, { ...c, outline });
+        ctx.restore();
+      } else {
+        drawFach(ctx, x, y, cellA, cellL, dpi, { ...c, outline });
+      }
+      at.push({ page: pages.length, x, y, w: cellA, h: cellL });
+    });
+    pages.push(cv);
+  }
+  return { pages, at };
+}
+
+/** A single label (box, contents list, project) drawn on a fresh canvas. */
+export function singlePage(kind, w, h, dpi, opts) {
+  const cv = blank(w, h);
+  const ctx = cv.getContext('2d');
+  if (kind === 'inhalt') drawContents(ctx, w, h, dpi, opts);
+  else if (kind === 'projekt') drawProject(ctx, w, h, dpi, opts);
+  else drawBox(ctx, w, h, dpi, opts);
+  return cv;
+}
+
 // ---- 1-bit masks: { w, h, m } with m[y * w + x] = 1 for black ----
 
 /** The canvas as a 1-bit mask (threshold 50 %, transparent = white). */

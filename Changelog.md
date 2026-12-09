@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Etikettendruck, Teil 3: Fachetiketten und Druckvorschau (PR `feat/fachetiketten`)
+
+- **Fachetiketten** für Sorter: je Schublade ein Feld mit Nummer und Inhalt, Feldgröße einstellbar (für die Allit Sorter 27 × 12 mm) und am Fachetikett der Kiste gemerkt. **Seriendruck** über „Fachetiketten“ in der Kistenansicht (alle oder ausgewählte Schubladen, Texte im Dialog änderbar), **Nachdruck** einer einzelnen Schublade über „Etikett drucken“ in ihrem Fenster; ein Nachdruck kommt immer normal. Auf PT-Band (z. B. TZe 12 mm) wird jedes Feld ein eigenes Etikett mit Schnitt dazwischen, auf gestanzten Rollen eines je Etikett, auf der breiten QL-Endlosrolle ein Raster zum Ausschneiden (wahlweise quer zum Band mit gedrehtem Text, Seiten bis 300 mm).
+- **Druckvorschau** für alle Etiketten: der ganze Auftrag so, wie er aus dem Drucker kommt (die tatsächlich gedruckten Punkte nach Druckstärke), auf dem Band mit Rand und Schnittstellen, eingepasst oder in echter Größe, mit Anzahl und Bandlänge. Ein Klick auf ein Etikett springt zu seinem Text.
+- **Medium wählbar**: Gezeichnet wird für das im Dialog gewählte Medium, nicht nur für das eingelegte; die Prüfung zeigt, ob es im Drucker liegt, sonst bleibt „Drucken“ gesperrt. API: `GET /api/printers/media/{id}/area`; `POST /api/printers/print` nimmt mehrere Etiketten (`pages`) in einem Auftrag.
+
 ### 2026-12-09 – Etikettendruck, Teil 2: Drucken, Medienkatalog (PR `feat/etikettenmedien`)
 
 - **Drucken auf Brother QL und PT**: Kistenetikett (Text und zweite Zeile im Doppelrahmen, wie die vorhandenen Frontetiketten), Inhaltsliste für den Deckel (Fächer zeilenweise von oben links nummeriert, mit Bezeichnung oder Teilen, Umriss zum Ausschneiden) und Projektetikett (Name, Zusatzzeile, Version). Die Buttons sitzen in der Kistenansicht und im Projekt. Die Vorschau zeigt genau die Punkte, die gedruckt werden, in der Auflösung des Druckers für das eingelegte Medium.
