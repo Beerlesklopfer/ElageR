@@ -22,6 +22,7 @@ pub const GENERIC_TABLES: &[(&str, &str)] = &[
     ("projektdoku", "bezeichnung"),
     ("elager_medium", "bezeichnung"),
     ("elager_drucker", "bezeichnung"),
+    ("elager_kistenart", "bezeichnung"),
 ];
 
 /// Columns of `adr` never handed out to the AI interface or the generic GET and
@@ -66,16 +67,33 @@ pub async fn overview(db: &Db) -> Result<Overview> {
     })
 }
 
+/// Kinds of boxes with their compartments and lid size, and how many boxes are
+/// of each kind. Empty without extension v7.
+pub async fn box_kinds(db: &Db) -> Result<Vec<Row>> {
+    let schema = db.schema().await.clone();
+    if !schema.has_table(super::fachraster::KINDS) || !schema.has_col(super::fachraster::TABLE, "Kistenart_ID") {
+        return Ok(Vec::new());
+    }
+    db.query(
+        "SELECT a.*, (SELECT COUNT(*) FROM elager_fachraster r WHERE r.Kistenart_ID = a.ID) AS kisten FROM elager_kistenart a ORDER BY a.Bezeichnung",
+        &[],
+    )
+    .await
+}
+
 pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
-    // blocked and joined compartments (extension v6), of this very box only (IDGUID)
-    let (cols, join) = if db.schema().await.has_table(super::fachraster::TABLE) {
-        (
-            ", r.Gesperrt AS gesperrt, r.Verbunden AS verbunden, r.Geteilt AS geteilt",
-            " LEFT JOIN elager_fachraster r ON r.Kiste_ID = x.ID AND (r.Kiste_GUID IS NULL OR r.Kiste_GUID = x.IDGUID)",
-        )
-    } else {
-        ("", "")
-    };
+    // blocked and joined compartments (extension v6), of this very box only
+    // (IDGUID); its kind with the lid size (v7)
+    let schema = db.schema().await.clone();
+    let (mut cols, mut join) = (String::new(), String::new());
+    if schema.has_table(super::fachraster::TABLE) {
+        cols.push_str(", r.Gesperrt AS gesperrt, r.Verbunden AS verbunden, r.Geteilt AS geteilt");
+        join.push_str(" LEFT JOIN elager_fachraster r ON r.Kiste_ID = x.ID AND (r.Kiste_GUID IS NULL OR r.Kiste_GUID = x.IDGUID)");
+        if schema.has_col(super::fachraster::TABLE, "Kistenart_ID") && schema.has_table(super::fachraster::KINDS) {
+            cols.push_str(", r.Kistenart_ID AS kistenart_id, a.Bezeichnung AS kistenart, a.Deckel_Breite AS deckel_breite, a.Deckel_Hoehe AS deckel_hoehe");
+            join.push_str(" LEFT JOIN elager_kistenart a ON a.ID = r.Kistenart_ID");
+        }
+    }
     db.query(
         &format!(
             "SELECT x.ID, x.ID_ID, x.Bezeichnung, x.Nummer, x.Lagerort, x.Groesse, x.Barcode, x.Status, x.Foto_ID, x.PosX, x.PosY, x.Info{cols}, \
@@ -499,6 +517,7 @@ fn references(table: &str) -> &'static [Ref] {
             ("projekteinzel", "Kiste_ID", "", "Einzelgerät", "Einzelgeräte"),
         ],
         "gehause" => &[("bauteilvariante", "Gehause_ID", "", "Variante", "Varianten")],
+        "elager_kistenart" => &[("elager_fachraster", "Kistenart_ID", "", "Kiste", "Kisten")],
         "elager_medium" => &[
             ("elager_drucker", "Medium_ID", "", "Drucker", "Drucker"),
             ("elager_etikett", "Medium_ID", "", "Etikett", "Etiketten"),

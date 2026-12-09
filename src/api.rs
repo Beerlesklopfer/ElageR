@@ -278,6 +278,7 @@ pub fn router(state: Shared) -> Router {
         .route("/positions/{id}", put(update_position).delete(delete_position))
         .route("/search", get(do_search))
         .route("/boxes", get(boxes))
+        .route("/boxes/kinds", get(box_kinds))
         .route("/boxes/{id}/contents", get(box_contents))
         .route("/boxes/{id}/raster", put(box_raster))
         .route("/packages", get(packages))
@@ -841,6 +842,11 @@ async fn label_save(
 async fn label_delete(State(st): State<Shared>, User(a): User, Path((t, id, art)): Path<(String, i64, String)>) -> R<J> {
     domain::printers::delete_label(&st.db, &a, &t, id, &art).await?;
     Ok(ok())
+}
+
+/// Kinds of boxes (extension v7) with how many boxes are of each.
+async fn box_kinds(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(misc::box_kinds(&st.db).await?))
 }
 
 async fn boxes(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {

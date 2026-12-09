@@ -128,8 +128,12 @@
     return { cols, rows, cells, rest, ar, fit };
   });
 
+  // kinds of boxes (settings): compartments and lid size
+  let kinds = $state([]);
+  api.get('/boxes/kinds').then((k) => (kinds = k)).catch(() => {});
   const boxFields = $derived([
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+    ...(kinds.length ? [{ key: 'kistenart_id', label: t('storage.box_kind'), type: 'select', numeric: true, wide: true, options: kinds.map((k) => ({ value: k.id, label: k.bezeichnung })) }] : []),
     { key: 'nummer', label: t('storage.number') },
     { key: 'lagerort', label: t('storage.location') },
     { key: 'g_w', label: t('storage.front_w'), type: 'number' },
@@ -152,10 +156,16 @@
   };
   function newBox() { editId = null; boxValues = {}; boxError = null; boxOpen = true; }
   async function editBox() {
-    try { boxValues = withSize(await api.get(`/t/kiste/${sel}`)); editId = sel; boxError = null; boxOpen = true; } catch (e) { fail(e); }
+    try { boxValues = { ...withSize(await api.get(`/t/kiste/${sel}`)), kistenart_id: box?.kistenart_id ?? null }; editId = sel; boxError = null; boxOpen = true; } catch (e) { fail(e); }
   }
   async function saveBox(input) {
     const v = { ...input };
+    // the kind lives in ElageR's own table; its compartments fill an empty grid
+    const kindGiven = 'kistenart_id' in v;
+    const kindId = v.kistenart_id ?? null;
+    delete v.kistenart_id;
+    const kind = kinds.find((k) => k.id === kindId);
+    if (kind?.spalten > 0 && kind?.zeilen > 0 && !(({ ...boxValues, ...v }).g_cols > 0)) { v.g_cols = kind.spalten; v.g_rows = kind.zeilen; }
     const keys = ['g_w', 'g_h', 'g_cols', 'g_rows', 'g_text'];
     if (keys.some((k) => k in v)) {
       const all = { ...boxValues, ...v };
@@ -169,8 +179,10 @@
     if ((v.groesse ?? '').length > 100) { boxError = t('storage.size_long'); throw new Error(boxError); }
     boxError = null;
     try {
-      if (editId) await api.put(`/t/kiste/${editId}`, v);
-      else { const r = await api.post('/t/kiste', v); go('storage', r.id); }
+      let id = editId;
+      if (editId) { if (Object.keys(v).length) await api.put(`/t/kiste/${editId}`, v); }
+      else { const r = await api.post('/t/kiste', v); id = r.id; go('storage', r.id); }
+      if (kindGiven) await api.put(`/boxes/${id}/raster`, { kistenart_id: kindId });
       toast(t('common.saved')); loadBoxes(); loadLookups().catch(() => {});
     } catch (e) { fail(e); throw e; }
   }

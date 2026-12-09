@@ -291,13 +291,42 @@ pub async fn check_place(tx: &mut Tx, kiste_id: i64, lagernr: Option<&str>) -> R
 }
 
 /// Input of [`save`]: the texts as stored ("44-46", "3-4 11-13", "15 16"); an
-/// empty text clears that part, a missing one keeps it as stored.
+/// empty text clears that part, a missing one keeps it as stored. The box's
+/// kind (`elager_kistenart`, extension v7): missing keeps it, null clears it.
 #[derive(Debug, Default, Deserialize)]
 pub struct LayoutInput {
     pub gesperrt: Option<String>,
     pub verbunden: Option<String>,
     pub geteilt: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub kistenart_id: Option<Option<i64>>,
 }
+
+/// A field given (also as null) is `Some`, a missing one `None`.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<i64>>, D::Error> {
+    Ok(Some(Option::<i64>::deserialize(d)?))
+}
+
+/// The kind kept with the layout: the one given, else the stored one; checked to exist.
+async fn kind_of(tx: &mut Tx, input: &LayoutInput, stored: Option<&Row>) -> Result<Option<i64>> {
+    let kind = match input.kistenart_id {
+        Some(k) => k.filter(|k| *k > 0),
+        None => stored.and_then(|r| r.int("kistenart_id")).filter(|k| *k > 0),
+    };
+    if input.kistenart_id.is_some_and(|k| k.is_some_and(|k| k > 0)) {
+        if !tx.schema.has_col(TABLE, "Kistenart_ID") || !tx.schema.has_table(KINDS) {
+            return Err(invalid("Kistenarten gibt es erst mit der ElageR-Erweiterung v7 (Server neu starten)"));
+        }
+        let k = kind.unwrap_or(0);
+        if crud::get_tx(tx, KINDS, k).await?.is_none() {
+            return Err(not_found(format!("Kistenart #{k} nicht gefunden")));
+        }
+    }
+    Ok(kind)
+}
+
+/// Kinds of boxes (extension v7): compartments and inner size of the lid.
+pub const KINDS: &str = "elager_kistenart";
 
 /// Sets the blocked, joined and split compartments of box `kiste_id` (the
 /// parts given replace the stored ones; all empty removes the row). The box must have a grid in Groesse; no
@@ -343,6 +372,7 @@ pub async fn save(db: &Db, actor: &Actor, kiste_id: i64, input: &LayoutInput) ->
             }
         }
     }
+    let kind = kind_of(&mut tx, input, stored).await?;
     let mut current = None;
     for r in &rows {
         let Some(id) = r.int("id") else { continue };
@@ -362,7 +392,11 @@ pub async fn save(db: &Db, actor: &Actor, kiste_id: i64, input: &LayoutInput) ->
     d.insert("gesperrt".into(), text(l.gesperrt_text()));
     d.insert("verbunden".into(), text(l.verbunden_text()));
     d.insert("geteilt".into(), text(l.geteilt_text()));
-    match (current, l.is_empty()) {
+    if tx.schema.has_col(TABLE, "Kistenart_ID") {
+        d.insert("kistenart_id".into(), kind.map(Value::Int).unwrap_or_else(|| tx.schema.coerce(TABLE, "kistenart_id", Value::Null)));
+    }
+    // the row stays while it holds a layout or the box's kind
+    match (current, l.is_empty() && kind.is_none()) {
         (Some(id), true) => {
             crud::delete(&mut tx, TABLE, id).await?;
         }
@@ -471,7 +505,7 @@ mod tests {
         };
         let k = gen("kiste", serde_json::json!({"bezeichnung": "Koffer", "groesse": "8x6 + 2 Fächer"})).await;
         let ohne = gen("kiste", serde_json::json!({"bezeichnung": "Karton"})).await;
-        let input = |g: &str, v: &str| LayoutInput { gesperrt: Some(g.into()), verbunden: Some(v.into()), geteilt: Some(String::new()) };
+        let input = |g: &str, v: &str| LayoutInput { gesperrt: Some(g.into()), verbunden: Some(v.into()), geteilt: Some(String::new()), ..Default::default() };
         let e = save(&db, &actor, ohne, &input("1", "")).await.unwrap_err().to_string();
         assert!(e.contains("kein Fachraster"), "{e}");
         let l = save(&db, &actor, k, &input("44-46", "23-24")).await.unwrap();
@@ -497,7 +531,7 @@ mod tests {
             assert!(e.contains(msg), "{f}: {e}");
         }
         // split front/back: only 05v / 05h
-        save(&db, &actor, k, &LayoutInput { gesperrt: Some("44-46".into()), verbunden: Some("23-24 7-8".into()), geteilt: Some("5".into()) }).await.unwrap();
+        save(&db, &actor, k, &LayoutInput { gesperrt: Some("44-46".into()), verbunden: Some("23-24 7-8".into()), geteilt: Some("5".into()), ..Default::default() }).await.unwrap();
         let e = super::super::stock::create_entry(&db, &actor, v, k, Some("05".into()), None, None).await.unwrap_err().to_string();
         assert!(e.contains("05v"), "{e}");
         let vorne = super::super::stock::create_entry(&db, &actor, v, k, Some("05v".into()), None, None).await.unwrap();

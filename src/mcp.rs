@@ -814,7 +814,12 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         "set_box_grid" => {
             // unlike arg_s an empty string counts: it clears that part
             let part = |k: &str| a.get(k).and_then(|v| v.as_str()).map(str::to_string);
-            let input = domain::fachraster::LayoutInput { gesperrt: part("blocked"), verbunden: part("joined"), geteilt: part("split") };
+            let input = domain::fachraster::LayoutInput {
+                gesperrt: part("blocked"),
+                verbunden: part("joined"),
+                geteilt: part("split"),
+                kistenart_id: a.get("box_kind_id").map(|v| v.as_i64()),
+            };
             let l = domain::fachraster::save(db, &actor, need_i(a, "box_id")?, &input).await?;
             json!({"ok": true, "gesperrt": l.gesperrt_text(), "verbunden": l.verbunden_text(), "geteilt": l.geteilt_text()})
         }

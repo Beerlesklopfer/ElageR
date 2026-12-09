@@ -8,11 +8,12 @@
   import AuditTable from '../components/AuditTable.svelte';
   import IniEditor from '../components/IniEditor.svelte';
   import LabelSettings from '../components/LabelSettings.svelte';
+  import BoxKindSettings from '../components/BoxKindSettings.svelte';
   import { api } from '../lib/api.js';
   import { setLeaveGuard } from '../lib/router.svelte.js';
   $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; session.remote; saveSession(); });
 
-  const tabs = ['general', 'labels', 'elager', 'elela'];
+  const tabs = ['general', 'labels', 'boxes', 'elager', 'elela'];
   const iniTab = (k) => k === 'elager' || k === 'elela';
   let tab = $state('general');
   let dirty = $state(0);
@@ -50,6 +51,8 @@
 
   {#if tab === 'labels'}
     <LabelSettings />
+  {:else if tab === 'boxes'}
+    <BoxKindSettings />
   {:else if iniTab(tab)}
     {#if error}<p class="empty">{error}</p>
     {:else if !files}<p class="empty">{t('common.loading')}</p>
