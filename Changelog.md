@@ -10,6 +10,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Umlagern**: Das Zielfach wird getrimmt verglichen und gespeichert. Umlagern auf denselben Platz wird abgelehnt (vorher entstand ein zweiter Platz mit demselben Fach). Ohne Zielfach geht die Menge auf den Platz ohne Fach in der Zielkiste, sonst auf den einzigen Platz dort; gibt es dort mehrere Plätze mit Fach, wird nach dem Zielfach gefragt (vorher: irgendeiner).
 - Nach Review: Die Zielwahl beim Umlagern bezieht die Quelle mit ein. Liegt die Quelle selbst in der Zielkiste, wird ebenso nach dem Zielfach gefragt bzw. „derselbe Platz“ abgelehnt, statt die Menge in ein anderes Fach oder auf einen neuen Platz ohne Fach zu buchen. Doppelte Plätze aus EleLa (z. B. Fach „9“ und „9 “) lassen sich weiterhin durch Umlagern zusammenführen. Beim Ändern eines Lagerplatzes leert `kiste_id: ""` die Kiste wie `null`, eine Kommazahl als Fach wird als Text gespeichert. `transfer_stock` beschreibt die Zielwahl.
 
+### 2026-12-09 – Projekte: Projektliste bleibt in ihrer Spalte (PR `fix/projekte-liste`)
+
+- Wie zuvor die Kistenliste wuchs die Projektliste auf die Mindestbreite von Filterfeld und „Neues Projekt“ über ihre 300 px hinaus und überlappte die Stückliste. Die Spalte ist jetzt fest begrenzt, lange Projektnamen brechen um.
+
 ### 2026-12-09 – Lagerplatz anlegen ohne Buchung (PR `feat/lagerplatz-anlegen`)
 
 - Neuer leerer Lagerplatz (Menge 0) für eine vorhandene Variante in einer Kiste, mit Fach und Mindestmenge, ohne Buchung und ohne Journalzeile. Bisher entstand ein Lagerplatz nur beim Einbuchen einer Menge oder beim Anlegen einer neuen Variante.
