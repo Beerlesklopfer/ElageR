@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Projekte: Projektliste bleibt in ihrer Spalte (PR `fix/projekte-liste`)
+
+- Wie zuvor die Kistenliste wuchs die Projektliste auf die Mindestbreite von Filterfeld und „Neues Projekt“ über ihre 300 px hinaus und überlappte die Stückliste. Die Spalte ist jetzt fest begrenzt, lange Projektnamen brechen um.
+
 ### 2026-12-09 – Lagerplatz anlegen ohne Buchung (PR `feat/lagerplatz-anlegen`)
 
 - Neuer leerer Lagerplatz (Menge 0) für eine vorhandene Variante in einer Kiste, mit Fach und Mindestmenge, ohne Buchung und ohne Journalzeile. Bisher entstand ein Lagerplatz nur beim Einbuchen einer Menge oder beim Anlegen einer neuen Variante.
