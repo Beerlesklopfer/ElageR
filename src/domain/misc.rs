@@ -20,6 +20,8 @@ pub const GENERIC_TABLES: &[(&str, &str)] = &[
     ("tree_typ", "bezeichnung"),
     ("bauteilverwandt", "bezeichnung"),
     ("projektdoku", "bezeichnung"),
+    ("elager_medium", "bezeichnung"),
+    ("elager_drucker", "bezeichnung"),
 ];
 
 /// Columns of `adr` never handed out to the AI interface or the generic GET and
@@ -486,6 +488,10 @@ fn references(table: &str) -> &'static [Ref] {
             ("projekteinzel", "Kiste_ID", "", "Einzelgerät", "Einzelgeräte"),
         ],
         "gehause" => &[("bauteilvariante", "Gehause_ID", "", "Variante", "Varianten")],
+        "elager_medium" => &[
+            ("elager_drucker", "Medium_ID", "", "Drucker", "Drucker"),
+            ("elager_etikett", "Medium_ID", "", "Etikett", "Etiketten"),
+        ],
         "adr" => &[
             ("bauteiladr", "Adr_ID", "", "Lieferantenangebot", "Lieferantenangebote"),
             ("bauteilvariante", "Adr_ID", "", "Variante (als Hersteller)", "Varianten (als Hersteller)"),
@@ -547,6 +553,10 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
             let label = if n == 1 { one } else { many };
             return Err(super::conflict(format!("Wird noch verwendet: {n} {label} ({t})")));
         }
+    }
+    // The labels of a box (ElageR's own table) go with it.
+    if table == "kiste" && tx.schema.has_table("elager_etikett") {
+        tx.execute("DELETE FROM elager_etikett WHERE Tabelle = 'kiste' AND Ref_ID = ?", &[Value::Int(id)]).await?;
     }
     // Project documents carry EleLa's "Geloescht" flag: mark instead of removing.
     let n = if table == "projektdoku" {

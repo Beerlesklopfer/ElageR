@@ -53,6 +53,11 @@ fn tools() -> Vec<Tool> {
         Tool { name: "list_parts", description: "List parts with total stock. Filters: type (incl. subtypes), free text, only in stock, only below minimum.", schema: || obj(json!({"type_id": {"type": "integer"}, "query": {"type": "string"}, "in_stock_only": {"type": "boolean"}, "below_minimum": {"type": "boolean"}, "limit": {"type": "integer", "default": 50}, "offset": {"type": "integer"}}), &[]), read_only: true, destructive: false },
         Tool { name: "get_part", description: "Full detail of a part: variants with stock and their CAD files (cad_files: STEP, SolidCraft … linked to the variant, with id, kind, exists), storage places (bauteilkiste entries), supplier offers and prices, recent movements, projects using it, open orders.", schema: || obj(json!({"part_id": {"type": "integer"}}), &["part_id"]), read_only: true, destructive: false },
         Tool { name: "list_boxes", description: "Storage boxes/places (kiste) with number of entries and pieces.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "list_label_media", description: "Label rolls and tapes for the Brother printers (table elager_medium): series QL/PT, kind (endlos, gestanzt, tze …), material, width/length in mm (length null = endless), print colours, adhesive/removable, 'ausschneiden' (labels to cut out by hand), 'umriss' (print the outline by default), optional linked variant (consumable in stock).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "list_printers", description: "Label printers set up in ElageR (table elager_drucker) with connection (usb, seriell, netz), address, model and medium. With discover=true also searches USB, serial ports and the network (mDNS) for Brother printers (takes a few seconds); found entries carry drucker_id when already set up.", schema: || obj(json!({"discover": {"type": "boolean", "default": false}}), &[]), read_only: true, destructive: false },
+        Tool { name: "printer_status", description: "Ask a Brother QL/PT printer for its status: model, loaded medium (width, length, kind, tape/print colour), errors (no medium, cover open …) and matching media of the table. Give printer_id, or connection + address (e.g. netz + 192.168.24.174, usb + /dev/usb/lp0, seriell + /dev/ttyUSB0@9600; free connections only when ElageR runs locally or with a token). With medium_id, or box_id / project_id + label_kind, it also checks that the medium needed is loaded (ok, meldung, erwartet). Sends only the status request, prints nothing.", schema: || obj(json!({"printer_id": {"type": "integer"}, "connection": {"type": "string", "enum": ["usb", "seriell", "netz"]}, "address": {"type": "string"}, "medium_id": {"type": "integer"}, "box_id": {"type": "integer"}, "project_id": {"type": "integer"}, "label_kind": {"type": "string", "enum": ["inhalt", "kiste", "fach", "projekt", "geraet"]}}), &[]), read_only: false, destructive: false },
+        Tool { name: "list_labels", description: "Labels set up for a box (kinds inhalt = contents grid, kiste = box label, fach = compartment labels) or a project (projekt, geraet = device plate): medium (elager_medium) the label is printed on, outline yes/no (null = the medium's default), label size in mm. Give box_id or project_id.", schema: || obj(json!({"box_id": {"type": "integer"}, "project_id": {"type": "integer"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "set_label", description: "Set a label of a box or project: which medium (tape/roll of list_label_media) it is printed on, outline (umriss), size in mm, note. Creates it or changes only the fields given (null clears). remove=true deletes the label. Kinds: box inhalt/kiste/fach, project projekt/geraet.", schema: || obj(json!({"box_id": {"type": "integer"}, "project_id": {"type": "integer"}, "label_kind": {"type": "string", "enum": ["inhalt", "kiste", "fach", "projekt", "geraet"]}, "medium_id": {"type": ["integer", "null"]}, "umriss": {"type": ["boolean", "null"]}, "breite": {"type": ["number", "null"], "description": "label width in mm"}, "hoehe": {"type": ["number", "null"], "description": "label height in mm"}, "info": {"type": ["string", "null"]}, "remove": {"type": "boolean"}}), &["label_kind"]), read_only: false, destructive: false },
         Tool { name: "box_contents", description: "What lies in a box (0 = entries without box).", schema: || obj(json!({"box_id": {"type": "integer"}}), &["box_id"]), read_only: true, destructive: false },
         Tool { name: "below_minimum", description: "Storage entries whose quantity is at or below their minimum quantity, with quantity already on order.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "recent_movements", description: "Latest stock movements of all parts.", schema: || obj(json!({"limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
@@ -539,6 +544,16 @@ async fn photo_source(st: &Shared, a: &J) -> Result<(Vec<u8>, Option<String>)> {
     }
 }
 
+/// Box or project a label tool is about (`box_id` / `project_id`, not both).
+fn label_owner(a: &J) -> Result<Option<(&'static str, i64)>> {
+    match (arg_i(a, "box_id"), arg_i(a, "project_id")) {
+        (Some(_), Some(_)) => Err(domain::invalid("Nur box_id oder project_id angeben")),
+        (Some(k), None) => Ok(Some(("kiste", k))),
+        (None, Some(p)) => Ok(Some(("projekt", p))),
+        (None, None) => Ok(None),
+    }
+}
+
 fn arg_i(a: &J, k: &str) -> Option<i64> {
     a.get(k).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str()?.parse().ok()))
 }
@@ -630,6 +645,85 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             d
         }
         "list_boxes" => rows(misc::boxes(db).await?),
+        "list_label_media" => rows(domain::printers::media(db).await?),
+        "list_printers" => {
+            let mut out = json!({"printers": rows(domain::printers::printers(db).await?)});
+            if arg_b(a, "discover").unwrap_or(false) {
+                if !st.loopback_only && st.token.is_none() {
+                    return Err(domain::conflict("Im Netzwerk ohne --token keine Druckersuche"));
+                }
+                out["found"] = serde_json::to_value(domain::printers::discover(db, std::time::Duration::from_millis(2500)).await?)?;
+            }
+            out
+        }
+        "printer_status" => {
+            let free = arg_i(a, "printer_id").is_none();
+            if free && !st.loopback_only && st.token.is_none() {
+                return Err(domain::conflict("Im Netzwerk ohne --token nur eingetragene Drucker (printer_id)"));
+            }
+            let owner = label_owner(a)?;
+            match (arg_i(a, "medium_id").is_some(), owner.is_some(), a.get("label_kind").is_some_and(|v| !v.is_null())) {
+                (true, true, _) => return Err(domain::invalid("Entweder medium_id oder box_id/project_id + label_kind angeben, nicht beides")),
+                (_, true, false) => return Err(domain::invalid("Zu box_id/project_id gehört label_kind")),
+                (_, false, true) => return Err(domain::invalid("label_kind braucht box_id oder project_id")),
+                _ => {}
+            }
+            if arg_i(a, "medium_id").is_some() || owner.is_some() {
+                let req = domain::printers::CheckRequest {
+                    drucker_id: arg_i(a, "printer_id"),
+                    anschluss: arg_s(a, "connection"),
+                    adresse: arg_s(a, "address"),
+                    medium_id: arg_i(a, "medium_id"),
+                    tabelle: owner.map(|(t, _)| t.to_string()),
+                    ref_id: owner.map(|(_, id)| id),
+                    art: arg_s(a, "label_kind"),
+                };
+                serde_json::to_value(domain::printers::check_loaded(db, &req).await?)?
+            } else {
+                let (conn, addr) = match arg_i(a, "printer_id") {
+                    Some(id) => {
+                        let p = misc::generic_get(db, "elager_drucker", id).await?;
+                        let t = |k: &str| p.get(k).and_then(Value::to_text).unwrap_or_default();
+                        (t("anschluss"), t("adresse"))
+                    }
+                    None => (
+                        arg_s(a, "connection").ok_or_else(|| domain::invalid("printer_id oder connection + address angeben"))?,
+                        arg_s(a, "address").ok_or_else(|| domain::invalid("Parameter address fehlt"))?,
+                    ),
+                };
+                serde_json::to_value(domain::printers::status(db, &conn, &addr).await?)?
+            }
+        }
+        "list_labels" => {
+            let (t, id) = label_owner(a)?.ok_or_else(|| domain::invalid("box_id oder project_id angeben"))?;
+            rows(domain::printers::labels(db, t, id).await?)
+        }
+        "set_label" => {
+            let (t, id) = label_owner(a)?.ok_or_else(|| domain::invalid("box_id oder project_id angeben"))?;
+            let art = arg_s(a, "label_kind").ok_or_else(|| domain::invalid("Parameter label_kind fehlt"))?;
+            if arg_b(a, "remove").unwrap_or(false) {
+                domain::printers::delete_label(db, &actor, t, id, &art).await?;
+                json!({"ok": true, "removed": true})
+            } else {
+                // like the other tools: numbers also as text, flags also as 0/1; null clears
+                fn field<T>(a: &J, k: &str, get: impl Fn(&J, &str) -> Option<T>, what: &str) -> Result<Option<Option<T>>> {
+                    match a.get(k) {
+                        None => Ok(None),
+                        Some(J::Null) => Ok(Some(None)),
+                        Some(_) => get(a, k).map(|v| Some(Some(v))).ok_or_else(|| domain::invalid(format!("Parameter {k} ist {what}"))),
+                    }
+                }
+                let flag = |a: &J, k: &str| arg_b(a, k).or_else(|| arg_i(a, k).filter(|n| *n == 0 || *n == 1).map(|n| n == 1));
+                let input = domain::printers::LabelInput {
+                    medium_id: field(a, "medium_id", arg_i, "keine ganze Zahl")?,
+                    umriss: field(a, "umriss", flag, "kein Ja/Nein")?,
+                    breite: field(a, "breite", arg_f, "keine Zahl")?,
+                    hoehe: field(a, "hoehe", arg_f, "keine Zahl")?,
+                    info: field(a, "info", |a, k| a.get(k)?.as_str().map(str::to_string), "kein Text")?,
+                };
+                json!({"label_id": domain::printers::save_label(db, &actor, t, id, &art, input).await?})
+            }
+        }
         "box_contents" => {
             let id = need_i(a, "box_id")?;
             rows(misc::box_contents(db, if id == 0 { None } else { Some(id) }).await?)

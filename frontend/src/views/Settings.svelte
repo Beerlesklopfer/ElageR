@@ -7,11 +7,13 @@
   import { remote } from '../lib/remote.svelte.js';
   import AuditTable from '../components/AuditTable.svelte';
   import IniEditor from '../components/IniEditor.svelte';
+  import LabelSettings from '../components/LabelSettings.svelte';
   import { api } from '../lib/api.js';
   import { setLeaveGuard } from '../lib/router.svelte.js';
   $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; session.remote; saveSession(); });
 
-  const tabs = ['general', 'elager', 'elela'];
+  const tabs = ['general', 'labels', 'elager', 'elela'];
+  const iniTab = (k) => k === 'elager' || k === 'elela';
   let tab = $state('general');
   let dirty = $state(0);
   function switchTab(k) {
@@ -35,7 +37,7 @@
     error = '';
     try { files = await api.get('/settings'); } catch (e) { error = e.message; }
   }
-  $effect(() => { if (tab !== 'general' && !files) load(); });
+  $effect(() => { if (iniTab(tab) && !files) load(); });
 </script>
 
 <div class="page">
@@ -46,7 +48,9 @@
     {/each}
   </div>
 
-  {#if tab !== 'general'}
+  {#if tab === 'labels'}
+    <LabelSettings />
+  {:else if iniTab(tab)}
     {#if error}<p class="empty">{error}</p>
     {:else if !files}<p class="empty">{t('common.loading')}</p>
     {:else}{#key tab}<IniEditor file={files[tab]} maps={files.path_maps ?? []} bind:dirty onsaved={load} />{/key}{/if}

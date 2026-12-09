@@ -13,12 +13,18 @@
 //! * `elager_session` – nur SQLite: Benutzer der laufenden Transaktion
 //! * `elager_cad`     – (ab v2) CAD-Dateien, die direkt an einer Variante hängen
 //!   (EleLa hat dafür kein Feld); Zeit/Benutzer und Audit pflegen Trigger
+//! * `elager_medium`  – (ab v4) Etikettenrollen und -bänder (Brother QL/PT) mit
+//!   ihren Eigenschaften
+//! * `elager_drucker` – (ab v4) eingerichtete Etikettendrucker
+//! * `elager_etikett` – (ab v4) Etiketten einer Kiste (Inhalt, Kiste, Fach) oder
+//!   eines Projekts (Projekt, Gerät) mit ihrem Medium; vor dem Druck prüft
+//!   ElageR, ob es eingelegt ist
 //! * `elager_temp`    – Upgrade-Marker (siehe `db::guard`)
 //!
 //! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
 //! als Eindeutigkeit (alle Datenbanken gleich) und ein Trigger auf
 //! `bauteilvariante`, der beim Löschen einer Variante (auch durch EleLa) ihre
-//! Zuordnungen entfernt. Eine ältere Datenbank wird beim Start (nicht
+//! Zuordnungen entfernt; v4 die Tabellen für den Etikettendruck. Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -29,7 +35,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 3;
+pub const DDL_VERSION: i64 = 4;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -99,7 +105,7 @@ pub fn uninstall_statements(backend: Backend, tables: &[String], purge: bool) ->
             }
         }
     }
-    // elager_cad holds user data (file links) and stays, also with purge.
+    // elager_cad and the label tables hold user data and stay, also with purge.
     if purge {
         v.push("DROP TABLE IF EXISTS elager_audit".into());
         v.push("DROP TABLE IF EXISTS elager_session".into());
@@ -129,12 +135,13 @@ pub async fn install(db: &Db) -> Result<usize> {
     db.reload_schema().await?;
     upgrade(db)
         .await
-        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabelle elager_cad) ist fehlgeschlagen")))?;
+        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad und Etikettendruck) ist fehlgeschlagen")))?;
     Ok(tables.len())
 }
 
 /// Raises an installed older extension to [`DDL_VERSION`] (v1 → v2: table
-/// `elager_cad` with its triggers; v2 → v3: `path_hash`, cleanup trigger). Does nothing in read-only mode or without
+/// `elager_cad` with its triggers; v2 → v3: `path_hash`, cleanup trigger; v3 → v4:
+/// the label tables). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -174,6 +181,7 @@ pub async fn run(db: &Db, statements: &[String]) -> Result<()> {
 /// Statements of the upgrade to the current version (each idempotent).
 pub fn upgrade_statements(backend: Backend) -> Vec<String> {
     let mut v = cad_statements(backend);
+    v.extend(label_statements(backend));
     v.push(meta_upsert(backend, DDL_VERSION));
     v
 }
@@ -255,6 +263,66 @@ fn meta_upsert(backend: Backend, version: i64) -> String {
         Backend::Postgres => format!("{head} ON CONFLICT (name) DO UPDATE SET val = GREATEST(elager_meta.val, EXCLUDED.val)"),
         Backend::MySql => format!("{head} ON DUPLICATE KEY UPDATE val = GREATEST(COALESCE(val, 0), VALUES(val))"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// elager_medium, elager_drucker (v4): label printing
+// ---------------------------------------------------------------------------
+
+/// Label media and printers. They follow EleLa's conventions (ID, IDGUID,
+/// IDGUIDT, AendDatum, Bezeichnung), so the generic endpoints keep them like
+/// EleLa's own tables; ElageR fills the maintenance fields itself. They have no
+/// stamp/audit triggers (`stamped_tables` leaves `elager_*` out): their changes
+/// do not appear in `elager_audit`.
+///
+/// `elager_medium`: Serie QL/PT; Art (endlos, gestanzt, tze, hse …); Material
+/// (Papier, Film, Karton …); Breite/Laenge in mm (Laenge NULL = endless);
+/// Druckfarben (schwarz, schwarz-rot); Farbe (text on background); Klebend,
+/// Abloesbar, Ausschneiden (labels to be cut out by hand), Umriss (print the
+/// outline by default); Variante_GUID optionally links the consumable to a
+/// part variant in stock.
+///
+/// `elager_drucker`: Serie, Modell (from the interface), Anschluss (usb,
+/// seriell, netz), Adresse (USB serial number, serial port, host[:port]),
+/// Medium_ID, Verwendung (fach, kiste, bauteil …), Aktiv.
+///
+/// `elager_etikett`: the labels of a box or project (Tabelle 'kiste' |
+/// 'projekt', Ref_ID, Ref_GUID = the owner's IDGUID: a label left behind by a
+/// box deleted elsewhere never shows up at a new box with the same ID), one per Art (kiste: inhalt = contents grid, kiste = box
+/// label, fach = compartment labels; projekt: projekt, geraet = device plate)
+/// with Medium_ID, Umriss (print the outline; NULL = the medium's default) and
+/// Breite/Hoehe of the label in mm (NULL = from the medium). Removed with its box.
+pub fn label_statements(backend: Backend) -> Vec<String> {
+    let (id, real, ts) = match backend {
+        Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME"),
+        Backend::Postgres => ("ID BIGSERIAL PRIMARY KEY", "DOUBLE PRECISION", "TIMESTAMP(3)"),
+        Backend::MySql => ("ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", "DOUBLE", "DATETIME(3)"),
+    };
+    let common = format!("{id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}");
+    // utf8mb4 explicitly: an old latin1 MySQL database must not lose umlauts
+    let cs = if backend == Backend::MySql { " DEFAULT CHARSET=utf8mb4" } else { "" };
+    vec![
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_medium ({common}, Bezeichnung VARCHAR(50) NOT NULL, \
+             Serie VARCHAR(4) NOT NULL, Art VARCHAR(20), Material VARCHAR(30), Breite {real}, Laenge {real}, \
+             Druckfarben VARCHAR(20), Farbe VARCHAR(50), Klebend SMALLINT, Abloesbar SMALLINT, \
+             Ausschneiden SMALLINT, Umriss SMALLINT, Variante_GUID VARCHAR(38), Info VARCHAR(255)){cs}"
+        ),
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_drucker ({common}, Bezeichnung VARCHAR(100) NOT NULL, \
+             Serie VARCHAR(4), Modell VARCHAR(50), Anschluss VARCHAR(10), Adresse VARCHAR(200), \
+             Medium_ID INTEGER, Verwendung VARCHAR(50), Aktiv SMALLINT, Info VARCHAR(255)){cs}"
+        ),
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_etikett ({common}, Tabelle VARCHAR(20) NOT NULL, Ref_ID INTEGER NOT NULL, Ref_GUID VARCHAR(38), Art VARCHAR(20) NOT NULL, \
+             Medium_ID INTEGER, Umriss SMALLINT, Breite {real}, Hoehe {real}, Info VARCHAR(255)){cs}"
+        ),
+        // one label per owner and kind; MySQL lacks CREATE INDEX IF NOT EXISTS
+        match backend {
+            Backend::MySql => format!("{TRY}CREATE UNIQUE INDEX elager_etikett_ix ON elager_etikett (Tabelle, Ref_ID, Art)"),
+            _ => "CREATE UNIQUE INDEX IF NOT EXISTS elager_etikett_ix ON elager_etikett (Tabelle, Ref_ID, Art)".into(),
+        },
+    ]
 }
 
 // ---------------------------------------------------------------------------

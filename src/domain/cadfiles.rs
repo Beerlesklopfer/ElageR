@@ -336,8 +336,9 @@ pub mod tests {
         assert_eq!(db.schema().await.elager_ddl_version, Some(crate::db::ddl::DDL_VERSION));
         assert!(db.schema().await.has_table(TABLE));
         assert_eq!(crate::db::ddl::upgrade(&db).await.unwrap(), None);
-        assert_eq!(db.locked_ddl(99, &crate::db::ddl::upgrade_statements(db.backend)).await.unwrap(), Some(3));
-        db.execute_raw("UPDATE elager_meta SET val = 3 WHERE name = 'ddl_version'").await.unwrap();
+        let v = crate::db::ddl::DDL_VERSION;
+        assert_eq!(db.locked_ddl(99, &crate::db::ddl::upgrade_statements(db.backend)).await.unwrap(), Some(v));
+        db.execute_raw(&format!("UPDATE elager_meta SET val = {v} WHERE name = 'ddl_version'")).await.unwrap();
         db.reload_schema().await.unwrap();
 
         let (part, var) = part_with_variant(&db).await;
@@ -457,7 +458,7 @@ pub mod tests {
         }
         db.reload_schema().await.unwrap();
         assert_eq!(crate::db::ddl::upgrade(&db).await.unwrap(), Some(2));
-        assert_eq!(db.schema().await.elager_ddl_version, Some(3));
+        assert_eq!(db.schema().await.elager_ddl_version, Some(crate::db::ddl::DDL_VERSION));
         let rows = db.query("SELECT * FROM elager_cad ORDER BY ID", &[]).await.unwrap();
         let paths: Vec<_> = rows.iter().map(|r| r.text("path").unwrap()).collect();
         assert_eq!(paths, ["/a/b.step", "C:\\X\\a.step"], "case duplicate and orphan removed");
