@@ -20,6 +20,7 @@
   import CadVariant from '../components/CadVariant.svelte';
   import PhotoManager from '../components/PhotoManager.svelte';
   import PartMove from '../components/PartMove.svelte';
+  import { partPopup } from '../lib/partpopup.svelte.js';
   import LabelPrint from '../components/LabelPrint.svelte';
 
   let { id, onchange, onclose = null } = $props();
@@ -204,15 +205,17 @@
     const join = (...xs) => xs.map((x) => String(x ?? '').trim()).filter(Boolean).join(' · ');
     const offers = d.lieferanten.filter((s) => s.bauteilvariante_id === v.id || s.bauteilvariante_id == null);
     const offer = offers.find((s) => s.bauteilvariante_id === v.id) ?? offers[0];
-    const places = d.lager.filter((e) => e.bauteilvariante_id === v.id).map((e) => [e.kiste ?? t('storage.without_box'), e.lagernr].filter(Boolean).join(' / '));
+    // compartment first: a long box name is cut at the end, not the compartment
+    const places = d.lager.filter((e) => e.bauteilvariante_id === v.id).map((e) => [e.lagernr ? `${t('storage.compartment')} ${e.lagernr}` : '', e.kiste ?? t('storage.without_box')].filter(Boolean).join(' · '));
     kanbanDefaults = {
       title: d.bauteil.bezeichnung ?? '',
       code: `EL-V${v.id}`,
       // most important first: a small card shows what fits from the top
       rows: [
-        [t('kanban.supplier'), offer ? join(offer.lieferant, offer.bestellnr, offer.vpemenge > 1 ? `${t('supplier.pack')} ${qty(offer.vpemenge)}` : '') : '', t('kanban.supplier_short')],
-        [t('kanban.place'), places.join(', '), t('kanban.place_short')],
+        // the variant (colour, value, package) tells cards of one part apart
         [t('kanban.variant'), join(v.bezeichnung, v.gehause && v.gehause !== v.bezeichnung ? v.gehause : ''), t('kanban.variant_short')],
+        [t('kanban.place'), places.join(', '), t('kanban.place_short')],
+        [t('kanban.supplier'), offer ? join(offer.lieferant, offer.bestellnr, offer.vpemenge > 1 ? `${t('supplier.pack')} ${qty(offer.vpemenge)}` : '') : '', t('kanban.supplier_short')],
         [t('kanban.maker'), join(v.hersteller, v.artikelnr), t('kanban.maker_short')],
         [t('kanban.minimum'), v.menge_min > 0 ? qty(v.menge_min) : '', t('kanban.minimum_short')],
         [t('kanban.reorder'), v.mengebestellen > 0 ? qty(v.mengebestellen) : '', t('kanban.reorder_short')],
@@ -248,7 +251,10 @@
   function moved(to) {
     onchange?.();
     // after merging, this part is empty: show the one that holds everything now
-    if (moveSource?.kind === 'part') go('parts', to); else refresh();
+    // (in the popup over another page: show it there, keeping that page)
+    if (moveSource?.kind !== 'part') refresh();
+    else if (partPopup.id === id) partPopup.id = to;
+    else go('parts', to);
   }
 
   async function deleteEntry(e) {
@@ -391,7 +397,7 @@
                     <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
                     <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
                     <button class="btn small quiet" onclick={() => editEntry(e)} aria-label={t('storage.entry_settings')}>⋯</button>
-                    {#if !e.menge}<button class="btn small quiet danger" onclick={() => deleteEntry(e)} aria-label={t('storage.delete_place')} title={t('storage.delete_place')}>✕</button>{/if}
+                    {#if !e.menge && !e.mengeres}<button class="btn small quiet danger" onclick={() => deleteEntry(e)} aria-label={t('storage.delete_place')} title={t('storage.delete_place')}>✕</button>{/if}
                   </td>
                 </tr>
               {/each}

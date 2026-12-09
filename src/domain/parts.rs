@@ -494,7 +494,11 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     // Variants are locked above, now the storage entries: no booking from
     // another process can add stock between check and delete. The stock is
     // summed from the locked rows themselves.
-    let menge: f64 = crud::lock_where(&mut tx, "bauteilkiste", "Bauteil_ID = ?", &p)
+    // Rows of this part: those of its variants (whatever Bauteil_ID they carry)
+    // and those naming only the part – not rows of a variant moved elsewhere.
+    const OWN: &str = "(BauteilVariante_ID IN (SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ?) OR (Bauteil_ID = ? AND BauteilVariante_ID IS NULL))";
+    let p2 = [Value::Int(id), Value::Int(id)];
+    let menge: f64 = crud::lock_where(&mut tx, "bauteilkiste", OWN, &p2)
         .await?
         .iter()
         .filter_map(|e| e.float("menge"))
@@ -514,9 +518,10 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
         )
         .await?;
     }
-    for t in ["bauteilbewegung", "bauteiladr", "bauteilkiste", "bauteilvariante"] {
-        tx.execute(&format!("DELETE FROM {t} WHERE Bauteil_ID = ?"), &p).await?;
+    for t in ["bauteilbewegung", "bauteiladr", "bauteilkiste"] {
+        tx.execute(&format!("DELETE FROM {t} WHERE {OWN}"), &p2).await?;
     }
+    tx.execute("DELETE FROM bauteilvariante WHERE Bauteil_ID = ?", &p).await?;
     if crud::delete(&mut tx, "bauteil", id).await? == 0 {
         return Err(not_found(format!("Bauteil #{id} nicht gefunden")));
     }
@@ -640,10 +645,25 @@ async fn move_variant_once(db: &Db, actor: &Actor, id: i64, to: i64) -> Result<M
     if from == to {
         return Err(invalid(format!("Variante #{id} gehört schon zu Bauteil #{to}")));
     }
+    lock_orders(&mut tx, "BauteilVariante_ID = ?", &[Value::Int(id)]).await?;
     lock_parts(&mut tx, from, to).await?;
     let m = move_in_tx(&mut tx, id, from, to).await?;
     tx.commit().await?;
     Ok(m)
+}
+
+async fn variant_ids(tx: &mut crate::db::Tx, part: i64) -> Result<Vec<i64>> {
+    let rows = tx.query("SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ? ORDER BY ID", &[Value::Int(part)]).await?;
+    Ok(rows.iter().filter_map(|r| r.int("id")).collect())
+}
+
+/// Order lines first (lock order of [`Db::begin_stock`]: bestellen → part →
+/// variant → storage entry).
+async fn lock_orders(tx: &mut crate::db::Tx, cond: &str, params: &[Value]) -> Result<()> {
+    if tx.schema.has_col("bestellen", "BauteilVariante_ID") {
+        crud::lock_where(tx, "bestellen", cond, params).await?;
+    }
+    Ok(())
 }
 
 /// Lock order: both parts by ID (like delete_part/create_variant lock a part
@@ -659,8 +679,18 @@ async fn lock_parts(tx: &mut crate::db::Tx, a: i64, b: i64) -> Result<()> {
 
 /// Moves one variant; both parts are locked by the caller.
 async fn move_in_tx(tx: &mut crate::db::Tx, id: i64, from: i64, to: i64) -> Result<Moved> {
-    let v = crud::lock_row(tx, "bauteilvariante", id)
+    // Exclusive, like delete_variant: writers that reference the variant hold a
+    // key-share lock (crud::lock_ref, new project positions and order lines),
+    // which a plain FOR NO KEY UPDATE on PostgreSQL would not wait for.
+    let excl = match tx.backend {
+        crate::db::Backend::Sqlite => "",
+        _ => " FOR UPDATE",
+    };
+    let v = tx
+        .query(&format!("SELECT * FROM bauteilvariante WHERE ID = ?{excl}"), &[Value::Int(id)])
         .await?
+        .into_iter()
+        .next()
         .ok_or_else(|| not_found(format!("Variante #{id} nicht gefunden")))?;
     if v.int("bauteil_id") != Some(from) {
         // moved meanwhile: try again later
@@ -695,17 +725,48 @@ pub async fn merge_part(db: &Db, actor: &Actor, from: i64, to: i64) -> Result<Ve
     }
     super::stock::retrying(|| async {
         let mut tx = db.begin_stock(&actor.user).await?;
+        let peek = variant_ids(&mut tx, from).await?;
+        lock_orders(
+            &mut tx,
+            "Bauteil_ID = ? OR BauteilVariante_ID IN (SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ?)",
+            &[Value::Int(from), Value::Int(from)],
+        )
+        .await?;
         lock_parts(&mut tx, from, to).await?;
-        // the source is locked: no variant can be added or moved away meanwhile
-        let ids: Vec<i64> = tx
-            .query("SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ? ORDER BY ID", &[Value::Int(from)])
-            .await?
-            .iter()
-            .filter_map(|r| r.int("id"))
-            .collect();
+        // the source is locked now: no variant can be added or moved away meanwhile
+        let ids = variant_ids(&mut tx, from).await?;
+        if ids != peek {
+            return Err(super::conflict(crate::db::BUSY_MSG));
+        }
         let mut out = Vec::new();
         for v in ids {
             out.push(move_in_tx(&mut tx, v, from, to).await?);
+        }
+        // rows that name only the part (no variant), and the part's photos
+        let set = crate::data! {"bauteil_id" => to};
+        for t in VARIANT_ROWS {
+            if !tx.schema.has_col(t, "Bauteil_ID") {
+                continue;
+            }
+            let cond = if tx.schema.has_col(t, "BauteilVariante_ID") { "Bauteil_ID = ? AND BauteilVariante_ID IS NULL" } else { "Bauteil_ID = ?" };
+            for r in crud::lock_where(&mut tx, t, cond, &[Value::Int(from)]).await? {
+                if let Some(rid) = r.int("id") {
+                    crud::update(&mut tx, t, rid, &set).await?;
+                }
+            }
+        }
+        if tx.schema.has_col("foto", "Tabelle") {
+            for r in crud::lock_where(&mut tx, "foto", "Tabelle = 'bauteil' AND ID_ID = ?", &[Value::Int(from)]).await? {
+                if let Some(rid) = r.int("id") {
+                    crud::update(&mut tx, "foto", rid, &crate::data! {"id_id" => to}).await?;
+                }
+            }
+            // the main photo too, if the target has none
+            let src = crud::get_tx(&mut tx, "bauteil", from).await?;
+            let dst = crud::get_tx(&mut tx, "bauteil", to).await?;
+            if let (Some(f), Some(None)) = (src.as_ref().and_then(|s| s.int("foto_id")), dst.as_ref().map(|d| d.int("foto_id"))) {
+                crud::update(&mut tx, "bauteil", to, &crate::data! {"foto_id" => f}).await?;
+            }
         }
         tx.commit().await?;
         Ok(out)
@@ -736,6 +797,22 @@ async fn delete_variant_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
         .unwrap_or(0);
     if used > 0 {
         return Err(super::conflict(format!("Variante wird in {used} Projektposition(en) verwendet")));
+    }
+    if tx.schema.has_col("bestellen", "BauteilVariante_ID") {
+        let open = tx
+            .scalar(
+                &format!(
+                    "SELECT COUNT(*) AS n FROM bestellen WHERE BauteilVariante_ID = ? AND Status IN {} AND (Archiv = 0 OR Archiv IS NULL)",
+                    codes::BEST_OFFEN_SET
+                ),
+                &p,
+            )
+            .await?
+            .as_i64()
+            .unwrap_or(0);
+        if open > 0 {
+            return Err(super::conflict(format!("Variante hat {open} offene Bestellposition(en) – erst stornieren oder archivieren")));
+        }
     }
     // Variant is locked above, now its storage entries (lock order, see
     // Db::begin_stock); the stock is summed from the locked rows themselves.

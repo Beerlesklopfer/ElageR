@@ -585,6 +585,13 @@ async fn delete_entry_once(db: &Db, actor: &Actor, id: i64) -> Result<String> {
     // Stock lock and the variant first, like a booking: no booking can slip in
     // between the check and the delete.
     let mut tx = db.begin_stock(&actor.user).await?;
+    let p = [Value::Int(id)];
+    // order lines first (lock order of Db::begin_stock: bestellen → variant → entry)
+    let orders = if tx.schema.has_col("bestellen", "BauteilKiste_ID") {
+        crud::lock_where(&mut tx, "bestellen", "BauteilKiste_ID = ?", &p).await?
+    } else {
+        Vec::new()
+    };
     let entry = lock_entry(&mut tx, id).await?;
     let text = entry_text(&mut tx, &entry).await;
     let menge = entry.float("menge").unwrap_or(0.0);
@@ -595,24 +602,15 @@ async fn delete_entry_once(db: &Db, actor: &Actor, id: i64) -> Result<String> {
     if res.abs() > 1e-9 {
         return Err(conflict(format!("{text} hat {res} Stück reserviert – erst die Reservierung lösen")));
     }
-    let p = [Value::Int(id)];
-    if tx.schema.has_col("bestellen", "BauteilKiste_ID") {
-        let open = tx
-            .scalar(
-                &format!(
-                    "SELECT COUNT(*) AS n FROM bestellen WHERE BauteilKiste_ID = ? AND Status IN {} AND (Archiv = 0 OR Archiv IS NULL)",
-                    super::codes::BEST_OFFEN_SET
-                ),
-                &p,
-            )
-            .await?
-            .as_i64()
-            .unwrap_or(0);
-        if open > 0 {
-            return Err(conflict(format!(
-                "{text} ist Ziel von {open} offenen Bestellposition(en) – erst dort einen anderen Lagerplatz wählen"
-            )));
-        }
+    // open, ordered, delivered, partly delivered or "later": still to be stored there
+    let open = orders
+        .iter()
+        .filter(|o| matches!(o.int("status"), Some(0 | 1 | 2 | 4 | 5)) && o.int("archiv").unwrap_or(0) == 0)
+        .count();
+    if open > 0 {
+        return Err(conflict(format!(
+            "{text} ist Ziel von {open} offenen Bestellposition(en) – erst dort einen anderen Lagerplatz wählen"
+        )));
     }
     // Kept history: clear the reference row by row (stamped and audited).
     for t in ["bauteilbewegung", "bestellen"] {
@@ -1884,10 +1882,27 @@ mod entry_tests {
         assert!(parts::move_variant(&db, &a, v, 999_999).await.is_err());
 
         // --- merge: the rest of p2 moves, p2 stays empty and can be deleted
+        let mut tx = db.begin("t").await.unwrap();
+        let loose = crud::insert(&mut tx, "bestellen", &data! {"bauteil_id" => p2, "status" => 0, "bezeichnung" => "ohne Variante"}).await.unwrap();
+        let open_v2 = crud::insert(&mut tx, "bestellen", &data! {"bauteil_id" => p2, "bauteilvariante_id" => v2, "status" => 0}).await.unwrap();
+        let foto = crud::insert(&mut tx, "foto", &data! {"tabelle" => "bauteil", "id_id" => p2, "bildtyp" => "PNG"}).await.unwrap();
+        crud::update(&mut tx, "bauteil", p2, &data! {"foto_id" => foto}).await.unwrap();
+        tx.commit().await.unwrap();
+        // a variant with an open order line is not deleted
+        assert!(parts::delete_variant(&db, &a, v2).await.unwrap_err().to_string().contains("offene Bestellposition"));
         let moved = parts::merge_part(&db, &a, p2, p1).await.unwrap();
+        assert_eq!(crud::get(&db, "bestellen", loose).await.unwrap().unwrap().int("bauteil_id"), Some(p1));
+        assert_eq!(crud::get(&db, "bestellen", open_v2).await.unwrap().unwrap().int("bauteil_id"), Some(p1));
+        assert_eq!(crud::get(&db, "foto", foto).await.unwrap().unwrap().int("id_id"), Some(p1));
+        assert_eq!(crud::get(&db, "bauteil", p1).await.unwrap().unwrap().int("foto_id"), Some(foto));
         assert_eq!(moved.iter().map(|m| m.variante_id).collect::<Vec<_>>(), vec![v2]);
         assert!(parts::merge_part(&db, &a, p1, p1).await.is_err());
+        // a stale row (moved variant, old part id) is not deleted with the old part
+        let mut tx = db.begin("t").await.unwrap();
+        let stale = crud::insert(&mut tx, "bauteilbewegung", &data! {"bauteil_id" => p2, "bauteilvariante_id" => v, "pmmenge" => 0.0, "menge" => 23.0}).await.unwrap();
+        tx.commit().await.unwrap();
         parts::delete_part(&db, &a, p2).await.unwrap();
+        assert!(crud::get(&db, "bauteilbewegung", stale).await.unwrap().is_some());
         let n = db.query("SELECT COUNT(*) AS n FROM bauteilvariante WHERE Bauteil_ID = ?", &[Value::Int(p1)]).await.unwrap();
         assert_eq!(n[0].int("n"), Some(2));
     }

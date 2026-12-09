@@ -638,8 +638,10 @@ impl Db {
     ///    Non-booking transactions take it in `crud::insert` and may hold
     ///    foreign-key share locks on variants by then; taking it first here
     ///    keeps bookings from waiting for `param` while holding a variant,
-    /// 1. order line (`bestellen`),
-    /// 2. part (`bauteil`: deleting a part against creating a variant),
+    /// 1. order line (`bestellen`; moving a variant and deleting a storage
+    ///    place lock the lines they touch here),
+    /// 2. part (`bauteil`: deleting a part against creating a variant; moving
+    ///    a variant locks both parts in ascending ID),
     /// 3. variants (`bauteilvariante`, ascending ID),
     /// 4. storage entries (`bauteilkiste`, ascending ID),
     /// 5. target box (`kiste`, share lock, [`crud::lock_box`]) before a new

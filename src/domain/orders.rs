@@ -218,6 +218,20 @@ pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated
     let mut tx = db.begin(&actor.user).await?;
     // MySQL with manual IDs: the ID lock before the offers (lock order, see Db::begin_stock)
     crud::lock_id_param_for(&mut tx, "bestellen").await?;
+    // The variant again, share-locked: its part is taken from here, so a
+    // variant moved meanwhile (move_variant locks it exclusively) is not
+    // ordered under its old part.
+    let vl = crud::lock_ref(&mut tx, "bauteilvariante", n.variante_id)
+        .await?
+        .ok_or_else(|| not_found(format!("Variante #{} nicht gefunden", n.variante_id)))?;
+    d.insert("bauteil_id".into(), vl.get("bauteil_id").cloned().unwrap_or(Value::Null));
+    // the target place must exist, belong to the variant and stay (delete_entry)
+    if let Some(k) = n.bauteilkiste_id {
+        let e = crud::lock_ref(&mut tx, "bauteilkiste", k).await?.ok_or_else(|| not_found(format!("Lagerplatz #{k} nicht gefunden")))?;
+        if e.int("bauteilvariante_id") != Some(n.variante_id) {
+            return Err(invalid(format!("Lagerplatz #{k} gehört nicht zu Variante #{}", n.variante_id)));
+        }
+    }
     // the chosen offers must still exist; the share lock keeps them until commit
     // (delete_supplier locks exclusively and then looks for order lines)
     for b in &best {
