@@ -607,7 +607,9 @@ async fn delete_entry_once(db: &Db, actor: &Actor, id: i64) -> Result<String> {
         let (mut a, mut b) = (ids(&orders), ids(&fresh));
         a.sort_unstable();
         b.sort_unstable();
-        if a != b {
+        // lines that appeared meanwhile and are open refuse below with their
+        // own message; anything else changed means: try again
+        if a != b && !fresh.iter().any(|o| o.int("status").is_some_and(super::codes::best_einzulagern) && o.int("archiv").unwrap_or(0) == 0) {
             return Err(conflict(crate::db::BUSY_MSG));
         }
         fresh
@@ -1905,6 +1907,8 @@ mod entry_tests {
         // --- merge: the rest of p2 moves, p2 stays empty and can be deleted
         let mut tx = db.begin("t").await.unwrap();
         let loose = crud::insert(&mut tx, "bestellen", &data! {"bauteil_id" => p2, "status" => 0, "bezeichnung" => "ohne Variante"}).await.unwrap();
+        // a journal row of a variant that is gone (old EleLa data) goes with the part
+        let orphan = crud::insert(&mut tx, "bauteilbewegung", &data! {"bauteil_id" => p2, "bauteilvariante_id" => 999_999, "pmmenge" => 0.0, "menge" => 0.0}).await.unwrap();
         // "later" (4) counts as still to be stored
         let open_v2 = crud::insert(&mut tx, "bestellen", &data! {"bauteil_id" => p2, "bauteilvariante_id" => v2, "status" => 4}).await.unwrap();
         // EleLa's pictures: main picture = bauteil.Foto_ID (ID_ID NULL), further
@@ -1926,6 +1930,7 @@ mod entry_tests {
         assert!(parts::delete_variant(&db, &a, v2).await.unwrap_err().to_string().contains("offene Bestellposition"));
         let moved = parts::merge_part(&db, &a, p2, p1).await.unwrap();
         assert_eq!(crud::get(&db, "bestellen", loose).await.unwrap().unwrap().int("bauteil_id"), Some(p1));
+        assert_eq!(crud::get(&db, "bauteilbewegung", orphan).await.unwrap().unwrap().int("bauteil_id"), Some(p1));
         assert_eq!(crud::get(&db, "bestellen", open_v2).await.unwrap().unwrap().int("bauteil_id"), Some(p1));
         // the target keeps its main picture and takes the source's group under it
         assert_eq!(crud::get(&db, "bauteil", p1).await.unwrap().unwrap().int("foto_id"), Some(f1));

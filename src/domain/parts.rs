@@ -472,6 +472,11 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
         return Err(not_found(format!("Bauteil #{id} nicht gefunden")));
     }
     let p = [Value::Int(id)];
+    // exclusively: a new order line share-locks the part (orders::create) and
+    // must wait here, not hold a lock the DELETE below would wait for
+    if tx.backend != crate::db::Backend::Sqlite {
+        tx.query("SELECT ID FROM bauteil WHERE ID = ? FOR UPDATE", &p).await?;
+    }
     // Lock the variants exclusively before counting uses (lock order: part,
     // variants, storage entries; see Db::begin_stock): writers that link
     // positions to a variant hold a key-share lock (crud::lock_ref), which a
@@ -491,16 +496,21 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
             "Bauteil wird in {used} Projektposition(en) verwendet und kann nicht gelöscht werden"
         )));
     }
+    // Rows of this part: those of its variants (whatever Bauteil_ID they carry)
+    // and those naming only the part or a variant that is gone (old EleLa
+    // data) – not rows of a variant moved elsewhere.
+    const OWN: &str = "(BauteilVariante_ID IN (SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ?) \
+                       OR (Bauteil_ID = ? AND (BauteilVariante_ID IS NULL OR BauteilVariante_ID NOT IN (SELECT ID FROM bauteilvariante))))";
+    let p2 = [Value::Int(id), Value::Int(id)];
     // order lines still to be stored for one of its variants (or the part)
     if tx.schema.has_col("bestellen", "BauteilVariante_ID") {
         let open = tx
             .scalar(
                 &format!(
-                    "SELECT COUNT(*) AS n FROM bestellen WHERE (BauteilVariante_ID IN (SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ?) OR Bauteil_ID = ?) \
-                     AND Status IN {} AND (Archiv = 0 OR Archiv IS NULL)",
+                    "SELECT COUNT(*) AS n FROM bestellen WHERE {OWN} AND Status IN {} AND (Archiv = 0 OR Archiv IS NULL)",
                     codes::BEST_EINZULAGERN_SET
                 ),
-                &[Value::Int(id), Value::Int(id)],
+                &p2,
             )
             .await?
             .as_i64()
@@ -512,12 +522,6 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     // Variants are locked above, now the storage entries: no booking from
     // another process can add stock between check and delete. The stock is
     // summed from the locked rows themselves.
-    // Rows of this part: those of its variants (whatever Bauteil_ID they carry)
-    // and those naming only the part or a variant that is gone (old EleLa
-    // data) – not rows of a variant moved elsewhere.
-    const OWN: &str = "(BauteilVariante_ID IN (SELECT ID FROM bauteilvariante WHERE Bauteil_ID = ?) \
-                       OR (Bauteil_ID = ? AND (BauteilVariante_ID IS NULL OR BauteilVariante_ID NOT IN (SELECT ID FROM bauteilvariante))))";
-    let p2 = [Value::Int(id), Value::Int(id)];
     let menge: f64 = crud::lock_where(&mut tx, "bauteilkiste", OWN, &p2)
         .await?
         .iter()
@@ -768,7 +772,12 @@ pub async fn merge_part(db: &Db, actor: &Actor, from: i64, to: i64) -> Result<Ve
             if !tx.schema.has_col(t, "Bauteil_ID") {
                 continue;
             }
-            let cond = if tx.schema.has_col(t, "BauteilVariante_ID") { "Bauteil_ID = ? AND BauteilVariante_ID IS NULL" } else { "Bauteil_ID = ?" };
+            // also rows of a variant that is gone (old EleLa data), as delete_part counts them
+            let cond = if tx.schema.has_col(t, "BauteilVariante_ID") {
+                "Bauteil_ID = ? AND (BauteilVariante_ID IS NULL OR BauteilVariante_ID NOT IN (SELECT ID FROM bauteilvariante))"
+            } else {
+                "Bauteil_ID = ?"
+            };
             for r in crud::lock_where(&mut tx, t, cond, &[Value::Int(from)]).await? {
                 if let Some(rid) = r.int("id") {
                     crud::update(&mut tx, t, rid, &set).await?;

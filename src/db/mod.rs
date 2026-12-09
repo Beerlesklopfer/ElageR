@@ -642,7 +642,8 @@ impl Db {
     ///    place lock the lines they touch here),
     /// 2. part (`bauteil`: deleting a part against creating a variant; moving
     ///    a variant locks both parts in ascending ID; a new order line
-    ///    share-locks the part of its variant),
+    ///    share-locks the part of its variant, deleting a part locks it
+    ///    exclusively),
     /// 3. variants (`bauteilvariante`, ascending ID),
     /// 4. storage entries (`bauteilkiste`, ascending ID),
     /// 5. target box (`kiste`, share lock, [`crud::lock_box`]) before a new

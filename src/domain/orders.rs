@@ -108,8 +108,14 @@ pub struct OrderCreated {
 /// Legt eine Position in der Bestell-Vorschlagliste an (Status „offen“), mit
 /// Lieferant 1 = günstigstes Angebot, Lieferant 2 = zweitgünstigstes.
 pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated> {
-    super::stock::retrying(|| create_once(db, actor, n)).await
+    // a variant moved between the first read and the lock: once more with fresh data
+    match super::stock::retrying(|| create_once(db, actor, n)).await {
+        Err(e) if e.to_string().contains(MOVED_MSG) => super::stock::retrying(|| create_once(db, actor, n)).await,
+        r => r,
+    }
 }
+
+const MOVED_MSG: &str = "Variante wurde gerade zu einem anderen Bauteil verschoben – bitte erneut versuchen";
 
 async fn create_once(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated> {
     let v = crud::get(db, "bauteilvariante", n.variante_id)
@@ -224,8 +230,7 @@ async fn create_once(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreate
     crud::lock_id_param_for(&mut tx, "bestellen").await?;
     // The part, then the variant again, share-locked (lock order: part before
     // variant, as move_variant takes them). The part is taken from the locked
-    // variant; if the variant was moved meanwhile, the order is refused as busy
-    // (try again).
+    // variant; if the variant was moved meanwhile, create tries once more.
     if let Some(b) = v.int("bauteil_id") {
         crud::lock_ref(&mut tx, "bauteil", b).await?;
     }
@@ -233,7 +238,7 @@ async fn create_once(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreate
         .await?
         .ok_or_else(|| not_found(format!("Variante #{} nicht gefunden", n.variante_id)))?;
     if vl.int("bauteil_id") != v.int("bauteil_id") {
-        return Err(conflict(crate::db::BUSY_MSG));
+        return Err(conflict(MOVED_MSG));
     }
     d.insert("bauteil_id".into(), vl.get("bauteil_id").cloned().unwrap_or(Value::Null));
     // the target place must exist and belong to the variant; delete_entry locks
