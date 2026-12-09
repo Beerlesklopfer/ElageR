@@ -141,7 +141,7 @@
 </div>
 
 <!-- a part opened from a link on another page (in Parts the address drives its own popup) -->
-<PartPopup id={route.view === 'parts' ? null : partPopup.id} onclose={closePart} onchange={() => partPopup.onchange?.()} />
+<PartPopup id={route.view === 'parts' ? null : partPopup.id} trail={partPopup.trail} onclose={closePart} onchange={() => partPopup.onchange?.()} />
 <AddressDialog bind:open={newAddress.open} defaults={newAddress.defaults} lockRoles onsaved={settleAddress} />
 
 <div class="toasts" role="status" aria-live="polite">
