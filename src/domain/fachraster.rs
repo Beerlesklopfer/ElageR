@@ -324,7 +324,10 @@ pub async fn save(db: &Db, actor: &Actor, kiste_id: i64, input: &LayoutInput) ->
             return Err(invalid("Die Kiste hat kein Fachraster: zuerst in der Größe Spalten × Reihen angeben, z. B. „8x6“"));
         };
         if let Err(e) = l.check(cols, nrows) {
-            let kept = [&input.gesperrt, &input.verbunden, &input.geteilt].iter().any(|p| p.is_none()) && stored.is_some();
+            // the hint only when the parts given alone would fit: then the stored rest is the cause
+            let kept = [&input.gesperrt, &input.verbunden, &input.geteilt].iter().any(|p| p.is_none())
+                && stored.is_some()
+                && Layout::parse(input.gesperrt.as_deref(), input.verbunden.as_deref(), input.geteilt.as_deref()).is_ok_and(|g| g.check(cols, nrows).is_ok());
             return Err(if kept { invalid(format!("{e} (gespeichertes Raster passt nicht mehr zur Größe: den Teil neu angeben oder mit leerem Text löschen)")) } else { e });
         }
         let places = tx
