@@ -658,7 +658,7 @@ export default {
   'labels.use': "Use",
   'labels.use_hint': "Kinds of label that go to this printer unless chosen otherwise. Each kind on one printer at most.",
   'labels.feed': "Feed correction (%)",
-  'labels.feed_hint': "How much tape the P-touch really feeds, in percent of the nominal length (empty = 100). To measure: print a strip of several labels, measure it cut to cut without the lead before the first one, measured ÷ ordered × 100. ElageR stretches the labels to match.",
+  'labels.feed_hint': "P-touch (PT) only, no effect on QL. How much tape the printer really feeds, in percent of the nominal length (empty = 100). To measure: print a strip of several labels, measure it cut to cut without the lead before the first one; new value = measured ÷ ordered × current value (empty = 100). ElageR stretches the labels to match.",
   'labels.active': "Active",
   'labels.status': "Status",
   'labels.ask': "Ask status",

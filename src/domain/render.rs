@@ -1461,6 +1461,9 @@ mod tests {
         // other labels: the length, the default one when none is given
         let card: Job = serde_json::from_value(serde_json::json!({"art": "kiste", "title": "A"})).unwrap();
         assert!((feed_corrected(&card, Some(102.0), true).laenge.unwrap() - 25.0 / 1.02).abs() < 1e-9);
+        // clamped to what render accepts before stretching
+        let short: Job = serde_json::from_value(serde_json::json!({"art": "kiste", "title": "A", "laenge": 5})).unwrap();
+        assert!((feed_corrected(&short, Some(98.3), true).laenge.unwrap() - 13.0 / 0.983).abs() < 1e-9);
         let r = render(&feed_corrected(&fach, Some(98.3), true), Geometry { serie: "PT", dots: 70, length: None, dpi: 180 }, 0).unwrap();
         assert_eq!(r.shown[0].w, dots(23.5 / 0.983, 180) - 28);
     }
