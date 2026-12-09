@@ -9,7 +9,7 @@
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
-  import { drawBox, drawContents, drawProject, toBits, threshold, rotated, dots, mm } from '../lib/labels.js';
+  import { drawBox, drawContents, drawProject, maskOf, paint, dilate, thin, rotate, bitsOf, thickening, dots, mm } from '../lib/labels.js';
 
   /** kind: 'kiste' | 'inhalt' | 'projekt'; owner: { tabelle, id }; defaults: the texts (and for 'inhalt' cols, rows, cells) */
   let { open = $bindable(false), kind = 'kiste', owner, defaults = {} } = $props();
@@ -31,6 +31,7 @@
   let media = $state([]); // all media, for the names in the choice
   let chosen = $state(null); // medium picked in the dialog when several match
   let seq = 0; // answers of an earlier printer or opening are dropped
+  let send = null; // the mask sent to the printer (thinned by what the server thickens)
 
   const title = $derived(t(`print.title_${kind}`));
   const geo = $derived(area?.area);
@@ -96,6 +97,7 @@
   // redraw whenever texts, size or outline change
   $effect(() => {
     if (!canvas || !geo || !drawW || !drawH) return;
+    const r = thick;
     canvas.width = drawW;
     canvas.height = drawH;
     const ctx = canvas.getContext('2d');
@@ -103,7 +105,11 @@
     if (kind === 'inhalt') drawContents(ctx, drawW, drawH, geo.dpi, opts);
     else if (kind === 'projekt') drawProject(ctx, drawW, drawH, geo.dpi, opts);
     else drawBox(ctx, drawW, drawH, geo.dpi, opts);
-    threshold(canvas);
+    // the server thickens strokes for pale media: send them thinner by as much,
+    // and preview what comes out of the printer
+    const drawn = maskOf(canvas);
+    send = r ? thin(drawn, r) : drawn;
+    paint(canvas, r ? dilate(send, r) : drawn);
   });
 
   // the medium the label is printed on: the one set up for it, else the printer's own
@@ -114,13 +120,14 @@
   const mediumId = $derived(
     label?.medium_id ?? (matches.includes(printerMedium) ? printerMedium : matches.length === 1 ? matches[0] : ambiguous ? chosen : printerMedium),
   );
+  const thick = $derived(thickening(media.find((m) => m.id === mediumId)));
   const mediumName = (id) => media.find((m) => m.id === id)?.bezeichnung ?? `#${id}`;
 
   async function print() {
     busy = true;
     error = null;
     try {
-      const body = { drucker_id: printerId, copies: Math.min(50, Math.max(1, Math.round(Number(copies) || 1))), ...toBits(pt ? rotated(canvas) : canvas) };
+      const body = { drucker_id: printerId, copies: Math.min(50, Math.max(1, Math.round(Number(copies) || 1))), ...bitsOf(pt ? rotate(send) : send) };
       if (label?.medium_id) Object.assign(body, { tabelle: owner.tabelle, ref_id: owner.id, art: kind });
       else body.medium_id = mediumId;
       const r = await api.post('/printers/print', body);

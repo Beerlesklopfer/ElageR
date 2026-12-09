@@ -141,45 +141,112 @@ export function drawContents(ctx, w, h, dpi, { title = '', cols = 2, rows = 4, c
   }
 }
 
-/** The canvas as packed 1-bit rows (MSB first, 1 = black), base64. */
-export function toBits(canvas) {
+// ---- 1-bit masks: { w, h, m } with m[y * w + x] = 1 for black ----
+
+/** The canvas as a 1-bit mask (threshold 50 %, transparent = white). */
+export function maskOf(canvas) {
   const { width: w, height: h } = canvas;
   const px = canvas.getContext('2d').getImageData(0, 0, w, h).data;
-  const rb = Math.ceil(w / 8);
-  const out = new Uint8Array(rb * h);
+  const m = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const lum = 0.299 * px[4 * i] + 0.587 * px[4 * i + 1] + 0.114 * px[4 * i + 2];
+    m[i] = px[4 * i + 3] > 127 && lum < 128 ? 1 : 0;
+  }
+  return { w, h, m };
+}
+
+/** Paints the mask on the canvas (black and white), e.g. as the print preview. */
+export function paint(canvas, { w, h, m }) {
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const v = m[i] ? 0 : 255;
+    img.data[4 * i] = img.data[4 * i + 1] = img.data[4 * i + 2] = v;
+    img.data[4 * i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/** Strokes thickened by r dots on every side, as the server does for the medium (square). */
+export function dilate({ w, h, m }, r) {
+  if (!r) return { w, h, m };
+  const across = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4;
-      const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-      if (px[i + 3] > 127 && lum < 128) out[y * rb + (x >> 3)] |= 0x80 >> (x & 7);
+      if (!m[y * w + x]) continue;
+      for (let xx = Math.max(0, x - r); xx <= Math.min(w - 1, x + r); xx++) across[y * w + xx] = 1;
     }
   }
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!across[y * w + x]) continue;
+      for (let yy = Math.max(0, y - r); yy <= Math.min(h - 1, y + r); yy++) out[yy * w + x] = 1;
+    }
+  }
+  return { w, h, m: out };
+}
+
+/**
+ * The counterpart to dilate: r layers taken off every stroke (Zhang-Suen thinning,
+ * r rounds), so that the server's thickening brings the design back to its drawn
+ * weight. Unlike a plain erosion it never removes a stroke: thin lines and small
+ * text keep a core of one dot.
+ */
+export function thin({ w, h, m }, r) {
+  const a = Uint8Array.from(m);
+  const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : a[y * w + x]);
+  for (let round = 0; round < r; round++) {
+    for (let pass = 0; pass < 2; pass++) {
+      const del = [];
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (!a[y * w + x]) continue;
+          // neighbours P2..P9 clockwise from the top
+          const n = [at(x, y - 1), at(x + 1, y - 1), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1), at(x - 1, y + 1), at(x - 1, y), at(x - 1, y - 1)];
+          const b = n.reduce((s, v) => s + v, 0);
+          if (b < 2 || b > 6) continue;
+          let t = 0;
+          for (let k = 0; k < 8; k++) if (!n[k] && n[(k + 1) % 8]) t++;
+          if (t !== 1) continue;
+          const [p2, , p4, , p6, , p8] = n;
+          if (pass === 0 ? p2 * p4 * p6 || p4 * p6 * p8 : p2 * p4 * p8 || p2 * p6 * p8) continue;
+          del.push(y * w + x);
+        }
+      }
+      for (const i of del) a[i] = 0;
+    }
+  }
+  return { w, h, m: a };
+}
+
+/** The mask turned a quarter clockwise (PT: drawn along the tape, printed across the head). */
+export function rotate({ w, h, m }) {
+  const out = new Uint8Array(w * h);
+  // source (x, y) lands at (h - 1 - y, x) in the h × w result
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[x * h + (h - 1 - y)] = m[y * w + x];
+  return { w: h, h: w, m: out };
+}
+
+/** The mask as packed 1-bit rows (MSB first, 1 = black), base64. */
+export function bitsOf({ w, h, m }) {
+  const rb = Math.ceil(w / 8);
+  const out = new Uint8Array(rb * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (m[y * w + x]) out[y * rb + (x >> 3)] |= 0x80 >> (x & 7);
   let s = '';
   for (let i = 0; i < out.length; i += 0x8000) s += String.fromCharCode(...out.subarray(i, i + 0x8000));
   return { width: w, height: h, data: btoa(s) };
 }
 
-/** Shows the 1-bit result on the canvas (what the printer will print). */
-/** The canvas turned a quarter clockwise (PT: drawn along the tape, printed across the head). */
-export function rotated(canvas) {
-  const out = document.createElement('canvas');
-  out.width = canvas.height;
-  out.height = canvas.width;
-  const ctx = out.getContext('2d');
-  ctx.translate(out.width, 0);
-  ctx.rotate(Math.PI / 2);
-  ctx.drawImage(canvas, 0, 0);
-  return out;
-}
-
-export function threshold(canvas) {
-  const ctx = canvas.getContext('2d');
-  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const v = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < 128 ? 0 : 255;
-    d[i] = d[i + 1] = d[i + 2] = v;
-    d[i + 3] = 255;
-  }
-  ctx.putImageData(img, 0, 0);
+/**
+ * Dots the server thickens strokes by for a medium (see dense_print in
+ * printers.rs): its print strength 0–3, unset 3 for cardboard and media to be
+ * cut out; levels 2 and 3 thicken by 1 and 2 dots.
+ */
+export function thickening(medium) {
+  if (!medium) return 0;
+  const level = medium.kraeftig ?? (/karton/i.test(medium.material ?? '') || medium.ausschneiden === 1 ? 3 : 0);
+  return Math.max(0, Math.min(3, level) - 1);
 }
