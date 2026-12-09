@@ -368,9 +368,14 @@ struct FrameQ {
 }
 
 /// A camera picture (JPEG) a GUI tab took for the AI's `camera_snapshot`.
-async fn ui_frame(State(st): State<Shared>, Query(q): Query<FrameQ>, body: axum::body::Bytes) -> R<J> {
+async fn ui_frame(State(st): State<Shared>, Query(q): Query<FrameQ>, body: axum::body::Body) -> R<J> {
     crate::uihub::allowed(&st).map_err(|e| DomainError::Conflict(e.into()))?;
-    st.ui.add_frame(q.client, q.cmd, &q.key, body.to_vec()).map_err(|e| DomainError::Invalid(e.into()))?;
+    // the body is read only for a pending command of that tab with its key
+    st.ui.frame_expected(q.client, q.cmd, &q.key).map_err(|e| DomainError::Invalid(e.into()))?;
+    let jpeg = axum::body::to_bytes(body, crate::uihub::FRAME_MAX)
+        .await
+        .map_err(|_| DomainError::Invalid("Bild zu groß".into()))?;
+    st.ui.add_frame(q.client, q.cmd, &q.key, jpeg).map_err(|e| DomainError::Invalid(e.into()))?;
     Ok(ok())
 }
 

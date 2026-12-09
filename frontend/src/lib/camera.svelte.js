@@ -5,7 +5,11 @@
 // a picture can be taken on whatever page the tab shows. Browsers allow cameras only
 // in a secure context (https:// or localhost).
 
+import { t } from './i18n.svelte.js';
+
 const KEY = 'elager.cameras';
+/** the Claude API takes at most 5 MB per picture (server limit, too) */
+const MAX_BYTES = 5 * 1024 * 1024 - 1024;
 
 export const camera = $state({
   /** available video inputs: {id, label} */
@@ -23,6 +27,10 @@ export const camera = $state({
 
 /** device id → {stream, video} */
 const streams = new Map();
+/** device id → pending open (one getUserMedia per camera at a time) */
+const opening = new Map();
+/** cameras allowed at all (remote control on); a stream that arrives after switching off is stopped */
+let enabled = false;
 let onChange = () => {};
 
 function loadChosen() {
@@ -41,7 +49,7 @@ export function onCameraChange(fn) { onChange = fn; }
 
 /** Names of the running cameras, in the order the AI addresses them. */
 export function cameraNames() {
-  return camera.live.map((id, i) => camera.devices.find((d) => d.id === id)?.label || `Kamera ${i + 1}`);
+  return camera.live.map((id, i) => camera.devices.find((d) => d.id === id)?.label || t('camera.fallback', { n: i + 1 }));
 }
 
 /** The video element of a running camera (for the preview in the settings). */
@@ -54,12 +62,17 @@ export async function refreshDevices() {
     const all = await navigator.mediaDevices.enumerateDevices();
     const vids = all.filter((d) => d.kind === 'videoinput');
     camera.named = vids.some((d) => d.label);
-    camera.devices = vids.map((d, i) => ({ id: d.deviceId, label: d.label || `Kamera ${i + 1}` }));
+    camera.devices = vids.map((d, i) => ({ id: d.deviceId, label: d.label || t('camera.fallback', { n: i + 1 }) }));
   } catch (e) { camera.error = String(e?.message || e); }
 }
 
-async function open(id) {
-  if (streams.has(id)) return;
+function open(id) {
+  if (streams.has(id)) return Promise.resolve();
+  if (!opening.has(id)) opening.set(id, start(id).finally(() => opening.delete(id)));
+  return opening.get(id);
+}
+
+async function start(id) {
   const stream = await navigator.mediaDevices.getUserMedia({
     video: { deviceId: id ? { exact: id } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 } },
     audio: false,
@@ -69,6 +82,12 @@ async function open(id) {
   video.playsInline = true;
   video.srcObject = stream;
   await video.play().catch(() => {});
+  // switched off meanwhile (remote control off): do not keep the camera running
+  if (!enabled) {
+    stream.getTracks().forEach((tr) => tr.stop());
+    video.srcObject = null;
+    throw new Error(t('camera.needs_remote'));
+  }
   // the camera unplugged: forget the stream
   stream.getVideoTracks()[0]?.addEventListener('ended', () => close(id, true));
   streams.set(id, { stream, video });
@@ -90,6 +109,7 @@ function sync() {
 /** Switches camera `id` on or off and remembers the choice. */
 export async function toggleCamera(id, on) {
   camera.error = '';
+  if (on && !enabled) { camera.error = t('camera.needs_remote'); return; }
   if (on) {
     try {
       await open(id);
@@ -116,6 +136,7 @@ export async function askPermission() {
 
 /** Opens the remembered cameras again, without asking (only if already allowed). */
 export async function resumeCameras() {
+  enabled = true;
   if (!camera.supported || !camera.secure || !camera.chosen.length) return;
   try {
     const p = await navigator.permissions?.query({ name: 'camera' });
@@ -123,7 +144,7 @@ export async function resumeCameras() {
   } catch { /* no permissions API: try anyway */ }
   await refreshDevices();
   for (const id of camera.chosen) {
-    if (camera.devices.some((d) => d.id === id)) {
+    if (enabled && camera.devices.some((d) => d.id === id)) {
       try { await open(id); } catch { /* busy or gone: stays off */ }
     }
   }
@@ -132,15 +153,16 @@ export async function resumeCameras() {
 }
 
 export function stopCameras() {
+  enabled = false;
   for (const id of [...streams.keys()]) close(id);
   sync();
   onChange();
 }
 
 function errorText(e) {
-  if (e?.name === 'NotAllowedError') return 'Kamerazugriff im Browser nicht erlaubt';
-  if (e?.name === 'NotReadableError') return 'Kamera wird von einem anderen Programm benutzt';
-  if (e?.name === 'NotFoundError' || e?.name === 'OverconstrainedError') return 'Kamera nicht gefunden';
+  if (e?.name === 'NotAllowedError') return t('camera.err_denied');
+  if (e?.name === 'NotReadableError') return t('camera.err_busy');
+  if (e?.name === 'NotFoundError' || e?.name === 'OverconstrainedError') return t('camera.err_missing');
   return String(e?.message || e);
 }
 
@@ -158,13 +180,19 @@ export async function takePictures(index, maxWidth = 1600) {
     if (video.readyState < 2) await new Promise((r) => { video.onloadeddata = r; setTimeout(r, 2000); });
     const w = video.videoWidth, h = video.videoHeight;
     if (!w || !h) throw new Error('Die Kamera liefert kein Bild');
-    const scale = Math.min(1, maxWidth / w);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(w * scale);
-    canvas.height = Math.round(h * scale);
-    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.85));
-    if (!blob) throw new Error('Bild konnte nicht erzeugt werden');
+    // smaller until the picture fits the 5 MB limit
+    let width = Math.min(w, maxWidth), blob = null;
+    for (let i = 0; i < 4; i++) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(width);
+      canvas.height = Math.round((h * width) / w);
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', i ? 0.75 : 0.85));
+      if (!blob) throw new Error('Bild konnte nicht erzeugt werden');
+      if (blob.size <= MAX_BYTES) break;
+      width *= 0.7;
+    }
+    if (blob.size > MAX_BYTES) throw new Error('Bild zu groß');
     out.push({ name: names[camera.live.indexOf(id)], blob });
   }
   return out;

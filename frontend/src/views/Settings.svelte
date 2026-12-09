@@ -94,7 +94,7 @@
           <ul class="cams">
             {#each camera.devices as d (d.id)}
               <li>
-                <label><input type="checkbox" checked={camera.live.includes(d.id)} onchange={(e) => toggleCamera(d.id, e.currentTarget.checked)} /> {d.label}</label>
+                <label><input type="checkbox" checked={camera.live.includes(d.id)} onchange={async (e) => { const el = e.currentTarget; await toggleCamera(d.id, el.checked); el.checked = camera.live.includes(d.id); }} /> {d.label}</label>
                 {#if camera.live.includes(d.id)}<video use:preview={d.id} autoplay muted playsinline></video>{/if}
               </li>
             {/each}

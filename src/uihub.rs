@@ -15,6 +15,7 @@
 //! and then answers the command. Only pictures for a pending `snapshot` command
 //! of that very tab are accepted.
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket};
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap};
@@ -24,12 +25,14 @@ use tokio::sync::{mpsc, oneshot};
 
 /// How long a command waits for the tab's answer.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest wait for a snapshot: several cameras, uploads over WLAN.
+pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a connecting tab has to say hello (and show its token).
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest accepted message from a tab.
 pub const MAX_MESSAGE: usize = 64 * 1024;
-/// Largest camera picture accepted (JPEG).
-pub const FRAME_MAX: usize = 8 * 1024 * 1024;
+/// Largest camera picture accepted (JPEG); the Claude API takes at most 5 MB per image.
+pub const FRAME_MAX: usize = 5 * 1024 * 1024;
 /// Pictures per snapshot (one per camera).
 pub const FRAMES_MAX: usize = 4;
 /// Tabs connected at once.
@@ -62,7 +65,7 @@ struct Inner {
     /// Command id → (client id, waiting caller).
     pending: HashMap<u64, (u64, oneshot::Sender<Answer>)>,
     /// Snapshot command id → (client id, key, pictures posted so far).
-    frames: HashMap<u64, (u64, String, Vec<Vec<u8>>)>,
+    frames: HashMap<u64, (u64, String, Vec<Bytes>)>,
 }
 
 #[derive(Default)]
@@ -103,9 +106,20 @@ impl UiHub {
         }
     }
 
+    /// Whether tab `client` may post a picture for snapshot `cmd` with `key`
+    /// (checked before the body is read).
+    pub fn frame_expected(&self, client: u64, cmd: u64, key: &str) -> Result<(), &'static str> {
+        match self.lock().frames.get(&cmd) {
+            Some((c, k, v)) if *c == client && crate::api::constant_eq(k.as_bytes(), key.as_bytes()) => {
+                if v.len() >= FRAMES_MAX { Err("zu viele Bilder") } else { Ok(()) }
+            }
+            _ => Err("kein offener Kamera-Auftrag dieser Oberfläche"),
+        }
+    }
+
     /// A picture the tab `client` took for its pending snapshot command `cmd`.
     /// `key` is the one-time key sent with that command.
-    pub fn add_frame(&self, client: u64, cmd: u64, key: &str, jpeg: Vec<u8>) -> Result<(), &'static str> {
+    pub fn add_frame(&self, client: u64, cmd: u64, key: &str, jpeg: Bytes) -> Result<(), &'static str> {
         if jpeg.len() > FRAME_MAX {
             return Err("Bild zu groß");
         }
@@ -171,7 +185,7 @@ impl UiHub {
 
     /// Pictures of the cameras a tab shares (by default the visible tab used last
     /// that has a camera on): the tab's answer and one JPEG per camera.
-    pub async fn snapshot(&self, target: Option<u64>, user: Option<&str>, args: J) -> anyhow::Result<(J, Vec<Vec<u8>>)> {
+    pub async fn snapshot(&self, target: Option<u64>, user: Option<&str>, args: J) -> anyhow::Result<(J, Vec<Bytes>)> {
         let (answer, frames) = self.command_inner(target, user, "snapshot", args, true).await?;
         if frames.is_empty() {
             anyhow::bail!("Die Oberfläche hat kein Bild geliefert");
@@ -179,13 +193,25 @@ impl UiHub {
         Ok((answer, frames))
     }
 
-    async fn command_inner(&self, target: Option<u64>, user: Option<&str>, cmd: &str, args: J, camera: bool) -> anyhow::Result<(J, Vec<Vec<u8>>)> {
+    async fn command_inner(&self, target: Option<u64>, user: Option<&str>, cmd: &str, args: J, camera: bool) -> anyhow::Result<(J, Vec<Bytes>)> {
         let (rx, cmd_id) = {
             let mut g = self.lock();
             let client = match target {
-                Some(t) => g.clients.contains_key(&t).then_some(t).ok_or_else(|| {
-                    anyhow::anyhow!("Oberfläche #{t} ist nicht verbunden – ui_status zeigt die verbundenen")
-                })?,
+                Some(t) => {
+                    let c = g.clients.get(&t).ok_or_else(|| {
+                        anyhow::anyhow!("Oberfläche #{t} ist nicht verbunden – ui_status zeigt die verbundenen")
+                    })?;
+                    if camera {
+                        // pictures only of the asked user's own tabs, and only with a camera on
+                        if user.is_some_and(|u| !c.user.eq_ignore_ascii_case(u)) {
+                            anyhow::bail!("Oberfläche #{t} gehört {} – Kamerabilder nur von eigenen Oberflächen", c.user);
+                        }
+                        if !has_camera(&c.state) {
+                            anyhow::bail!("Oberfläche #{t} hat keine Kamera eingeschaltet – in ElageR unter Einstellungen → Kamera einschalten");
+                        }
+                    }
+                    t
+                }
                 None if camera => g
                     .clients
                     .iter()
@@ -216,6 +242,9 @@ impl UiHub {
                         None => anyhow::anyhow!("Keine ElageR-Oberfläche verbunden – ElageR im Browser öffnen"),
                     })?,
             };
+            if camera && g.frames.values().any(|(c, _, _)| *c == client) {
+                anyhow::bail!("Die Oberfläche #{client} nimmt gerade schon Bilder auf");
+            }
             g.next += 1;
             let cmd_id = g.next;
             let (tx, rx) = oneshot::channel();
@@ -248,7 +277,8 @@ impl UiHub {
             }
         }
         let _forget = Forget(self, cmd_id);
-        let answer = tokio::time::timeout(ANSWER_TIMEOUT, rx).await;
+        let wait = if camera { SNAPSHOT_TIMEOUT } else { ANSWER_TIMEOUT };
+        let answer = tokio::time::timeout(wait, rx).await;
         match answer {
             Ok(Ok(Ok(v))) => {
                 let frames = self.lock().frames.remove(&cmd_id).map(|(_, _, f)| f).unwrap_or_default();
@@ -256,7 +286,7 @@ impl UiHub {
             }
             Ok(Ok(Err(e))) => Err(anyhow::anyhow!("Oberfläche: {e}")),
             Ok(Err(_)) => Err(anyhow::anyhow!("Die Oberfläche wurde geschlossen")),
-            Err(_) => Err(anyhow::anyhow!("Die Oberfläche antwortet nicht (nach {} s)", ANSWER_TIMEOUT.as_secs())),
+            Err(_) => Err(anyhow::anyhow!("Die Oberfläche antwortet nicht (nach {} s)", wait.as_secs())),
         }
     }
 }
@@ -471,19 +501,47 @@ mod tests {
         let cmd = m["id"].as_u64().unwrap();
         let key = m["args"]["key"].as_str().unwrap().to_string();
         assert_eq!(key.len(), 32);
-        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2];
+        let jpeg = Bytes::from_static(&[0xFF, 0xD8, 0xFF, 0xE0, 1, 2]);
+        assert!(hub.frame_expected(cam, cmd, &key).is_ok() && hub.frame_expected(plain, cmd, &key).is_err());
         assert!(hub.add_frame(plain, cmd, &key, jpeg.clone()).is_err(), "only the asked tab");
-        assert!(hub.add_frame(cam, cmd, &key, b"\x89PNG".to_vec()).is_err(), "JPEG only");
+        assert!(hub.add_frame(cam, cmd, &key, Bytes::from_static(b"\x89PNG")).is_err(), "JPEG only");
         assert!(hub.add_frame(cam, cmd + 99, &key, jpeg.clone()).is_err(), "no such command");
         assert!(hub.add_frame(cam, cmd, "0123456789abcdef0123456789abcdef", jpeg.clone()).is_err(), "wrong key");
         for _ in 0..FRAMES_MAX {
             hub.add_frame(cam, cmd, &key, jpeg.clone()).unwrap();
         }
         assert!(hub.add_frame(cam, cmd, &key, jpeg.clone()).is_err(), "at most one per camera");
+        assert!(hub.frame_expected(cam, cmd, &key).is_err());
+        // one snapshot per tab at a time
+        let e = hub.snapshot(Some(cam), Some("anna"), json!({})).await.unwrap_err().to_string();
+        assert!(e.contains("schon"), "{e}");
         hub.resolve(cam, cmd, Ok(json!({"frames": 4})));
         let (answer, frames) = call.await.unwrap().unwrap();
         assert_eq!((answer["frames"].as_u64(), frames.len()), (Some(4), FRAMES_MAX));
         // finished: no more pictures for that command
+        assert!(hub.add_frame(cam, cmd, &key, jpeg.clone()).is_err());
+
+        // a chosen tab must be the user's own and have a camera on
+        let (other, _rx_o) = hub.register("bert", json!({"cameras": ["Cam"]})).unwrap();
+        assert!(hub.snapshot(Some(other), Some("anna"), json!({})).await.unwrap_err().to_string().contains("eigenen"));
+        assert!(hub.snapshot(Some(plain), Some("anna"), json!({})).await.unwrap_err().to_string().contains("keine Kamera"));
+
+        // the caller gives up (MCP request cancelled): pictures are no longer taken
+        let h = hub.clone();
+        let call = tokio::spawn(async move { h.snapshot(None, Some("anna"), json!({})).await });
+        let m: J = serde_json::from_str(&rx_c.recv().await.unwrap()).unwrap();
+        let (cmd, key) = (m["id"].as_u64().unwrap(), m["args"]["key"].as_str().unwrap().to_string());
+        call.abort();
+        let _ = call.await;
+        assert!(hub.add_frame(cam, cmd, &key, jpeg.clone()).is_err(), "dropped caller");
+        // the tab closes during a snapshot: the caller hears it, the pictures are gone
+        let h = hub.clone();
+        let call = tokio::spawn(async move { h.snapshot(None, Some("anna"), json!({})).await });
+        let m: J = serde_json::from_str(&rx_c.recv().await.unwrap()).unwrap();
+        let (cmd, key) = (m["id"].as_u64().unwrap(), m["args"]["key"].as_str().unwrap().to_string());
+        hub.add_frame(cam, cmd, &key, jpeg.clone()).unwrap();
+        hub.unregister(cam);
+        assert!(call.await.unwrap().unwrap_err().to_string().contains("geschlossen"));
         assert!(hub.add_frame(cam, cmd, &key, jpeg).is_err());
     }
 }

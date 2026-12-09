@@ -125,7 +125,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "ui_navigate", description: "Show a page in the user's ElageR GUI (optionally with a record id: parts/projects/storage/addresses). Refused while the tab has unsaved changes. Default tab: the most recently used one (see ui_status).", schema: || obj(json!({"page": {"type": "string", "enum": UI_PAGES}, "id": {"type": "integer"}, "client_id": {"type": "integer"}, "user": {"type": "string"}}), &["page"]), read_only: true, destructive: false },
         Tool { name: "ui_open", description: "Open a record in the user's ElageR GUI: part, project, box (storage) or address.", schema: || obj(json!({"kind": {"type": "string", "enum": ["part", "project", "box", "address"]}, "id": {"type": "integer"}, "client_id": {"type": "integer"}, "user": {"type": "string"}}), &["kind", "id"]), read_only: true, destructive: false },
         Tool { name: "ui_search", description: "Type a text into the global search of the user's ElageR GUI and show the hits there.", schema: || obj(json!({"text": {"type": "string"}, "client_id": {"type": "integer"}, "user": {"type": "string"}}), &["text"]), read_only: true, destructive: false },
-        Tool { name: "camera_snapshot", description: "Look through the cameras of the user's workstation to identify parts: one current picture (JPEG) per camera that the user has switched on in the ElageR GUI there (Settings → Camera); the browser at the workstation takes them. camera: index (0-based) of one camera, default all. max_width: pixels (320–3840, default 1600). Default tab: the most recently used one with a camera on (ui_status lists each tab's cameras). Changes no data.", schema: || obj(json!({"camera": {"type": "integer"}, "max_width": {"type": "integer"}, "client_id": {"type": "integer"}, "user": {"type": "string"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "camera_snapshot", description: "Look through the cameras of the user's workstation to identify parts: one current picture (JPEG) per camera that the user has switched on in the ElageR GUI there (Settings → Camera); the browser at the workstation takes them. camera: index (0-based) of one camera in the tab's camera list, default all; the answer names the cameras pictured (the list may change when a camera is unplugged). max_width: pixels (320–3840, default 1600). Only tabs of the user this AI works for; default: the most recently used one with a camera on (ui_status lists each tab's cameras). Changes no data.", schema: || obj(json!({"camera": {"type": "integer"}, "max_width": {"type": "integer"}, "client_id": {"type": "integer"}, "user": {"type": "string"}}), &[]), read_only: true, destructive: false },
         Tool { name: "ui_notify", description: "Show a short message to the user in the ElageR GUI (marked as coming from the AI).", schema: || obj(json!({"text": {"type": "string"}, "client_id": {"type": "integer"}, "user": {"type": "string"}}), &["text"]), read_only: true, destructive: false },
         Tool { name: "audit_trail", description: "Who changed what and when (requires the ElageR DDL extension).", schema: || obj(json!({"table": {"type": "string"}, "row_id": {"type": "integer"}, "limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
     ]
@@ -1431,7 +1431,7 @@ async fn ui_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> {
     let user = match asked.as_deref() {
         Some("*") => None,
         Some(u) => Some(u.to_string()),
-        None => Some(own),
+        None => Some(own.clone()),
     };
     let user = user.as_deref();
     match name {
@@ -1468,7 +1468,11 @@ async fn ui_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> {
                 }
                 args["camera"] = json!(c);
             }
-            let (answer, frames) = hub.snapshot(target, user, args).await?;
+            // pictures of a workstation only for the AI of the person working there
+            if asked.as_deref().is_some_and(|u| !u.eq_ignore_ascii_case(&own)) {
+                return Err(domain::invalid(format!("Kamerabilder nur von eigenen Oberflächen ({own})")));
+            }
+            let (answer, frames) = hub.snapshot(target, Some(own.as_str()), args).await?;
             let images: Vec<J> = frames
                 .iter()
                 .map(|f| json!({"data": base64::engine::general_purpose::STANDARD.encode(f), "mime": "image/jpeg"}))
@@ -2241,11 +2245,19 @@ mod tests {
         let (_, v) = call(&st, "ui_navigate", json!({"page": "keller"})).await;
         assert!(v.as_str().unwrap().contains("page:"), "{v}");
 
-        // camera: the tab shares one, the AI asks for a picture, the tab posts it over HTTP
-        let client_id = r_client(&st);
+        // camera: anna's tab shares one, but this AI works for tester: no pictures of anna's desk
         tab.send(Message::text(json!({"type": "state", "state": {"view": "parts", "visible": true, "cameras": ["Mikroskop"]}}).to_string())).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        ai.send(Message::text(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "camera_snapshot", "arguments": {"user": "anna", "max_width": 800}}}).to_string())).await.unwrap();
+        for args in [json!({"user": "anna"}), json!({"user": "*"}), json!({"client_id": r_client(&st)})] {
+            ai.send(Message::text(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "camera_snapshot", "arguments": args}}).to_string())).await.unwrap();
+            let r = next(ai.next().await);
+            assert!(r["result"]["isError"] == true && r["result"]["content"][0]["text"].as_str().unwrap().contains("eigenen"), "{r}");
+        }
+        // tester's own tab: the AI asks for a picture, the tab posts it over HTTP
+        let (mut tab, _) = tokio_tungstenite::connect_async(tab_req(&own)).await.unwrap();
+        tab.send(Message::text(json!({"type": "hello", "token": "geheim", "user": "tester", "state": {"view": "parts", "visible": true, "cameras": ["Mikroskop"]}}).to_string())).await.unwrap();
+        let client_id = next(tab.next().await)["client_id"].as_u64().unwrap();
+        ai.send(Message::text(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "camera_snapshot", "arguments": {"max_width": 800}}}).to_string())).await.unwrap();
         let cmd = next(tab.next().await);
         assert_eq!(cmd["cmd"], "snapshot");
         assert_eq!(cmd["args"]["max_width"], 800);
