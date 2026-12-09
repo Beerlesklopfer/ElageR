@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
-  // A part as a window over the current page, zoomed to the full screen at first.
+  // A part as a window over the current page (1200px wide; the green light zooms it).
   // onclose decides; if the part is still set afterwards (unsaved changes kept), it stays open.
   // trail: where it was opened from (box / drawer / part), shown as the window's path.
   import PartDetail from '../views/PartDetail.svelte';
@@ -9,10 +9,10 @@
   import { t } from '../lib/i18n.svelte.js';
 
   let { id, onclose, onchange, trail = [] } = $props();
-  let zoomed = $state(true);
+  let zoomed = $state(false);
   const open = $derived(!!id);
-  // every part opens zoomed, even after the last one was made smaller
-  $effect(() => { if (!id) zoomed = true; });
+  // every part opens in window size, even after the last one was zoomed
+  $effect(() => { if (!id) zoomed = false; });
   function close() { if (id) onclose?.(); }
 </script>
 

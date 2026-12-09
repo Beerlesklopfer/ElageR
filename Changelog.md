@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Bauteil-Fenster in Fenstergröße (PR `feat/bauteilfenster`)
+
+- Ein Bauteil öffnet sich als Fenster (bis 1200 px breit) statt im Vollbild; die grüne Ampel oder ein Doppelklick auf die Titelleiste schaltet weiter auf Vollbild. Jedes Bauteil startet wieder in Fenstergröße.
+
 ### 2026-12-09 – Fenster im macOS-Stil, Kistenmaße, Schubladen-Fenster (PR `feat/kistenmasse`)
 
 - **Fenster als gemeinsame Komponente** (`Window.svelte`): Titelleiste mit Ampeln (Rot schließt, Grün schaltet Vollbild um, auch per Doppelklick auf die Titelleiste), Titel oder Pfad in der Mitte, an der Titelleiste verschiebbar. Fenster stapeln sich; Esc schließt nur das oberste. Alle Dialoge (Formulare, Buchen, Umlagern …) und das Bauteil-Popup laufen jetzt darüber.
