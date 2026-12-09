@@ -213,6 +213,17 @@ pub async fn lock_id_param(tx: &mut Tx) -> Result<()> {
     Ok(())
 }
 
+/// [`lock_id_param`] when an insert into `table` would need it (MySQL with
+/// manual IDs). Writers that lock other rows before such an insert take it
+/// first, as bookings do (stage 0 of the lock order, `Db::begin_stock`).
+pub async fn lock_id_param_for(tx: &mut Tx, table: &str) -> Result<()> {
+    let manual = tx.backend == Backend::MySql && tx.schema.table(table).and_then(|t| t.col("id")).is_some_and(|c| !c.auto);
+    if manual {
+        lock_id_param(tx).await?;
+    }
+    Ok(())
+}
+
 /// Checks that box (`kiste`) `id` exists and keeps it from being deleted
 /// until the transaction ends (share lock: PostgreSQL `FOR KEY SHARE`, MySQL
 /// `LOCK IN SHARE MODE`; SQLite holds the write lock anyway). Taken before a

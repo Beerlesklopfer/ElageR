@@ -737,7 +737,7 @@ pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
         data.shift_remove(k);
     }
     let mut tx = db.begin(&actor.user).await?;
-    id_lock_first(&mut tx).await?;
+    crud::lock_id_param_for(&mut tx, "projektpos").await?;
     // Bauteil_ID always follows the variant so EleLa's joins work; clearing the
     // variant clears the part as well.
     match data.get("bauteilvariante_id") {
@@ -774,19 +774,6 @@ pub async fn upsert_position(db: &Db, actor: &Actor, id: Option<i64>, mut data: 
     Ok(id)
 }
 
-/// MySQL with manual IDs: an insert of a position (new or a version copy)
-/// takes the `param` row lock. Take it before the variant's share lock, as
-/// bookings do (stage 0 of the lock order, see Db::begin_stock), so the two
-/// cannot deadlock.
-async fn id_lock_first(tx: &mut crate::db::Tx) -> Result<()> {
-    let manual = tx.backend == crate::db::Backend::MySql
-        && tx.schema.table("projektpos").and_then(|t| t.col("id")).is_some_and(|c| !c.auto);
-    if manual {
-        crud::lock_id_param(tx).await?;
-    }
-    Ok(())
-}
-
 /// Links BOM positions `ids` of project `project_id` to variant `variant_id`
 /// (and its part), or removes the link with `None`. All or nothing; positions
 /// already linked that way stay untouched. Returns the number changed.
@@ -798,7 +785,7 @@ pub async fn assign_positions(db: &Db, actor: &Actor, project_id: i64, ids: &[i6
     ids.sort_unstable();
     ids.dedup();
     let mut tx = db.begin(&actor.user).await?;
-    id_lock_first(&mut tx).await?;
+    crud::lock_id_param_for(&mut tx, "projektpos").await?;
     let part_id = match variant_id {
         Some(vid) => {
             let v = crud::lock_ref(&mut tx, "bauteilvariante", vid).await?.ok_or_else(|| not_found(format!("Variante #{vid} nicht gefunden")))?;

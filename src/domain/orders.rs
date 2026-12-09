@@ -211,6 +211,8 @@ pub async fn create(db: &Db, actor: &Actor, n: &NewOrder) -> Result<OrderCreated
         }
     }
     let mut tx = db.begin(&actor.user).await?;
+    // MySQL with manual IDs: the ID lock before the offers (lock order, see Db::begin_stock)
+    crud::lock_id_param_for(&mut tx, "bestellen").await?;
     // the chosen offers must still exist; the share lock keeps them until commit
     // (delete_supplier locks exclusively and then looks for order lines)
     for b in &best {
@@ -280,14 +282,14 @@ pub async fn change_line(db: &Db, actor: &Actor, id: i64, c: &LineChange) -> Res
         if !m.is_finite() || m <= 0.0 {
             return Err(invalid("Menge muss größer 0 sein"));
         }
-        if m < stored {
+        if m < stored - 1e-9 {
             return Err(conflict(format!("Bestellposition #{id}: {stored} VPE sind schon eingelagert, die Menge kann nicht kleiner werden")));
         }
         d.insert("menge".into(), Value::Float(m));
         // as receive does: with stock already stored the status follows the quantity
         let st = o.int("status");
         if c.status.is_none() && stored > 0.0 && matches!(st, Some(BEST_EINGELAGERT) | Some(BEST_TEILLIEFERUNG)) {
-            let new = if stored >= m { BEST_EINGELAGERT } else { BEST_TEILLIEFERUNG };
+            let new = if stored >= m - 1e-9 { BEST_EINGELAGERT } else { BEST_TEILLIEFERUNG };
             if Some(new) != st {
                 d.insert("status".into(), Value::Int(new));
                 d.insert("sdatum".into(), Value::Text(today().format("%Y-%m-%d").to_string()));
@@ -355,6 +357,14 @@ pub async fn change_line(db: &Db, actor: &Actor, id: i64, c: &LineChange) -> Res
         }
         d.insert("lief_mengevpe".into(), Value::Float(vpe));
         d.insert("uselief12".into(), Value::Int(1));
+        // a different pack size keeps the ordered pieces (rounded up to whole packs)
+        // unless a quantity is given as well
+        let old_vpe = o.float("lief1_mengevpe").or(o.float("lief_mengevpe")).filter(|v| *v > 0.0).unwrap_or(1.0);
+        if c.menge.is_none() && (old_vpe - vpe).abs() > 1e-9 {
+            let pieces = o.float("menge").unwrap_or(0.0) * old_vpe;
+            let packs = (pieces / vpe - 1e-9).ceil().max(1.0);
+            d.insert("menge".into(), Value::Float(packs));
+        }
         // supplier 2 of the same supplier would be a stale copy of the old offer
         if o.int("lief2_adr_id").is_some() && o.int("lief2_adr_id") == a.int("adr_id") {
             for k in ["lief2_adr_id", "lief2_bauteiladr_id", "lief2_bestellnr", "lief2_mengevpe", "lief2_epreis", "lief2_rabatt", "lief2_gpreis"] {
@@ -363,7 +373,7 @@ pub async fn change_line(db: &Db, actor: &Actor, id: i64, c: &LineChange) -> Res
             }
         }
     }
-    let menge = c.menge.or(o.float("menge")).unwrap_or(0.0);
+    let menge = d.get("menge").and_then(Value::as_f64).or(o.float("menge")).unwrap_or(0.0);
     for p in ["lief1_", "lief2_"] {
         if let Some(ep) = cur.float(&format!("{p}epreis")) {
             let rab = cur.float(&format!("{p}rabatt")).unwrap_or(0.0);
