@@ -313,6 +313,7 @@ pub fn router(state: Shared) -> Router {
         .route("/files/zip", get(files_zip))
         .route("/files/stored", get(files_stored))
         .route("/files/local", get(files_local))
+        .route("/ui/frame", post(ui_frame).layer(axum::extract::DefaultBodyLimit::max(crate::uihub::FRAME_MAX + 64 * 1024)))
         .route("/files/upload", post(files_upload).layer(axum::extract::DefaultBodyLimit::max(crate::files::UPLOAD_MAX + 64 * 1024)))
         .route("/files/model", get(files_model))
         .route("/files/sc", get(files_sc))
@@ -354,6 +355,23 @@ async fn ui_ws(State(st): State<Shared>, headers: HeaderMap, ws: axum::extract::
         return (StatusCode::FORBIDDEN, Json(json!({"error": "Fernsteuerung nur von der eigenen Oberfläche"}))).into_response();
     }
     ws.max_message_size(64 * 1024).on_upgrade(move |socket| crate::uihub::serve_tab(st, socket))
+}
+
+#[derive(Deserialize)]
+struct FrameQ {
+    /// The tab's client id (from its welcome message).
+    client: u64,
+    /// The snapshot command it answers.
+    cmd: u64,
+    /// The one-time key sent with that command.
+    key: String,
+}
+
+/// A camera picture (JPEG) a GUI tab took for the AI's `camera_snapshot`.
+async fn ui_frame(State(st): State<Shared>, Query(q): Query<FrameQ>, body: axum::body::Bytes) -> R<J> {
+    crate::uihub::allowed(&st).map_err(|e| DomainError::Conflict(e.into()))?;
+    st.ui.add_frame(q.client, q.cmd, &q.key, body.to_vec()).map_err(|e| DomainError::Invalid(e.into()))?;
+    Ok(ok())
 }
 
 async fn info(State(st): State<Shared>) -> R<J> {

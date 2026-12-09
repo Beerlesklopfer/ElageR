@@ -7,8 +7,9 @@ import { route, go, hasUnsaved } from './router.svelte.js';
 import { session } from './session.svelte.js';
 import { toast } from './toast.svelte.js';
 import { t } from './i18n.svelte.js';
+import { cameraNames, takePictures } from './camera.svelte.js';
 
-export const remote = $state({ connected: false, clientId: null, error: '', active: false });
+export const remote = $state({ connected: false, clientId: null, error: '', active: false, camera: false });
 // the global search watches this (ui_search)
 export const remoteSearch = $state({ text: '', n: 0 });
 
@@ -24,6 +25,8 @@ function where() {
     // an open dialog (part popup) is what the user sees
     title: (document.querySelector('dialog[open] h1, dialog[open] h2') ?? document.querySelector('main h1'))?.textContent?.trim() || '',
     visible: document.visibilityState === 'visible', focused: document.hasFocus(),
+    // cameras this tab shares (switched on in the settings)
+    cameras: cameraNames(),
   };
 }
 
@@ -68,7 +71,7 @@ async function run(m) {
   clearTimeout(activeTimer);
   activeTimer = setTimeout(() => (remote.active = false), 3000);
   try {
-    send({ type: 'result', id: m.id, ok: true, data: await exec(m.cmd, m.args || {}) });
+    send({ type: 'result', id: m.id, ok: true, data: await exec(m.cmd, m.args || {}, m.id) });
   } catch (e) {
     send({ type: 'result', id: m.id, ok: false, error: String(e?.message || e) });
   }
@@ -84,7 +87,7 @@ function busy() {
   return '';
 }
 
-async function exec(cmd, a) {
+async function exec(cmd, a, id) {
   switch (cmd) {
     case 'navigate': {
       const why = busy();
@@ -99,6 +102,20 @@ async function exec(cmd, a) {
       remoteSearch.text = String(a.text ?? '');
       remoteSearch.n++;
       return { shown: true };
+    }
+    case 'snapshot': {
+      // the pictures go over HTTP (too large for the WebSocket), then the answer follows
+      const pics = await takePictures(Number.isInteger(a.camera) ? a.camera : null, Number(a.max_width) || 1600);
+      const headers = { 'Content-Type': 'image/jpeg', 'X-ElageR-User': encodeURIComponent(session.user || '') };
+      if (session.token) headers['Authorization'] = `Bearer ${session.token}`;
+      const q = new URLSearchParams({ client: String(remote.clientId), cmd: String(id), key: String(a.key ?? '') });
+      for (const p of pics) {
+        const res = await fetch(`/api/ui/frame?${q}`, { method: 'POST', headers, body: p.blob });
+        if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `HTTP ${res.status}`);
+      }
+      remote.camera = true;
+      setTimeout(() => (remote.camera = false), 3000);
+      return { frames: pics.length, cameras: pics.map((p) => p.name) };
     }
     case 'notify':
       toast(t('remote.from_ai', { text: String(a.text ?? '') }), 'ok', 8000);

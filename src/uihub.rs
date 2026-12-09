@@ -8,6 +8,12 @@
 //! (`ui_*` in `mcp`) send it commands – go to a page, open a record, search,
 //! show a message – and wait for the tab's answer. Nothing here writes to the
 //! database: what the AI changes still goes through the checked domain functions.
+//!
+//! Cameras: a tab can share the cameras of the workstation it runs on (the user
+//! switches them on there). `snapshot` asks the tab for one picture per camera;
+//! the tab posts the JPEGs to `/api/ui/frame` (too large for a WebSocket message)
+//! and then answers the command. Only pictures for a pending `snapshot` command
+//! of that very tab are accepted.
 
 use axum::extract::ws::{Message, WebSocket};
 use serde_json::{json, Value as J};
@@ -22,6 +28,10 @@ pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest accepted message from a tab.
 pub const MAX_MESSAGE: usize = 64 * 1024;
+/// Largest camera picture accepted (JPEG).
+pub const FRAME_MAX: usize = 8 * 1024 * 1024;
+/// Pictures per snapshot (one per camera).
+pub const FRAMES_MAX: usize = 4;
 /// Tabs connected at once.
 const MAX_TABS: usize = 64;
 /// Messages queued for one tab; a tab that does not read gets no more commands.
@@ -51,6 +61,8 @@ struct Inner {
     clients: BTreeMap<u64, Client>,
     /// Command id → (client id, waiting caller).
     pending: HashMap<u64, (u64, oneshot::Sender<Answer>)>,
+    /// Snapshot command id → (client id, key, pictures posted so far).
+    frames: HashMap<u64, (u64, String, Vec<Vec<u8>>)>,
 }
 
 #[derive(Default)]
@@ -87,6 +99,29 @@ impl UiHub {
             if let Some((_, tx)) = g.pending.remove(&k) {
                 let _ = tx.send(Err("Die Oberfläche wurde geschlossen".into()));
             }
+            g.frames.remove(&k);
+        }
+    }
+
+    /// A picture the tab `client` took for its pending snapshot command `cmd`.
+    /// `key` is the one-time key sent with that command.
+    pub fn add_frame(&self, client: u64, cmd: u64, key: &str, jpeg: Vec<u8>) -> Result<(), &'static str> {
+        if jpeg.len() > FRAME_MAX {
+            return Err("Bild zu groß");
+        }
+        if !jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            return Err("kein JPEG");
+        }
+        let mut g = self.lock();
+        match g.frames.get_mut(&cmd) {
+            Some((c, k, v)) if *c == client && crate::api::constant_eq(k.as_bytes(), key.as_bytes()) => {
+                if v.len() >= FRAMES_MAX {
+                    return Err("zu viele Bilder");
+                }
+                v.push(jpeg);
+                Ok(())
+            }
+            _ => Err("kein offener Kamera-Auftrag dieser Oberfläche"),
         }
     }
 
@@ -131,12 +166,36 @@ impl UiHub {
     /// Sends `cmd` to tab `target`, by default to the visible tab used last
     /// (of `user`, if given), and waits for its answer.
     pub async fn command(&self, target: Option<u64>, user: Option<&str>, cmd: &str, args: J) -> anyhow::Result<J> {
+        Ok(self.command_inner(target, user, cmd, args, false).await?.0)
+    }
+
+    /// Pictures of the cameras a tab shares (by default the visible tab used last
+    /// that has a camera on): the tab's answer and one JPEG per camera.
+    pub async fn snapshot(&self, target: Option<u64>, user: Option<&str>, args: J) -> anyhow::Result<(J, Vec<Vec<u8>>)> {
+        let (answer, frames) = self.command_inner(target, user, "snapshot", args, true).await?;
+        if frames.is_empty() {
+            anyhow::bail!("Die Oberfläche hat kein Bild geliefert");
+        }
+        Ok((answer, frames))
+    }
+
+    async fn command_inner(&self, target: Option<u64>, user: Option<&str>, cmd: &str, args: J, camera: bool) -> anyhow::Result<(J, Vec<Vec<u8>>)> {
         let (rx, cmd_id) = {
             let mut g = self.lock();
             let client = match target {
                 Some(t) => g.clients.contains_key(&t).then_some(t).ok_or_else(|| {
                     anyhow::anyhow!("Oberfläche #{t} ist nicht verbunden – ui_status zeigt die verbundenen")
                 })?,
+                None if camera => g
+                    .clients
+                    .iter()
+                    .filter(|(_, c)| user.is_none_or(|u| c.user.eq_ignore_ascii_case(u)) && has_camera(&c.state))
+                    .max_by_key(|(_, c)| rank(c))
+                    .map(|(id, _)| *id)
+                    .ok_or_else(|| match user {
+                        Some(u) => anyhow::anyhow!("Keine Oberfläche von {u} mit eingeschalteter Kamera – in ElageR unter Einstellungen → Kamera einschalten"),
+                        None => anyhow::anyhow!("Keine Oberfläche mit eingeschalteter Kamera – in ElageR unter Einstellungen → Kamera einschalten"),
+                    })?,
                 None => g
                     .clients
                     .iter()
@@ -160,6 +219,12 @@ impl UiHub {
             g.next += 1;
             let cmd_id = g.next;
             let (tx, rx) = oneshot::channel();
+            // pictures come over HTTP: only with the key of this very command
+            let key = camera.then(|| uuid::Uuid::new_v4().simple().to_string());
+            let mut args = args;
+            if let (Some(k), Some(o)) = (&key, args.as_object_mut()) {
+                o.insert("key".into(), J::String(k.clone()));
+            }
             let msg = json!({"type": "cmd", "id": cmd_id, "cmd": cmd, "args": args}).to_string();
             let sent = g.clients.get(&client).map(|c| c.tx.try_send(msg));
             match sent {
@@ -168,19 +233,27 @@ impl UiHub {
                 _ => anyhow::bail!("Die Oberfläche #{client} ist nicht mehr erreichbar"),
             }
             g.pending.insert(cmd_id, (client, tx));
+            if let Some(k) = key {
+                g.frames.insert(cmd_id, (client, k, Vec::new()));
+            }
             (rx, cmd_id)
         };
-        // Removes the entry also when the caller is dropped mid-wait (MCP request cancelled).
+        // Removes the entries also when the caller is dropped mid-wait (MCP request cancelled).
         struct Forget<'a>(&'a UiHub, u64);
         impl Drop for Forget<'_> {
             fn drop(&mut self) {
-                self.0.lock().pending.remove(&self.1);
+                let mut g = self.0.lock();
+                g.pending.remove(&self.1);
+                g.frames.remove(&self.1);
             }
         }
         let _forget = Forget(self, cmd_id);
         let answer = tokio::time::timeout(ANSWER_TIMEOUT, rx).await;
         match answer {
-            Ok(Ok(Ok(v))) => Ok(v),
+            Ok(Ok(Ok(v))) => {
+                let frames = self.lock().frames.remove(&cmd_id).map(|(_, _, f)| f).unwrap_or_default();
+                Ok((v, frames))
+            }
             Ok(Ok(Err(e))) => Err(anyhow::anyhow!("Oberfläche: {e}")),
             Ok(Err(_)) => Err(anyhow::anyhow!("Die Oberfläche wurde geschlossen")),
             Err(_) => Err(anyhow::anyhow!("Die Oberfläche antwortet nicht (nach {} s)", ANSWER_TIMEOUT.as_secs())),
@@ -189,7 +262,7 @@ impl UiHub {
 }
 
 /// Fields a tab may report (state) or answer with (result).
-const TAB_FIELDS: &[&str] = &["view", "id", "sub", "query", "path", "title", "visible", "focused", "shown"];
+const TAB_FIELDS: &[&str] = &["view", "id", "sub", "query", "path", "title", "visible", "focused", "shown", "cameras", "frames"];
 
 /// What a tab says goes into the AI's context: only known fields with plain
 /// values, texts short and without control characters. A forged tab cannot
@@ -201,6 +274,13 @@ pub fn clean(v: &J) -> J {
         let val = match o.get(*k) {
             Some(J::String(t)) => J::String(t.chars().filter(|c| !c.is_control()).take(200).collect()),
             Some(x @ (J::Number(_) | J::Bool(_))) => x.clone(),
+            // shared cameras: up to four short names
+            Some(J::Array(a)) if *k == "cameras" => J::Array(
+                a.iter()
+                    .take(FRAMES_MAX)
+                    .filter_map(|c| c.as_str().map(|t| J::String(t.chars().filter(|c| !c.is_control()).take(60).collect())))
+                    .collect(),
+            ),
             // the page's query parameters: flat text pairs only
             Some(J::Object(q)) if *k == "query" => J::Object(
                 q.iter()
@@ -221,6 +301,10 @@ pub fn clean(v: &J) -> J {
         out.insert((*k).to_string(), val);
     }
     J::Object(out)
+}
+
+fn has_camera(state: &J) -> bool {
+    state.get("cameras").and_then(J::as_array).is_some_and(|a| !a.is_empty())
 }
 
 fn is_visible(state: &J) -> bool {
@@ -370,5 +454,36 @@ mod tests {
         assert!(hub.command(None, Some("carl"), "notify", json!({})).await.unwrap_err().to_string().contains("von carl"));
         assert_eq!(hub.list(None).len(), 2);
         hub.unregister(hidden);
+    }
+
+    #[tokio::test]
+    async fn snapshot_takes_frames_of_the_camera_tab_only() {
+        let hub = std::sync::Arc::new(UiHub::default());
+        let (plain, _rx_p) = hub.register("anna", json!({"view": "parts", "visible": true})).unwrap();
+        assert!(hub.snapshot(None, Some("anna"), json!({})).await.unwrap_err().to_string().contains("Kamera"));
+        let (cam, mut rx_c) = hub.register("anna", clean(&json!({"view": "parts", "visible": false, "cameras": ["Logitech C920", 5, "x\u{7}y"]}))).unwrap();
+        assert_eq!(hub.list(None).iter().find(|c| c["client_id"] == cam).unwrap()["state"]["cameras"], json!(["Logitech C920", "xy"]));
+        let h = hub.clone();
+        // the camera tab is chosen although the other one is visible
+        let call = tokio::spawn(async move { h.snapshot(None, Some("anna"), json!({})).await });
+        let m: J = serde_json::from_str(&rx_c.recv().await.unwrap()).unwrap();
+        assert_eq!(m["cmd"], "snapshot");
+        let cmd = m["id"].as_u64().unwrap();
+        let key = m["args"]["key"].as_str().unwrap().to_string();
+        assert_eq!(key.len(), 32);
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2];
+        assert!(hub.add_frame(plain, cmd, &key, jpeg.clone()).is_err(), "only the asked tab");
+        assert!(hub.add_frame(cam, cmd, &key, b"\x89PNG".to_vec()).is_err(), "JPEG only");
+        assert!(hub.add_frame(cam, cmd + 99, &key, jpeg.clone()).is_err(), "no such command");
+        assert!(hub.add_frame(cam, cmd, "0123456789abcdef0123456789abcdef", jpeg.clone()).is_err(), "wrong key");
+        for _ in 0..FRAMES_MAX {
+            hub.add_frame(cam, cmd, &key, jpeg.clone()).unwrap();
+        }
+        assert!(hub.add_frame(cam, cmd, &key, jpeg.clone()).is_err(), "at most one per camera");
+        hub.resolve(cam, cmd, Ok(json!({"frames": 4})));
+        let (answer, frames) = call.await.unwrap().unwrap();
+        assert_eq!((answer["frames"].as_u64(), frames.len()), (Some(4), FRAMES_MAX));
+        // finished: no more pictures for that command
+        assert!(hub.add_frame(cam, cmd, &key, jpeg).is_err());
     }
 }
