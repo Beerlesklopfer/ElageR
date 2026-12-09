@@ -185,10 +185,11 @@
 
 <style>
   .layout { display: grid; grid-template-columns: 300px 1fr; height: 100%; min-height: 0; }
-  .boxes { display: grid; grid-template-rows: auto 1fr; min-height: 0; border-right: 1px solid var(--line); background: var(--silk); }
+  .boxes { display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; overflow: hidden; border-right: 1px solid var(--line); background: var(--silk); }
   .tools { display: flex; gap: var(--s2); padding: var(--s3); border-bottom: 1px solid var(--line); }
+  .tools input { min-width: 0; }
   .loc { font-size: 0.84rem; color: var(--ink-3); padding: var(--s3) var(--s3) var(--s1); font-weight: 700; }
-  .boxrow { display: flex; width: 100%; gap: var(--s2); align-items: baseline; text-align: left; border: 0; background: none; padding: 6px var(--s3); cursor: pointer; border-left: 3px solid transparent; }
+  .boxrow { display: flex; width: 100%; gap: var(--s2); align-items: baseline; text-align: left; border: 0; background: none; padding: 6px var(--s3); cursor: pointer; border-left: 3px solid transparent; white-space: normal; overflow-wrap: anywhere; }
   .boxrow:hover { background: #eef2f0; }
   .boxrow.sel { background: var(--copper-tint); border-left-color: var(--copper); }
   .content { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }

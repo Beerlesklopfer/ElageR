@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Lager: Kistenliste bleibt in ihrer Spalte (PR `fix/lager-kistenliste`)
+
+- Die Kistenliste wuchs auf die Mindestbreite von Filterfeld und „Neue Kiste“ über ihre 300 px hinaus; die Eintragszahlen ragten dadurch in den Bereich der Fächer, lange Kistennamen brachen nicht um. Die Spalte ist jetzt fest begrenzt, das Filterfeld schrumpft mit, Namen brechen um.
+
 ### 2026-12-09 – Angebote und Bestellzeilen über die KI ändern (PR `feat/mcp-angebote-bestellungen`)
 
 - `update_supplier_offer`: Bestellnummer, Preis je VPE, VPE, Staffel „ab“ und Bemerkung eines Lieferantenangebots ändern (`null`/leer löscht Bestellnummer oder Bemerkung).
