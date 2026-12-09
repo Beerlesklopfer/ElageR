@@ -598,7 +598,7 @@ export default {
   'labels.outline': "imprimir contorno",
   'labels.dense': 'Intensidad de impresión',
   'labels.dense_short': 'intenso',
-  'labels.dense_hint': 'Vacío = automático: nivel 2 para cartón o para recortar, si no normal',
+  'labels.dense_hint': 'Vacío = automático: nivel 3 para cartón o para recortar, si no normal',
   'labels.dense_0': 'normal',
   'labels.dense_1': '1 – cada punto calentado dos veces',
   'labels.dense_2': '2 – además trazos 1 punto más anchos',

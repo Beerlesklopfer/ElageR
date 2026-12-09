@@ -598,7 +598,7 @@ export default {
   'labels.outline': "Umriss drucken",
   'labels.dense': 'Druckstärke',
   'labels.dense_short': 'kräftig',
-  'labels.dense_hint': 'Leer = automatisch: Stufe 2 bei Karton oder zum Ausschneiden, sonst normal',
+  'labels.dense_hint': 'Leer = automatisch: Stufe 3 bei Karton oder zum Ausschneiden, sonst normal',
   'labels.dense_0': 'normal',
   'labels.dense_1': '1 – jede Stelle doppelt geheizt',
   'labels.dense_2': '2 – zusätzlich Striche 1 Punkt breiter',

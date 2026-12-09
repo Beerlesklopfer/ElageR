@@ -598,7 +598,7 @@ export default {
   'labels.outline': "print outline",
   'labels.dense': 'Print strength',
   'labels.dense_short': 'dark',
-  'labels.dense_hint': 'Empty = automatic: level 2 for cardboard or cut-out labels, else normal',
+  'labels.dense_hint': 'Empty = automatic: level 3 for cardboard or cut-out labels, else normal',
   'labels.dense_0': 'normal',
   'labels.dense_1': '1 – every spot heated twice',
   'labels.dense_2': '2 – also strokes 1 dot wider',

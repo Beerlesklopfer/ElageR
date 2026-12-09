@@ -598,7 +598,7 @@ export default {
   'labels.outline': "imprimer le contour",
   'labels.dense': "Intensité d'impression",
   'labels.dense_short': 'foncé',
-  'labels.dense_hint': 'Vide = automatique : niveau 2 pour carton ou à découper, sinon normal',
+  'labels.dense_hint': 'Vide = automatique : niveau 3 pour carton ou à découper, sinon normal',
   'labels.dense_0': 'normale',
   'labels.dense_1': '1 – chaque point chauffé deux fois',
   'labels.dense_2': "2 – en plus traits plus larges d'1 point",

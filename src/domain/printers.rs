@@ -1262,13 +1262,13 @@ pub struct PrintRequest {
 
 /// How dark the medium is printed (its setting `kraeftig`): 0 normal; 1 every
 /// spot heated twice (QL high resolution, rows doubled); 2 and 3 also strokes
-/// 1 or 2 dots thicker on every side. Unset: 2 for cardboard and media to be
-/// cut out, else 0.
+/// 1 or 2 dots thicker on every side. Unset: 3 for cardboard and media to be
+/// cut out (tried on DK-N55224 at the QL-720NW), else 0.
 fn dense_print(medium: &Row) -> u32 {
     match medium.get("kraeftig").and_then(Value::as_i64) {
         Some(k) => k.clamp(0, 3) as u32,
         None if text(medium, "material").is_some_and(|m| m.to_lowercase().contains("karton"))
-            || medium.get("ausschneiden").and_then(Value::as_i64) == Some(1) => 2,
+            || medium.get("ausschneiden").and_then(Value::as_i64) == Some(1) => 3,
         None => 0,
     }
 }
@@ -1549,14 +1549,14 @@ mod tests {
         }
         // the cardboard roll prints dark by its own setting
         let karton = rows.iter().find(|r| r.get("bezeichnung").and_then(Value::to_text).as_deref() == Some("DK-N55224")).unwrap();
-        assert_eq!(karton.get("kraeftig").and_then(Value::as_i64), Some(2));
+        assert_eq!(karton.get("kraeftig").and_then(Value::as_i64), Some(3));
         let row = |k: Value, material: &str| -> Row {
             let mut r = Row::new();
             r.insert("kraeftig".into(), k);
             r.insert("material".into(), Value::Text(material.into()));
             r
         };
-        assert_eq!(dense_print(&row(Value::Null, "Karton")), 2);
+        assert_eq!(dense_print(&row(Value::Null, "Karton")), 3);
         assert_eq!(dense_print(&row(Value::Null, "Papier")), 0);
         assert_eq!(dense_print(&row(Value::Int(0), "Karton")), 0);
         assert_eq!(dense_print(&row(Value::Int(1), "Papier")), 1);
