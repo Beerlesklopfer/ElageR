@@ -496,11 +496,13 @@ struct NewEntry {
     lagernr: Option<String>,
     #[serde(default)]
     mengemin: Option<f64>,
+    #[serde(default)]
+    bezeichnung: Option<String>,
 }
 
 /// Empty storage place for a variant (no booking).
 async fn create_stock_entry(State(st): State<Shared>, User(a): User, Json(b): Json<NewEntry>) -> R<J> {
-    let id = stock::create_entry(&st.db, &a, b.variante_id, b.kiste_id, b.lagernr, b.mengemin).await?;
+    let id = stock::create_entry(&st.db, &a, b.variante_id, b.kiste_id, b.lagernr, b.mengemin, b.bezeichnung).await?;
     Ok(Json(json!({"id": id})))
 }
 

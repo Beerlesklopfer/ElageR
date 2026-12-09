@@ -151,16 +151,28 @@
     { key: 'variante_id', label: t('variant.name'), type: 'select', options: variantOpts, numeric: true, required: true },
     { key: 'kiste_id', label: t('storage.box'), type: 'select', options: opts(lookups.boxes), numeric: true, required: true },
     { key: 'lagernr', label: t('storage.compartment') },
+    { key: 'bezeichnung', label: t('storage.content_label'), hint: t('storage.content_label_hint') },
     { key: 'mengemin', label: t('storage.minimum'), type: 'number' },
   ]);
+  const bwareOpts = Array.from({ length: 7 }, (_, i) => ({ value: i, label: codeText('bware', i) }));
   const entryFields = $derived([
+    { key: 'kiste_id', label: t('storage.box'), type: 'select', options: opts(lookups.boxes), numeric: true },
     { key: 'lagernr', label: t('storage.compartment') },
-    { key: 'bezeichnung', label: t('common.name') },
+    { key: 'bezeichnung', label: t('storage.content_label'), hint: t('storage.content_label_hint'), wide: true },
     { key: 'lagerposx', label: t('storage.pos_x'), type: 'int' },
     { key: 'lagerposy', label: t('storage.pos_y'), type: 'int' },
     { key: 'lagerposz', label: t('storage.pos_z'), type: 'int' },
-    { key: 'barcode', label: t('variant.barcode') },
+    { key: 'mengeres', label: t('storage.reserved'), type: 'number' },
+    { key: 'mengev', label: t('storage.qty_v'), type: 'number' },
     { key: 'mengemin', label: t('storage.minimum'), type: 'number' },
+    { key: 'status', label: t('common.status'), type: 'int', hint: t('storage.status_hint') },
+    { key: 'einzel', label: t('storage.single'), type: 'checkbox' },
+    { key: 'reserviertd', label: t('storage.reserved_date'), type: 'date' },
+    { key: 'haltbar', label: t('storage.best_before'), type: 'date' },
+    { key: 'bware', label: t('storage.bware'), type: 'select', options: bwareOpts, numeric: true },
+    { key: 'gewicht', label: t('storage.weight'), type: 'number' },
+    { key: 'barcode', label: t('variant.barcode') },
+    { key: 'info', label: t('common.info'), wide: true },
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
   ]);
 

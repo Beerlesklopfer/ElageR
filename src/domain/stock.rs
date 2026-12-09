@@ -39,6 +39,61 @@ pub struct BookingResult {
     pub menge_nachher: f64,
 }
 
+/// Readable name of box `kid` for messages: „Allit Sorter 3“ (or `#id`).
+async fn box_name(tx: &mut Tx, kid: Option<i64>) -> String {
+    let Some(k) = kid else { return "ohne Kiste".into() };
+    let name = tx
+        .query("SELECT Bezeichnung AS name FROM kiste WHERE ID = ?", &[Value::Int(k)])
+        .await
+        .ok()
+        .and_then(|r| r.first().and_then(|r| r.text("name")));
+    match name {
+        Some(n) => format!("Kiste „{n}“"),
+        None => format!("Kiste #{k}"),
+    }
+}
+
+/// „Kiste „Allit Sorter 3“, Fach 16 (10 µF)“: box, compartment and its content
+/// label (`bauteilkiste.Bezeichnung`, EleLa's label of the place).
+async fn place_text(tx: &mut Tx, kid: Option<i64>, fach: &Option<String>, label: Option<String>) -> String {
+    let mut s = box_name(tx, kid).await;
+    if let Some(f) = fach {
+        s.push_str(&format!(", Fach {f}"));
+    }
+    if let Some(l) = label.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()) {
+        s.push_str(&format!(" ({l})"));
+    }
+    s
+}
+
+/// Readable name of variant `vid`: „10µF“ D4.0mm (or `#id`).
+async fn variant_name(tx: &mut Tx, vid: i64) -> String {
+    let row = tx
+        .query(
+            "SELECT b.Bezeichnung AS teil, v.Bezeichnung AS var, g.Bezeichnung AS geh FROM bauteilvariante v \
+             JOIN bauteil b ON b.ID = v.Bauteil_ID LEFT JOIN gehause g ON g.ID = v.Gehause_ID WHERE v.ID = ?",
+            &[Value::Int(vid)],
+        )
+        .await
+        .ok()
+        .and_then(|r| r.into_iter().next());
+    let Some(r) = row else { return format!("Variante #{vid}") };
+    let mut s = format!("„{}“", r.text("teil").unwrap_or_default());
+    for k in ["var", "geh"] {
+        if let Some(x) = r.text(k).filter(|x| !x.trim().is_empty()) {
+            s.push(' ');
+            s.push_str(x.trim());
+        }
+    }
+    s
+}
+
+/// Text of a storage entry for messages: `#id Kiste „…“, Fach … (…)`.
+async fn entry_text(tx: &mut Tx, e: &Row) -> String {
+    let p = place_text(tx, e.int("kiste_id"), &norm_fach(e.text("lagernr")), e.text("bezeichnung")).await;
+    format!("#{} {p}", e.int("id").unwrap_or(0))
+}
+
 /// Findet (oder legt an) den Lagereintrag, auf den gebucht wird, und liefert
 /// seine ID. Lock order everywhere: bestellen → bauteilvariante → bauteilkiste
 /// (ascending ID), so transactions locking several rows cannot deadlock.
@@ -80,9 +135,13 @@ async fn resolve_entry(tx: &mut Tx, b: &Booking) -> Result<i64> {
         1 => Ok(entries[0].int("id").unwrap_or(0)),
         0 => {
             if b.delta < 0.0 {
+                let wo = match b.kiste_id {
+                    Some(k) => format!(" in {}", box_name(tx, Some(k)).await),
+                    None => String::new(),
+                };
                 return Err(conflict(format!(
-                    "Variante #{vid} hat keinen Lagereintrag{} – Entnahme nicht möglich",
-                    b.kiste_id.map(|k| format!(" in Kiste #{k}")).unwrap_or_default()
+                    "{} hat keinen Lagerplatz{wo} – Entnahme nicht möglich",
+                    variant_name(tx, vid).await
                 )));
             }
             if !b.anlegen && b.kiste_id.is_none() {
@@ -101,21 +160,14 @@ async fn resolve_entry(tx: &mut Tx, b: &Booking) -> Result<i64> {
             crud::insert(tx, "bauteilkiste", &d).await
         }
         n => {
-            let list: Vec<String> = entries
-                .iter()
-                .map(|e| {
-                    format!(
-                        "#{} (Kiste {}, Fach {}, Menge {})",
-                        e.int("id").unwrap_or(0),
-                        e.int("kiste_id").map(|k| k.to_string()).unwrap_or("-".into()),
-                        e.text("lagernr").unwrap_or("-".into()),
-                        e.float("menge").unwrap_or(0.0)
-                    )
-                })
-                .collect();
+            let mut list = Vec::new();
+            for e in &entries {
+                list.push(format!("{}, Menge {}", entry_text(tx, e).await, e.float("menge").unwrap_or(0.0)));
+            }
             Err(invalid(format!(
-                "Variante #{vid} liegt an {n} Lagerplätzen – bitte bauteilkiste_id wählen: {}",
-                list.join(", ")
+                "{} liegt an {n} Lagerplätzen – bitte Lagerplatz (bauteilkiste_id) wählen: {}",
+                variant_name(tx, vid).await,
+                list.join("; ")
             )))
         }
     }
@@ -143,7 +195,8 @@ pub async fn book_in_tx(tx: &mut Tx, actor: &Actor, b: &Booking) -> Result<Booki
     let nachher = vorher + b.delta;
     if nachher < -1e-9 {
         return Err(conflict(format!(
-            "Nicht genug Bestand in Lagereintrag #{kid}: vorhanden {vorher}, Entnahme {}",
+            "Nicht genug Bestand in {}: vorhanden {vorher}, Entnahme {}",
+            entry_text(tx, &entry).await,
             -b.delta
         )));
     }
@@ -302,11 +355,13 @@ async fn place_taken(tx: &mut Tx, vid: i64, kid: i64, fach: &Option<String>, exc
         .and_then(|e| e.int("id")))
 }
 
-fn place_conflict(vid: i64, kid: i64, fach: &Option<String>, other: i64) -> anyhow::Error {
-    conflict(format!(
-        "Variante #{vid} hat in Kiste #{kid}{} schon den Lagereintrag #{other}",
-        fach.as_ref().map(|f| format!(", Fach {f}")).unwrap_or_default(),
-    ))
+async fn place_conflict(tx: &mut Tx, vid: i64, kid: i64, fach: &Option<String>, other: i64) -> anyhow::Error {
+    let label = match crud::get_tx(tx, "bauteilkiste", other).await {
+        Ok(Some(e)) => e.text("bezeichnung"),
+        _ => None,
+    };
+    let wo = place_text(tx, Some(kid), fach, label).await;
+    conflict(format!("{} hat in {wo} schon einen Lagerplatz (#{other})", variant_name(tx, vid).await))
 }
 
 fn check_fach_len(tx: &Tx, fach: &Option<String>) -> Result<()> {
@@ -328,8 +383,9 @@ pub async fn create_entry(
     kiste_id: i64,
     lagernr: Option<String>,
     mengemin: Option<f64>,
+    bezeichnung: Option<String>,
 ) -> Result<i64> {
-    retrying(|| create_entry_once(db, actor, variante_id, kiste_id, lagernr.clone(), mengemin)).await
+    retrying(|| create_entry_once(db, actor, variante_id, kiste_id, lagernr.clone(), mengemin, bezeichnung.clone())).await
 }
 
 async fn create_entry_once(
@@ -339,8 +395,10 @@ async fn create_entry_once(
     kiste_id: i64,
     lagernr: Option<String>,
     mengemin: Option<f64>,
+    bezeichnung: Option<String>,
 ) -> Result<i64> {
     let lagernr = norm_fach(lagernr);
+    let bezeichnung = norm_fach(bezeichnung);
     if let Some(m) = mengemin {
         if !m.is_finite() || m < 0.0 {
             return Err(invalid("Mindestmenge muss eine Zahl ≥ 0 sein"));
@@ -354,7 +412,7 @@ async fn create_entry_once(
     crud::lock_box(&mut tx, kiste_id).await?;
     check_fach_len(&tx, &lagernr)?;
     if let Some(other) = place_taken(&mut tx, variante_id, kiste_id, &lagernr, None).await? {
-        return Err(place_conflict(variante_id, kiste_id, &lagernr, other));
+        return Err(place_conflict(&mut tx, variante_id, kiste_id, &lagernr, other).await);
     }
     let fach = lagernr.as_ref().map(|s| Value::Text(s.clone()));
     let mut d = crate::data! {
@@ -369,6 +427,13 @@ async fn create_entry_once(
     }
     if let Some(m) = mengemin {
         d.insert("mengemin".into(), Value::Float(m));
+    }
+    if let Some(b) = bezeichnung {
+        let v = Value::Text(b);
+        if let Some((_, max)) = super::misc::too_long(&tx.schema, "bauteilkiste", "bezeichnung", &v) {
+            return Err(invalid(format!("Inhalt: höchstens {max} Zeichen")));
+        }
+        d.insert("bezeichnung".into(), v);
     }
     let id = crud::insert(&mut tx, "bauteilkiste", &d).await?;
     tx.commit().await?;
@@ -437,9 +502,20 @@ async fn transfer_once(
             0 => None,
             1 => Some(in_box[0]),
             _ => {
+                let mut faecher = Vec::new();
+                for e in &in_box {
+                    let f = norm_fach(e.text("lagernr")).unwrap_or_else(|| "ohne Fach".into());
+                    faecher.push(match e.text("bezeichnung").map(|l| l.trim().to_string()).filter(|l| !l.is_empty()) {
+                        Some(l) => format!("{f} ({l})"),
+                        None => f,
+                    });
+                }
                 return Err(invalid(format!(
-                    "Variante #{vid} liegt in Kiste #{nach_kiste_id} in mehreren Fächern – bitte Zielfach angeben"
-                )))
+                    "{} liegt in {} in mehreren Fächern ({}) – bitte Zielfach angeben",
+                    variant_name(&mut tx, vid).await,
+                    box_name(&mut tx, Some(nach_kiste_id)).await,
+                    faecher.join(", ")
+                )));
             }
         },
     };
@@ -460,19 +536,22 @@ async fn transfer_once(
                 "menge" => 0.0,
                 "status" => 0,
             };
-            if let Some(l) = nach_lagernr {
-                d.insert("lagernr".into(), Value::Text(l));
+            if let Some(l) = &nach_lagernr {
+                d.insert("lagernr".into(), Value::Text(l.clone()));
             }
             crud::insert(&mut tx, "bauteilkiste", &d).await?
         }
     };
+    // journal texts without the content label: Grund holds 200 characters
+    let quell_text = place_text(&mut tx, src.int("kiste_id"), &norm_fach(src.text("lagernr")), None).await;
+    let ziel_text = place_text(&mut tx, Some(nach_kiste_id), &nach_lagernr, None).await;
     let a = book_in_tx(
         &mut tx,
         actor,
         &Booking {
             bauteilkiste_id: Some(von_bauteilkiste_id),
             delta: -menge,
-            reason: Some(format!("Umlagerung nach Kiste #{nach_kiste_id}")),
+            reason: Some(format!("Umlagerung nach {ziel_text}")),
             ..Default::default()
         },
     )
@@ -483,7 +562,7 @@ async fn transfer_once(
         &Booking {
             bauteilkiste_id: Some(target_id),
             delta: menge,
-            reason: Some(format!("Umlagerung von Lagereintrag #{von_bauteilkiste_id}")),
+            reason: Some(format!("Umlagerung von {quell_text}")),
             ..Default::default()
         },
     )
@@ -504,6 +583,22 @@ pub async fn update_entry(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Re
             "Variante/Bauteil eines Lagereintrags lassen sich nicht ändern – Bestand umbuchen \
              und einen neuen Lagereintrag anlegen",
         ));
+    }
+    if let Some(v) = data.get("mengemin") {
+        let ok = match v {
+            Value::Null | Value::NullOf(_) => true,
+            Value::Text(t) if t.trim().is_empty() => true,
+            _ => v.as_f64().is_some_and(|m| m.is_finite() && m >= 0.0),
+        };
+        if !ok {
+            return Err(invalid("Mindestmenge muss eine Zahl ≥ 0 sein"));
+        }
+    }
+    {
+        let schema = db.schema().await;
+        if let Some((col, max)) = data.iter().find_map(|(k, v)| super::misc::too_long(&schema, "bauteilkiste", k, v)) {
+            return Err(invalid(format!("{col}: höchstens {max} Zeichen")));
+        }
     }
     if !data.contains_key("kiste_id") && !data.contains_key("lagernr") {
         let mut tx = db.begin(&actor.user).await?;
@@ -555,7 +650,7 @@ async fn update_place_once(db: &Db, actor: &Actor, id: i64, mut data: Data) -> R
         let moved = Some(k) != entry.int("kiste_id") || fach != norm_fach(entry.text("lagernr"));
         if let (true, Some(vid)) = (moved, entry.int("bauteilvariante_id")) {
             if let Some(other) = place_taken(&mut tx, vid, k, &fach, Some(id)).await? {
-                return Err(place_conflict(vid, k, &fach, other));
+                return Err(place_conflict(&mut tx, vid, k, &fach, other).await);
             }
         }
     }
@@ -1024,7 +1119,7 @@ mod tests {
         let r = results(tasks).await;
         let mut p = Vec::new();
         // A transfer may legitimately find A empty (productions took from it).
-        unexpected(&tag, &r, &["Nicht genug Bestand in Lagereintrag"], &mut p);
+        unexpected(&tag, &r, &["Nicht genug Bestand in"], &mut p);
         for (i, x) in r.iter().enumerate() {
             if i.is_multiple_of(2) && x.is_err() {
                 p.push(format!("{tag}: production {i} failed: {}", x.as_ref().err().unwrap()));
@@ -1549,26 +1644,27 @@ mod entry_tests {
         let kiste = crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Sorter 3"}).await.unwrap();
         tx.commit().await.unwrap();
 
-        let id = create_entry(&db, &a, var, kiste, Some(" 16 ".into()), Some(5.0)).await.unwrap();
+        let id = create_entry(&db, &a, var, kiste, Some(" 16 ".into()), Some(5.0), Some(" 10 µF ".into())).await.unwrap();
         let e = crud::get(&db, "bauteilkiste", id).await.unwrap().unwrap();
         assert_eq!(e.int("bauteil_id"), Some(part));
         assert_eq!(e.int("kiste_id"), Some(kiste));
         assert_eq!(e.text("lagernr").as_deref(), Some("16"));
         assert_eq!(e.float("menge"), Some(0.0));
         assert_eq!(e.float("mengemin"), Some(5.0));
+        assert_eq!(e.text("bezeichnung").as_deref(), Some("10 µF"));
         // no journal row
         let n = db.query("SELECT COUNT(*) AS n FROM bauteilbewegung", &[]).await.unwrap();
         assert_eq!(n[0].int("n"), Some(0));
 
         // same variant, box and compartment: refused; other compartment: fine
-        assert!(create_entry(&db, &a, var, kiste, Some("16".into()), None).await.is_err());
-        assert!(create_entry(&db, &a, var, kiste, Some("17".into()), None).await.is_ok());
+        assert!(create_entry(&db, &a, var, kiste, Some("16".into()), None, None).await.is_err());
+        assert!(create_entry(&db, &a, var, kiste, Some("17".into()), None, None).await.is_ok());
         // unknown variant / box, negative minimum
-        assert!(create_entry(&db, &a, 999_999, kiste, None, None).await.is_err());
-        assert!(create_entry(&db, &a, var, 999_999, None, None).await.is_err());
-        assert!(create_entry(&db, &a, var, kiste, Some("18".into()), Some(-1.0)).await.is_err());
+        assert!(create_entry(&db, &a, 999_999, kiste, None, None, None).await.is_err());
+        assert!(create_entry(&db, &a, var, 999_999, None, None, None).await.is_err());
+        assert!(create_entry(&db, &a, var, kiste, Some("18".into()), Some(-1.0), None).await.is_err());
         // booking into the box picks the one place without compartment
-        let plain = create_entry(&db, &a, var, kiste, None, None).await.unwrap();
+        let plain = create_entry(&db, &a, var, kiste, None, None, None).await.unwrap();
         let r = book(&db, &a, &Booking { variante_id: Some(var), kiste_id: Some(kiste), delta: 2.0, ..Default::default() }).await.unwrap();
         assert_eq!(r.bauteilkiste_id, plain);
         // the new entry takes bookings
@@ -1594,14 +1690,20 @@ mod entry_tests {
                 (e.int("kiste_id"), e.text("lagernr"))
             }
         };
-        let e16 = create_entry(&db, &a, var, k1, Some("16".into()), None).await.unwrap();
-        let e17 = create_entry(&db, &a, var, k1, Some("17".into()), None).await.unwrap();
+        let e16 = create_entry(&db, &a, var, k1, Some("16".into()), None, None).await.unwrap();
+        let e17 = create_entry(&db, &a, var, k1, Some("17".into()), None, None).await.unwrap();
         book(&db, &a, &Booking { bauteilkiste_id: Some(e16), delta: 10.0, ..Default::default() }).await.unwrap();
 
-        // update: onto an occupied compartment (also untrimmed) is refused
-        assert!(update_entry(&db, &a, e17, data! {"lagernr" => " 16"}).await.is_err());
+        // update: onto an occupied compartment (also untrimmed) is refused,
+        // the message names box, compartment and its content label
+        update_entry(&db, &a, e16, data! {"bezeichnung" => "Elkos 47 µF"}).await.unwrap();
+        let err = update_entry(&db, &a, e17, data! {"lagernr" => " 16"}).await.unwrap_err().to_string();
+        assert_eq!(err, format!("„47µF“ hat in Kiste „Sorter 3“, Fach 16 (Elkos 47 µF) schon einen Lagerplatz (#{e16})"));
         // unchanged place and other fields pass; the compartment is stored trimmed
         update_entry(&db, &a, e17, data! {"lagernr" => "17", "mengemin" => 2.0}).await.unwrap();
+        assert!(update_entry(&db, &a, e17, data! {"mengemin" => -1.0}).await.is_err());
+        assert!(update_entry(&db, &a, e17, data! {"mengemin" => "zehn"}).await.is_err());
+        assert!(update_entry(&db, &a, e17, data! {"bezeichnung" => "x".repeat(101)}).await.is_err());
         update_entry(&db, &a, e17, data! {"lagernr" => " 18 "}).await.unwrap();
         assert_eq!(fach(e17).await, (Some(k1), Some("18".into())));
         // into another box with the same compartment is fine
@@ -1621,7 +1723,7 @@ mod entry_tests {
         // no compartment, two places with compartments in the target box: ask
         assert!(transfer(&db, &a, e16, k2, 1.0, None).await.is_err());
         // also when the source is one of them (dialog default: own box, empty compartment)
-        let _e19 = create_entry(&db, &a, var, k1, Some("19".into()), None).await.unwrap();
+        let _e19 = create_entry(&db, &a, var, k1, Some("19".into()), None, None).await.unwrap();
         assert!(transfer(&db, &a, e16, k1, 1.0, None).await.is_err());
         // the source as only place of the box, no compartment: same place
         let k3 = {
@@ -1630,7 +1732,7 @@ mod entry_tests {
             tx.commit().await.unwrap();
             k
         };
-        let solo = create_entry(&db, &a, var, k3, Some("5".into()), None).await.unwrap();
+        let solo = create_entry(&db, &a, var, k3, Some("5".into()), None, None).await.unwrap();
         book(&db, &a, &Booking { bauteilkiste_id: Some(solo), delta: 2.0, ..Default::default() }).await.unwrap();
         assert!(transfer(&db, &a, solo, k3, 1.0, None).await.is_err());
         // EleLa duplicates "9" / "9 " are merged by transferring onto the other one

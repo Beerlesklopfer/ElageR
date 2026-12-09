@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Fachbezeichnung, Kistenbild, alle EleLa-Felder von Kiste und Lagerplatz (PR `feat/fach-bezeichnung`)
+
+- **Fachbezeichnung** (EleLa `bauteilkiste.Bezeichnung`, Inhaltsetikett des Fachs, z. B. „low noise OpAmps“): in den Dialogen „Lagerplatz anlegen“ und Lagerplatz-Einstellungen als „Inhalt (Etikett)“, in der Kistenansicht unter der Fachnummer. KI: `create_storage_place` mit `label`, neues Werkzeug `update_storage_place` (Kiste, Fach, Inhalt, Mindestmenge, Info, Bemerkung; 64 Werkzeuge). Grundlage für den Etikettendruck.
+- **Kistenbild** (EleLa `kiste.Foto_ID`): in der Kistenansicht neben dem Namen, Bilder der Kiste dort hinzufügen und als Hauptbild wählen.
+- **Alle EleLa-Felder**: Kiste zusätzlich Pos. X/Y, Status, Handbuch, Info. Lagerplatz zusätzlich Kiste (umlagern des ganzen Platzes, mit Fachprüfung), Reserviert, Menge V, Status, Einzeln, Reserviert bis, Haltbar bis, Zustand (B-Ware), Gewicht, Info. Neue Feldart Datum im Formular (EleLas leeres Datum 30.12.1899 erscheint leer).
+- **Meldungen mit Namen statt Nummern**: Variante, Kiste, Fach und Fachbezeichnung erscheinen lesbar, z. B. „„47µF“ hat in Kiste „Allit Sorter 3“, Fach 16 (Elkos) schon einen Lagerplatz (#45)“. Ebenso die Journaltexte beim Umlagern („Umlagerung nach Kiste „…“, Fach …“). Die Nummer des Lagerplatzes bleibt dort, wo die KI sie zum Weiterarbeiten braucht.
+- Nach Review: Der Formulardialog behält Eingaben, wenn während des Ausfüllens Auswahllisten nachgeladen werden (z. B. neuer Hersteller über „+“). Beim Ändern eines Lagerplatzes (Oberfläche, REST, KI) wird die Mindestmenge geprüft (Zahl ≥ 0, statt ungültige Werte stillschweigend zu löschen) und Textlängen gegen die EleLa-Spalten. Journaltexte beim Umlagern ohne Fachbezeichnung (Spalte Grund: 200 Zeichen). `update_storage_place` verweist zum Umlagern von Stückzahlen auf `transfer_stock`. Kisten-Handbuch heißt „Handbuch“.
+
 ### 2026-12-09 – Fachprüfung auch beim Ändern und Umlagern (PR `feat/fachpruefung`)
 
 - **Lagerplatz ändern** (Oberfläche „⋯“, `PUT /api/stock/{id}`): Ändern sich Kiste oder Fach, wird abgelehnt, wenn die Variante dort schon einen Platz mit demselben Fach hat. Das Fach wird getrimmt gespeichert. Die Änderung sperrt wie das Anlegen erst die Variante, dann die Kiste. Andere Felder (Mindestmenge, Bemerkung …) und ein unverändertes Fach laufen wie bisher ohne Prüfung.

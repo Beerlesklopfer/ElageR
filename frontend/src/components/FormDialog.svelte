@@ -4,7 +4,7 @@
   // Generic edit dialog driven by a field list.
   // A select field may carry `add: async () => id | null` (e.g. "new address"):
   // a "+" next to it creates the entry and selects it.
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import PathField from './PathField.svelte';
   import { t } from '../lib/i18n.svelte.js';
@@ -28,13 +28,21 @@
     const now = fields.find((x) => x.key === f.key);
     if (now?.options?.some((o) => o.value === id)) v[f.key] = id;
   }
+  // Date columns: shown as YYYY-MM-DD; EleLa's empty date (Delphi 1899-12-30) shows empty.
+  const dateOf = (x) => { const d = typeof x === 'string' ? x.slice(0, 10) : ''; return d === '1899-12-30' ? '' : d; };
   $effect(() => {
-    if (open) v = { ...values };
+    if (open) {
+      const w = { ...values };
+      // fields untracked: a lookup reload (e.g. a new address via "+") must not reset the inputs
+      for (const f of untrack(() => fields)) if (f.type === 'date') w[f.key] = dateOf(values[f.key]);
+      v = w;
+    }
   });
   // Unchanged fields are not sent, so EleLa's stored values (NULL flags, -1 …) stay as they are.
   function unchanged(f, x) {
     const old = values[f.key];
     if (f.type === 'checkbox') return !!x === !!old;
+    if (f.type === 'date') return (x ?? '') === dateOf(old);
     if ((x === '' || x === undefined) && (old === null || old === undefined || old === '')) return true;
     return x === old;
   }
@@ -48,6 +56,7 @@
         if (f.type === 'number' || f.type === 'int') x = x === '' || x === undefined || x === null ? null : Number(x);
         if (f.type === 'int' && x !== null) x = Math.round(x);
         if (f.type === 'checkbox') x = x ? 1 : 0;
+        if (f.type === 'date') x = x ? x : null;
         if (f.type === 'select' && f.numeric) x = x === '' || x === undefined || x === null ? null : Number(x);
         // A new record (no id) also sends the values it was preset with (e.g. quantity 1);
         // a checkbox nobody preset or ticked is not sent and stays NULL as in EleLa.
@@ -90,6 +99,8 @@
             </span>
           {:else if f.type === 'number'}
             <input type="number" step="any" bind:value={v[f.key]} />
+          {:else if f.type === 'date'}
+            <input type="date" bind:value={v[f.key]} />
           {:else if f.type === 'int'}
             <input type="number" step="1" bind:value={v[f.key]} />
           {:else if f.suggest}
