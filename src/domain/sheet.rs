@@ -21,9 +21,11 @@ use std::process::{Command, Stdio};
 /// Resolution of a sheet
 pub const DPI: u32 = 300;
 /// Unprinted border around the page (most office printers leave 4–5 mm)
-const MARGIN_MM: f64 = 10.0;
-/// Pages of one job at most
-const MAX_PAGES: usize = 50;
+const MARGIN_MM: f64 = 5.0;
+/// Paper at most (mm): A3 with some room, about 15 Mpx a page at 300 dpi
+const MAX_PAPER: (f64, f64) = (330.0, 500.0);
+/// How long lp and lpstat may take (a remote cupsd that does not answer)
+const CUPS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The connection of an office printer
 pub const CUPS: &str = "cups";
 
@@ -40,16 +42,18 @@ impl Default for Paper {
     }
 }
 
-/// A printer that prints on sheets of paper (CUPS queue).
+/// A printer that prints on sheets of paper: its connection is a CUPS queue
+/// (the series alone does not count, it is not guarded like the address).
 pub fn is_sheet_printer(p: &Row) -> bool {
-    p.text("anschluss").is_some_and(|a| a.eq_ignore_ascii_case(CUPS)) || p.text("serie").is_some_and(|s| s.eq_ignore_ascii_case(SHEET))
+    p.text("anschluss").is_some_and(|a| a.trim().eq_ignore_ascii_case(CUPS))
 }
 
-/// The paper of a medium, if it is one (series A4 with width and length).
+/// The paper of a medium, if it is one (series A4 with width and length, at
+/// most A3 with some room).
 pub fn paper_of(medium: &Row) -> Option<Paper> {
-    let mm = |k: &str| medium.float(k).filter(|v| *v >= 50.0 && *v <= 1000.0);
     medium.text("serie").filter(|s| s.trim().eq_ignore_ascii_case(SHEET))?;
-    Some(Paper { w: mm("breite")?, h: mm("laenge")? })
+    let mm = |k: &str, max: f64| medium.float(k).filter(|v| *v >= 50.0 && *v <= max);
+    Some(Paper { w: mm("breite", MAX_PAPER.0)?, h: mm("laenge", MAX_PAPER.1)? })
 }
 
 /// The laid-out pages of a job: whole sheets, and where compartment labels sit.
@@ -64,8 +68,8 @@ pub struct Sheets {
 /// grid filling the printable area, page after page.
 pub fn lay_out(job: &Job, paper: Paper) -> Result<Sheets> {
     let (pw_mm, ph_mm) = (paper.w - 2.0 * MARGIN_MM, paper.h - 2.0 * MARGIN_MM);
-    if pw_mm < 20.0 || ph_mm < 20.0 {
-        return Err(anyhow!("Papier {} × {} mm ist zu klein", paper.w, paper.h));
+    if pw_mm < 20.0 || ph_mm < 20.0 || paper.w > MAX_PAPER.0 || paper.h > MAX_PAPER.1 {
+        return Err(anyhow!("Papier {} × {} mm geht nicht (höchstens {} × {} mm)", paper.w, paper.h, MAX_PAPER.0, MAX_PAPER.1));
     }
     let (sw, sh, m) = (dots(paper.w, DPI), dots(paper.h, DPI), dots(MARGIN_MM, DPI));
     let mut job = job.clone();
@@ -74,10 +78,8 @@ pub fn lay_out(job: &Job, paper: Paper) -> Result<Sheets> {
     if let Layout::Fach { cells, fw, fh, .. } = &job.layout {
         let fw = fw.unwrap_or(27.0).clamp(5.0, pw_mm.min(300.0));
         let fh = fh.unwrap_or(12.0).clamp(5.0, ph_mm.min(300.0));
+        // the total area is bounded by fach_pages (about 7 full A4 pages a job)
         let (canvases, at) = render::fach_pages(cells, dots(pw_mm, DPI), DPI, false, None, fw, fh, false, outline, dots(ph_mm, DPI))?;
-        if canvases.len() > MAX_PAGES {
-            return Err(invalid(format!("Das wären {} Seiten, höchstens {MAX_PAGES} in einem Auftrag – bitte aufteilen", canvases.len())));
-        }
         let drawn: Vec<Mask> = canvases.iter().map(Canvas::mask).collect();
         drop(canvases);
         let warn = drawn.iter().find_map(|d| d.warn);
@@ -85,7 +87,8 @@ pub fn lay_out(job: &Job, paper: Paper) -> Result<Sheets> {
         let at = at.into_iter().map(|a| At { x: a.x + m, y: a.y + m, ..a }).collect();
         return Ok(Sheets { pages, at, warn });
     }
-    let w = job.breite.unwrap_or(62.0).max(10.0);
+    // default: a contents list as wide as a small lid, others like a 62 mm label
+    let w = job.breite.unwrap_or(if matches!(job.layout, Layout::Inhalt { .. }) { 100.0 } else { 62.0 }).max(10.0);
     let h = job.hoehe.or(job.laenge).unwrap_or_else(|| render::default_length(&job.layout)).max(10.0);
     let turned = if w <= pw_mm && h <= ph_mm {
         false
@@ -159,8 +162,7 @@ pub fn pdf(pages: &[Mask], paper: Paper) -> Vec<u8> {
     obj(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>");
     obj(&mut out, format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")).as_bytes());
     for (i, p) in pages.iter().enumerate() {
-        let (page, contents, image) = (3 + 3 * i, 4 + 3 * i, 5 + 3 * i);
-        let _ = page;
+        let (contents, image) = (4 + 3 * i, 5 + 3 * i);
         obj(
             &mut out,
             format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {wpt:.2} {hpt:.2}] /Resources << /XObject << /Im0 {image} 0 R >> >> /Contents {contents} 0 R >>").as_bytes(),
@@ -200,20 +202,52 @@ fn queue_name(q: &str) -> Result<&str> {
     Ok(q)
 }
 
+/// Runs a CUPS command (with `input` on its standard input), killed after
+/// CUPS_TIMEOUT: an unreachable cupsd must not hold the server's threads.
+fn run(cmd: &str, args: &[&str], input: Option<&[u8]>) -> Result<std::process::Output> {
+    let mut child = Command::new(cmd)
+        .env("LC_ALL", "C")
+        .args(args)
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("{cmd} fehlt (CUPS installiert?)"))?;
+    if let Some(data) = input {
+        // written from a thread: a full pipe must not block the timeout below
+        let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("{cmd}: keine Eingabe"))?;
+        let data = data.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&data);
+        });
+    }
+    let start = std::time::Instant::now();
+    while child.try_wait()?.is_none() {
+        if start.elapsed() > CUPS_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(anyhow!("{cmd} antwortet nicht (CUPS erreichbar?)"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Ok(child.wait_with_output()?)
+}
+
 /// The queues CUPS offers (`lpstat -e`); none if CUPS is missing.
 pub fn queues() -> Vec<String> {
-    let Ok(o) = Command::new("lpstat").env("LC_ALL", "C").arg("-e").stderr(Stdio::null()).output() else { return vec![] };
+    let Ok(o) = run("lpstat", &["-e"], None) else { return vec![] };
     String::from_utf8_lossy(&o.stdout).lines().map(str::trim).filter(|q| queue_name(q).is_ok()).map(String::from).collect()
 }
 
 /// Refuses a queue CUPS does not know or that is stopped.
 fn check_queue(q: &str) -> Result<()> {
-    let o = Command::new("lpstat").env("LC_ALL", "C").args(["-p", q]).output().context("lpstat fehlt (CUPS installiert?)")?;
+    let o = run("lpstat", &["-p", q], None)?;
     let text = String::from_utf8_lossy(&o.stdout);
     if !o.status.success() || text.trim().is_empty() {
         return Err(invalid(format!("Die Druckerwarteschlange „{q}“ gibt es nicht (lpstat -e)")));
     }
-    if text.contains("disabled") {
+    // "printer Q disabled since …" (C locale)
+    if text.lines().any(|l| l.starts_with(&format!("printer {q} disabled"))) {
         return Err(super::conflict(format!("Die Druckerwarteschlange „{q}“ ist angehalten (cupsenable {q})")));
     }
     Ok(())
@@ -239,16 +273,8 @@ pub async fn queue_state(q: &str) -> (bool, String) {
 
 /// Hands a PDF to CUPS at 100 %.
 fn lp(q: &str, pdf: &[u8], copies: u32) -> Result<String> {
-    let mut child = Command::new("lp")
-        .env("LC_ALL", "C")
-        .args(["-d", q, "-n", &copies.to_string(), "-o", "print-scaling=none", "-o", "fit-to-page=false", "-t", "ElageR"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("lp fehlt (CUPS installiert?)")?;
-    child.stdin.take().ok_or_else(|| anyhow!("lp: keine Eingabe"))?.write_all(pdf)?;
-    let o = child.wait_with_output()?;
+    let n = copies.to_string();
+    let o = run("lp", &["-d", q, "-n", &n, "-o", "print-scaling=none", "-o", "fit-to-page=false", "-t", "ElageR"], Some(pdf))?;
     if !o.status.success() {
         return Err(anyhow!("lp: {}", String::from_utf8_lossy(&o.stderr).trim()));
     }
@@ -263,26 +289,24 @@ async fn paper(db: &Db, medium_id: Option<i64>) -> Result<Paper> {
     Ok(paper_of(&m).unwrap_or_default())
 }
 
-async fn lay_out_blocking(job: Job, paper: Paper) -> Result<Sheets> {
-    let _permit = render::DRAWING.acquire().await?;
-    tokio::task::spawn_blocking(move || lay_out(&job, paper)).await?
-}
-
 /// Prints a label on a sheet printer.
 pub async fn print(db: &Db, printer: &Row, req: &super::printers::PrintRequest) -> Result<super::printers::PrintReport> {
     let q = queue_name(&printer.text("adresse").unwrap_or_default())?.to_string();
     let paper = paper(db, req.medium_id.or(printer.int("medium_id"))).await?;
     let copies = req.copies.unwrap_or(1).clamp(1, 50) as u32;
-    let s = lay_out_blocking(req.etikett.clone(), paper).await?;
-    if s.pages.is_empty() {
-        return Err(invalid("Das Etikett hat nichts zu drucken (keine Fächer gewählt?)"));
-    }
-    let n = s.pages.len();
-    let (q2, pages) = (q.clone(), s.pages);
-    let (id, bytes) = tokio::task::spawn_blocking(move || -> Result<(String, usize)> {
-        check_queue(&q2)?;
-        let doc = pdf(&pages, paper);
-        Ok((lp(&q2, &doc, copies)?, doc.len()))
+    // drawn and encoded under the permit: a sheet takes some MB a page
+    let _permit = render::DRAWING.acquire().await?;
+    let job = req.etikett.clone();
+    let (id, bytes, n, warn) = tokio::task::spawn_blocking(move || -> Result<(String, usize, usize, Option<&'static str>)> {
+        let s = lay_out(&job, paper)?;
+        if s.pages.is_empty() {
+            return Err(invalid("Das Etikett hat nichts zu drucken (keine Fächer gewählt?)"));
+        }
+        let doc = pdf(&s.pages, paper);
+        let (n, warn) = (s.pages.len(), s.warn);
+        drop(s);
+        check_queue(&q)?;
+        Ok((lp(&q, &doc, copies)?, doc.len(), n, warn))
     })
     .await?
     .map_err(|e| match e.downcast_ref::<super::DomainError>() {
@@ -292,21 +316,23 @@ pub async fn print(db: &Db, printer: &Row, req: &super::printers::PrintRequest) 
     let name = printer.text("bezeichnung").unwrap_or_default();
     let what = if n * copies as usize == 1 { "1 Seite".to_string() } else { format!("{} Seiten", n * copies as usize) };
     let job = if id.is_empty() { String::new() } else { format!(" (Auftrag {id})") };
-    Ok(super::printers::PrintReport { meldung: format!("{what} an {name} gesendet{job}"), warnung: s.warn.map(super::printers::warning_text), kopien: copies.min(255) as u8, bytes })
+    Ok(super::printers::PrintReport { meldung: format!("{what} an {name} gesendet{job}"), warnung: warn.map(super::printers::warning_text), kopien: copies.min(255) as u8, bytes })
 }
 
 /// The sheets of a label as the printer prints them.
 pub async fn preview(db: &Db, medium_id: Option<i64>, job: &Job) -> Result<super::printers::Preview> {
     use base64::Engine;
     let paper = paper(db, medium_id).await?;
-    let s = lay_out_blocking(job.clone(), paper).await?;
-    let (at, warn) = (s.at, s.warn);
-    let pages = s.pages;
-    let seiten = tokio::task::spawn_blocking(move || {
-        pages
+    let _permit = render::DRAWING.acquire().await?;
+    let job = job.clone();
+    let (seiten, at, warn) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let s = lay_out(&job, paper)?;
+        let seiten = s
+            .pages
             .iter()
             .map(|m| Ok(super::printers::PreviewPage { width: m.w, height: m.h, png: base64::engine::general_purpose::STANDARD.encode(m.png()?) }))
-            .collect::<Result<Vec<_>>>()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((seiten, s.at, s.warn))
     })
     .await??;
     Ok(super::printers::Preview { seiten, at, warnung: warn.map(super::printers::warning_text), dpi: DPI, dots: dots(paper.w, DPI), laenge: dots(paper.h, DPI) })
@@ -354,11 +380,11 @@ mod tests {
         let cells: Vec<serde_json::Value> = (1..=60).map(|i| serde_json::json!({"nr": i, "text": "Teil"})).collect();
         let j = job(serde_json::json!({"art": "fach", "cells": cells, "fw": 40, "fh": 15}));
         let s = lay_out(&j, Paper::default()).unwrap();
-        // 4 across, 18 down on 190 × 277 mm: one page, all inside the margins
+        // 5 across, 19 down on 200 × 287 mm: one page, all inside the margins
         assert_eq!(s.pages.len(), 1);
         assert_eq!(s.at.len(), 60);
         let m = dots(MARGIN_MM, DPI);
-        assert!(s.at.iter().all(|a| a.x >= m && a.y >= m && a.x + a.w <= dots(200.0, DPI) && a.y + a.h <= dots(287.0, DPI)));
+        assert!(s.at.iter().all(|a| a.x >= m && a.y >= m && a.x + a.w <= dots(210.0 - MARGIN_MM, DPI) && a.y + a.h <= dots(297.0 - MARGIN_MM, DPI)));
     }
 
     #[test]
@@ -395,6 +421,24 @@ mod tests {
             let s = lay_out(&j, Paper::default()).unwrap();
             std::fs::write(format!("{dir}/{name}.pdf"), pdf(&s.pages, Paper::default())).unwrap();
         }
+    }
+
+    #[test]
+    fn paper_and_printer_kinds() {
+        use crate::db::Value;
+        let row = |kv: &[(&str, Value)]| -> Row { kv.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() };
+        let a4 = row(&[("serie", Value::Text("A4".into())), ("breite", Value::Float(210.0)), ("laenge", Value::Float(297.0))]);
+        assert_eq!(paper_of(&a4), Some(Paper::default()));
+        let huge = row(&[("serie", Value::Text("A4".into())), ("breite", Value::Float(1000.0)), ("laenge", Value::Float(1000.0))]);
+        assert_eq!(paper_of(&huge), None);
+        let tape = row(&[("serie", Value::Text("QL".into())), ("breite", Value::Float(62.0))]);
+        assert_eq!(paper_of(&tape), None);
+        // only the connection makes an office printer, not the series
+        assert!(is_sheet_printer(&row(&[("anschluss", Value::Text("cups".into()))])));
+        assert!(!is_sheet_printer(&row(&[("anschluss", Value::Text("netz".into())), ("serie", Value::Text("A4".into()))])));
+        // a label wider than any paper: a clear refusal
+        let j = job(serde_json::json!({"art": "kiste", "title": "K", "breite": 400, "hoehe": 400}));
+        assert!(lay_out(&j, Paper::default()).err().is_some_and(|e| e.to_string().contains("passt nicht")));
     }
 
     #[test]

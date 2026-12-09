@@ -81,7 +81,8 @@ fn text_of(items: &[&Row]) -> String {
 /// None: the box has no grid ("C x R" in Groesse).
 pub fn drawers(groesse: &str, raster: &Raster, contents: &[Row]) -> Option<(u32, u32, Vec<Drawer>)> {
     let (cols, rows) = grid_of(groesse)?;
-    if cols == 0 || rows == 0 || cols > 20 || rows > 40 {
+    // as large as a contents list may be drawn
+    if cols == 0 || rows == 0 || cols > super::render::MAX_GRID || rows > super::render::MAX_GRID {
         return None;
     }
     let l = fit(raster, cols, rows);
@@ -149,7 +150,7 @@ pub async fn job(db: &Db, box_id: i64, art: &str, drawers_wanted: &[String]) -> 
     // the lid size is that of the contents list only
     let lid = lid.filter(|_| art == "inhalt");
     let title = k.text("bezeichnung").unwrap_or_default();
-    let grid = || drawers(&k.text("groesse").unwrap_or_default(), &raster, &contents).ok_or_else(|| invalid(format!("Kiste „{title}“ hat kein Fachraster (Größe „Spalten x Zeilen“, z. B. 8x6)")));
+    let grid = || drawers(&k.text("groesse").unwrap_or_default(), &raster, &contents).ok_or_else(|| invalid(format!("Kiste „{title}“ hat kein Fachraster (Größe „Spalten x Zeilen“, z. B. 8x6, höchstens {m}x{m})", m = super::render::MAX_GRID)));
     let layout = match art {
         "kiste" => Layout::Kiste { title, subtitle: String::new() },
         "inhalt" => {

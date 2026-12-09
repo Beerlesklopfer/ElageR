@@ -538,7 +538,6 @@ export default {
   'boxkind.boxes': "Kisten",
   'boxkind.none': "Noch keine Kistenart angelegt.",
   'storage.box_kind': "Kistenart",
-  'storage.box_kind_none': "– keine –",
   'labels.printers': "Etikettendrucker",
   'labels.media': "Rollen und Bänder",
   'labels.search': "Drucker suchen",

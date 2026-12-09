@@ -538,7 +538,6 @@ export default {
   'boxkind.boxes': "Boîtes",
   'boxkind.none': "Aucun type de boîte.",
   'storage.box_kind': "Type de boîte",
-  'storage.box_kind_none': "– aucun –",
   'labels.printers': "Imprimantes d'étiquettes",
   'labels.media': "Rouleaux et rubans",
   'labels.search': "Rechercher",

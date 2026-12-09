@@ -183,13 +183,25 @@
     for (const k of keys) delete v[k];
     if ((v.groesse ?? '').length > 100) { boxError = t('storage.size_long'); throw new Error(boxError); }
     boxError = null;
+    // the kind only when it changed; on an existing box before the box itself,
+    // so a refused kind leaves nothing half saved
+    const kindChanged = kindGiven && kindId !== (editId ? (box?.kistenart_id ?? null) : null);
+    let saved = false;
     try {
       let id = editId;
-      if (editId) { if (Object.keys(v).length) await api.put(`/t/kiste/${editId}`, v); }
-      else { const r = await api.post('/t/kiste', v); id = r.id; go('storage', r.id); }
-      if (kindGiven) await api.put(`/boxes/${id}/raster`, { kistenart_id: kindId });
+      if (editId) {
+        if (kindChanged) await api.put(`/boxes/${id}/raster`, { kistenart_id: kindId });
+        if (Object.keys(v).length) await api.put(`/t/kiste/${editId}`, v);
+      } else {
+        const r = await api.post('/t/kiste', v); id = r.id; saved = true; go('storage', r.id);
+        if (kindChanged) await api.put(`/boxes/${id}/raster`, { kistenart_id: kindId });
+      }
       toast(t('common.saved')); loadBoxes(); loadLookups().catch(() => {});
-    } catch (e) { fail(e); throw e; }
+    } catch (e) {
+      // a new box saved without its kind: shown as it is now
+      if (saved) loadBoxes();
+      fail(e); throw e;
+    }
   }
   async function deleteBox() {
     if (!confirm(t('common.confirm_delete', { name: box?.bezeichnung }))) return;

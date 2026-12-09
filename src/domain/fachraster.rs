@@ -318,7 +318,8 @@ async fn kind_of(tx: &mut Tx, input: &LayoutInput, stored: Option<&Row>) -> Resu
             return Err(invalid("Kistenarten gibt es erst mit der ElageR-Erweiterung v7 (Server neu starten)"));
         }
         let k = kind.unwrap_or(0);
-        if crud::get_tx(tx, KINDS, k).await?.is_none() {
+        // share-locked: the kind cannot be deleted under the reference
+        if crud::lock_ref(tx, KINDS, k).await?.is_none() {
             return Err(not_found(format!("Kistenart #{k} nicht gefunden")));
         }
     }
@@ -489,6 +490,48 @@ mod tests {
 
     /// Saved per box, refused without grid or over a stock entry, places
     /// refused in blocked/covered compartments, removed with the box.
+    #[tokio::test]
+    async fn box_kind_set_kept_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("test");
+        let gen = |t: &'static str, v: serde_json::Value| {
+            let (db, actor) = (db.clone(), actor.clone());
+            async move { super::super::misc::generic_save(&db, &actor, t, None, crud::data_from_json(&v).unwrap()).await.unwrap() }
+        };
+        let kind = gen(KINDS, serde_json::json!({"bezeichnung": "Sortimentskasten", "spalten": 4, "zeilen": 3, "deckel_breite": 120, "deckel_hoehe": 85})).await;
+        let k = gen("kiste", serde_json::json!({"bezeichnung": "Kasten", "groesse": "4x3"})).await;
+        let kind_of_box = || {
+            let db = db.clone();
+            async move { db.query(&format!("SELECT * FROM {TABLE} WHERE Kiste_ID = ?"), &[crate::db::Value::Int(k)]).await.unwrap().first().and_then(|r| r.int("kistenart_id")) }
+        };
+        let rows = || {
+            let db = db.clone();
+            async move { db.query(&format!("SELECT * FROM {TABLE}"), &[]).await.unwrap().len() }
+        };
+        // a kind alone keeps the row
+        save(&db, &actor, k, &LayoutInput { kistenart_id: Some(Some(kind)), ..Default::default() }).await.unwrap();
+        assert_eq!(kind_of_box().await, Some(kind));
+        // a layout change leaves the kind as it is
+        save(&db, &actor, k, &LayoutInput { gesperrt: Some("12".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(kind_of_box().await, Some(kind));
+        // an unknown kind is refused, nothing changes
+        let e = save(&db, &actor, k, &LayoutInput { kistenart_id: Some(Some(9999)), ..Default::default() }).await.unwrap_err().to_string();
+        assert!(e.contains("9999"), "{e}");
+        assert_eq!(kind_of_box().await, Some(kind));
+        // counted with its box; a row of a box that is gone does not count
+        let kinds = super::super::misc::box_kinds(&db).await.unwrap();
+        assert_eq!(kinds[0].int("kisten"), Some(1));
+        // cleared with the layout: the row goes
+        save(&db, &actor, k, &LayoutInput { gesperrt: Some(String::new()), kistenart_id: Some(None), ..Default::default() }).await.unwrap();
+        assert_eq!(rows().await, 0);
+        // the boxes list carries kind and lid
+        save(&db, &actor, k, &LayoutInput { kistenart_id: Some(Some(kind)), ..Default::default() }).await.unwrap();
+        let bx = super::super::misc::boxes(&db).await.unwrap();
+        let r = bx.iter().find(|r| r.int("id") == Some(k)).unwrap();
+        assert_eq!((r.int("kistenart_id"), r.float("deckel_breite"), r.float("deckel_hoehe")), (Some(kind), Some(120.0), Some(85.0)));
+    }
+
     #[tokio::test]
     async fn save_and_guard() {
         let dir = tempfile::tempdir().unwrap();

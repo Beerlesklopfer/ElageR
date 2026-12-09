@@ -116,9 +116,10 @@
         outline = label?.umriss != null ? !!label.umriss : true;
       } else {
         lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 30 : 25);
-        // on a sheet: the lid of the box's kind, else the saved size
-        sheetW = defaults.lid?.[0] ?? label?.breite ?? (kind === 'inhalt' ? 100 : 62);
-        sheetH = defaults.lid?.[1] ?? label?.hoehe ?? lengthMm;
+        // on a sheet: the lid of the box's kind, else the server's defaults (the
+        // saved length belongs to the label printer)
+        sheetW = defaults.lid?.[0] ?? (kind === 'inhalt' ? 100 : 62);
+        sheetH = defaults.lid?.[1] ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' || kind === 'kanban' ? 30 : 25);
         outline = label?.umriss != null ? !!label.umriss : kind !== 'projekt';
       }
       const pref = printers.find((p) => p.verwendung === kind) ?? printers.find((p) => label?.medium_id && p.medium_id === label.medium_id) ?? printers[0];
@@ -150,7 +151,9 @@
       // matches what is loaded, else the first match, else the printer's own
       if (mediumSel == null) {
         const matches = a.status?.medien ?? [];
-        mediumSel = label?.medium_id ?? (matches.includes(own) ? own : (matches[0] ?? own));
+        // a paper medium saved for the label does not go on a label printer
+        const saved = isSheetMedium(media.find((m) => m.id === label?.medium_id)) ? null : (label?.medium_id ?? null);
+        mediumSel = saved ?? (matches.includes(own) ? own : (matches[0] ?? own));
       }
     } catch (e) { if (n === seq) { error = e.message; area = null; } }
     finally { if (n === seq) asking = false; }
@@ -284,13 +287,13 @@
       };
       body.medium_id = mediumId;
       const r = await api.post('/printers/print', body);
-      if (remember && (mediumId || sheet)) {
+      // a sheet keeps nothing: its size comes from the box kind, and the saved
+      // label (medium, length along the tape) belongs to the label printer
+      if (remember && mediumId && !sheet) {
         await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, {
           medium_id: mediumId,
           umriss: outline,
-          ...(fach
-            ? { breite: mmIn(fw, null), hoehe: mmIn(fh, null) }
-            : sheet ? { breite: sheetMm(sheetW, null), hoehe: sheetMm(sheetH, null) } : { hoehe: geo.length ? null : Math.round(mm(along, geo.dpi)) }),
+          ...(fach ? { breite: mmIn(fw, null), hoehe: mmIn(fh, null) } : { hoehe: geo.length ? null : Math.round(mm(along, geo.dpi)) }),
         });
       }
       toast(r.meldung);
@@ -404,7 +407,7 @@
       </div>{/if}
       {#if canHalf && cutEvery === 0}<label class="row"><input type="checkbox" bind:checked={halfCut} /> {t('print.cut_half')}</label>{/if}
       <label>{t('print.copies')}<input type="number" min="1" max="50" bind:value={copies} /></label>
-      <label class="row small"><input type="checkbox" bind:checked={remember} /> {t('print.remember')}</label>
+      {#if !sheet}<label class="row small"><input type="checkbox" bind:checked={remember} /> {t('print.remember')}</label>{/if}
     </div>
     <div class="preview">
       {#if geo && shown.length}

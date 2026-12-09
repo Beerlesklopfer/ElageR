@@ -88,22 +88,6 @@ pub struct Setup {
 pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i64>, medium: Option<i64>, job: &mut Job) -> Result<Setup> {
     let art = job.layout.art();
     let label = super::printers::labels(db, tabelle, ref_id).await?.into_iter().find(|l| l.text("art").as_deref() == Some(art));
-    if let Some(l) = &label {
-        job.umriss = l.int("umriss").map(|u| u != 0);
-        let size = |k: &str| l.float(k).filter(|h| *h > 0.0);
-        match &mut job.layout {
-            Layout::Fach { fw, fh, .. } => {
-                *fw = size("breite").or(*fw);
-                *fh = size("hoehe").or(*fh);
-            }
-            _ => {
-                job.laenge = size("hoehe");
-                // on a sheet: the size of the job (a box kind's lid) first
-                job.breite = job.breite.or(size("breite"));
-                job.hoehe = job.hoehe.or(size("hoehe"));
-            }
-        }
-    }
     let saved = label.as_ref().and_then(|l| l.int("medium_id"));
     let all = super::printers::printers(db).await?;
     if let Some(p) = printer {
@@ -130,6 +114,21 @@ pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i
     let saved = saved.filter(|m| own.is_none() || own == Some(*m));
     let medium_id = medium.or(saved).or(own);
     let blatt = printers.iter().find(|p| p.int("id") == Some(drucker_id)).is_some_and(super::sheet::is_sheet_printer);
+    if let Some(l) = &label {
+        job.umriss = l.int("umriss").map(|u| u != 0);
+        let size = |k: &str| l.float(k).filter(|h| *h > 0.0);
+        match &mut job.layout {
+            // field sizes in mm: on tape and on paper alike
+            Layout::Fach { fw, fh, .. } => {
+                *fw = size("breite").or(*fw);
+                *fh = size("hoehe").or(*fh);
+            }
+            // the length along the tape is the label printer's; a sheet takes
+            // the size of the job (a box kind's lid) or its default
+            _ if !blatt => job.laenge = size("hoehe"),
+            _ => {}
+        }
+    }
     Ok(Setup { drucker_id, medium_id, blatt })
 }
 

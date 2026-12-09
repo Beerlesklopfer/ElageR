@@ -75,7 +75,9 @@ pub async fn box_kinds(db: &Db) -> Result<Vec<Row>> {
         return Ok(Vec::new());
     }
     db.query(
-        "SELECT a.*, (SELECT COUNT(*) FROM elager_fachraster r WHERE r.Kistenart_ID = a.ID) AS kisten FROM elager_kistenart a ORDER BY a.Bezeichnung",
+        // only rows of boxes that still exist (and are the same box, IDGUID)
+        "SELECT a.*, (SELECT COUNT(*) FROM elager_fachraster r JOIN kiste x ON x.ID = r.Kiste_ID AND (r.Kiste_GUID IS NULL OR r.Kiste_GUID = x.IDGUID) \
+         WHERE r.Kistenart_ID = a.ID) AS kisten FROM elager_kistenart a ORDER BY a.Bezeichnung",
         &[],
     )
     .await

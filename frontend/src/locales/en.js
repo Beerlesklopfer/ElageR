@@ -538,7 +538,6 @@ export default {
   'boxkind.boxes': "Boxes",
   'boxkind.none': "No box kind yet.",
   'storage.box_kind': "Box kind",
-  'storage.box_kind_none': "– none –",
   'labels.printers': "Label printers",
   'labels.media': "Rolls and tapes",
   'labels.search': "Search printers",

@@ -1079,7 +1079,7 @@ pub enum Layout {
 }
 
 /// Columns and rows of a contents list at most
-const MAX_GRID: u32 = 50;
+pub const MAX_GRID: u32 = 50;
 /// Dots of all pages of one job together at most: about 7 m of 62 mm tape or
 /// 250 die-cut 62 × 29 mm labels at 300 dpi (a few bytes per dot while drawing)
 const MAX_AREA: u64 = 60_000_000;
