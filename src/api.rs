@@ -529,6 +529,7 @@ async fn list_orders(State(st): State<Shared>, Query(q): Query<OrderQ>) -> R<Vec
         status: q.status.map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
         lieferant_id: q.lieferant_id,
         projekt_id: q.projekt_id,
+        variante_id: q.variante_id,
         q: q.q,
         limit: q.limit,
     };
@@ -542,6 +543,7 @@ struct OrderQ {
     status: Option<String>,
     lieferant_id: Option<i64>,
     projekt_id: Option<i64>,
+    variante_id: Option<i64>,
     q: Option<String>,
     limit: Option<i64>,
 }

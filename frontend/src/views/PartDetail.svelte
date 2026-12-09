@@ -19,6 +19,7 @@
   import PathField from '../components/PathField.svelte';
   import CadVariant from '../components/CadVariant.svelte';
   import PhotoManager from '../components/PhotoManager.svelte';
+  import LabelPrint from '../components/LabelPrint.svelte';
 
   let { id, onchange, onclose = null } = $props();
   let d = $state(null);
@@ -194,6 +195,31 @@
     if (!confirm(t('common.confirm_delete', { name: v.bezeichnung || `#${v.id}` }))) return;
     try { await api.del(`/variants/${v.id}`); toast(t('common.deleted')); refresh(); } catch (e) { fail(e); }
   }
+  // Kanban card of a variant: part, variant, supplier, places, notes and its code
+  let kanbanOpen = $state(false);
+  let kanbanFor = $state(null);
+  let kanbanDefaults = $state({});
+  function kanbanCard(v) {
+    const join = (...xs) => xs.map((x) => String(x ?? '').trim()).filter(Boolean).join(' · ');
+    const offers = d.lieferanten.filter((s) => s.bauteilvariante_id === v.id || s.bauteilvariante_id == null);
+    const offer = offers.find((s) => s.bauteilvariante_id === v.id) ?? offers[0];
+    const places = d.lager.filter((e) => e.bauteilvariante_id === v.id).map((e) => [e.kiste ?? t('storage.without_box'), e.lagernr].filter(Boolean).join(' / '));
+    kanbanDefaults = {
+      title: d.bauteil.bezeichnung ?? '',
+      code: `EL-V${v.id}`,
+      rows: [
+        [t('kanban.variant'), join(v.bezeichnung, v.gehause && v.gehause !== v.bezeichnung ? v.gehause : '')],
+        [t('kanban.maker'), join(v.hersteller, v.artikelnr)],
+        [t('kanban.supplier'), offer ? join(offer.lieferant, offer.bestellnr, offer.vpemenge > 1 ? `${t('supplier.pack')} ${qty(offer.vpemenge)}` : '') : ''],
+        [t('kanban.place'), places.join(', ')],
+        [t('kanban.minimum'), v.menge_min > 0 ? qty(v.menge_min) : ''],
+        [t('kanban.reorder'), v.mengebestellen > 0 ? qty(v.mengebestellen) : ''],
+      ],
+      note: [d.bauteil.beschreibung, v.bemerkung].map((x) => String(x ?? '').trim()).filter(Boolean).join('\n'),
+    };
+    kanbanFor = v.id;
+    kanbanOpen = true;
+  }
   async function orderVariant(v) {
     try { await api.post('/orders', { variante_id: v.id }); toast(t('variant.ordered')); refresh(); } catch (e) { fail(e); }
   }
@@ -300,6 +326,7 @@
                   <td class="num rowbtns">
                     <button class="btn small" onclick={() => stock('in', null, v)}>{t('storage.book_in')}</button>
                     <button class="btn small" onclick={() => orderVariant(v)}>{t('variant.order')}</button>
+                    <button class="btn small quiet" onclick={() => kanbanCard(v)}>{t('kanban.print')}</button>
                     <button class="btn small quiet" aria-expanded={!!cadOpen[v.id]} onclick={() => (cadOpen[v.id] = !cadOpen[v.id])}>{cadOpen[v.id] ? '▾' : '▸'} {t('cad.toggle')}</button>
                     <button class="btn small quiet" onclick={() => editVariant(v)}>{t('common.edit')}</button>
                     <button class="btn small quiet danger" onclick={() => deleteVariant(v)} aria-label={t('common.delete')}>✕</button>
@@ -435,6 +462,7 @@
     </div>
   </article>
 
+  {#if kanbanFor}<LabelPrint bind:open={kanbanOpen} kind="kanban" owner={{ tabelle: 'bauteilvariante', id: kanbanFor }} defaults={kanbanDefaults} />{/if}
   <FormDialog bind:open={varOpen} title={varId ? t('common.edit') : t('part.new_variant')} fields={variantFields} values={varValues} onsave={saveVariant} />
   <FormDialog bind:open={supOpen} title={supId ? t('common.edit') : t('supplier.new')} fields={supplierFields} values={supValues} onsave={saveSupplier} />
   <FormDialog bind:open={placeOpen} title={t('storage.new_place')} fields={placeFields} values={placeValues} onsave={savePlace} error={placeError} />

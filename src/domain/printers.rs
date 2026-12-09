@@ -999,7 +999,8 @@ pub async fn status(db: &Db, anschluss: &str, adresse: &str) -> Result<StatusRep
 // ---------------------------------------------------------------------------
 
 /// What can carry labels, with its kinds of labels.
-pub const LABEL_OWNERS: [(&str, &[&str]); 2] = [("kiste", &["inhalt", "kiste", "fach"]), ("projekt", &["projekt", "geraet"])];
+pub const LABEL_OWNERS: [(&str, &[&str]); 3] =
+    [("kiste", &["inhalt", "kiste", "fach"]), ("projekt", &["projekt", "geraet"]), ("bauteilvariante", &["kanban"])];
 
 fn kind_name(art: &str) -> &'static str {
     match art {
@@ -1007,12 +1008,17 @@ fn kind_name(art: &str) -> &'static str {
         "kiste" => "Kistenetikett",
         "fach" => "Fachetiketten",
         "projekt" => "Projektetikett",
+        "kanban" => "Kanban-Karte",
         _ => "Geräteetikett",
     }
 }
 
 fn owner_name(tabelle: &str) -> &'static str {
-    if tabelle == "kiste" { "Kiste" } else { "Projekt" }
+    match tabelle {
+        "kiste" => "Kiste",
+        "bauteilvariante" => "Variante",
+        _ => "Projekt",
+    }
 }
 
 async fn need_label_table(db: &Db) -> Result<()> {
@@ -1026,7 +1032,7 @@ async fn need_label_table(db: &Db) -> Result<()> {
 /// Checks owner table and kind (`art` None: only the table).
 fn check_kind(tabelle: &str, art: Option<&str>) -> Result<()> {
     let Some((_, kinds)) = LABEL_OWNERS.iter().find(|(t, _)| *t == tabelle) else {
-        return Err(invalid(format!("Etiketten gibt es nur für Kisten und Projekte, nicht für '{tabelle}'")));
+        return Err(invalid(format!("Etiketten gibt es nur für Kisten, Projekte und Varianten, nicht für '{tabelle}'")));
     };
     match art {
         Some(a) if !kinds.contains(&a) => Err(invalid(format!("Unbekannte Etikettenart '{a}' für {} ({})", owner_name(tabelle), kinds.join(", ")))),
@@ -1558,6 +1564,15 @@ mod tests {
         assert_eq!(l[0].get("breite").and_then(Value::as_f64), None);
         assert_eq!(l[0].get("hoehe").and_then(Value::as_f64), Some(80.5));
         assert_eq!(labels(&db, "projekt", p).await.unwrap().len(), 1);
+        // a variant carries its Kanban card
+        let mut tx = db.begin("test").await.unwrap();
+        let b = crate::db::crud::insert(&mut tx, "bauteil", &crate::data! {"tree_typ_id" => 0, "bezeichnung" => "SS16"}).await.unwrap();
+        let v = crate::db::crud::insert(&mut tx, "bauteilvariante", &crate::data! {"bauteil_id" => b, "bezeichnung" => "SMA"}).await.unwrap();
+        tx.commit().await.unwrap();
+        save_label(&db, &actor, "bauteilvariante", v, "kanban", input(serde_json::json!({"medium_id": m, "hoehe": 45}))).await.unwrap();
+        assert_eq!(labels(&db, "bauteilvariante", v).await.unwrap().len(), 1);
+        assert!(save_label(&db, &actor, "bauteilvariante", v, "fach", LabelInput::default()).await.is_err());
+        delete_label(&db, &actor, "bauteilvariante", v, "kanban").await.unwrap();
 
         assert!(save_label(&db, &actor, "kiste", k, "projekt", LabelInput::default()).await.is_err(), "kind of another owner");
         assert!(save_label(&db, &actor, "bauteil", 1, "inhalt", LabelInput::default()).await.is_err());

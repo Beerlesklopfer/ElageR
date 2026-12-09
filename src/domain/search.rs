@@ -20,6 +20,31 @@ pub struct Hit {
     pub subtitle: String,
 }
 
+/// Code of a Kanban card (`EL-V<variant>`) or box label (`EL-K<box>`).
+pub fn kanban_code(kind: char, id: i64) -> String {
+    format!("EL-{kind}{id}")
+}
+
+/// Reads an ElageR code as a scanner types it. A scanner set to a US layout
+/// on a German keyboard types the dash as `ß` (and lower case with Caps
+/// Lock), so any single separator and either case are accepted.
+pub fn scan_code(q: &str) -> Option<(char, i64)> {
+    let mut ch = q.trim().chars();
+    if !ch.next()?.eq_ignore_ascii_case(&'E') || !ch.next()?.eq_ignore_ascii_case(&'L') {
+        return None;
+    }
+    let mut kind = ch.next()?;
+    if !kind.is_ascii_alphanumeric() {
+        kind = ch.next()?;
+    }
+    let kind = kind.to_ascii_uppercase();
+    let digits = ch.as_str();
+    if !matches!(kind, 'V' | 'K') || digits.is_empty() || digits.len() > 12 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().map(|id| (kind, id))
+}
+
 pub async fn search(db: &Db, q: &str, limit: i64) -> Result<Vec<Hit>> {
     let q = q.trim();
     if q.is_empty() {
@@ -28,6 +53,43 @@ pub async fn search(db: &Db, q: &str, limit: i64) -> Result<Vec<Hit>> {
     let lim = limit.clamp(1, 200);
     let p1 = [like(q)];
     let mut hits = Vec::new();
+
+    // ElageR's own codes (Kanban card, box label) lead straight to their record.
+    match scan_code(q) {
+        Some(('V', id)) => {
+            let rows = db
+                .query(
+                    "SELECT v.ID, v.Bauteil_ID, v.Bezeichnung, b.Bezeichnung AS bauteil FROM bauteilvariante v \
+                     LEFT JOIN bauteil b ON b.ID = v.Bauteil_ID WHERE v.ID = ?",
+                    &[Value::Int(id)],
+                )
+                .await?;
+            for r in rows {
+                hits.push(Hit {
+                    kind: "kanban",
+                    id,
+                    bauteil_id: r.int("bauteil_id"),
+                    title: r.text("bauteil").unwrap_or_default(),
+                    subtitle: match r.text("bezeichnung").filter(|b| !b.trim().is_empty()) {
+                        Some(b) => format!("Kanban-Karte · {b}"),
+                        None => "Kanban-Karte".into(),
+                    },
+                });
+            }
+        }
+        Some((_, id)) => {
+            for r in db.query("SELECT ID, Bezeichnung, Lagerort FROM kiste WHERE ID = ?", &[Value::Int(id)]).await? {
+                hits.push(Hit {
+                    kind: "kiste",
+                    id,
+                    bauteil_id: None,
+                    title: r.text("bezeichnung").unwrap_or_default(),
+                    subtitle: r.text("lagerort").unwrap_or_default(),
+                });
+            }
+        }
+        None => {}
+    }
 
     // Exact barcode/EAN first – a scanner delivers the whole code.
     let exact = db
@@ -124,4 +186,21 @@ pub async fn search(db: &Db, q: &str, limit: i64) -> Result<Vec<Hit>> {
     }
     hits.truncate((lim * 4) as usize);
     Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_scanned_codes() {
+        assert_eq!(scan_code("EL-V399"), Some(('V', 399)));
+        assert_eq!(scan_code(" el-k5 "), Some(('K', 5)));
+        assert_eq!(scan_code("ELßV399"), Some(('V', 399)));
+        assert_eq!(scan_code("ELV12"), Some(('V', 12)));
+        assert_eq!(kanban_code('V', 399), "EL-V399");
+        for bad in ["EL-X1", "EL-V", "EL-V12a", "ELKO 10uF", "EL--V1", "V399", ""] {
+            assert_eq!(scan_code(bad), None, "{bad}");
+        }
+    }
 }

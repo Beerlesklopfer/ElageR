@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Kanban-Karten: Nachbestellen und Einlagern per Barcode (PR `feat/kanban`)
+
+- **Kanban-Karte je Variante**: „Kanban-Karte“ an der Variante (Bauteilansicht) druckt eine Begleitkarte für die Kiste mit Bauteil, Variante und Gehäuse, Hersteller und Artikel-Nr., Lieferant mit Bestell-Nr. und VPE, Lagerplätzen, Mindest- und Bestellmenge, Beschreibung und Bemerkung (8 pt, mehrzeilig, die Bemerkung umbrochen in den freien Platz) und unten einem **Code 128** mit `EL-V<Variante>`. Alle Zeilen sind im Druckdialog änderbar; Medium, Rahmen und Länge (Vorgabe 45 mm) werden als Etikett der Variante gemerkt.
+- **Scannen**: Die globale Suche erkennt `EL-V…` (Kanban-Karte) und `EL-K…` (Kiste), auch wenn ein Scanner mit US-Belegung an einer deutschen Tastatur den Bindestrich als „ß“ tippt. Eine gescannte Karte öffnet sofort ein Fenster mit Bestand, Lagerplätzen und offenen Bestellungen der Variante: **Nachbestellen** legt die Bestellposition an (bei einem einzigen Lagerplatz gleich mit diesem als Ziel), **Einlagern** bucht eine offene Bestellung mit der gewünschten Packungszahl in den Lagerplatz (bei mehreren zur Auswahl).
+- API: `GET /api/orders?variante_id=…`; Etiketten gibt es jetzt auch für `bauteilvariante` (Art `kanban`). KI: `list_orders` mit `variant_id`.
+
 ### 2026-12-09 – Etikettendruck, Teil 3: Fachetiketten und Druckvorschau (PR `feat/fachetiketten`)
 
 - **Fachetiketten** für Sorter: je Schublade ein Feld mit Nummer und Inhalt, Feldgröße einstellbar (für die Allit Sorter 27 × 12 mm) und am Fachetikett der Kiste gemerkt. **Seriendruck** über „Fachetiketten“ in der Kistenansicht (alle oder ausgewählte Schubladen, Texte im Dialog änderbar), **Nachdruck** einer einzelnen Schublade über „Etikett drucken“ in ihrem Fenster; ein Nachdruck kommt immer normal. Auf PT-Band (z. B. TZe 12 mm) wird jedes Feld ein eigenes Etikett mit Schnitt dazwischen, auf gestanzten Rollen eines je Etikett, auf der breiten QL-Endlosrolle ein Raster zum Ausschneiden (wahlweise quer zum Band mit gedrehtem Text, Seiten bis 300 mm).

@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Print the labels of a box (front label, contents list for the lid, compartment
-  // labels) or a project. The labels are drawn at the printer's resolution for the
+  // labels), a project or the Kanban card of a variant. The labels are drawn at the printer's resolution for the
   // medium it reports; the print preview shows every page as it comes out. Before
   // printing the server checks that the medium set up for this label is loaded.
   import { untrack, tick } from 'svelte';
@@ -14,9 +14,10 @@
   import { singlePage, fachPages, maskOf, dilate, thin, rotate, bitsOf, thickening, dots, mm } from '../lib/labels.js';
 
   /**
-   * kind: 'kiste' | 'inhalt' | 'fach' | 'projekt'; owner: { tabelle, id };
+   * kind: 'kiste' | 'inhalt' | 'fach' | 'projekt' | 'kanban'; owner: { tabelle, id };
    * defaults: the texts; for 'inhalt' cols, rows, cells; for 'fach' cells
-   * [{ nr, text }] and selected (the drawer numbers to print, null = all)
+   * [{ nr, text }] and selected (the drawer numbers to print, null = all);
+   * for 'kanban' title, rows [[label, value]], note and code
    */
   let { open = $bindable(false), kind = 'kiste', owner, defaults = {} } = $props();
 
@@ -95,7 +96,7 @@
         fh = label?.hoehe ?? 12;
         outline = label?.umriss != null ? !!label.umriss : true;
       } else {
-        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : 25);
+        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 45 : 25);
         outline = label?.umriss != null ? !!label.umriss : kind !== 'projekt';
       }
       const pref = printers.find((p) => p.verwendung === kind) ?? printers.find((p) => label?.medium_id && p.medium_id === label.medium_id) ?? printers[0];
@@ -250,7 +251,7 @@
   const fields = $derived(
     kind === 'projekt'
       ? [['name', t('print.name')], ['subtitle', t('print.subtitle')], ['version', t('print.version')]]
-      : kind === 'fach' ? [] : [['title', t('print.text')], ...(kind === 'kiste' ? [['subtitle', t('print.subtitle')]] : [])],
+      : kind === 'fach' ? [] : kind === 'kanban' ? [['title', t('kanban.part')]] : [['title', t('print.text')], ...(kind === 'kiste' ? [['subtitle', t('print.subtitle')]] : [])],
   );
   const toggle = (nr) => (picked = picked.includes(nr) ? picked.filter((x) => x !== nr) : [...picked, nr]);
 </script>
@@ -285,6 +286,13 @@
       {#each fields as [k, l] (k)}
         <label>{l}<input type="text" bind:value={v[k]} /></label>
       {/each}
+      {#if kind === 'kanban'}
+        {#each v.rows ?? [] as r, i (i)}
+          <label>{r[0]}<input type="text" bind:value={r[1]} /></label>
+        {/each}
+        <label>{t('kanban.note')}<textarea rows="4" bind:value={v.note}></textarea></label>
+        <p class="muted small">{t('kanban.code')}: <span class="mono">{v.code}</span></p>
+      {/if}
       {#if kind === 'inhalt'}
         <p class="muted small">{t('print.cells', { n: (v.cols ?? 0) * (v.rows ?? 0) })}</p>
       {/if}
