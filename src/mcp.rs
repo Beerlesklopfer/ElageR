@@ -77,7 +77,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "list_photos", description: "Pictures of a part, variant, package, box, address, project or category (id, caption, type, main flag; no image data).", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}}), &["kind", "id"]), read_only: true, destructive: false },
         Tool { name: "set_photo", description: "Make a picture the main picture of a row (photo_id from add_photo or list_photos; a picture of another entry is copied, pictures are never shared); photo_id null removes the main picture (the picture itself stays).", schema: || obj(json!({"kind": {"type": "string", "enum": photo_kinds()}, "id": {"type": "integer"}, "photo_id": {"type": ["integer", "null"]}}), &["kind", "id", "photo_id"]), read_only: false, destructive: false },
         Tool { name: "delete_photo", description: "Delete a picture; rows that use it as main picture lose it.", schema: || obj(json!({"photo_id": {"type": "integer"}}), &["photo_id"]), read_only: false, destructive: true },
-        Tool { name: "add_supplier_offer", description: "Add a supplier offer (order number, unit price per pack, pack size, price break quantity) to a variant.", schema: || obj(json!({"variant_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "order_no": {"type": "string"}, "unit_price": {"type": "number"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number"}}), &["variant_id", "supplier_id"]), read_only: false, destructive: false },
+        Tool { name: "add_supplier_offer", description: "Add a supplier offer (order number, unit price per pack, pack size, price break quantity, note) to a variant. Marketplaces (AliExpress, eBay …): the marketplace is the supplier (create_address), the shop name and product URL go into note.", schema: || obj(json!({"variant_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "order_no": {"type": "string"}, "unit_price": {"type": "number"}, "pack_size": {"type": "number"}, "from_quantity": {"type": "number"}, "note": {"type": "string", "description": "free text (EleLa Bemerkung), e.g. marketplace shop name and product URL"}}), &["variant_id", "supplier_id"]), read_only: false, destructive: false },
         Tool { name: "list_orders", description: "Order list (suggestions and open orders) or archive. Status codes: 0 open, 1 ordered, 2 delivered, 3 stored, 4 later, 5 partial delivery, 6 cancelled.", schema: || obj(json!({"archive": {"type": "boolean"}, "status": {"type": "array", "items": {"type": "integer"}}, "supplier_id": {"type": "integer"}, "project_id": {"type": "integer"}, "query": {"type": "string"}}), &[]), read_only: true, destructive: false },
         Tool { name: "create_order", description: "Put a variant on the order list (status open). Picks the cheapest supplier offer for the quantity (packs).", schema: || obj(json!({"variant_id": {"type": "integer"}, "quantity": {"type": "number", "description": "packs (VPE)"}, "project_id": {"type": "integer"}, "supplier_id": {"type": "integer"}, "note": {"type": "string"}, "allow_duplicate": {"type": "boolean"}}), &["variant_id"]), read_only: false, destructive: false },
         Tool { name: "set_order_status", description: "Change the status of an order line.", schema: || obj(json!({"order_id": {"type": "integer"}, "status": {"type": "integer"}}), &["order_id", "status"]), read_only: false, destructive: false },
@@ -839,6 +839,9 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             if let Some(s) = arg_s(a, "order_no") {
                 d.insert("bestellnr".into(), Value::Text(s));
             }
+            if let Some(s) = arg_s(a, "note") {
+                d.insert("bemerkung".into(), Value::Text(s));
+            }
             for (k, col) in [("unit_price", "epreis"), ("pack_size", "vpemenge"), ("from_quantity", "epmenge")] {
                 if let Some(f) = arg_f(a, k) {
                     d.insert(col.into(), Value::Float(f));
@@ -1413,6 +1416,15 @@ mod tests {
         assert!(err, "{v}");
         let (err, v) = call(&st, "update_part", json!({"part_id": part, "description": "Quarzoszillator 20 MHz"})).await;
         assert!(!err && v["part"]["beschreibung"] == "Quarzoszillator 20 MHz", "{v}");
+
+        // marketplace offer: shop and URL in the note (EleLa Bemerkung)
+        let (err, v) = call(&st, "create_address", json!({"name": "AliExpress", "supplier": true})).await;
+        assert!(!err, "{v}");
+        let ali = v["id"].as_i64().unwrap();
+        let (err, v) = call(&st, "add_supplier_offer", json!({"variant_id": var, "supplier_id": ali, "order_no": "1005004557560422", "unit_price": 5.29, "pack_size": 5, "from_quantity": 1, "note": "FANCOO Electronics https://de.aliexpress.com/item/1005004557560422.html"})).await;
+        assert!(!err, "{v}");
+        let offer = crate::db::crud::get(&st.db, "bauteiladr", v["id"].as_i64().unwrap()).await.unwrap().unwrap();
+        assert!(offer.text("bemerkung").unwrap().starts_with("FANCOO"));
 
         // KiCad symbol at the variant: Library + LibraryRef
         let (err, v) = call(&st, "update_variant", json!({"variant_id": var, "symbol": " Oscillator : ACO-xxxMHz "})).await;
