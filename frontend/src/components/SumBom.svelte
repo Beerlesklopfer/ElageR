@@ -9,8 +9,16 @@
   import { session } from '../lib/session.svelte.js';
   import { qty, money } from '../lib/format.js';
   import { fail } from '../lib/toast.svelte.js';
+  import PartAssign from './PartAssign.svelte';
 
-  let { projectId, boards = 1, name = '' } = $props();
+  let { projectId, boards = 1, name = '', locked = false, onassigned } = $props();
+  let assignOpen = $state(false);
+  let assignTarget = $state(null);
+  function assignLine(l) {
+    assignTarget = { positions: l.positions, label: l.designators.join(', '), query: l.werte[0] ?? l.bauteil, gehause: l.gehause, variantId: null };
+    assignOpen = true;
+  }
+  const assigned = () => { reload(); onassigned?.(); };
 
   let sum = $state(null);
   let req = 0;
@@ -70,7 +78,7 @@
     <tbody>
       {#each sum.lines as l, i (l.variante_id != null ? `v${l.variante_id}` : `x${i}`)}
         <tr class:unlinked={!l.variante_id}>
-          <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`} onclick={partClick(l.bauteil_id, reload)}>{l.bauteil}</a>{:else}{l.bauteil}{/if}</td>
+          <td>{#if l.bauteil_id}<a href={`#/parts/${l.bauteil_id}`} onclick={partClick(l.bauteil_id, reload)}>{l.bauteil}</a>{:else}{l.bauteil}{#if !locked && l.positions?.length} <button class="btn small quiet" onclick={() => assignLine(l)}>{t('assign.action')}</button>{/if}{/if}</td>
           <td class="muted">{pkg(l)}</td>
           <td class="small">{l.werte.join(', ')}</td>
           <td class="mono small refs">{l.designators.join(', ')}</td>
@@ -96,6 +104,8 @@
 {:else if sum}
   <p class="empty">{t('projects.no_positions')}</p>
 {/if}
+
+<PartAssign bind:open={assignOpen} {projectId} target={assignTarget} onassigned={assigned} />
 
 <style>
   .miss { color: var(--red); font-weight: 700; }

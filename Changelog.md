@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Bauteile Projektpositionen zuweisen (PR `feat/bauteil-zuweisen`)
+
+- **Stückliste**: Positionen ohne Bauteil haben in der Spalte „Bauteil im Lager“ die Schaltfläche **zuweisen …**, zugeordnete Positionen die Schaltfläche **Bauteil** zum Ändern. Der Dialog sucht ein Bauteil (vorbelegt mit dem Wert der Position) und zeigt seine Varianten; Varianten, deren Gehäuse zum KiCad-Footprint passt, stehen oben und sind markiert. **Zuordnung lösen** entfernt die Verknüpfung.
+- **Summen-BOM**: Eine Zeile ohne Variante (gleicher Wert und Footprint) lässt sich mit **zuweisen …** auf einmal zuweisen, z. B. alle 10k-Widerstände.
+- Bei eingefrorenen Projekten gibt es keine Schaltflächen; das Backend lehnt die Änderung ebenfalls ab.
+- REST `POST /api/projects/{id}/assign` (`positions`, `variante_id`; `null` löst die Zuordnung), KI-Werkzeug `assign_positions` (58 Werkzeuge). Alles oder nichts: Fremde Positionen oder eine fehlende Variante ändern nichts.
+- Beim Bearbeiten einer Position folgt `Bauteil_ID` immer der Variante; eine Variante, die es nicht gibt, wird abgelehnt (vorher still gespeichert).
+
 ### 2026-12-08 – Gehäuse-Familien als Baum (PR `feat/gehaeuse-familien`)
 
 - Gehäuse haben Familien, wie EleLa sie schon im Feld **Typ** führt: als Pfad mit „/“ (z. B. `IC/DIP` = Familie DIP unter IC). Kein Schemaeingriff, EleLa sieht dieselben Werte.
