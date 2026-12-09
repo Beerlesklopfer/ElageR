@@ -4,7 +4,7 @@
   // Dialog window for forms and questions: a Window (title bar, traffic lights, draggable)
   // that starts in its first text field.
   import Window from './Window.svelte';
-  let { title, open = $bindable(false), width = 480, children, actions } = $props();
+  let { title, open = $bindable(false), width = 480, passive = false, children, actions } = $props();
 
   // start in the first text field instead of on the close button; an [autofocus] field wins.
   // Never a checkbox or file input (Space/Enter would toggle or open them), and not on
@@ -16,7 +16,7 @@
   }
 </script>
 
-<Window bind:open {title} {width} onshow={focusFirst} {actions}>
+<Window bind:open {title} {width} {passive} onshow={focusFirst} {actions}>
   <div class="form">{@render children?.()}</div>
 </Window>
 

@@ -13,6 +13,9 @@
   import { untrack } from 'svelte';
   import { remote, startRemote, stopRemote, report } from './lib/remote.svelte.js';
   import { camera, onCameraChange, resumeCameras, stopCameras } from './lib/camera.svelte.js';
+  import CameraDialog from './components/CameraDialog.svelte';
+  let cameraOpen = $state(false);
+  const camOn = $derived(remote.connected && camera.live.length > 0);
   // moving to another page closes a part opened over the old one
   $effect(() => { route.view; route.id; untrack(() => (partPopup.id = null)); });
   import Overview from './views/Overview.svelte';
@@ -128,9 +131,14 @@
       <div class="who">
         {#if app.info?.readonly}<span class="chip warn">{t('common.readonly')}</span>{/if}
         {#if remote.connected}<span class="chip" class:copper={remote.active} title={t('remote.chip_hint')}>{remote.active ? t('remote.chip_active') : t('remote.chip')}</span>{/if}
-        {#if remote.connected && camera.live.length}<span class="chip" class:copper={remote.camera} title={t('camera.chip_hint')}>{remote.camera ? t('camera.chip_active') : t('camera.chip')}</span>{/if}
         <button class="btn quiet small" onclick={() => go('settings')} title={t('settings.user')}>{session.user || '—'}</button>
       </div>
+      <button class="btn quiet small cam" class:copper={remote.camera} onclick={() => (cameraOpen = true)} aria-haspopup="dialog"
+        title={remote.camera ? t('camera.chip_active') : camOn ? t('camera.chip_hint') : t('camera.title')}
+        aria-label={t('camera.title') + (remote.camera ? ` – ${t('camera.chip_active')}` : camOn ? ` – ${t('camera.chip')}` : '')}>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h3l2-3h8l2 3h3v11H3z" /><circle cx="12" cy="13" r="3.5" /></svg>
+        {#if camOn}<span class="dot" aria-hidden="true"></span>{/if}
+      </button>
     </header>
     <main class="view">
       {#if route.view === 'overview'}<Overview />
@@ -150,6 +158,7 @@
 <!-- a part opened from a link on another page (in Parts the address drives its own popup) -->
 <PartPopup id={route.view === 'parts' ? null : partPopup.id} trail={partPopup.trail} onclose={closePart} onchange={() => partPopup.onchange?.()} />
 <AddressDialog bind:open={newAddress.open} defaults={newAddress.defaults} lockRoles onsaved={settleAddress} />
+<CameraDialog bind:open={cameraOpen} />
 
 <div class="toasts" role="status" aria-live="polite">
   {#each toasts as m (m.id)}
@@ -181,6 +190,11 @@
   .main { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
   .top { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) var(--s5); background: var(--silk); border-bottom: 1px solid var(--line); }
   .who { display: flex; align-items: center; gap: var(--s2); }
+  /* camera button: a dot while the AI may look, copper while it takes a picture */
+  .btn.cam { position: relative; display: inline-flex; align-items: center; padding: 4px 6px; margin-left: auto; }
+  .cam .dot { position: absolute; top: 2px; right: 2px; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+  .cam.copper { color: var(--copper); }
+  .cam.copper .dot { background: var(--copper); }
   .view { min-height: 0; overflow: auto; }
   .toasts { position: fixed; bottom: var(--s5); left: 50%; transform: translateX(-50%); display: grid; gap: var(--s2); z-index: 50; }
   .toast { background: var(--ink); color: #fff; padding: var(--s3) var(--s4); border-radius: var(--r-m); max-width: 560px; border-left: 4px solid var(--copper); }

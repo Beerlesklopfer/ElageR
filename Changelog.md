@@ -4,6 +4,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Kamera als Popup in der Kopfzeile (PR `feat/kamera-popup`)
+
+- Die Kamera-Auswahl ist aus den Einstellungen in ein Popup gewandert. Es öffnet sich über den Kamera-Knopf oben rechts in der Kopfzeile. Ein grüner Punkt am Knopf zeigt, dass die KI eine Kamera nutzen darf; während sie ein Bild aufnimmt, färbt sich der Knopf kupfern. Ist die Fernsteuerung aus, lässt sie sich direkt im Popup einschalten.
+- Nach dem Review:
+  - Das offene Kamera-Popup hält die KI nicht mehr auf. Zeigt sie eine Seite oder sucht, schließt sie das Popup vorher. Ein angeklickter Kamera-Haken gilt nicht als Tippen.
+  - Die Vorschau läuft nur bei offenem Popup.
+  - Gleich nach dem Einschalten der Fernsteuerung lässt sich eine Kamera anhaken.
+  - Der Knopf nennt seinen Zustand auch Screenreadern. Die Hinweise verweisen auf den Knopf statt auf die Einstellungen.
+
 ### 2026-12-09 – Kamera für die KI (PR `feat/kamera`)
 
 - **Bauteile per Kamera erkennen:** Unter Einstellungen → „Kamera für die KI“ schaltet man eine oder mehrere Kameras des Arbeitsplatzes ein (bis zu vier, mit Vorschau). Der Browser hält die Streams offen, auch beim Seitenwechsel, und merkt sich die Auswahl. Das neue MCP-Werkzeug `camera_snapshot` holt je Kamera ein aktuelles JPEG (`camera` wählt eine, `max_width` 320–3840, Standard 1600). Standardmäßig fragt es den zuletzt benutzten Tab mit eingeschalteter Kamera; `ui_status` zeigt die Kameras jedes Tabs.

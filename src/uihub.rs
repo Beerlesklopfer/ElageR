@@ -208,7 +208,7 @@ impl UiHub {
                             anyhow::bail!("Oberfläche #{t} gehört {} – Kamerabilder nur von eigenen Oberflächen", c.user);
                         }
                         if !has_camera(&c.state) {
-                            anyhow::bail!("Oberfläche #{t} hat keine Kamera eingeschaltet – in ElageR unter Einstellungen → Kamera einschalten");
+                            anyhow::bail!("Oberfläche #{t} hat keine Kamera eingeschaltet – in ElageR über den Kamera-Knopf oben rechts einschalten");
                         }
                     }
                     t
@@ -220,8 +220,8 @@ impl UiHub {
                     .max_by_key(|(_, c)| rank(c))
                     .map(|(id, _)| *id)
                     .ok_or_else(|| match user {
-                        Some(u) => anyhow::anyhow!("Keine Oberfläche von {u} mit eingeschalteter Kamera – in ElageR unter Einstellungen → Kamera einschalten"),
-                        None => anyhow::anyhow!("Keine Oberfläche mit eingeschalteter Kamera – in ElageR unter Einstellungen → Kamera einschalten"),
+                        Some(u) => anyhow::anyhow!("Keine Oberfläche von {u} mit eingeschalteter Kamera – in ElageR über den Kamera-Knopf oben rechts einschalten"),
+                        None => anyhow::anyhow!("Keine Oberfläche mit eingeschalteter Kamera – in ElageR über den Kamera-Knopf oben rechts einschalten"),
                     })?,
                 None => g
                     .clients

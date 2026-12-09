@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 ElageR contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 // Cameras of this workstation, shared with the AI (camera_snapshot): the user picks
-// the cameras in the settings; their streams stay open in hidden video elements so
+// the cameras in the camera popup (header button); their streams stay open in hidden video elements so
 // a picture can be taken on whatever page the tab shows. Browsers allow cameras only
 // in a secure context (https:// or localhost).
 
 import { t } from './i18n.svelte.js';
+import { session } from './session.svelte.js';
 
 const KEY = 'elager.cameras';
 /** the Claude API takes at most 5 MB of base64 per picture: 3.75 MB raw (server limit, too) */
@@ -54,7 +55,7 @@ export function cameraNames() {
   return camera.live.map((id, i) => camera.devices.find((d) => d.id === id)?.label || t('camera.fallback', { n: i + 1 }));
 }
 
-/** The video element of a running camera (for the preview in the settings). */
+/** The stream of a running camera (for the preview in the camera popup). */
 export function cameraStream(id) { return streams.get(id)?.stream ?? null; }
 
 /** Lists the cameras; their names are known only once the user allowed one. */
@@ -112,6 +113,8 @@ function sync() {
 /** Switches camera `id` on or off and remembers the choice. */
 export async function toggleCamera(id, on) {
   camera.error = '';
+  // remote control just switched on (its start is debounced): cameras are allowed already
+  if (on && !enabled && session.remote) enabled = true;
   if (on && !enabled) { camera.error = t('camera.needs_remote'); return; }
   if (on) {
     wanted.add(id);

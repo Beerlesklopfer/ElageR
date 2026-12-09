@@ -7,11 +7,12 @@
   //
   // trail: [{ label, onclick? }, …] – crumbs with onclick lead back (e.g. box / drawer / part).
   // onclose: decides about closing (e.g. unsaved changes); without it the window just closes.
+  // passive: a side window (camera) that the AI's remote control may close and does not wait for.
   import { t } from '../lib/i18n.svelte.js';
 
   let {
     open = $bindable(false), title = '', trail = [], width = 720, zoomed = $bindable(false),
-    onclose = null, flush = false, bench = false, onshow = null, children, actions, toolbar,
+    onclose = null, passive = false, flush = false, bench = false, onshow = null, children, actions, toolbar,
   } = $props();
   let dlg = $state();
   let dx = $state(0), dy = $state(0);
@@ -54,7 +55,7 @@
 </script>
 
 <dialog
-  bind:this={dlg} class="win" class:zoomed class:bench oncancel={cancel} onclose={closed}
+  bind:this={dlg} class="win" class:zoomed class:bench oncancel={cancel} onclose={closed} data-passive={passive || undefined}
   style:--w={`${width}px`} style:left={zoomed ? null : `${dx}px`} style:right={zoomed ? null : `${-dx}px`}
   style:top={zoomed ? null : `${dy}px`} style:bottom={zoomed ? null : `${-dy}px`}
   aria-label={title || trail.map((c) => c.label).join(' / ')}
