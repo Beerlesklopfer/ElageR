@@ -26,6 +26,7 @@ export default {
   'search.kind.gehaeuse': 'Package',
   'search.kind.wissen': 'Knowledge',
 
+  'common.unknown': "Unknown (removed when changed)",
   'common.save': 'Save',
   'common.cancel': 'Cancel',
   'common.delete': 'Delete',

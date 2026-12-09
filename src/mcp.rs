@@ -796,11 +796,11 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             domain::printers::import_media(db, &actor, arg_s(a, "csv").as_deref(), arg_b(a, "dry_run").unwrap_or(true)).await?,
         )?,
         "list_labels" => {
-            let (t, id) = label_owner(a)?.ok_or_else(|| domain::invalid("box_id oder project_id angeben"))?;
+            let (t, id) = label_owner(a)?.ok_or_else(|| domain::invalid("box_id, project_id oder variant_id angeben"))?;
             rows(domain::printers::labels(db, t, id).await?)
         }
         "set_label" => {
-            let (t, id) = label_owner(a)?.ok_or_else(|| domain::invalid("box_id oder project_id angeben"))?;
+            let (t, id) = label_owner(a)?.ok_or_else(|| domain::invalid("box_id, project_id oder variant_id angeben"))?;
             let art = arg_s(a, "label_kind").ok_or_else(|| domain::invalid("Parameter label_kind fehlt"))?;
             if arg_b(a, "remove").unwrap_or(false) {
                 domain::printers::delete_label(db, &actor, t, id, &art).await?;

@@ -48,7 +48,7 @@
     return x === old;
   }
   // several choices in one text column, comma separated (e.g. a printer's label kinds)
-  const picks = (x) => String(x ?? '').split(/[,; ]/).map((k) => k.trim()).filter(Boolean);
+  const picks = (x) => [...new Set(String(x ?? '').split(/[,; ]/).map((k) => k.trim().toLowerCase()).filter(Boolean))];
   function togglePick(f, value, on) {
     const now = picks(v[f.key]).filter((k) => k !== value);
     if (on) now.push(value);
@@ -92,6 +92,7 @@
           <span class="picks">
             {#each f.options as o}<label class="check"><input type="checkbox" checked={picks(v[f.key]).includes(o.value)} onchange={(e) => togglePick(f, o.value, e.currentTarget.checked)} /> {o.label}</label>{/each}
           </span>
+          {#if picks(v[f.key]).some((k) => !f.options.some((o) => o.value === k))}<small class="hint bad">{t('common.unknown')}: {picks(v[f.key]).filter((k) => !f.options.some((o) => o.value === k)).join(', ')}</small>{/if}
           {#if f.hint}<small class="hint">{f.hint}</small>{/if}
         </fieldset>
       {:else if f.type === 'dir' || f.type === 'file'}

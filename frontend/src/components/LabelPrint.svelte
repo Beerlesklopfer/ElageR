@@ -101,6 +101,11 @@
     });
   });
 
+  const meant = (p) => String(p.verwendung ?? '').split(/[,; ]/).map((k) => k.trim().toLowerCase()).includes(kind);
+  // the printer is kept with the label only where it differs from the one
+  // meant for its kind: moving a kind in the settings then moves its labels
+  const keptPrinter = () => (printers.find(meant)?.id === printerId ? null : printerId);
+
   async function init() {
     const n = ++seq;
     try {
@@ -124,7 +129,6 @@
       }
       // the printer saved with the label, else the one meant for its kind; no
       // guess: an office printer picked by chance would print a sheet
-      const meant = (p) => String(p.verwendung ?? '').split(/[,; ]/).map((k) => k.trim().toLowerCase()).includes(kind);
       const pref = printers.find((p) => label?.drucker_id && p.id === label.drucker_id) ?? printers.find(meant);
       printerId = pref?.id ?? null;
       if (printerId) await ask();
@@ -292,11 +296,11 @@
       const r = await api.post('/printers/print', body);
       // the printer is kept either way; a sheet keeps nothing else: its size
       // comes from the box kind, and medium and length belong to the label printer
-      if (remember && sheet) {
-        await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, { drucker_id: printerId });
-      } else if (remember && mediumId) {
+      if (remember && (sheet || !mediumId)) {
+        await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, { drucker_id: keptPrinter() });
+      } else if (remember) {
         await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, {
-          drucker_id: printerId,
+          drucker_id: keptPrinter(),
           medium_id: mediumId,
           umriss: outline,
           ...(fach ? { breite: mmIn(fw, null), hoehe: mmIn(fh, null) } : { hoehe: geo.length ? null : Math.round(mm(along, geo.dpi)) }),

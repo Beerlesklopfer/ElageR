@@ -26,6 +26,7 @@ export default {
   'search.kind.gehaeuse': 'Gehäuse',
   'search.kind.wissen': 'Wissen',
 
+  'common.unknown': "Unbekannt (wird beim Ändern entfernt)",
   'common.save': 'Speichern',
   'common.cancel': 'Abbrechen',
   'common.delete': 'Löschen',

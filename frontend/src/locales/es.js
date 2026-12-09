@@ -26,6 +26,7 @@ export default {
   'search.kind.gehaeuse': 'Encapsulado',
   'search.kind.wissen': 'Conocimiento',
 
+  'common.unknown': "Desconocido (se quita al cambiar)",
   'common.save': 'Guardar',
   'common.cancel': 'Cancelar',
   'common.delete': 'Eliminar',

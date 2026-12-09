@@ -1047,7 +1047,8 @@ pub(crate) async fn check_usage(tx: &mut crate::db::Tx, id: Option<i64>, data: &
     }
     // in the settings' order
     kinds.sort_by_key(|k| label_kinds().position(|l| l == k));
-    let others = crate::db::crud::lock_where(tx, "elager_drucker", "Verwendung IS NOT NULL AND ID <> ?", &[Value::Int(id.unwrap_or(0))]).await?;
+        // all printers locked: one getting its first kind meanwhile is seen too
+    let others: Vec<Row> = crate::db::crud::lock_where(tx, "elager_drucker", "ID IS NOT NULL", &[]).await?.into_iter().filter(|o| o.int("id") != id).collect();
     for k in &kinds {
         if let Some(o) = others.iter().find(|o| meant_for(o, k)) {
             return Err(super::conflict(format!(
@@ -1066,19 +1067,9 @@ pub(crate) async fn check_usage(tx: &mut crate::db::Tx, id: Option<i64>, data: &
 /// office printer picked by chance would print a sheet of paper.
 pub(crate) fn target(printers: &[Row], art: &str, saved: Option<i64>) -> Result<i64> {
     let active = |p: &&Row| p.int("aktiv") != Some(0);
-    if let Some(id) = saved {
-        match printers.iter().find(|p| p.int("id") == Some(id)) {
-            Some(p) if active(&p) => return Ok(id),
-            Some(p) => {
-                return Err(invalid(format!(
-                    "Der Drucker „{}“ für {} ist abgeschaltet (Einstellungen) – einen anderen wählen",
-                    p.text("bezeichnung").unwrap_or_default(),
-                    kind_name(art)
-                )))
-            }
-            // a saved printer removed since: the one meant for the kind
-            None => {}
-        }
+    // a saved printer switched off or removed since: the one meant for the kind
+    if let Some(p) = saved.and_then(|id| printers.iter().filter(active).find(|p| p.int("id") == Some(id))) {
+        return p.int("id").ok_or_else(|| anyhow!("Drucker ohne ID"));
     }
     printers.iter().filter(active).find(|p| meant_for(p, art)).and_then(|p| p.int("id")).ok_or_else(|| {
         invalid(format!(
@@ -1586,7 +1577,7 @@ async fn render_blocking(job: super::render::Job, serie: String, dots: u32, leng
 pub(crate) fn warning_text(w: &str) -> String {
     match w {
         "barcode" => "Die Karte ist für Text und Barcode zu klein: Barcode ohne ausreichende Ruhezone oder Zeilen weggelassen – längeres oder breiteres Medium wählen".into(),
-        super::sheet::SHRUNK => "Größer als das Papier: auf die ganze Seite (A4 quer) verkleinert, mit Umriss".into(),
+        super::sheet::SHRUNK => "Größer als das Papier: auf die ganze Seite (quer) verkleinert, mit Umriss".into(),
         w => w.into(),
     }
 }
@@ -1788,11 +1779,12 @@ mod tests {
         assert_eq!(target(&all, "kanban", Some(9999)).unwrap(), ql);
         // nothing meant for it: an error, never the first printer
         assert!(target(&all, "projekt", None).err().is_some_and(|e| e.to_string().contains("kein Drucker festgelegt")));
-        // switched off: not taken, and a saved one says so
+        // switched off: not taken, a saved one falls back to the one meant for the kind
         save(Some(ql), serde_json::json!({"aktiv": 0})).await.unwrap();
         let all = printers(&db).await.unwrap();
         assert!(target(&all, "kanban", None).is_err());
-        assert!(target(&all, "kanban", Some(ql)).err().is_some_and(|e| e.to_string().contains("abgeschaltet")));
+        assert!(target(&all, "kanban", Some(ql)).is_err());
+        assert_eq!(target(&all, "inhalt", Some(ql)).unwrap(), laser);
 
         // the label keeps its printer; null clears it
         let mut tx = db.begin("test").await.unwrap();
@@ -1805,6 +1797,10 @@ mod tests {
         assert_eq!((l[0].int("drucker_id"), l[0].text("drucker").as_deref()), (Some(ql), Some("QL")));
         assert!(save_label(&db, &actor, "bauteilvariante", v, "kanban", input(serde_json::json!({"drucker_id": 9999}))).await.is_err());
         save_label(&db, &actor, "bauteilvariante", v, "kanban", input(serde_json::json!({"drucker_id": null}))).await.unwrap();
+        assert_eq!(labels(&db, "bauteilvariante", v).await.unwrap()[0].int("drucker_id"), None);
+        // deleting the printer frees its labels: a new printer with the same ID gets none
+        save_label(&db, &actor, "bauteilvariante", v, "kanban", input(serde_json::json!({"drucker_id": ql}))).await.unwrap();
+        super::super::misc::generic_delete(&db, &actor, "elager_drucker", ql).await.unwrap();
         assert_eq!(labels(&db, "bauteilvariante", v).await.unwrap()[0].int("drucker_id"), None);
     }
 

@@ -103,10 +103,7 @@ pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i
         Some(p) => p,
         None => super::printers::target(&all, art, saved_printer)?,
     };
-    // the saved medium only on a printer that holds it (or has none set up),
-    // whether the printer was asked for or found
     let own = printers.iter().find(|p| p.int("id") == Some(drucker_id)).and_then(|p| p.int("medium_id"));
-    let saved = saved.filter(|m| own.is_none() || own == Some(*m));
     let blatt = printers.iter().find(|p| p.int("id") == Some(drucker_id)).is_some_and(super::sheet::is_sheet_printer);
     // paper (saved for the label, or set up at the printer by mistake) does not
     // go on a label printer
@@ -121,8 +118,10 @@ pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i
             m => Ok(m),
         }
     };
-    let saved = tape(saved).await?;
     let own = tape(own).await?;
+    // the saved medium only on a printer that holds it (or has none set up),
+    // whether the printer was asked for or found
+    let saved = tape(saved.filter(|m| own.is_none() || own == Some(*m))).await?;
     let medium_id = medium.or(saved).or(own);
     if let Some(l) = &label {
         job.umriss = l.int("umriss").map(|u| u != 0);
@@ -256,6 +255,11 @@ mod tests {
         super::super::printers::save_label(&db, &actor, "bauteilvariante", v, "kanban", input).await.unwrap();
         let s = setup(&db, "bauteilvariante", v, None, None, &mut job).await.unwrap();
         assert_eq!(s.medium_id, None);
+        // a tape saved with the card wins over paper set up at the printer
+        let input = serde_json::from_value::<super::super::printers::LabelInput>(serde_json::json!({"medium_id": tape})).unwrap();
+        super::super::printers::save_label(&db, &actor, "bauteilvariante", v, "kanban", input).await.unwrap();
+        let s = setup(&db, "bauteilvariante", v, None, None, &mut job).await.unwrap();
+        assert_eq!(s.medium_id, Some(tape));
         // a tape given is used
         let s = setup(&db, "bauteilvariante", v, None, Some(tape), &mut job).await.unwrap();
         assert_eq!(s.medium_id, Some(tape));

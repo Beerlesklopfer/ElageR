@@ -26,6 +26,7 @@ export default {
   'search.kind.gehaeuse': 'Boîtier',
   'search.kind.wissen': 'Savoir',
 
+  'common.unknown': "Inconnu (supprimé lors d'une modification)",
   'common.save': 'Enregistrer',
   'common.cancel': 'Annuler',
   'common.delete': 'Supprimer',
