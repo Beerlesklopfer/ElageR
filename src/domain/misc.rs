@@ -519,7 +519,15 @@ fn references(table: &str) -> &'static [Ref] {
             ("projekteinzel", "Kiste_ID", "", "Einzelgerät", "Einzelgeräte"),
         ],
         "gehause" => &[("bauteilvariante", "Gehause_ID", "", "Variante", "Varianten")],
-        "elager_kistenart" => &[("elager_fachraster", "Kistenart_ID", "", "Kiste", "Kisten")],
+        // only layouts of boxes that still exist (EleLa deletes boxes without
+        // knowing ElageR's rows), as box_kinds counts them
+        "elager_kistenart" => &[(
+            "elager_fachraster",
+            "Kistenart_ID",
+            "EXISTS (SELECT 1 FROM kiste x WHERE x.ID = elager_fachraster.Kiste_ID AND (elager_fachraster.Kiste_GUID IS NULL OR elager_fachraster.Kiste_GUID = x.IDGUID))",
+            "Kiste",
+            "Kisten",
+        )],
         "elager_medium" => &[
             ("elager_drucker", "Medium_ID", "", "Drucker", "Drucker"),
             ("elager_etikett", "Medium_ID", "", "Etikett", "Etiketten"),
@@ -572,7 +580,7 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
     }
     for (t, c, extra, one, many) in references(table) {
         // Older EleLa schemas lack some tables/columns.
-        if !tx.schema.has_col(t, c) || (!extra.is_empty() && !tx.schema.has_col(t, "Tabelle")) {
+        if !tx.schema.has_col(t, c) || (extra.contains("Tabelle") && !tx.schema.has_col(t, "Tabelle")) {
             continue;
         }
         let cond = if extra.is_empty() { String::new() } else { format!(" AND {extra}") };

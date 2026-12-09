@@ -840,7 +840,11 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             };
             let id = need_i(a, "box_id")?;
             let l = domain::fachraster::save(db, &actor, id, &input).await?;
-            let kind = misc::boxes(db).await?.into_iter().find(|b| b.int("id") == Some(id)).and_then(|b| b.int("kistenart_id"));
+            let kind = if db.schema().await.has_col(domain::fachraster::TABLE, "Kistenart_ID") {
+                db.query("SELECT Kistenart_ID AS k FROM elager_fachraster WHERE Kiste_ID = ?", &[Value::Int(id)]).await?.first().and_then(|r| r.int("k"))
+            } else {
+                None
+            };
             json!({"ok": true, "gesperrt": l.gesperrt_text(), "verbunden": l.verbunden_text(), "geteilt": l.geteilt_text(), "kistenart_id": kind})
         }
         "box_contents" => {

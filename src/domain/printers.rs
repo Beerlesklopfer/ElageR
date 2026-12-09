@@ -989,7 +989,7 @@ pub struct StatusReport {
 }
 
 pub async fn status(db: &Db, anschluss: &str, adresse: &str) -> Result<StatusReport> {
-    if anschluss.eq_ignore_ascii_case(super::sheet::CUPS) {
+    if anschluss.trim().eq_ignore_ascii_case(super::sheet::CUPS) {
         let (_, meldung) = super::sheet::queue_state(adresse).await;
         return Err(invalid(format!("{meldung} – ein Bürodrucker meldet kein eingelegtes Medium")));
     }

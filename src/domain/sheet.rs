@@ -221,16 +221,30 @@ fn run(cmd: &str, args: &[&str], input: Option<&[u8]>) -> Result<std::process::O
             let _ = stdin.write_all(&data);
         });
     }
+    // read while it runs: a full pipe would stall the command
+    fn drain<R: std::io::Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    }
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let start = std::time::Instant::now();
-    while child.try_wait()?.is_none() {
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
         if start.elapsed() > CUPS_TIMEOUT {
             let _ = child.kill();
             let _ = child.wait();
             return Err(anyhow!("{cmd} antwortet nicht (CUPS erreichbar?)"));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    Ok(child.wait_with_output()?)
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
 }
 
 /// The queues CUPS offers (`lpstat -e`); none if CUPS is missing.

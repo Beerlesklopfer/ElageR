@@ -530,6 +530,15 @@ mod tests {
         let bx = super::super::misc::boxes(&db).await.unwrap();
         let r = bx.iter().find(|r| r.int("id") == Some(k)).unwrap();
         assert_eq!((r.int("kistenart_id"), r.float("deckel_breite"), r.float("deckel_hoehe")), (Some(kind), Some(120.0), Some(85.0)));
+        // in use: not deleted; a row left behind by a box EleLa deleted does not count
+        let e = super::super::misc::generic_delete(&db, &actor, KINDS, kind).await.unwrap_err().to_string();
+        assert!(e.contains("Kiste"), "{e}");
+        let mut tx = db.begin("test").await.unwrap();
+        crud::insert(&mut tx, TABLE, &crate::data! {"kiste_id" => 9999, "kistenart_id" => kind}).await.unwrap();
+        tx.commit().await.unwrap();
+        save(&db, &actor, k, &LayoutInput { kistenart_id: Some(None), ..Default::default() }).await.unwrap();
+        assert_eq!(super::super::misc::box_kinds(&db).await.unwrap()[0].int("kisten"), Some(0));
+        super::super::misc::generic_delete(&db, &actor, KINDS, kind).await.unwrap();
     }
 
     #[tokio::test]
