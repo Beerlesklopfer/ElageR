@@ -144,7 +144,7 @@ export function drawContents(ctx, w, h, dpi, { title = '', cols = 2, rows = 4, c
 /**
  * One compartment label at (x, y), w × h dots: the drawer number inverted (white
  * on a black block over the full height, left), its contents beside it (up to
- * two lines, as large as fits), the cut line around it with `outline`.
+ * three lines, as large as fits), the cut line around it with `outline`.
  */
 export function drawFach(ctx, x, y, w, h, dpi, { nr = '', text = '', outline = true }) {
   const u = dpi / 300;
@@ -183,18 +183,23 @@ export function drawFach(ctx, x, y, w, h, dpi, { nr = '', text = '', outline = t
   const words = String(text).trim().split(/\s+/).filter(Boolean);
   const tw = x + w - pad - left;
   if (!words.length || tw < 4) return;
-  // one line if it fits large enough, else two lines
-  const one = fitSize(ctx, [words.join(' ')], 400, tw, Math.floor(ih * 0.62));
+  // one, two or three lines: the split that allows the largest text
+  const caps = [0.62, 0.44, 0.29];
+  let px = fitSize(ctx, [words.join(' ')], 400, tw, Math.floor(ih * caps[0]));
   let lines = [words.join(' ')];
-  let px = one;
-  if (words.length > 1 && one < ih * 0.4) {
-    let best = null;
-    for (let k = 1; k < words.length; k++) {
-      const two = [words.slice(0, k).join(' '), words.slice(k).join(' ')];
-      const p2 = fitSize(ctx, two, 400, tw, Math.floor(ih * 0.44));
-      if (!best || p2 > best.px) best = { px: p2, lines: two };
+  const splits = (from, parts) => {
+    if (parts === 1) return [[words.slice(from).join(' ')]];
+    const out = [];
+    for (let k = from + 1; k <= words.length - parts + 1; k++) {
+      for (const rest of splits(k, parts - 1)) out.push([words.slice(from, k).join(' '), ...rest]);
     }
-    if (best.px > one) ({ px, lines } = best);
+    return out;
+  };
+  for (let n = 2; n <= Math.min(3, words.length); n++) {
+    for (const cand of splits(0, n)) {
+      const p = fitSize(ctx, cand, 400, tw, Math.floor(ih * caps[n - 1]));
+      if (p > px) { px = p; lines = cand; }
+    }
   }
   ctx.font = `400 ${px}px ${FONT}`;
   const lh = px * 1.15;
