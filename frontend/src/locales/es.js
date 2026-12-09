@@ -205,7 +205,6 @@ export default {
   'storage.menu_unsplit': "Quitar división",
   'storage.menu_separate': "Separar",
   'storage.join_blocked': "Los compartimentos bloqueados no se pueden unir.",
-  'storage.join_overlap': "La selección corta solo en parte un compartimento unido: inclúyalo entero o sepárelo primero.",
   'storage.grid_hint': "Unir compartimentos: arrastre el ratón sobre varios. Clic derecho en un compartimento: bloquear, dividir delante/detrás, separar.",
   'storage.empty_drawer': "Este cajón está vacío.",
   'storage.no_drawer': "Sin cajón correspondiente: {n} – ver la tabla",

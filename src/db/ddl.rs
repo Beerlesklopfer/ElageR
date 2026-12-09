@@ -138,7 +138,7 @@ pub async fn install(db: &Db) -> Result<usize> {
     db.reload_schema().await?;
     upgrade(db)
         .await
-        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad und Etikettendruck) ist fehlgeschlagen")))?;
+        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad, Etikettendruck und Fachraster) ist fehlgeschlagen")))?;
     Ok(tables.len())
 }
 

@@ -205,7 +205,6 @@ export default {
   'storage.menu_unsplit': "Remove split",
   'storage.menu_separate': "Separate",
   'storage.join_blocked': "Blocked compartments cannot be joined.",
-  'storage.join_overlap': "The selection cuts a joined compartment only partly – include it completely or separate it first.",
   'storage.grid_hint': "Join compartments: drag the mouse across several of them. Right-click a compartment: block, split front/back, separate.",
   'storage.empty_drawer': "This drawer is empty.",
   'storage.no_drawer': "Without a matching drawer (no or out-of-range compartment): {n} – see table",

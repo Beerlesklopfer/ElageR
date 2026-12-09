@@ -15,7 +15,7 @@
   import StockDialog from '../components/StockDialog.svelte';
   import { parseSize, formatSize } from '../lib/boxsize.js';
   import LabelPrint from '../components/LabelPrint.svelte';
-  import { parseLayout, layoutTexts, drawers, fachOf, members, rect, joinOf } from '../lib/fachraster.js';
+  import { parseLayout, layoutTexts, drawers, fachOf, members, growRect, joinOf, fitLayout } from '../lib/fachraster.js';
 
   let boxes = $state([]);
   let filter = $state('');
@@ -183,8 +183,8 @@
   let drawerOpen = $state(false);
   $effect(() => { if (!drawerOpen) drawerNr = null; });
   $effect(() => { sel; drawerOpen = false; });
-  // the drawer vanished (box layout changed, entries moved): close its window
-  $effect(() => { if (drawerOpen && !drawer) drawerOpen = false; });
+  // the drawer vanished or was blocked (box layout changed, entries moved): close its window
+  $effect(() => { if (drawerOpen && (!drawer || drawer.blocked)) drawerOpen = false; });
   function openDrawer(c) { drawerNr = c.nr; drawerOpen = true; }
   const drawerTitle = (c) => `${t('storage.drawer')} ${c.nr}${c.label ? ' – ' + c.label : ''}`;
   function trailFor(c, e) {
@@ -204,48 +204,69 @@
   // them, right click (or the context menu key) for block, split front/back, separate.
   let drag = $state(null); // { from, to } compartment numbers
   let menu = $state(null); // { c, x, y }
-  const dragSet = $derived(drag && sorter && drag.from !== drag.to ? new Set(members(...rect(drag.from, drag.to, sorter.cols), sorter.cols)) : new Set());
-  const copyLayout = () => ({ gesperrt: new Set(layout.gesperrt), verbunden: layout.verbunden.map((j) => [...j]), geteilt: new Set(layout.geteilt) });
+  let saving = $state(false); // one change at a time: each builds on the saved layout
+  let menuEl = $state(null);
+  let menuReturn = null; // focus goes back here when the menu closes
+  const dragSet = $derived(drag && sorter && drag.from !== drag.to ? new Set(members(...growRect(drag.from, drag.to, layout, sorter.cols), sorter.cols)) : new Set());
+  // the stored layout without what the current box size no longer has
+  const copyLayout = () => fitLayout(layout, sorter.cols, sorter.rows);
   async function saveLayout(l) {
-    try { await api.put(`/boxes/${sel}/raster`, layoutTexts(l)); await loadBoxes(); } catch (e) { fail(e); }
+    saving = true;
+    try { await api.put(`/boxes/${sel}/raster`, layoutTexts(l)); await loadBoxes(); } catch (e) { fail(e); } finally { saving = false; }
   }
   function startDrag(ev, c) {
-    if (ev.button !== 0 || ev.pointerType === 'touch' || !(sel > 0)) return;
+    if (ev.button !== 0 || ev.pointerType === 'touch' || !(sel > 0) || saving) return;
     // links and buttons inside keep their own clicks unless the pointer moves on
     drag = { from: c.n, to: c.n };
   }
-  function overDrag(c) { if (drag && c.n !== drag.to) drag.to = c.n; }
+  function overDrag(ev, c) {
+    if (!drag) return;
+    // released outside the window: no pointerup came
+    if (ev.buttons === 0) { drag = null; return; }
+    if (c.n !== drag.to) drag.to = c.n;
+  }
   async function endDrag() {
     const d = drag;
     drag = null;
-    if (!d || d.from === d.to || !sorter) return;
+    if (!d || d.from === d.to || !sorter || saving) return;
     const cols = sorter.cols;
-    const [a, b] = rect(d.from, d.to, cols);
-    const ms = members(a, b, cols);
     const l = copyLayout();
+    // grown over every join it touches: those merge into the new one
+    const [a, b] = growRect(d.from, d.to, l, cols);
+    const ms = members(a, b, cols);
     if (ms.some((x) => l.gesperrt.has(x))) return fail(t('storage.join_blocked'));
-    // joins inside the rectangle merge into it; one sticking out is refused
-    for (const j of [...l.verbunden]) {
-      const jm = members(j[0], j[1], cols);
-      if (!jm.some((x) => ms.includes(x))) continue;
-      if (!jm.every((x) => ms.includes(x))) return fail(t('storage.join_overlap'));
-      l.verbunden = l.verbunden.filter((k) => k !== j);
-    }
+    l.verbunden = l.verbunden.filter(([p, q]) => !members(p, q, cols).some((x) => ms.includes(x)));
     ms.slice(1).forEach((x) => l.geteilt.delete(x));
     l.verbunden.push([a, b]);
     await saveLayout(l);
   }
   function openMenu(ev, c) {
-    if (!(sel > 0)) return;
+    if (!(sel > 0) || saving) return;
     ev.preventDefault();
     // from the keyboard the event has no pointer position: below the drawer
     const r = ev.currentTarget.getBoundingClientRect();
     const x = ev.clientX || r.left + 8, y = ev.clientY || r.top + 24;
+    menuReturn = document.activeElement;
     menu = { c, x: Math.min(x, innerWidth - 240), y: Math.min(y, innerHeight - 180) };
+  }
+  function closeMenu(refocus = true) {
+    menu = null;
+    if (refocus) menuReturn?.focus?.();
+    menuReturn = null;
+  }
+  // the menu takes the focus: arrow keys move, Escape closes
+  $effect(() => { if (menu && menuEl) menuEl.querySelector('button:not(:disabled)')?.focus(); });
+  function menuKey(ev) {
+    const items = [...menuEl.querySelectorAll('button:not(:disabled)')];
+    const i = items.indexOf(document.activeElement);
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      items[(i + (ev.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
+    } else if (ev.key === 'Escape' || ev.key === 'Tab') { ev.preventDefault(); closeMenu(); }
   }
   async function act(kind) {
     const c = menu.c;
-    menu = null;
+    closeMenu();
     const l = copyLayout();
     const cols = sorter.cols;
     const join = joinOf(l, c.n, cols);
@@ -260,7 +281,7 @@
     else if (kind === 'separate') l.verbunden = l.verbunden.filter((j) => j !== join);
     await saveLayout(l);
   }
-  function windowKey(ev) { if (ev.key === 'Escape') { menu = null; drag = null; } }
+  function windowKey(ev) { if (ev.key === 'Escape') { if (menu) closeMenu(); drag = null; } }
   function stock(mode, e) { stockMode = mode; stockEntry = { ...e, kiste: box?.bezeichnung }; stockOpen = true; }
   const low = (e) => e.mengemin > 0 && e.mengemin >= (e.menge ?? 0);
 </script>
@@ -334,7 +355,7 @@
               style:grid-column={`${c.col} / span ${c.w}`} style:grid-row={`${c.row} / span ${c.h}`}
               class:span={c.w * c.h > 1} class:blocked={c.blocked} class:dragsel={dragSet.has(c.n)}
               class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}
-              onpointerdown={(ev) => startDrag(ev, c)} onpointerenter={() => overDrag(c)} oncontextmenu={(ev) => openMenu(ev, c)}>
+              onpointerdown={(ev) => startDrag(ev, c)} onpointerenter={(ev) => overDrag(ev, c)} oncontextmenu={(ev) => openMenu(ev, c)}>
               {#if c.blocked}
                 <button type="button" class="dhead" onclick={(ev) => openMenu(ev, c)} title={t('storage.blocked')}><span class="dnr mono">{c.nr}</span></button>
               {:else}
@@ -387,9 +408,9 @@
   </section>
 </div>
 
-<svelte:window onpointerup={endDrag} onkeydown={windowKey} onpointerdown={(ev) => { if (menu && !ev.target.closest?.('.gridmenu')) menu = null; }} />
+<svelte:window onpointerup={endDrag} onblur={() => (drag = null)} onkeydown={windowKey} onpointerdown={(ev) => { if (menu && !ev.target.closest?.('.gridmenu')) closeMenu(false); }} />
 {#if menu}
-  <div class="gridmenu" role="menu" style:left={`${menu.x}px`} style:top={`${menu.y}px`} aria-label={`${t('storage.drawer')} ${menu.c.nr}`}>
+  <div class="gridmenu" role="menu" tabindex="-1" bind:this={menuEl} onkeydown={menuKey} style:left={`${menu.x}px`} style:top={`${menu.y}px`} aria-label={`${t('storage.drawer')} ${menu.c.nr}`}>
     {#if menu.c.blocked}
       <button type="button" role="menuitem" onclick={() => act('unblock')}>{t('storage.menu_unblock')}</button>
     {:else}

@@ -320,7 +320,7 @@
         <p class="muted small">{t('kanban.code')}: <span class="mono">{v.code}</span></p>
       {/if}
       {#if kind === 'inhalt'}
-        <p class="muted small">{t('print.cells', { n: (v.cols ?? 0) * (v.rows ?? 0) })}</p>
+        <p class="muted small">{t('print.cells', { n: v.cells?.length || (v.cols ?? 0) * (v.rows ?? 0) })}</p>
       {/if}
       {#if fach}
         <div class="size">

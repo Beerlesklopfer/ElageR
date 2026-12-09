@@ -205,7 +205,6 @@ export default {
   'storage.menu_unsplit': "Teilung aufheben",
   'storage.menu_separate': "Verbindung trennen",
   'storage.join_blocked': "Gesperrte Fächer lassen sich nicht verbinden.",
-  'storage.join_overlap': "Die Auswahl schneidet ein verbundenes Fach nur teilweise – ganz einschließen oder zuerst trennen.",
   'storage.grid_hint': "Fächer verbinden: mit der Maus über mehrere Fächer ziehen. Rechtsklick auf ein Fach: sperren, vorne/hinten teilen, Verbindung trennen.",
   'storage.empty_drawer': "Dieses Fach ist leer.",
   'storage.no_drawer': "Ohne passendes Fach (Fachnummer fehlt oder liegt außerhalb): {n} – siehe Tabelle",

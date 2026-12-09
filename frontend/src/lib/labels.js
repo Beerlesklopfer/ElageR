@@ -137,8 +137,12 @@ export function drawContents(ctx, w, h, dpi, { title = '', cols = 2, rows = 4, c
     const y = top + (c.row - 1) * ch;
     const cwi = c.w * cw, chi = c.h * ch;
     if (outline) ctx.strokeRect(x, y, cwi, chi);
+    ctx.font = `700 ${Math.floor(nrH * 0.8)}px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
     if (c.blocked) {
-      // hatched: nothing goes in here
+      // hatched behind its number: nothing goes in here
+      ctx.fillText(c.nr ?? '', x + 6 * u, y + 5 * u);
       ctx.save();
       ctx.beginPath();
       ctx.rect(x, y, cwi, chi);
@@ -149,9 +153,6 @@ export function drawContents(ctx, w, h, dpi, { title = '', cols = 2, rows = 4, c
       ctx.restore();
       continue;
     }
-    ctx.font = `700 ${Math.floor(nrH * 0.8)}px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
     ctx.fillText(c.nr ?? '', x + 6 * u, y + 5 * u);
     if (!c.words.length) continue;
     const lines = wrap(c, px) ?? [c.words.join(' ')];

@@ -205,7 +205,6 @@ export default {
   'storage.menu_unsplit': "Supprimer la division",
   'storage.menu_separate': "Séparer",
   'storage.join_blocked': "Les compartiments bloqués ne peuvent pas être réunis.",
-  'storage.join_overlap': "La sélection ne couvre qu’une partie d’un compartiment réuni – l’inclure entièrement ou le séparer d’abord.",
   'storage.grid_hint': "Réunir des compartiments : faire glisser la souris sur plusieurs. Clic droit sur un compartiment : bloquer, diviser avant/arrière, séparer.",
   'storage.empty_drawer': "Ce tiroir est vide.",
   'storage.no_drawer': "Sans tiroir correspondant : {n} – voir le tableau",

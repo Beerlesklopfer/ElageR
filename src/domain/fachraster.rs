@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 
 pub const TABLE: &str = "elager_fachraster";
 
+/// Largest number of columns or rows taken as a compartment grid.
+pub const MAX_SIDE: u32 = 100;
+
 /// Columns × rows of a box, from the bare "C x R" in `Groesse` (as
 /// `frontend/src/lib/boxsize.js`: no decimals, no third dimension, no unit).
 pub fn grid_of(groesse: &str) -> Option<(u32, u32)> {
@@ -63,7 +66,7 @@ pub fn grid_of(groesse: &str) -> Option<(u32, u32)> {
         let after = skip_ws(b1);
         let rest: String = c[after.min(c.len())..].iter().take(3).collect::<String>().to_lowercase();
         let unit = ["mm", "cm", "m"].iter().any(|u| {
-            rest.starts_with(u) && !rest[u.len()..].chars().next().is_some_and(|ch| ch.is_alphanumeric())
+            rest.starts_with(u) && !rest[u.len()..].chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
         });
         let frac = b1 + 1 < c.len() && matches!(c[b1], '.' | ',') && c[b1 + 1].is_ascii_digit();
         let third = after < c.len() && is_x(c[after]) && c.get(skip_ws(after + 1)).is_some_and(|ch| ch.is_ascii_digit());
@@ -73,7 +76,8 @@ pub fn grid_of(groesse: &str) -> Option<(u32, u32)> {
         }
         let cols: u32 = c[a0..a1].iter().collect::<String>().parse().ok()?;
         let rows: u32 = c[b0..b1].iter().collect::<String>().parse().ok()?;
-        return (cols > 0 && rows > 0).then_some((cols, rows));
+        // the browser draws up to 20 × 40; larger numbers are no compartment grid
+        return (cols > 0 && rows > 0 && cols <= MAX_SIDE && rows <= MAX_SIDE).then_some((cols, rows));
     }
     None
 }
@@ -139,8 +143,19 @@ impl Layout {
         Ok(l)
     }
 
+    /// Blocked compartments, runs as ranges ("44-46 48").
     pub fn gesperrt_text(&self) -> String {
-        self.gesperrt.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")
+        let mut out: Vec<String> = Vec::new();
+        let mut i = 0;
+        while i < self.gesperrt.len() {
+            let mut j = i;
+            while j + 1 < self.gesperrt.len() && self.gesperrt[j + 1] == self.gesperrt[j] + 1 {
+                j += 1;
+            }
+            out.push(if j > i { format!("{}-{}", self.gesperrt[i], self.gesperrt[j]) } else { self.gesperrt[i].to_string() });
+            i = j + 1;
+        }
+        out.join(" ")
     }
 
     pub fn verbunden_text(&self) -> String {
@@ -275,8 +290,8 @@ pub async fn check_place(tx: &mut Tx, kiste_id: i64, lagernr: Option<&str>) -> R
     Ok(())
 }
 
-/// Input of [`save`]: the texts as stored ("44 45 46", "3-4 11-13", "15 16");
-/// empty or missing = nothing blocked / joined / split.
+/// Input of [`save`]: the texts as stored ("44-46", "3-4 11-13", "15 16"); an
+/// empty text clears that part, a missing one keeps it as stored.
 #[derive(Debug, Default, Deserialize)]
 pub struct LayoutInput {
     pub gesperrt: Option<String>,
@@ -284,19 +299,26 @@ pub struct LayoutInput {
     pub geteilt: Option<String>,
 }
 
-/// Sets the blocked, joined and split compartments of box `kiste_id` (replaces
-/// them; all empty removes the row). The box must have a grid in Groesse; no
+/// Sets the blocked, joined and split compartments of box `kiste_id` (the
+/// parts given replace the stored ones; all empty removes the row). The box must have a grid in Groesse; no
 /// storage place may lie in a compartment that becomes blocked or covered.
 pub async fn save(db: &Db, actor: &Actor, kiste_id: i64, input: &LayoutInput) -> Result<Layout> {
     if !db.schema().await.has_table(TABLE) {
         return Err(invalid(format!("Die Tabelle {TABLE} fehlt (ElageR-Erweiterung v6 nicht installiert)")));
     }
-    let l = Layout::parse(input.gesperrt.as_deref(), input.verbunden.as_deref(), input.geteilt.as_deref())?;
     let mut tx = db.begin(&actor.user).await?;
     // exclusive: no storage place is created in the box while its layout changes
     let k = crud::lock_row(&mut tx, "kiste", kiste_id).await?.ok_or_else(|| not_found(format!("Kiste #{kiste_id} nicht gefunden")))?;
     let guid = k.text("idguid");
     let rows = crud::lock_where(&mut tx, TABLE, "Kiste_ID = ?", &[Value::Int(kiste_id)]).await?;
+    // parts not given stay as stored
+    let stored = own(&rows, &guid);
+    let part = |given: &Option<String>, col: &str| given.clone().or_else(|| stored.and_then(|r| r.text(col)));
+    let l = Layout::parse(
+        part(&input.gesperrt, "gesperrt").as_deref(),
+        part(&input.verbunden, "verbunden").as_deref(),
+        part(&input.geteilt, "geteilt").as_deref(),
+    )?;
     if !l.is_empty() {
         let Some((cols, nrows)) = k.text("groesse").as_deref().and_then(grid_of) else {
             return Err(invalid("Die Kiste hat kein Fachraster: zuerst in der Größe Spalten × Reihen angeben, z. B. „8x6“"));
@@ -364,6 +386,9 @@ mod tests {
         assert_eq!(grid_of("2x4"), Some((2, 4)));
         assert_eq!(grid_of("180x150x36 mm, 2x4"), Some((2, 4)));
         assert_eq!(grid_of(""), None);
+        assert_eq!(grid_of("8x6 Möbelgriff"), None);
+        assert_eq!(grid_of("8x6 m_"), Some((8, 6)));
+        assert_eq!(grid_of("70000x70000"), None);
     }
 
     #[test]
@@ -371,7 +396,8 @@ mod tests {
         let l = Layout::parse(Some("46 44-45"), Some("11-13, 3-4 23-24"), Some("16 15")).unwrap();
         assert_eq!(l.gesperrt, [44, 45, 46]);
         assert_eq!(l.verbunden, [(3, 4), (11, 13), (23, 24)]);
-        assert_eq!((l.gesperrt_text().as_str(), l.verbunden_text().as_str()), ("44 45 46", "3-4 11-13 23-24"));
+        assert_eq!((l.gesperrt_text().as_str(), l.verbunden_text().as_str()), ("44-46", "3-4 11-13 23-24"));
+        assert_eq!(Layout { gesperrt: vec![1, 3, 4, 5, 9], ..Layout::default() }.gesperrt_text(), "1 3-5 9");
         l.check(8, 6).unwrap();
         assert_eq!(l.cell(44, 8), Cell::Blocked);
         assert_eq!(l.cell(12, 8), Cell::Covered(11));
@@ -434,13 +460,17 @@ mod tests {
         };
         let k = gen("kiste", serde_json::json!({"bezeichnung": "Koffer", "groesse": "8x6 + 2 Fächer"})).await;
         let ohne = gen("kiste", serde_json::json!({"bezeichnung": "Karton"})).await;
-        let input = |g: &str, v: &str| LayoutInput { gesperrt: Some(g.into()), verbunden: Some(v.into()), geteilt: None };
+        let input = |g: &str, v: &str| LayoutInput { gesperrt: Some(g.into()), verbunden: Some(v.into()), geteilt: Some(String::new()) };
         let e = save(&db, &actor, ohne, &input("1", "")).await.unwrap_err().to_string();
         assert!(e.contains("kein Fachraster"), "{e}");
         let l = save(&db, &actor, k, &input("44-46", "23-24")).await.unwrap();
         assert_eq!(l.gesperrt, [44, 45, 46]);
         // saved again: still one row
         save(&db, &actor, k, &input("44 45 46", "23-24 7-8")).await.unwrap();
+        // a part not given stays: only the split changes
+        let l = save(&db, &actor, k, &LayoutInput { geteilt: Some("9".into()), ..Default::default() }).await.unwrap();
+        assert_eq!((l.gesperrt_text().as_str(), l.verbunden_text().as_str(), l.geteilt_text().as_str()), ("44-46", "7-8 23-24", "9"));
+        save(&db, &actor, k, &LayoutInput { geteilt: Some(String::new()), ..Default::default() }).await.unwrap();
         let rows = db.query(&format!("SELECT * FROM {TABLE}"), &[]).await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].text("verbunden").as_deref(), Some("7-8 23-24"));
@@ -474,7 +504,7 @@ mod tests {
         // boxes list carries the layout
         let bx = super::super::misc::boxes(&db).await.unwrap();
         let r = bx.iter().find(|r| r.int("id") == Some(k)).unwrap();
-        assert_eq!(r.text("gesperrt").as_deref(), Some("44 45 46"));
+        assert_eq!(r.text("gesperrt").as_deref(), Some("44-46"));
         assert_eq!(r.text("verbunden").as_deref(), Some("7-8 23-24"));
         assert!(r.contains_key("geteilt"), "{r:?}");
         // cleared: row gone

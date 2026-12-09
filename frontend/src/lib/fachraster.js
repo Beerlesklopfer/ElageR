@@ -48,6 +48,52 @@ export function rect(x, y, cols) {
   return [r0 * cols + c0 + 1, r1 * cols + c1 + 1];
 }
 
+/** A join a–b that is a proper rectangle inside a grid of cols × rows. */
+export function validJoin([a, b], cols, rows) {
+  return a >= 1 && b > a && b <= cols * rows && (b - 1) % cols >= (a - 1) % cols;
+}
+
+/** The layout reduced to what exists in a grid of cols × rows (after the box size changed). */
+export function fitLayout(l, cols, rows) {
+  const n = cols * rows;
+  const verbunden = l.verbunden.filter((j) => validJoin(j, cols, rows));
+  const covered = new Set(verbunden.flatMap(([a, b]) => members(a, b, cols).slice(1)));
+  return {
+    gesperrt: new Set([...l.gesperrt].filter((x) => x <= n && !covered.has(x))),
+    verbunden,
+    geteilt: new Set([...l.geteilt].filter((x) => x <= n && !covered.has(x) && !l.gesperrt.has(x))),
+  };
+}
+
+/**
+ * The rectangle spanned by compartments x and y, grown until every join it
+ * touches lies wholly inside (dragging from or across a joined compartment).
+ */
+export function growRect(x, y, l, cols) {
+  let [a, b] = rect(x, y, cols);
+  for (let changed = true; changed;) {
+    changed = false;
+    const ms = new Set(members(a, b, cols));
+    for (const [p, q] of l.verbunden) {
+      const jm = members(p, q, cols);
+      if (jm.some((m) => ms.has(m)) && !jm.every((m) => ms.has(m))) {
+        [a, b] = bounding(a, b, p, q, cols);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return [a, b];
+}
+
+// bounding rectangle of the rectangles a–b and p–q
+function bounding(a, b, p, q, cols) {
+  const P = [a, b, p, q].map((n) => pos(n, cols));
+  const r0 = Math.min(...P.map((x) => x.r)), r1 = Math.max(...P.map((x) => x.r));
+  const c0 = Math.min(...P.map((x) => x.c)), c1 = Math.max(...P.map((x) => x.c));
+  return [r0 * cols + c0 + 1, r1 * cols + c1 + 1];
+}
+
 /** The join containing compartment nr, if any. */
 export function joinOf(l, nr, cols) {
   return l.verbunden.find(([a, b]) => members(a, b, cols).includes(nr)) ?? null;
@@ -64,7 +110,8 @@ export function fachOf(lagernr) {
  * covered by a join; each with its grid position and span, `blocked`, and for a
  * split one `halves` [{ nr: '15v', items }, { nr: '15h', items }].
  */
-export function drawers(cols, rows, l) {
+export function drawers(cols, rows, layout) {
+  const l = fitLayout(layout, cols, rows);
   const width = Math.max(2, String(cols * rows).length);
   const nrText = (n) => String(n).padStart(width, '0');
   const covered = new Set();

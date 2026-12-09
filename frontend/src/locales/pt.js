@@ -205,7 +205,6 @@ export default {
   'storage.menu_unsplit': "Remover divisão",
   'storage.menu_separate': "Separar",
   'storage.join_blocked': "Compartimentos bloqueados não podem ser unidos.",
-  'storage.join_overlap': "A seleção corta apenas parte de um compartimento unido – inclua-o por inteiro ou separe-o primeiro.",
   'storage.grid_hint': "Unir compartimentos: arraste o rato sobre vários. Clique direito num compartimento: bloquear, dividir frente/trás, separar.",
   'storage.empty_drawer': "Esta gaveta está vazia.",
   'storage.no_drawer': "Sem gaveta correspondente: {n} – ver a tabela",
