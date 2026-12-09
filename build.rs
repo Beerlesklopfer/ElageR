@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 ElageR contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::path::Path;
 use std::process::Command;
 
 // The GUI (frontend/dist) is embedded at compile time. Vite gives every build new
@@ -13,29 +14,44 @@ use std::process::Command;
 // ELAGER_GIT_HASH / ELAGER_GIT_BRANCH in the environment instead.
 fn main() {
     println!("cargo:rerun-if-changed=frontend/dist");
-    // a new commit, checkout or edit must refresh the identity
-    println!("cargo:rerun-if-changed=src");
-    println!("cargo:rerun-if-changed=Cargo.toml");
+    // a new commit, checkout or edit must refresh the identity; reference/ is
+    // compiled in (include_str!), Cargo.lock decides the dependencies
+    for p in ["src", "reference", "Cargo.toml", "Cargo.lock"] {
+        println!("cargo:rerun-if-changed={p}");
+    }
     println!("cargo:rerun-if-env-changed=ELAGER_GIT_HASH");
     println!("cargo:rerun-if-env-changed=ELAGER_GIT_BRANCH");
-    // HEAD lives in the (worktree's) git dir, branch refs in the common dir
-    if let (Some(dir), Some(common)) = (git(&["rev-parse", "--git-dir"]), git(&["rev-parse", "--git-common-dir"])) {
-        println!("cargo:rerun-if-changed={dir}/HEAD");
-        if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
-            println!("cargo:rerun-if-changed={common}/{r}");
+
+    let from_env = std::env::var("ELAGER_GIT_HASH").ok().filter(|s| !s.is_empty());
+    // only our own repository: an unpacked source tree inside another checkout
+    // must not report that checkout's commit
+    let own = from_env.is_none() && own_repo();
+    if own {
+        // HEAD lives in the (worktree's) git dir, branch refs in the common dir.
+        // Only existing files: cargo treats a missing one as always changed.
+        if let (Some(dir), Some(common)) = (git(&["rev-parse", "--git-dir"]), git(&["rev-parse", "--git-common-dir"])) {
+            let mut watch = vec![format!("{dir}/HEAD"), format!("{common}/packed-refs")];
+            if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
+                watch.push(format!("{common}/{r}"));
+            }
+            for w in watch.iter().filter(|w| Path::new(w).exists()) {
+                println!("cargo:rerun-if-changed={w}");
+            }
         }
-        println!("cargo:rerun-if-changed={common}/packed-refs");
     }
 
-    let hash = std::env::var("ELAGER_GIT_HASH").ok().filter(|s| !s.is_empty()).or_else(|| git(&["rev-parse", "--short=10", "HEAD"]));
+    let hash = from_env.clone().or_else(|| own.then(|| git(&["rev-parse", "--short=10", "HEAD"])).flatten());
     let branch = std::env::var("ELAGER_GIT_BRANCH")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| git(&["rev-parse", "--abbrev-ref", "HEAD"]))
+        .or_else(|| own.then(|| git(&["rev-parse", "--abbrev-ref", "HEAD"])).flatten())
         .filter(|b| b != "HEAD");
     // committed state only: the GUI build output (frontend/dist) is not tracked
-    let dirty = hash.is_some() && git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
-    let date = git(&["log", "-1", "--format=%cI"]);
+    let dirty = own && git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
+    let date = if own { git(&["log", "-1", "--format=%cI"]) } else { None };
+    if hash.is_none() {
+        println!("cargo:warning=ElageR: kein Git-Commit gefunden – das Programm meldet keinen Hash (ELAGER_GIT_HASH setzen)");
+    }
     let built = utc_now();
 
     println!("cargo:rustc-env=ELAGER_GIT_HASH={}", hash.unwrap_or_default());
@@ -45,9 +61,21 @@ fn main() {
     println!("cargo:rustc-env=ELAGER_BUILD_TIME={built}");
 }
 
+/// Is the crate folder the top level of the git repository git finds?
+fn own_repo() -> bool {
+    let (Some(top), Ok(me)) = (git(&["rev-parse", "--show-toplevel"]), std::env::var("CARGO_MANIFEST_DIR")) else {
+        return false;
+    };
+    match (std::fs::canonicalize(&top), std::fs::canonicalize(&me)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Output of a git command in the crate folder, None if git is missing or fails.
+/// Variables of a calling git hook would point git at another index.
 fn git(args: &[&str]) -> Option<String> {
-    let o = Command::new("git").args(args).output().ok()?;
+    let o = Command::new("git").args(args).env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE").env_remove("GIT_WORK_TREE").output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 

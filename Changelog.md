@@ -9,6 +9,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Das Programm kennt seinen Bauzustand: Git-Commit (mit `-dirty` bei nicht eingecheckten Änderungen), Branch, Commit-Datum und Bauzeit (UTC). Ohne Git (Quelltext-Archiv) lassen sich `ELAGER_GIT_HASH`/`ELAGER_GIT_BRANCH` beim Bauen setzen.
 - Anzeige: `elager --version` („0.1.0 (a1b2c3d4e5, development, gebaut …)“), `elager status` je Instanz, Einstellungen → Datenbank, `GET /api/info` (Feld `build`), MCP-`serverInfo`.
 - KI-Werkzeug `version` (58 Werkzeuge): Bauzustand und verbundene Datenbank, z. B. um zu prüfen, ob eine Funktion aus einem bestimmten Commit schon installiert ist.
+- Nach Review: `build.rs` beobachtet nur Git-Dateien, die es gibt. Vorher galt das fehlende `.git/packed-refs` als geändert, und jeder Build (auch `--release`) übersetzte ElageR neu. Änderungen in `reference/` und `Cargo.lock` frischen die dirty-Kennung auf. Ein Quelltextbaum in einem fremden Git-Repository meldet nicht dessen Commit. Mit gesetztem `ELAGER_GIT_HASH` stammen Datum und dirty nicht aus Git. Fehlt der Hash, gibt es eine Bauwarnung. Variablen eines Git-Hooks (`GIT_DIR`, `GIT_INDEX_FILE`) werden ignoriert. MCP-`serverInfo.version` bleibt reines Semver.
 
 ### 2026-12-08 – Gehäuse-Familien als Baum (PR `feat/gehaeuse-familien`)
 

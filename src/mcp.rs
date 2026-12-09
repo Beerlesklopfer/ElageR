@@ -1007,7 +1007,7 @@ pub async fn handle_in(st: &Shared, sess: &Session, msg: &J) -> Option<J> {
             Ok(json!({
                 "protocolVersion": pv,
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "elager", "title": "ElageR Lagerverwaltung", "version": crate::buildinfo::long()},
+                "serverInfo": {"name": "elager", "title": "ElageR Lagerverwaltung", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": SERVER_INSTRUCTIONS,
             }))
         }
