@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – KiCad-Symbol und Footprints über die KI pflegen (PR `feat/cad-felder`)
+
+- `create_variant`/`update_variant`: Parameter `symbol` = „Bibliothek:Symbol“ (z. B. `Regulator_Linear:AMS1117-5.0`), gespeichert wie in EleLa als `bauteilvariante.Library` + `LibraryRef`; `null`/leer löscht beides.
+- `create_package`/`update_package`: Parameter `footprints` = Liste „Bibliothek:Footprint“, gespeichert als `gehause.LibraryRef` `{"F1": …, "F2": …}` (wie die CAD-Ansicht der Oberfläche). Die Footprints gelten für alle Varianten mit diesem Gehäuse; andere Schlüssel im JSON bleiben erhalten. Das 3D-Modell kommt aus der Footprint-Datei; ein abweichendes Modell für eine Variante: `link_cad_file`.
+- Die Beschreibungen der Felder `library` an Variante und Gehäuse waren irreführend (an der Variante ist es die Symbolbibliothek, am Gehäuse wertet ElageR das Feld nicht als Footprint aus) und sind korrigiert.
+- BOM-Import: Eine Variante passt auch, wenn ihr Gehäuse den Footprint der BOM-Zeile in `LibraryRef` führt (mit oder ohne Bibliothek, Groß-/Kleinschreibung egal), z. B. `TO-252-3_TabPin2` ↔ Gehäuse „D-PACK“.
+
 ### 2026-12-08 – Gehäuse-Familien als Baum (PR `feat/gehaeuse-familien`)
 
 - Gehäuse haben Familien, wie EleLa sie schon im Feld **Typ** führt: als Pfad mit „/“ (z. B. `IC/DIP` = Familie DIP unter IC). Kein Schemaeingriff, EleLa sieht dieselben Werte.
