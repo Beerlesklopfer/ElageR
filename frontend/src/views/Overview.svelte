@@ -42,7 +42,7 @@
       <section class="panel">
         <h2>{t('overview.below_list')}</h2>
         <table class="data">
-          <thead><tr><th>{t('parts.title')}</th><th>{t('storage.box')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th class="num">{t('orders.packs')}</th><th></th></tr></thead>
+          <thead><tr><th>{t('parts.title')}</th><th>{t('storage.box')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th class="num">{t('overview.ordered')}</th><th></th></tr></thead>
           <tbody>
             {#each below as r}
               <tr class="click" onclick={() => go('parts', r.bauteil_id)}>
