@@ -535,6 +535,7 @@ export default {
   'print.no_printer': "Kein Drucker eingerichtet (Einstellungen → Etikettendruck).",
   'print.loaded': "Eingelegt",
   'print.needed': "Gebraucht",
+  'print.choose_medium': "Welches Medium liegt ein?",
   'print.unknown_medium': "Für das eingelegte Medium kennt ElageR die Druckfläche nicht.",
   'print.name': "Name",
   'print.text': "Text",

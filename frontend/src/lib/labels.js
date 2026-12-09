@@ -160,6 +160,18 @@ export function toBits(canvas) {
 }
 
 /** Shows the 1-bit result on the canvas (what the printer will print). */
+/** The canvas turned a quarter clockwise (PT: drawn along the tape, printed across the head). */
+export function rotated(canvas) {
+  const out = document.createElement('canvas');
+  out.width = canvas.height;
+  out.height = canvas.width;
+  const ctx = out.getContext('2d');
+  ctx.translate(out.width, 0);
+  ctx.rotate(Math.PI / 2);
+  ctx.drawImage(canvas, 0, 0);
+  return out;
+}
+
 export function threshold(canvas) {
   const ctx = canvas.getContext('2d');
   const img = ctx.getImageData(0, 0, canvas.width, canvas.height);

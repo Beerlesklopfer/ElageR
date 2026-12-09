@@ -535,6 +535,7 @@ export default {
   'print.no_printer': "No printer set up (Settings → Label printing).",
   'print.loaded': "Loaded",
   'print.needed': "Needed",
+  'print.choose_medium': "Which medium is loaded?",
   'print.unknown_medium': "ElageR does not know the printable area of the loaded medium.",
   'print.name': "Name",
   'print.text': "Text",

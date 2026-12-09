@@ -41,7 +41,7 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 pub struct Status {
     /// "QL" or "PT"
     pub serie: String,
-    /// Model name if the code is known, else e.g. "PT (Code 0x68)"
+    /// Model name if the code is known, else e.g. "PT (Code 0x69)"
     pub modell: String,
     pub modell_code: u8,
     /// Readable errors (empty = ready)
@@ -70,6 +70,18 @@ pub struct MediumInfo {
 }
 
 /// QL model codes from Brother's raster command reference (status byte 4).
+/// PT models with the 128-pin, 180-dpi head that ElageR's PT raster is made for
+/// (status model codes from Brother's raster references and ptouch-print). The
+/// 360-dpi models (PT-P900/P950NW, P910BT …) get no print jobs.
+const PT_MODELS: &[(u8, &str)] = &[
+    (0x64, "PT-H500"),
+    (0x65, "PT-E550W"),
+    (0x66, "PT-E500"),
+    (0x67, "PT-P700"),
+    (0x68, "PT-P750W"),
+    (0x76, "PT-P710BT"),
+];
+
 const QL_MODELS: &[(u8, &str)] = &[
     (0x31, "QL-560"),
     (0x32, "QL-570"),
@@ -199,7 +211,7 @@ pub fn parse_status(b: &[u8]) -> Result<Status> {
     let code = b[4];
     let modell = match serie {
         "QL" => QL_MODELS.iter().find(|(c, _)| *c == code).map(|(_, m)| m.to_string()),
-        _ => None,
+        _ => PT_MODELS.iter().find(|(c, _)| *c == code).map(|(_, m)| m.to_string()),
     }
     .unwrap_or_else(|| format!("{serie} (Code {code:#04x})"));
     let mut fehler = Vec::new();
@@ -880,7 +892,14 @@ pub fn parse_media_csv(csv: &str) -> Result<Vec<crate::db::crud::Data>> {
                         s @ ("QL" | "PT") => Value::Text(s.into()),
                         _ => return Err(invalid(format!("Zeile {row}: Serie „{v}“ (QL oder PT)"))),
                     },
-                    _ => Value::Text(v.clone()),
+                    _ => {
+                        // the column sizes of elager_medium: the dry run must refuse what the import would
+                        let max = match h.as_str() { "art" | "druckfarben" => 20, "material" => 30, "bezeichnung" | "farbe" => 50, _ => 255 };
+                        if v.chars().count() > max {
+                            return Err(invalid(format!("Zeile {row}: {h} ist länger als {max} Zeichen")));
+                        }
+                        Value::Text(v.clone())
+                    }
                 }
             };
             d.insert(h.clone(), val);
@@ -1235,7 +1254,7 @@ pub struct PrintRequest {
     /// Base64 of the packed rows (MSB first, 1 = black)
     pub data: String,
     #[serde(default)]
-    pub copies: Option<u8>,
+    pub copies: Option<i64>,
 }
 
 /// Whether the medium is printed dark: every spot heated twice (QL high
@@ -1308,10 +1327,19 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
         return Err(super::conflict(check.meldung));
     }
     let s = &check.eingelegt.status;
+    if s.serie == "PT" && !PT_MODELS.iter().any(|(c, _)| *c == s.modell_code) {
+        return Err(invalid(format!("Auf {} druckt ElageR nicht: unterstützt sind PT-Drucker mit 180 dpi (PT-P700, P750W, E550W, P710BT, E500, H500)", s.modell)));
+    }
+    if s.medium.art.starts_with("schrumpfschlauch") || text(&check.erwartet, "art").is_some_and(|a| a.eq_ignore_ascii_case("hse")) {
+        return Err(invalid("Schrumpfschlauch druckt ElageR noch nicht (andere Druckfläche als TZe-Band)"));
+    }
+    if text(&check.erwartet, "druckfarben").is_some_and(|f| f.contains("rot")) {
+        return Err(invalid("Zweifarbige Rollen (schwarz-rot) druckt ElageR noch nicht"));
+    }
     let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
     let data = base64::engine::general_purpose::STANDARD.decode(req.data.trim()).map_err(|_| invalid("Bilddaten sind kein gültiges Base64"))?;
     let img = raster::Bitmap::new(req.width, req.height, data).map_err(|e| invalid(format!("{e:#}")))?;
-    let copies = req.copies.unwrap_or(1).clamp(1, 50);
+    let copies = req.copies.unwrap_or(1).clamp(1, 50) as u8;
     let dense = dense_print(&check.erwartet);
     let job = match s.serie.as_str() {
         "QL" => raster::ql_job(&img, &g, copies, dense),
@@ -1355,7 +1383,7 @@ mod tests {
         b[25] = 0x08;
         b[9] = 0x10;
         let s = parse_status(&b).unwrap();
-        assert_eq!((s.serie.as_str(), s.modell.as_str()), ("PT", "PT (Code 0x68)"));
+        assert_eq!((s.serie.as_str(), s.modell.as_str()), ("PT", "PT-P750W"));
         assert_eq!(s.medium.art, "tze");
         assert_eq!(s.medium.bandfarbe.as_deref(), Some("weiß"));
         assert_eq!(s.medium.textfarbe.as_deref(), Some("schwarz"));
@@ -1531,6 +1559,8 @@ mod tests {
         let csv = "bezeichnung;serie;breite;laenge;klebend;extra\nDK-11204;ql;17;54;1;x\n# comment\n\nTZe-231;PT;12,0;;ja;\n";
         let rows = parse_media_csv(csv).unwrap();
         assert_eq!(rows.len(), 2);
+        let long = format!("bezeichnung;serie\n{};QL\n", "x".repeat(51));
+        assert!(parse_media_csv(&long).unwrap_err().to_string().contains("länger als 50"));
         assert_eq!(rows[0].get("serie").and_then(Value::to_text).as_deref(), Some("QL"));
         assert_eq!(rows[1].get("breite").and_then(Value::as_f64), Some(12.0));
         assert!(matches!(rows[1].get("laenge"), Some(Value::Null)));

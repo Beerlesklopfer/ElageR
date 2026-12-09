@@ -22,7 +22,7 @@ pub struct Bitmap {
 
 impl Bitmap {
     pub fn new(width: u32, height: u32, data: Vec<u8>) -> Result<Bitmap> {
-        if width == 0 || height == 0 || height > 20_000 {
+        if width == 0 || height == 0 || height > 12_000 {
             bail!("Bildgröße {width} × {height} Punkte ist ungültig");
         }
         let need = width.div_ceil(8) as usize * height as usize;
@@ -129,7 +129,8 @@ fn fit(img: &Bitmap, g: &Geometry) -> Result<u32> {
     match g.length {
         Some(l) if img.height > l => bail!("Das Etikett ist {} Punkte lang, das Medium hat {l}", img.height),
         Some(l) => Ok(l),
-        None if img.height < 150 * g.dpi / 300 / 2 => bail!("Das Etikett ist zu kurz (mindestens etwa 13 mm)"),
+        // Brother's shortest endless label: 12.7 mm (150 dots at 300 dpi)
+        None if img.height < 150 * g.dpi / 300 => bail!("Das Etikett ist zu kurz (mindestens 12,7 mm)"),
         None => Ok(img.height),
     }
 }
@@ -175,7 +176,8 @@ pub fn ql_job(img: &Bitmap, g: &Geometry, copies: u8, dense: bool) -> Result<Vec
         out.extend_from_slice(&[0x1b, 0x69, 0x4d, 0x40]); // auto cut
         out.extend_from_slice(&[0x1b, 0x69, 0x41, 0x01]); // cut every label
         out.extend_from_slice(&[0x1b, 0x69, 0x4b, if dense { 0x48 } else { 0x08 }]); // cut at end (+ high resolution)
-        let margin: u16 = if g.length.is_some() { 0 } else { 35 };
+        // die-cut labels have no feed margin, except the 12 mm round ones (as in brother_ql)
+        let margin: u16 = if g.length.is_some() && (g.width_mm, g.length_mm) != (12, 12) { 0 } else { 35 };
         out.extend_from_slice(&[0x1b, 0x69, 0x64]);
         out.extend_from_slice(&margin.to_le_bytes());
         out.extend_from_slice(&[0x4d, 0x00]); // no compression
@@ -192,7 +194,8 @@ pub fn ql_job(img: &Bitmap, g: &Geometry, copies: u8, dense: bool) -> Result<Vec
 }
 
 /// Print job for a PT printer (TZe tape): `copies` labels with a cut between
-/// them and after the last.
+/// them and after the last. Like QL, rows go out last to first, so the text is
+/// not mirrored (as in ptouch-print).
 pub fn pt_job(img: &Bitmap, g: &Geometry, copies: u8) -> Result<Vec<u8>> {
     let lines = fit(img, g)?;
     let copies = copies.max(1);
@@ -208,7 +211,7 @@ pub fn pt_job(img: &Bitmap, g: &Geometry, copies: u8) -> Result<Vec<u8>> {
         out.extend_from_slice(&[0x1b, 0x69, 0x4b, 0x08]); // feed and cut after the last
         out.extend_from_slice(&[0x1b, 0x69, 0x64, 0x0e, 0x00]); // 14 dots margin
         out.extend_from_slice(&[0x4d, 0x02]); // TIFF (PackBits); some PT models need it
-        for y in 0..lines {
+        for y in (0..lines).rev() {
             let l = line(img, y, PT_HEAD, g.margin);
             if l.iter().all(|b| *b == 0) {
                 out.push(0x5a); // empty line
@@ -319,6 +322,10 @@ mod tests {
         // pin 29 = byte 3, bit 5
         assert_eq!(job[first + 4 + 3], 0x80 >> 5);
         assert_eq!(job.iter().filter(|b| **b == 0x5a).count() >= 50, true);
+        // last row first: the 50 blank rows at the image's end come out first
+        let m = job.windows(2).position(|w| w == [0x4d, 0x02]).unwrap();
+        assert!(job[m + 2..m + 52].iter().all(|b| *b == 0x5a));
+        assert_eq!(&job[m + 52..m + 56], &[0x47, 17, 0, 15]);
         assert_eq!(*job.last().unwrap(), 0x1a);
     }
 }

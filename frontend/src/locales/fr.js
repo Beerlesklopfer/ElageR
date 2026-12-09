@@ -535,6 +535,7 @@ export default {
   'print.no_printer': "Aucune imprimante configurée (Paramètres → Étiquettes).",
   'print.loaded': "Chargé",
   'print.needed': "Requis",
+  'print.choose_medium': "Quel support est chargé ?",
   'print.unknown_medium': "ElageR ne connaît pas la zone imprimable du support chargé.",
   'print.name': "Nom",
   'print.text': "Texte",

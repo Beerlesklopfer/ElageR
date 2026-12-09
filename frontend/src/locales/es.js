@@ -535,6 +535,7 @@ export default {
   'print.no_printer': "Ninguna impresora configurada (Ajustes → Etiquetas).",
   'print.loaded': "Cargado",
   'print.needed': "Necesario",
+  'print.choose_medium': "¿Qué soporte está cargado?",
   'print.unknown_medium': "ElageR no conoce el área imprimible del soporte cargado.",
   'print.name': "Nombre",
   'print.text': "Texto",
