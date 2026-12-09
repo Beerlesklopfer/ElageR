@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – P-touch: Streifen in Lesereihenfolge (PR `fix/pt-streifen-richtung`)
+
+- Auf einem Streifen las sich die Reihenfolge rückwärts (12 … 1), oder die Schrift stand auf dem Kopf. ElageR schickt die Zeilen eines Etiketts von der letzten zur ersten, so kam das Textende zuerst aus dem Drucker. Das Druckbild für PT ist jetzt zusätzlich um 180° gedreht: Der Textanfang kommt zuerst, Etikett 1 steht links von Etikett 2, der Vorlauf links. Auf dem PT-P750W mit drei Fachetiketten geprüft.
+
 ### 2026-12-09 – P-touch: Etiketten als Streifen mit Halbschnitt, Vorschub-Korrektur (PR `feat/pt-kettendruck`)
 
 - **Streifen statt Einzeletiketten:** Mit „Halbschnitt“ (Druckdialog, MCP `print_label` → `half_cut`) druckt ein PT-E550W, P750W oder P710BT alle Etiketten eines Auftrags als ein Band: Vorlauf, Halbschnitt, dann je Etikett ein Halbschnitt und am Ende ein Vollschnitt. Laut Brother-Referenz (Raster Command Reference v1.02) braucht der Halbschnitt den automatischen Schnitt mit `ESC i A` = Anzahl der Etiketten (höchstens 99). „alle N“ zusammen mit Halbschnitt wird abgelehnt.

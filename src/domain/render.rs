@@ -993,6 +993,13 @@ impl Mask {
         Mask { w: self.h, h: self.w, m: out, keep: None, warn: self.warn }
     }
 
+    /// Turned by 180°.
+    pub fn turn(&self) -> Mask {
+        let mut m = self.m.clone();
+        m.reverse();
+        Mask { w: self.w, h: self.h, m, keep: None, warn: self.warn }
+    }
+
     /// Packed 1-bit rows (MSB first, 1 = black), as the printer module takes them.
     pub fn bits(&self) -> Vec<u8> {
         let (w, h) = (self.w as usize, self.h as usize);
@@ -1315,8 +1322,10 @@ pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
     let out: Vec<Mask> = drawn.into_iter().map(|d| if spread > 0 { d.thin(spread) } else { d }).collect();
     let seen: Vec<Mask> = out.iter().map(|m| m.dilate(spread)).collect();
     let (send, shown) = if turn_card { (out.iter().map(Mask::rotate).collect(), seen.iter().map(Mask::rotate).collect()) } else { (out, seen) };
-    // PT: drawn along the tape, printed across the head
-    let send = if pt { send.iter().map(Mask::rotate).collect() } else { send };
+    // PT: drawn along the tape, printed across the head, the start of the text
+    // coming out first: on a strip label 1 then reads left of label 2 (with a
+    // quarter turn only, a PT-P750W strip read 12 … 1 or upside down)
+    let send = if pt { send.iter().map(|m| m.rotate().turn()).collect() } else { send };
     Ok(Rendered { send, shown, at, warn })
 }
 
@@ -1445,6 +1454,25 @@ mod tests {
         // never shorter than Brother's shortest print (4.4 mm)
         let job: Job = serde_json::from_value(serde_json::json!({"art": "fach", "fw": 5, "cells": [{"nr": "1", "text": "x"}]})).unwrap();
         assert_eq!(render(&job, Geometry { serie: "PT", dots: 70, length: None, dpi: 180 }, 0).unwrap().shown[0].w, 31);
+    }
+
+    #[test]
+    fn pt_text_start_comes_out_first() {
+        // pt_job sends rows last to first: the label's left edge (start of the
+        // text) has to be the last row of the page, so it leaves the printer
+        // first and label 1 of a strip reads left of label 2
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "fach", "fw": 23.5, "fh": 12, "cells": [{"nr": "01", "text": "1,0 pF"}]})).unwrap();
+        let r = render(&job, Geometry { serie: "PT", dots: 70, length: None, dpi: 180 }, 0).unwrap();
+        let (shown, send) = (&r.shown[0], &r.send[0]);
+        assert_eq!((send.w, send.h), (shown.h, shown.w));
+        // a quarter turn and a half turn: shown (x, y) is sent at (y, w − 1 − x)
+        for y in 0..shown.h as usize {
+            for x in 0..shown.w as usize {
+                let sx = y;
+                let sy = shown.w as usize - 1 - x;
+                assert_eq!(shown.m[y * shown.w as usize + x], send.m[sy * send.w as usize + sx]);
+            }
+        }
     }
 
     #[test]
