@@ -88,7 +88,8 @@ async function start(id) {
   if (!enabled || !wanted.has(id)) {
     stream.getTracks().forEach((tr) => tr.stop());
     video.srcObject = null;
-    throw new Error(t('camera.needs_remote'));
+    // unticked while starting: no message; switched off: say why
+    throw enabled ? Object.assign(new Error('abgebrochen'), { name: 'AbortError' }) : new Error(t('camera.needs_remote'));
   }
   // the camera unplugged: forget the stream
   stream.getVideoTracks()[0]?.addEventListener('ended', () => close(id, true));
@@ -117,7 +118,7 @@ export async function toggleCamera(id, on) {
     try {
       await open(id);
       if (!camera.chosen.includes(id)) camera.chosen = [...camera.chosen, id].slice(0, 4);
-    } catch (e) { wanted.delete(id); camera.error = errorText(e); }
+    } catch (e) { if (e?.name !== 'AbortError') { wanted.delete(id); camera.error = errorText(e); } }
   } else {
     wanted.delete(id);
     close(id);

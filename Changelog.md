@@ -12,7 +12,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Nach dem Review:
   - Kamerabilder holt die KI nur von Tabs des Benutzers, für den sie arbeitet (kein `user: "*"`, keine fremde `client_id`), und nur von Tabs mit eingeschalteter Kamera.
   - Eine Kamera, deren Freigabe erst nach dem Abschalten der Fernsteuerung kommt, wird sofort wieder gestoppt; gleichzeitiges Öffnen derselben Kamera hält keinen zweiten Stream mehr offen.
-  - Bis zu 30 s Zeit für einen Auftrag, Bilder werden parallel hochgeladen, höchstens ein Auftrag je Tab. Zu große Bilder verkleinert der Tab selbst.
+  - Bis zu 30 s Zeit für einen Auftrag, höchstens ein Auftrag je Tab. Zu große Bilder verkleinert der Tab selbst.
   - Die Bilder kommen in der Reihenfolge der Kameranamen an. Eine Kamera, die man abhakt, während sie noch startet, bleibt aus.
   - Der Haken in den Einstellungen springt zurück, wenn die Kamera nicht startet. Fehlermeldungen und Ersatznamen sind übersetzt; die Hinweise in es/fr/pt zitieren den Schalter richtig.
 
