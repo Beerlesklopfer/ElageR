@@ -30,7 +30,7 @@
 //! `bauteilvariante`, der beim Löschen einer Variante (auch durch EleLa) ihre
 //! Zuordnungen entfernt; v4 die Tabellen für den Etikettendruck; v5 die
 //! Druckeinstellung `Kraeftig` am Medium; v6 `elager_fachraster`; v7 `elager_kistenart`; v8 der Zieldrucker
-//! `Drucker_ID` eines gespeicherten Etiketts. Eine ältere Datenbank wird beim Start (nicht
+//! `Drucker_ID` eines gespeicherten Etiketts; v9 die Vorschub-Korrektur `Vorschub` eines Druckers. Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -41,7 +41,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 8;
+pub const DDL_VERSION: i64 = 9;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -149,7 +149,7 @@ pub async fn install(db: &Db) -> Result<usize> {
 /// `elager_cad` with its triggers; v2 → v3: `path_hash`, cleanup trigger; v3 → v4:
 /// the label tables; v4 → v5: `elager_medium.Kraeftig`; v5 → v6: `elager_fachraster`;
 /// v6 → v7: `elager_kistenart`, `elager_fachraster.Kistenart_ID`; v7 → v8:
-/// `elager_etikett.Drucker_ID`). Does nothing in read-only mode or without
+/// `elager_etikett.Drucker_ID`; v8 → v9: `elager_drucker.Vorschub`). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -295,7 +295,8 @@ fn meta_upsert(backend: Backend, version: i64) -> String {
 /// `elager_drucker`: Serie, Modell (from the interface), Anschluss (usb,
 /// seriell, netz), Adresse (USB serial number, serial port, host[:port]),
 /// Medium_ID, Verwendung (the label kinds it prints, comma separated: kanban,
-/// kiste, fach …; each kind on one printer at most), Aktiv.
+/// kiste, fach …; each kind on one printer at most), Aktiv and (v9) Vorschub,
+/// the tape the printer really feeds in percent of the nominal length (NULL = 100).
 ///
 /// `elager_etikett`: the labels of a box or project (Tabelle 'kiste' |
 /// 'projekt', Ref_ID, Ref_GUID = the owner's IDGUID: a label left behind by a
@@ -328,8 +329,13 @@ pub fn label_statements(backend: Backend) -> Vec<String> {
         format!(
             "CREATE TABLE IF NOT EXISTS elager_drucker ({common}, Bezeichnung VARCHAR(100) NOT NULL, \
              Serie VARCHAR(4), Modell VARCHAR(50), Anschluss VARCHAR(10), Adresse VARCHAR(200), \
-             Medium_ID INTEGER, Verwendung VARCHAR(50), Aktiv SMALLINT, Info VARCHAR(255)){cs}"
+             Medium_ID INTEGER, Verwendung VARCHAR(50), Aktiv SMALLINT, Info VARCHAR(255), Vorschub {real}){cs}"
         ),
+        // v9: the feed correction on an older table (fails harmlessly where the column exists)
+        match backend {
+            Backend::Postgres => "ALTER TABLE elager_drucker ADD COLUMN IF NOT EXISTS Vorschub DOUBLE PRECISION".into(),
+            _ => format!("{TRY}ALTER TABLE elager_drucker ADD COLUMN Vorschub {real}"),
+        },
         format!(
             "CREATE TABLE IF NOT EXISTS elager_etikett ({common}, Tabelle VARCHAR(20) NOT NULL, Ref_ID INTEGER NOT NULL, Ref_GUID VARCHAR(38), Art VARCHAR(20) NOT NULL, \
              Medium_ID INTEGER, Umriss SMALLINT, Breite {real}, Hoehe {real}, Info VARCHAR(255), Drucker_ID INTEGER){cs}"

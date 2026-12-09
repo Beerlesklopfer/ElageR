@@ -657,6 +657,8 @@ export default {
   'labels.kind_kanban': "Tarjeta Kanban",
   'labels.use': "Uso",
   'labels.use_hint': "Tipos de etiqueta que van a esta impresora salvo otra elección. Cada tipo en una sola impresora.",
+  'labels.feed': "Corrección de avance (%)",
+  'labels.feed_hint': "Cinta que la impresora avanza realmente, en porcentaje de la longitud nominal (vacío = 100). Medir: imprimir una tira, medirla, medida ÷ pedida × 100. ElageR alarga las etiquetas en cinta continua en consecuencia.",
   'labels.active': "Activa",
   'labels.status': "Estado",
   'labels.ask': "Consultar estado",

@@ -122,6 +122,12 @@ const PT_TAPES: &[(f64, u32, u32)] = &[(3.5, 24, 52), (6.0, 32, 48), (9.0, 50, 3
 const QL_HEAD: u32 = 720;
 const PT_HEAD: u32 = 128;
 
+/// PT feed margin (ESC i d) in dots at 180 dpi: Brother's minimum, 2 mm. The
+/// printer adds it before and after every label (raster reference 2.3.3, 2.3.5).
+pub const PT_MARGIN: u32 = 14;
+/// Shortest PT print data (raster reference 2.3.4: 4.4 mm, 31 dots at 180 dpi).
+pub const PT_MIN_DOTS: u32 = 31;
+
 /// Geometry of a medium by series and size (mm; `laenge` 0 = endless).
 pub fn geometry(serie: &str, breite: f64, laenge: f64) -> Result<Geometry> {
     let near = |a: f64, b: f64| (a - b).abs() < 0.6;
@@ -161,8 +167,10 @@ fn fit(img: &Bitmap, g: &Geometry) -> Result<u32> {
     match g.length {
         Some(l) if img.height > l => bail!("Das Etikett ist {} Punkte lang, das Medium hat {l}", img.height),
         Some(l) => Ok(l),
-        // Brother's shortest endless label: 12.7 mm (150 dots at 300 dpi)
-        None if img.height < 150 * g.dpi / 300 => bail!("Das Etikett ist zu kurz (mindestens 12,7 mm)"),
+        // PT (180 dpi tape): Brother's shortest print data, 4.4 mm
+        None if g.dpi == 180 && img.height < PT_MIN_DOTS => bail!("Das Etikett ist zu kurz (mindestens 4,4 mm Druckbild)"),
+        // QL: Brother's shortest endless label, 12.7 mm (150 dots at 300 dpi)
+        None if g.dpi != 180 && img.height < 150 * g.dpi / 300 => bail!("Das Etikett ist zu kurz (mindestens 12,7 mm)"),
         None => Ok(img.height),
     }
 }
@@ -200,8 +208,9 @@ fn sequence(imgs: &[Bitmap], copies: u8) -> Result<Vec<&Bitmap>> {
 
 /// Where the cutter cuts: after every `every` labels (0 = not between labels),
 /// after the last one (`at_end`, else it stays in the printer: PT chain
-/// printing), and on PT with a half cutter `half`: with the auto cut off, a cut
-/// between the labels only through the tape, the backing holds them together.
+/// printing), and on PT with a half cutter `half`: with the auto cut on, the
+/// cuts between the labels go only through the tape (the backing holds them
+/// together) and only the last label of the job is cut fully.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cut {
     pub every: u8,
@@ -280,8 +289,13 @@ pub fn pt_job(imgs: &[Bitmap], g: &Geometry, copies: u8, cut: Cut) -> Result<Vec
         out.extend_from_slice(&[0x1b, 0x69, 0x7a, 0x84, 0x00, g.width_mm, 0x00]);
         out.extend_from_slice(&lines.to_le_bytes());
         out.extend_from_slice(&[u8::from(page > 0), 0x00]);
-        cut.commands(&mut out, 0x00);
-        out.extend_from_slice(&[0x1b, 0x69, 0x64, 0x0e, 0x00]); // 14 dots margin
+        // Half cut: ESC i A counts the labels up to the full cut, the cuts in
+        // between are half cuts (Brother FAQ: auto cut + half cut fully cuts only
+        // the last label) – so the whole job (at most 99) is one strip
+        let run = if cut.half && cut.every > 0 { pages.len().clamp(1, 99) as u8 } else { cut.every };
+        Cut { every: run, ..cut }.commands(&mut out, 0x00);
+        out.extend_from_slice(&[0x1b, 0x69, 0x64]);
+        out.extend_from_slice(&(PT_MARGIN as u16).to_le_bytes());
         out.extend_from_slice(&[0x4d, 0x02]); // TIFF (PackBits); some PT models need it
         for y in (0..lines).rev() {
             let l = line(img, y, PT_HEAD, g.margin);
@@ -452,8 +466,13 @@ mod tests {
         assert_eq!(find(&three, 0x41), Some(3));
         let p = geometry("PT", 12.0, 0.0).unwrap();
         let tape = bitmap(p.dots, 200, |_, _| false);
-        let half = pt_job(std::slice::from_ref(&tape), &p, 1, Cut { every: 0, at_end: true, half: true }).unwrap();
-        assert_eq!((find(&half, 0x4d), find(&half, 0x4b)), (Some(0x00), Some(0x0c)));
+        let half = pt_job(std::slice::from_ref(&tape), &p, 1, Cut { every: 1, at_end: true, half: true }).unwrap();
+        assert_eq!((find(&half, 0x4d), find(&half, 0x41), find(&half, 0x4b)), (Some(0x40), Some(1), Some(0x0c)));
+        // a half-cut strip: the full cut only after the last label (ESC i A = labels in the job)
+        let strip = pt_job(&[tape.clone(), tape.clone(), tape.clone()], &p, 1, Cut { every: 1, at_end: true, half: true }).unwrap();
+        assert_eq!((find(&strip, 0x4d), find(&strip, 0x41), find(&strip, 0x4b)), (Some(0x40), Some(3), Some(0x0c)));
+        let long: Vec<Bitmap> = (0..120).map(|_| tape.clone()).collect();
+        assert_eq!(find(&pt_job(&long, &p, 1, Cut { every: 1, at_end: true, half: true }).unwrap(), 0x41), Some(99), "ESC i A takes at most 99");
         let chain = pt_job(std::slice::from_ref(&tape), &p, 1, Cut { every: 1, at_end: false, half: false }).unwrap();
         assert_eq!(find(&chain, 0x4b), Some(0x00));
     }

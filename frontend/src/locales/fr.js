@@ -657,6 +657,8 @@ export default {
   'labels.kind_kanban': "Carte Kanban",
   'labels.use': "Usage",
   'labels.use_hint': "Types d'étiquettes envoyés à cette imprimante sauf autre choix. Chaque type sur une seule imprimante.",
+  'labels.feed': "Correction d'avance (%)",
+  'labels.feed_hint': "Bande réellement avancée par l'imprimante, en pourcentage de la longueur nominale (vide = 100). Mesure : imprimer une bande, la mesurer, mesurée ÷ demandée × 100. ElageR allonge les étiquettes sur bande continue en conséquence.",
   'labels.active': "Active",
   'labels.status': "État",
   'labels.ask': "Interroger",

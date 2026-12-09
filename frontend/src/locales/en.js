@@ -657,6 +657,8 @@ export default {
   'labels.kind_kanban': "Kanban card",
   'labels.use': "Use",
   'labels.use_hint': "Kinds of label that go to this printer unless chosen otherwise. Each kind on one printer at most.",
+  'labels.feed': "Feed correction (%)",
+  'labels.feed_hint': "How much tape the printer really feeds, in percent of the nominal length (empty = 100). To measure: print a strip, measure it, measured ÷ ordered × 100. ElageR stretches labels on endless tape to match.",
   'labels.active': "Active",
   'labels.status': "Status",
   'labels.ask': "Ask status",

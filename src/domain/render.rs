@@ -620,14 +620,15 @@ pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: O
     };
     if pt || die_length.is_some() {
         let dl = die_length.unwrap_or(0);
-        let page = if pt { fw_d.max(dots(13.0, dpi)) as u64 * across as u64 } else { across as u64 * dl as u64 };
+        // PT: the field is the finished label, the printer's feed margins are
+        // part of it (cut to cut = fw); die-cut: the label, the field centred in it
+        let pt_w = pt_print_len(true, fw_d);
+        let page = if pt { pt_w as u64 * across as u64 } else { across as u64 * dl as u64 };
         too_big(page * cells.len() as u64)?;
         for (i, c) in cells.iter().enumerate() {
-            // PT: as long as the field (at least Brother's shortest label, 12.7
-            // mm), the tape's height; die-cut: the label, the field centred in it
-            let pw = if pt { fw_d.max(dots(13.0, dpi)) } else { across };
+            let pw = if pt { pt_w } else { across };
             let ph = if pt { across } else { dl };
-            let w = if pt { fw_d } else { fw_d.min(across) };
+            let w = if pt { pt_w } else { fw_d.min(across) };
             let h = if pt { across } else { fh_d.min(dl) };
             let mut cv = Canvas::new(pw, ph);
             let x = (pw - w.min(pw)) / 2;
@@ -1232,9 +1233,46 @@ pub fn default_length(layout: &Layout) -> f64 {
     }
 }
 
+/// Feed corrections a printer may carry (`elager_drucker.Vorschub`, percent of
+/// the nominal tape length it really feeds); outside this range it is a typo.
+pub const FEED_RANGE: std::ops::RangeInclusive<f64> = 90.0..=110.0;
+
+/// The job as sent to a printer that feeds `vorschub` percent of the nominal
+/// length: on endless tape every length along the tape is stretched by
+/// 100/vorschub, so the printed label comes out as long as asked. Die-cut
+/// labels (`die_cut`) are positioned by the printer and stay as they are.
+pub fn feed_corrected(job: &Job, vorschub: Option<f64>, pt: bool, die_cut: bool) -> Job {
+    let mut job = job.clone();
+    let Some(v) = vorschub.filter(|v| FEED_RANGE.contains(v) && *v != 100.0) else { return job };
+    if die_cut {
+        return job;
+    }
+    let f = 100.0 / v;
+    match &mut job.layout {
+        Layout::Fach { fw, fh, turn, .. } => {
+            // along the tape: PT the field's width; endless QL its height, or
+            // its width when the fields are turned across the tape
+            if pt || *turn {
+                *fw = Some(fw.unwrap_or(27.0) * f);
+            } else {
+                *fh = Some(fh.unwrap_or(12.0) * f);
+            }
+        }
+        layout => job.laenge = Some(job.laenge.unwrap_or_else(|| default_length(layout)) * f),
+    }
+    job
+}
+
 /// Draws a label for a medium. `spread`: dots the printer thickens strokes by
 /// on this medium (see printers::dense_print): the pages are sent thinner by as
 /// much.
+/// PT: the print data for a finished label of `len` dots (the feed margin before
+/// and after it taken off, at least Brother's shortest print). Others: `len`.
+fn pt_print_len(pt: bool, len: u32) -> u32 {
+    use crate::domain::printers::raster::{PT_MARGIN, PT_MIN_DOTS};
+    if pt { len.saturating_sub(2 * PT_MARGIN).max(PT_MIN_DOTS) } else { len }
+}
+
 pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
     if g.dots == 0 || g.dpi == 0 || g.dots > 4000 || g.dpi > 600 {
         return Err(anyhow!("Medium ohne gültige Druckfläche"));
@@ -1244,7 +1282,9 @@ pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
     let job = &job;
     let pt = g.serie.eq_ignore_ascii_case("PT");
     let across = g.dots;
-    let along = g.length.unwrap_or_else(|| dots(job.laenge.unwrap_or_else(|| default_length(&job.layout)).clamp(13.0, 300.0), g.dpi));
+    // the length asked for is the finished label: on PT the printer adds its feed
+    // margin before and after the print, so the drawing is that much shorter
+    let along = g.length.unwrap_or_else(|| pt_print_len(pt, dots(job.laenge.unwrap_or_else(|| default_length(&job.layout)).clamp(13.0, 300.0), g.dpi)));
     let outline = job.umriss.unwrap_or(!matches!(job.layout, Layout::Projekt { .. }));
     let (canvases, at, turn_card) = match &job.layout {
         Layout::Fach { cells, fw, fh, turn } => {
@@ -1394,9 +1434,42 @@ mod tests {
     fn pt_pages_turned_across_the_head() {
         let job: Job = serde_json::from_value(serde_json::json!({"art": "kiste", "title": "Kiste 20", "laenge": 40})).unwrap();
         let r = render(&job, Geometry { serie: "PT", dots: 128, length: None, dpi: 180 }, 0).unwrap();
-        // shown along the tape, sent across the head
-        assert_eq!((r.shown[0].w, r.shown[0].h), (dots(40.0, 180), 128));
-        assert_eq!((r.send[0].w, r.send[0].h), (128, dots(40.0, 180)));
+        // shown along the tape, sent across the head; 40 mm cut to cut: the
+        // printer's 2 mm feed before and after are part of it
+        let print = dots(40.0, 180) - 28;
+        assert_eq!((r.shown[0].w, r.shown[0].h), (print, 128));
+        assert_eq!((r.send[0].w, r.send[0].h), (128, print));
+    }
+
+    #[test]
+    fn pt_fach_label_is_the_finished_length() {
+        // SMD box lid: 23.5 mm from cut to cut = 19.5 mm print + 2 × 2 mm feed
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "fach", "fw": 23.5, "fh": 12, "cells": [{"nr": "45", "text": "4,7 nF"}]})).unwrap();
+        let r = render(&job, Geometry { serie: "PT", dots: 70, length: None, dpi: 180 }, 0).unwrap();
+        assert_eq!((r.shown[0].w, r.shown[0].h), (dots(23.5, 180) - 28, 70));
+        // never shorter than Brother's shortest print (4.4 mm)
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "fach", "fw": 5, "cells": [{"nr": "1", "text": "x"}]})).unwrap();
+        assert_eq!(render(&job, Geometry { serie: "PT", dots: 70, length: None, dpi: 180 }, 0).unwrap().shown[0].w, 31);
+    }
+
+    #[test]
+    fn feed_correction_stretches_along_the_tape() {
+        let fach: Job = serde_json::from_value(serde_json::json!({"art": "fach", "fw": 23.5, "fh": 12, "cells": [{"nr": "45", "text": "4,7 nF"}]})).unwrap();
+        let fw = |j: &Job| match &j.layout { Layout::Fach { fw, fh, .. } => (*fw, *fh), _ => unreachable!() };
+        // PT feeding 98.3 %: the field is drawn 23.5 / 0.983 mm long, the height stays
+        let pt = feed_corrected(&fach, Some(98.3), true, false);
+        assert!((fw(&pt).0.unwrap() - 23.5 / 0.983).abs() < 1e-9 && fw(&pt).1 == Some(12.0));
+        // endless QL: the field's height runs along the tape, turned its width
+        assert!((fw(&feed_corrected(&fach, Some(98.3), false, false)).1.unwrap() - 12.0 / 0.983).abs() < 1e-9);
+        // nominal, unset, a typo or die-cut labels: unchanged
+        for (v, die) in [(Some(100.0), false), (None, false), (Some(9.83), false), (Some(98.3), true)] {
+            assert_eq!(fw(&feed_corrected(&fach, v, true, die)), (Some(23.5), Some(12.0)));
+        }
+        // other labels: the length, the default one when none is given
+        let card: Job = serde_json::from_value(serde_json::json!({"art": "kiste", "title": "A"})).unwrap();
+        assert!((feed_corrected(&card, Some(102.0), true, false).laenge.unwrap() - 25.0 / 1.02).abs() < 1e-9);
+        let r = render(&feed_corrected(&fach, Some(98.3), true, false), Geometry { serie: "PT", dots: 70, length: None, dpi: 180 }, 0).unwrap();
+        assert_eq!(r.shown[0].w, dots(23.5 / 0.983, 180) - 28);
     }
 
     #[test]
