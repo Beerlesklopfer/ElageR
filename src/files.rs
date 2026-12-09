@@ -274,6 +274,9 @@ fn hidden_on_windows(_: &Path) -> bool {
     false
 }
 
+/// Longest single file or folder name written by [`save_upload`] (characters).
+const SEGMENT_MAX: usize = 120;
+
 /// Largest document accepted by [`save_upload`].
 pub const UPLOAD_MAX: usize = 64 * 1024 * 1024;
 
@@ -290,10 +293,20 @@ fn safe_segment(s: &str) -> Option<String> {
         .chars()
         .map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c })
         .collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').trim_end_matches(['.', ' ']).to_string();
-    let upper = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (upper.len() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && upper.as_bytes()[3].is_ascii_digit());
+    let mut cleaned = cleaned.trim().trim_start_matches('.').trim_end_matches(['.', ' ']).to_string();
+    // long names: cut the stem (keeping the extension) to stay within path limits
+    if cleaned.chars().count() > SEGMENT_MAX {
+        let (stem, ext) = match cleaned.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() && e.chars().count() <= 8 => (s.to_string(), format!(".{e}")),
+            _ => (cleaned.clone(), String::new()),
+        };
+        let keep = SEGMENT_MAX.saturating_sub(ext.chars().count());
+        cleaned = format!("{}{ext}", stem.chars().take(keep).collect::<String>().trim_end_matches(['.', ' ']));
+    }
+    // Windows device names, also with trailing spaces before the extension ("CON .pdf")
+    let upper = cleaned.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let numbered = |p: &str| upper.strip_prefix(p).is_some_and(|d| d.chars().count() == 1 && d.chars().all(|c| c.is_ascii_digit() || "¹²³".contains(c)));
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT");
     (!cleaned.is_empty() && !reserved).then_some(cleaned)
 }
 
@@ -334,6 +347,12 @@ pub fn save_upload(dir: &Path, sub: &[String], name: &str, bytes: &[u8]) -> anyh
         let candidate = target.join(if n == 1 { file.clone() } else { format!("{stem} ({n}).{ext}") });
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
             Ok(mut f) => {
+                // a folder swapped for a symlink after the check: the file must still be inside
+                if !std::fs::canonicalize(&candidate).is_ok_and(|c| c.starts_with(&root)) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&candidate);
+                    anyhow::bail!("Zielordner liegt außerhalb des Handbuch-Ordners");
+                }
                 if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
                     drop(f);
                     let _ = std::fs::remove_file(&candidate);
@@ -676,6 +695,12 @@ mod tests {
         assert!(save_upload(&base, &[], "leer.pdf", b"").is_err());
         assert_eq!(safe_segment("a:b|c?.pdf. ").as_deref(), Some("a_b_c_.pdf"));
         assert_eq!(safe_segment("COM1"), None);
+        assert_eq!(safe_segment("CON .pdf"), None);
+        assert_eq!(safe_segment("conout$.txt"), None);
+        assert_eq!(safe_segment("LPT¹.pdf"), None);
+        let long = format!("{}.pdf", "x".repeat(300));
+        let cut = safe_segment(&long).unwrap();
+        assert!(cut.chars().count() <= SEGMENT_MAX && cut.ends_with(".pdf"), "{cut}");
         assert_eq!(safe_segment("COMPASS").as_deref(), Some("COMPASS"));
         std::fs::remove_dir_all(&base).ok();
     }

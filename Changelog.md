@@ -14,6 +14,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - Eine Pfadübersetzung mit leerer Seite wird abgelehnt.
   - Die Pfadauswahl merkt sich die Zeile über ihren Wert.
 - Der Link zum Datenblatt neben dem Feld erschien in der Bauteilansicht nicht; er zeigt jetzt den gespeicherten Wert.
+- Nach dem Review:
+  - Hochladen geht nur lokal oder mit Token (wie die Ordnerauswahl) und nur zusammen mit einem Bauteil oder einer Variante. Höchstens zwei Uploads gleichzeitig.
+  - Pfade über 250 Zeichen (EleLas `Handbuch`) werden abgelehnt. Lange Namen werden auf 120 Zeichen gekürzt. Eine neue Datei, die sich nicht eintragen lässt, wird wieder entfernt.
+  - Weitere Windows-Gerätenamen (`CON .pdf`, `CONOUT$`, `LPT¹`) sind gesperrt.
+  - Eine Datei, die über einen nachträglich eingesetzten Symlink außerhalb landen würde, wird verworfen.
+  - Der Knopf erscheint nur, wo Hochladen erlaubt ist. Das Ergebnis landet nie bei einem anderen Bauteil, wenn man während des Hochladens wechselt.
+  - Die Pfadauswahl öffnet bei schnellem Klicken im richtigen Ordner.
 
 ### 2026-12-09 – Handbücher liefert ElageR selbst aus (PR `feat/handbuch-proxy`)
 

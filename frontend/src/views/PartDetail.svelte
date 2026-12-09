@@ -102,8 +102,10 @@
     e.currentTarget.value = '';
     if (!f || uploading) return;
     uploading = true;
+    const pid = id; // the popup may switch to another part meanwhile
     try {
-      const r = await api.upload(`/files/upload${qs({ name: f.name, part_id: id })}`, f);
+      const r = await api.upload(`/files/upload${qs({ name: f.name, part_id: pid })}`, f);
+      if (id !== pid) return;
       form.handbuch = r.stored; // the reload then counts it as saved
       await load();
       toast(t(r.reused ? 'upload.reused' : 'upload.done', { path: r.stored }));
@@ -313,9 +315,9 @@
         <div class="row ds">
           <span class="muted small">{t('common.datasheet')}</span>
           <div class="grow"><PathField mode="file" bind:value={form.handbuch} placeholder="" toServer={localPath} fromServer={storedPath} /></div>
-          {#if app.info?.manuals_enabled}
+          {#if app.info?.upload_enabled}
             <label class="btn small upload" class:busy={uploading} title={t('upload.hint')}>
-              {uploading ? t('upload.busy') : t('upload.button')}
+              <span aria-live="polite">{uploading ? t('upload.busy') : t('upload.button')}</span>
               <input type="file" accept={UPLOAD_ACCEPT} disabled={uploading} onchange={uploadDatasheet} />
             </label>
           {/if}

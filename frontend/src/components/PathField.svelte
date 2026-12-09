@@ -17,10 +17,14 @@
   const setRows = (r) => (value = r.join(';'));
 
   let start = $state('');
+  let openSeq = 0;
   async function openPicker(i) {
-    target = i;
+    const n = ++openSeq;
     // toServer may be async (a stored ($H)\… path is resolved by the server)
-    start = await toServer(multi ? (rows[i] ?? rows[rows.length - 1] ?? '') : (value || placeholder));
+    const s = await toServer(multi ? (rows[i] ?? rows[rows.length - 1] ?? '') : (value || placeholder));
+    if (n !== openSeq) return; // a later click won
+    target = i;
+    start = s;
     open = true;
   }
   let seq = 0;
