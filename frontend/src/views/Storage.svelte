@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
-  import { partClick, closePart } from '../lib/partpopup.svelte.js';
+  import { partClick, closePart, partPopup } from '../lib/partpopup.svelte.js';
   import Window from '../components/Window.svelte';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
@@ -26,6 +26,7 @@
   let stockEntry = $state(null);
   let hover = $state(null);
   let drawerNr = $state(null);
+  let boxError = $state(null);
 
   // route.id: box id, "0" = entries without box
   const sel = $derived(route.id !== null && route.id !== undefined ? Number(route.id) : null);
@@ -110,7 +111,7 @@
     { key: 'g_h', label: t('storage.front_h'), type: 'number' },
     { key: 'g_cols', label: t('storage.drawer_cols'), type: 'int' },
     { key: 'g_rows', label: t('storage.drawer_rows'), type: 'int' },
-    { key: 'g_text', label: t('storage.size'), hint: t('storage.size_hint'), wide: true },
+    { key: 'g_text', label: t('storage.size'), hint: t('storage.size_hint'), wide: true, max: 70 },
     { key: 'posx', label: t('storage.box_pos_x'), type: 'int' },
     { key: 'posy', label: t('storage.box_pos_y'), type: 'int' },
     { key: 'barcode', label: t('variant.barcode') },
@@ -124,18 +125,24 @@
     const p = parseSize(k.groesse);
     return { ...k, g_w: p.w, g_h: p.h, g_cols: p.cols, g_rows: p.rows, g_text: p.text };
   };
-  function newBox() { editId = null; boxValues = {}; boxOpen = true; }
+  function newBox() { editId = null; boxValues = {}; boxError = null; boxOpen = true; }
   async function editBox() {
-    try { boxValues = withSize(await api.get(`/t/kiste/${sel}`)); editId = sel; boxOpen = true; } catch (e) { fail(e); }
+    try { boxValues = withSize(await api.get(`/t/kiste/${sel}`)); editId = sel; boxError = null; boxOpen = true; } catch (e) { fail(e); }
   }
   async function saveBox(input) {
     const v = { ...input };
     const keys = ['g_w', 'g_h', 'g_cols', 'g_rows', 'g_text'];
     if (keys.some((k) => k in v)) {
       const all = { ...boxValues, ...v };
+      // a half-given pair would silently vanish from the text
+      const half = (a, b) => (a > 0) !== (b > 0);
+      if (half(all.g_w, all.g_h)) { boxError = t('storage.front_both'); throw new Error(boxError); }
+      if (half(all.g_cols, all.g_rows)) { boxError = t('storage.drawers_both'); throw new Error(boxError); }
       v.groesse = formatSize({ w: all.g_w, h: all.g_h, cols: all.g_cols, rows: all.g_rows, text: all.g_text ?? '' }) || null;
     }
     for (const k of keys) delete v[k];
+    if ((v.groesse ?? '').length > 100) { boxError = t('storage.size_long'); throw new Error(boxError); }
+    boxError = null;
     try {
       if (editId) await api.put(`/t/kiste/${editId}`, v);
       else { const r = await api.post('/t/kiste', v); go('storage', r.id); }
@@ -151,14 +158,17 @@
   let drawerOpen = $state(false);
   $effect(() => { if (!drawerOpen) drawerNr = null; });
   $effect(() => { sel; drawerOpen = false; });
+  // the drawer vanished (box layout changed, entries moved): close its window
+  $effect(() => { if (drawerOpen && !drawer) drawerOpen = false; });
   function openDrawer(c) { drawerNr = c.nr; drawerOpen = true; }
   const drawerTitle = (c) => `${t('storage.drawer')} ${c.nr}${c.label ? ' – ' + c.label : ''}`;
   function trailFor(c, e) {
     const boxName = box?.bezeichnung ?? '';
     if (!c) return [{ label: boxName, onclick: closePart }, { label: e.bauteil }];
+    // closePart may keep the part (unsaved changes): then nothing else moves either.
     return [
-      { label: boxName, onclick: () => { closePart(); drawerOpen = false; } },
-      { label: drawerTitle(c), onclick: closePart },
+      { label: boxName, onclick: () => { closePart(); if (!partPopup.id) drawerOpen = false; } },
+      { label: drawerTitle(c), onclick: () => { closePart(); if (!partPopup.id && !drawerOpen) openDrawer(c); } },
       { label: e.bauteil },
     ];
   }
@@ -212,7 +222,7 @@
             <div class="cell" class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
               {#each c.items as e (e.id)}
                 <div class="crow">
-                  <a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh)} title={`${e.bauteil} ${e.variante ?? ''}`}>
+                  <a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(null, e))} title={`${e.bauteil} ${e.variante ?? ''}`}>
                     <span class="cname">{e.bauteil}</span>
                     <span class="cqty mono">{qty(e.menge)}</span>
                   </a>
@@ -298,7 +308,7 @@
     {/if}
   {/if}
 </Window>
-<FormDialog bind:open={boxOpen} title={editId ? t('common.edit') : t('storage.new_box')} fields={boxFields} values={boxValues} onsave={saveBox} />
+<FormDialog bind:open={boxOpen} title={editId ? t('common.edit') : t('storage.new_box')} fields={boxFields} values={boxValues} error={boxError} onsave={saveBox} />
 <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} ondone={refresh} />
 
 <style>
@@ -332,7 +342,7 @@
   .trayscroll .tray { min-width: min-content; max-width: none; box-sizing: border-box; }
   .tray.sorter { grid-template-columns: repeat(var(--cols), minmax(120px, 1fr)); }
   .drawer { align-content: start; min-height: 72px; }
-  .tray.sorter.prop .drawer { aspect-ratio: var(--ar); min-height: 0; }
+  .tray.sorter.prop .drawer { aspect-ratio: var(--ar); min-height: auto; }
   .dhead { display: flex; gap: 6px; align-items: baseline; min-width: 0; border: 0; background: none; padding: 0; margin: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 2px; }
   .dhead:hover .dnr { color: var(--copper-2); }
   .dhead:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }

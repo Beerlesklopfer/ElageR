@@ -6,9 +6,9 @@
 //   "5x10 Einschübe, 230x420 mm"  →  5 columns × 10 rows, front 230 mm wide × 420 mm high.
 // Everything else in the text is kept as it is.
 
-const DIMS = /(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*mm\b/i;
+const DIMS = /(?<![\d.,]|[x×*]\s*)(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)(?!\s*[x×*]\s*\d)\s*mm\b/i;
 // A bare "C x R": no decimals, no third dimension, no unit.
-export const GRID = /(?<!\d|\d[.,])(\d+)\s*[x×*]\s*(\d+)(?!\d|[.,]\d|\s*[x×*]\s*\d|\s*(?:mm|cm|m)\b)/i;
+export const GRID = /(?<!\d|\d[.,]|[x×*]\s*)(\d+)\s*[x×*]\s*(\d+)(?!\d|[.,]\d|\s*[x×*]\s*\d|\s*(?:mm|cm|m)\b)/i;
 
 const num = (s) => Number(String(s).replace(',', '.'));
 

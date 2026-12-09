@@ -38,14 +38,16 @@
 
   function down(e) {
     if (zoomed || e.button !== 0 || e.target.closest('button, a, input')) return;
-    drag = { x: e.clientX - dx, y: e.clientY - dy };
+    // where the window would sit without offset, to keep its title bar on screen
+    const r = dlg.getBoundingClientRect();
+    drag = { x: e.clientX - dx, y: e.clientY - dy, left: r.left - dx, top: r.top - dy, w: r.width };
     e.currentTarget.setPointerCapture(e.pointerId);
   }
   function move(e) {
     if (!drag) return;
-    // keep the title bar on screen
-    dx = Math.max(-innerWidth / 2 + 80, Math.min(innerWidth / 2 - 80, e.clientX - drag.x));
-    dy = Math.max(-innerHeight / 2 + 20, Math.min(innerHeight / 2 - 40, e.clientY - drag.y));
+    // the title bar stays on screen: top edge visible, at least 80px of it reachable
+    dx = Math.max(80 - drag.left - drag.w, Math.min(innerWidth - 80 - drag.left, e.clientX - drag.x));
+    dy = Math.max(-drag.top, Math.min(innerHeight - 40 - drag.top, e.clientY - drag.y));
   }
   function up() { drag = null; }
   function dbl(e) { if (!e.target.closest('button, a, input')) zoomed = !zoomed; }
@@ -53,7 +55,8 @@
 
 <dialog
   bind:this={dlg} class="win" class:zoomed class:bench oncancel={cancel} onclose={closed}
-  style:--w={`${width}px`} style:translate={zoomed ? null : `${dx}px ${dy}px`}
+  style:--w={`${width}px`} style:left={zoomed ? null : `${dx}px`} style:right={zoomed ? null : `${-dx}px`}
+  style:top={zoomed ? null : `${dy}px`} style:bottom={zoomed ? null : `${-dy}px`}
   aria-label={title || trail.map((c) => c.label).join(' / ')}
 >
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -98,7 +101,7 @@
     padding: 8px 12px; background: linear-gradient(#f4f6f5, #e6eae8); border-bottom: 1px solid var(--line);
     cursor: grab; user-select: none; touch-action: none;
   }
-  .zoomed .bar { cursor: default; }
+  .zoomed > .bar { cursor: default; }
   .lights { display: flex; gap: 8px; align-items: center; }
   .light {
     width: 13px; height: 13px; border-radius: 50%; padding: 0; border: 0.5px solid rgba(0, 0, 0, 0.25);
@@ -108,6 +111,12 @@
   .light.zoom { background: #28c840; }
   .light.off { background: #d4d8d6; cursor: default; }
   .lights:hover .light span, .light:focus-visible span { color: rgba(0, 0, 0, 0.55); }
+  /* touch: no hover, no Esc – big lights with their glyphs always shown */
+  @media (pointer: coarse) {
+    .lights { gap: 12px; }
+    .light { width: 24px; height: 24px; font-size: 15px; }
+    .light span { color: rgba(0, 0, 0, 0.55); }
+  }
   .light:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
 
   .title { min-width: 0; text-align: center; }

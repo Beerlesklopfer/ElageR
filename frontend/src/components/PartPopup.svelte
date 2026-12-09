@@ -11,6 +11,8 @@
   let { id, onclose, onchange, trail = [] } = $props();
   let zoomed = $state(true);
   const open = $derived(!!id);
+  // every part opens zoomed, even after the last one was made smaller
+  $effect(() => { if (!id) zoomed = true; });
   function close() { if (id) onclose?.(); }
 </script>
 
