@@ -40,6 +40,37 @@ impl Bitmap {
         let b = self.data[y as usize * self.row_bytes() + (x / 8) as usize];
         b & (0x80 >> (x % 8)) != 0
     }
+
+    /// Strokes thickened by `r` dots on every side (square dilation): more heated
+    /// dots side by side, for media that stay pale. 0 leaves the image alone.
+    pub fn thicken(&self, r: u32) -> Bitmap {
+        if r == 0 {
+            return self.clone();
+        }
+        let (w, h, rb) = (self.width, self.height, self.row_bytes());
+        // across first, then along: (2r+1)² square in two passes
+        let mut across = vec![false; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                if self.get(x, y) {
+                    for xx in x.saturating_sub(r)..=(x + r).min(w - 1) {
+                        across[(y * w + xx) as usize] = true;
+                    }
+                }
+            }
+        }
+        let mut data = vec![0u8; rb * h as usize];
+        for y in 0..h {
+            for x in 0..w {
+                if across[(y * w + x) as usize] {
+                    for yy in y.saturating_sub(r)..=(y + r).min(h - 1) {
+                        data[yy as usize * rb + (x / 8) as usize] |= 0x80 >> (x % 8);
+                    }
+                }
+            }
+        }
+        Bitmap { width: w, height: h, data }
+    }
 }
 
 /// Where the printable area of a medium lies on the print head.
@@ -289,6 +320,19 @@ mod tests {
         assert!(ql_job(&bitmap(165, 600, |_, _| false), &g, 1, false).is_err(), "longer than the label");
         assert!(ql_job(&bitmap(160, 300, |_, _| false), &g, 1, false).is_err(), "wrong width");
         assert!(Bitmap::new(8, 2, vec![0]).is_err());
+    }
+
+    #[test]
+    fn thicken_grows_strokes() {
+        let img = bitmap(10, 10, |x, y| x == 5 && y == 5);
+        assert!((0..10).all(|y| (0..10).all(|x| img.thicken(0).get(x, y) == img.get(x, y))));
+        let t = img.thicken(1);
+        let black: Vec<(u32, u32)> = (0..10).flat_map(|y| (0..10).map(move |x| (x, y))).filter(|&(x, y)| t.get(x, y)).collect();
+        assert_eq!(black.len(), 9);
+        assert!(black.iter().all(|&(x, y)| (4..=6).contains(&x) && (4..=6).contains(&y)));
+        // at the edge nothing wraps around
+        let e = bitmap(10, 3, |x, y| x == 0 && y == 0).thicken(2);
+        assert!(e.get(2, 2) && !e.get(3, 0) && !e.get(9, 0));
     }
 
     #[test]

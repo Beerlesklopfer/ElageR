@@ -883,7 +883,10 @@ pub fn parse_media_csv(csv: &str) -> Result<Vec<crate::db::crud::Data>> {
                         v.replace(',', ".").parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0 && *x < 1000.0)
                             .ok_or_else(|| invalid(format!("Zeile {row}: {h} „{v}“ ist kein Maß in mm")))?,
                     ),
-                    "klebend" | "abloesbar" | "ausschneiden" | "umriss" | "kraeftig" => Value::Int(match v.to_lowercase().as_str() {
+                    "kraeftig" => Value::Int(
+                        v.parse::<i64>().ok().filter(|k| (0..=3).contains(k)).ok_or_else(|| invalid(format!("Zeile {row}: kraeftig „{v}“ ist keine Stufe 0–3")))?,
+                    ),
+                    "klebend" | "abloesbar" | "ausschneiden" | "umriss" => Value::Int(match v.to_lowercase().as_str() {
                         "1" | "ja" | "true" | "x" => 1,
                         "0" | "nein" | "false" => 0,
                         _ => return Err(invalid(format!("Zeile {row}: {h} „{v}“ ist nicht 0 oder 1"))),
@@ -1257,16 +1260,16 @@ pub struct PrintRequest {
     pub copies: Option<i64>,
 }
 
-/// Whether the medium is printed dark: every spot heated twice (QL high
-/// resolution, rows doubled). Its setting `kraeftig`; unset: on for cardboard
-/// and media to be cut out.
-fn dense_print(medium: &Row) -> bool {
+/// How dark the medium is printed (its setting `kraeftig`): 0 normal; 1 every
+/// spot heated twice (QL high resolution, rows doubled); 2 and 3 also strokes
+/// 1 or 2 dots thicker on every side. Unset: 2 for cardboard and media to be
+/// cut out, else 0.
+fn dense_print(medium: &Row) -> u32 {
     match medium.get("kraeftig").and_then(Value::as_i64) {
-        Some(k) => k != 0,
-        None => {
-            text(medium, "material").is_some_and(|m| m.to_lowercase().contains("karton"))
-                || medium.get("ausschneiden").and_then(Value::as_i64) == Some(1)
-        }
+        Some(k) => k.clamp(0, 3) as u32,
+        None if text(medium, "material").is_some_and(|m| m.to_lowercase().contains("karton"))
+            || medium.get("ausschneiden").and_then(Value::as_i64) == Some(1) => 2,
+        None => 0,
     }
 }
 
@@ -1340,9 +1343,10 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     let data = base64::engine::general_purpose::STANDARD.decode(req.data.trim()).map_err(|_| invalid("Bilddaten sind kein gültiges Base64"))?;
     let img = raster::Bitmap::new(req.width, req.height, data).map_err(|e| invalid(format!("{e:#}")))?;
     let copies = req.copies.unwrap_or(1).clamp(1, 50) as u8;
-    let dense = dense_print(&check.erwartet);
+    let level = dense_print(&check.erwartet);
+    let img = img.thicken(level.saturating_sub(1));
     let job = match s.serie.as_str() {
-        "QL" => raster::ql_job(&img, &g, copies, dense),
+        "QL" => raster::ql_job(&img, &g, copies, level > 0),
         _ => raster::pt_job(&img, &g, copies),
     }
     .map_err(|e| invalid(format!("{e:#}")))?;
@@ -1545,17 +1549,18 @@ mod tests {
         }
         // the cardboard roll prints dark by its own setting
         let karton = rows.iter().find(|r| r.get("bezeichnung").and_then(Value::to_text).as_deref() == Some("DK-N55224")).unwrap();
-        assert_eq!(karton.get("kraeftig").and_then(Value::as_i64), Some(1));
+        assert_eq!(karton.get("kraeftig").and_then(Value::as_i64), Some(2));
         let row = |k: Value, material: &str| -> Row {
             let mut r = Row::new();
             r.insert("kraeftig".into(), k);
             r.insert("material".into(), Value::Text(material.into()));
             r
         };
-        assert!(dense_print(&row(Value::Null, "Karton")));
-        assert!(!dense_print(&row(Value::Null, "Papier")));
-        assert!(!dense_print(&row(Value::Int(0), "Karton")));
-        assert!(dense_print(&row(Value::Int(1), "Papier")));
+        assert_eq!(dense_print(&row(Value::Null, "Karton")), 2);
+        assert_eq!(dense_print(&row(Value::Null, "Papier")), 0);
+        assert_eq!(dense_print(&row(Value::Int(0), "Karton")), 0);
+        assert_eq!(dense_print(&row(Value::Int(1), "Papier")), 1);
+        assert_eq!(dense_print(&row(Value::Int(9), "Papier")), 3);
         let csv = "bezeichnung;serie;breite;laenge;klebend;extra\nDK-11204;ql;17;54;1;x\n# comment\n\nTZe-231;PT;12,0;;ja;\n";
         let rows = parse_media_csv(csv).unwrap();
         assert_eq!(rows.len(), 2);
