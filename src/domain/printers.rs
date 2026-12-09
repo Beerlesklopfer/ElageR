@@ -838,8 +838,8 @@ fn size_text(breite: f64, laenge: f64, art: &str) -> String {
 pub const CATALOGUE: &str = include_str!("printers/medien.csv");
 
 /// Columns of a media CSV (semicolon separated, header line first).
-const CSV_COLUMNS: [&str; 13] =
-    ["bezeichnung", "serie", "art", "material", "breite", "laenge", "druckfarben", "farbe", "klebend", "abloesbar", "ausschneiden", "umriss", "info"];
+const CSV_COLUMNS: [&str; 14] =
+    ["bezeichnung", "serie", "art", "material", "breite", "laenge", "druckfarben", "farbe", "klebend", "abloesbar", "ausschneiden", "umriss", "kraeftig", "info"];
 
 /// Rows of a media CSV as table data. The header names the columns (any order,
 /// unknown ones ignored, `bezeichnung` and `serie` required); numbers take dot
@@ -871,7 +871,7 @@ pub fn parse_media_csv(csv: &str) -> Result<Vec<crate::db::crud::Data>> {
                         v.replace(',', ".").parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0 && *x < 1000.0)
                             .ok_or_else(|| invalid(format!("Zeile {row}: {h} „{v}“ ist kein Maß in mm")))?,
                     ),
-                    "klebend" | "abloesbar" | "ausschneiden" | "umriss" => Value::Int(match v.to_lowercase().as_str() {
+                    "klebend" | "abloesbar" | "ausschneiden" | "umriss" | "kraeftig" => Value::Int(match v.to_lowercase().as_str() {
                         "1" | "ja" | "true" | "x" => 1,
                         "0" | "nein" | "false" => 0,
                         _ => return Err(invalid(format!("Zeile {row}: {h} „{v}“ ist nicht 0 oder 1"))),
@@ -1238,6 +1238,19 @@ pub struct PrintRequest {
     pub copies: Option<u8>,
 }
 
+/// Whether the medium is printed dark: every spot heated twice (QL high
+/// resolution, rows doubled). Its setting `kraeftig`; unset: on for cardboard
+/// and media to be cut out.
+fn dense_print(medium: &Row) -> bool {
+    match medium.get("kraeftig").and_then(Value::as_i64) {
+        Some(k) => k != 0,
+        None => {
+            text(medium, "material").is_some_and(|m| m.to_lowercase().contains("karton"))
+                || medium.get("ausschneiden").and_then(Value::as_i64) == Some(1)
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct PrintReport {
     pub meldung: String,
@@ -1299,8 +1312,9 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     let data = base64::engine::general_purpose::STANDARD.decode(req.data.trim()).map_err(|_| invalid("Bilddaten sind kein gültiges Base64"))?;
     let img = raster::Bitmap::new(req.width, req.height, data).map_err(|e| invalid(format!("{e:#}")))?;
     let copies = req.copies.unwrap_or(1).clamp(1, 50);
+    let dense = dense_print(&check.erwartet);
     let job = match s.serie.as_str() {
-        "QL" => raster::ql_job(&img, &g, copies),
+        "QL" => raster::ql_job(&img, &g, copies, dense),
         _ => raster::pt_job(&img, &g, copies),
     }
     .map_err(|e| invalid(format!("{e:#}")))?;
@@ -1420,7 +1434,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::test_db(dir.path()).await;
         for st in crate::db::ddl::label_statements(db.backend) {
-            db.execute_raw(&st).await.unwrap();
+            // a TRY statement (v5 column on a fresh table) may fail
+            let r = db.execute_raw(&st).await;
+            assert!(r.is_ok() || st.starts_with(crate::db::ddl::TRY), "{st}: {r:?}");
         }
         db.reload_schema().await.unwrap();
         let actor = super::super::Actor::new("test");
@@ -1499,6 +1515,19 @@ mod tests {
             let b = r.get("bezeichnung").and_then(Value::to_text).unwrap();
             assert!(seen.insert(b.to_lowercase()), "{b} twice in the catalogue");
         }
+        // the cardboard roll prints dark by its own setting
+        let karton = rows.iter().find(|r| r.get("bezeichnung").and_then(Value::to_text).as_deref() == Some("DK-N55224")).unwrap();
+        assert_eq!(karton.get("kraeftig").and_then(Value::as_i64), Some(1));
+        let row = |k: Value, material: &str| -> Row {
+            let mut r = Row::new();
+            r.insert("kraeftig".into(), k);
+            r.insert("material".into(), Value::Text(material.into()));
+            r
+        };
+        assert!(dense_print(&row(Value::Null, "Karton")));
+        assert!(!dense_print(&row(Value::Null, "Papier")));
+        assert!(!dense_print(&row(Value::Int(0), "Karton")));
+        assert!(dense_print(&row(Value::Int(1), "Papier")));
         let csv = "bezeichnung;serie;breite;laenge;klebend;extra\nDK-11204;ql;17;54;1;x\n# comment\n\nTZe-231;PT;12,0;;ja;\n";
         let rows = parse_media_csv(csv).unwrap();
         assert_eq!(rows.len(), 2);
@@ -1517,7 +1546,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::test_db(dir.path()).await;
         for st in crate::db::ddl::label_statements(db.backend) {
-            db.execute_raw(&st).await.unwrap();
+            // a TRY statement (v5 column on a fresh table) may fail
+            let r = db.execute_raw(&st).await;
+            assert!(r.is_ok() || st.starts_with(crate::db::ddl::TRY), "{st}: {r:?}");
         }
         db.reload_schema().await.unwrap();
         let actor = super::super::Actor::new("test");

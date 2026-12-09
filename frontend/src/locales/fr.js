@@ -595,6 +595,8 @@ export default {
   'labels.removable': "repositionnable",
   'labels.cut_out': "à découper",
   'labels.outline': "imprimer le contour",
+  'labels.dense': "Impression foncée (chaque point chauffé deux fois, pour carton)",
+  'labels.dense_short': 'foncé',
   'labels.size': "Taille",
   'labels.properties': "Propriétés",
   'settings.tab.elager': "ElageR.ini",

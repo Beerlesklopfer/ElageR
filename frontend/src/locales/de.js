@@ -595,6 +595,8 @@ export default {
   'labels.removable': "ablösbar",
   'labels.cut_out': "zum Ausschneiden",
   'labels.outline': "Umriss drucken",
+  'labels.dense': "Kräftig drucken (jede Stelle doppelt geheizt, für Karton)",
+  'labels.dense_short': 'kräftig',
   'labels.size': "Größe",
   'labels.properties': "Eigenschaften",
   'settings.tab.elager': "ElageR.ini",

@@ -59,6 +59,7 @@
     { key: 'abloesbar', label: t('labels.removable'), type: 'checkbox' },
     { key: 'ausschneiden', label: t('labels.cut_out'), type: 'checkbox' },
     { key: 'umriss', label: t('labels.outline'), type: 'checkbox' },
+    { key: 'kraeftig', label: t('labels.dense'), type: 'checkbox' },
     { key: 'info', label: t('common.info'), wide: true, max: 255 },
   ]);
   let mOpen = $state(false);
@@ -236,7 +237,7 @@
               <td class="mono">{size(m)}{#if m.breite && !m.laenge} <span class="muted">{t('labels.endless')}</span>{/if}</td>
               <td>{m.farbe ?? ''}{#if m.druckfarben === 'schwarz-rot'} <span class="muted">({t('labels.black_red')})</span>{/if}</td>
               <td class="small">
-                {[m.klebend ? t('labels.adhesive') : t('labels.not_adhesive'), m.abloesbar ? t('labels.removable') : '', m.ausschneiden ? t('labels.cut_out') : '', m.umriss ? t('labels.outline') : ''].filter(Boolean).join(' · ')}
+                {[m.klebend ? t('labels.adhesive') : t('labels.not_adhesive'), m.abloesbar ? t('labels.removable') : '', m.ausschneiden ? t('labels.cut_out') : '', m.umriss ? t('labels.outline') : '', m.kraeftig ? t('labels.dense_short') : ''].filter(Boolean).join(' · ')}
               </td>
             </tr>
           {/each}

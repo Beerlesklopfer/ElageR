@@ -65,9 +65,7 @@ const QL_MEDIA: &[(u8, u8, u32, u32, u32)] = &[
     (29, 0, 306, 408, 0),
     (38, 0, 413, 295, 0),
     (50, 0, 554, 154, 0),
-    // DK-N55224: Brother's table says 130; on the QL-720NW that left 6 mm blank on one
-    // side and cut the other edge (test print 2026-12-09), 94 centres it
-    (54, 0, 590, 94, 0),
+    (54, 0, 590, 130, 0),
     (62, 0, 696, 12, 0),
     (17, 54, 165, 555, 566),
     (17, 87, 165, 555, 956),
@@ -152,9 +150,14 @@ fn line(img: &Bitmap, y: u32, head: u32, offset: u32) -> Vec<u8> {
 }
 
 /// Print job for a QL printer: `copies` labels, cut after each (endless media
-/// and die-cut alike); the last one is fed out.
-pub fn ql_job(img: &Bitmap, g: &Geometry, copies: u8) -> Result<Vec<u8>> {
-    let lines = fit(img, g)?;
+/// and die-cut alike); the last one is fed out. `dense` prints in the printer's
+/// high-resolution mode (600 dpi along the tape) with every row sent twice: each
+/// spot is heated twice, which blackens cardboard and thick paper. The printer
+/// keeps its own head temperature control in this mode.
+pub fn ql_job(img: &Bitmap, g: &Geometry, copies: u8, dense: bool) -> Result<Vec<u8>> {
+    let rows = fit(img, g)?;
+    let rep = if dense { 2 } else { 1 };
+    let lines = rows * rep;
     let copies = copies.max(1);
     let mut out = vec![0u8; 400]; // invalidate
     out.extend_from_slice(&[0x1b, 0x40]); // initialise
@@ -171,14 +174,17 @@ pub fn ql_job(img: &Bitmap, g: &Geometry, copies: u8) -> Result<Vec<u8>> {
         out.extend_from_slice(&[u8::from(page > 0), 0x00]);
         out.extend_from_slice(&[0x1b, 0x69, 0x4d, 0x40]); // auto cut
         out.extend_from_slice(&[0x1b, 0x69, 0x41, 0x01]); // cut every label
-        out.extend_from_slice(&[0x1b, 0x69, 0x4b, 0x08]); // cut at end
+        out.extend_from_slice(&[0x1b, 0x69, 0x4b, if dense { 0x48 } else { 0x08 }]); // cut at end (+ high resolution)
         let margin: u16 = if g.length.is_some() { 0 } else { 35 };
         out.extend_from_slice(&[0x1b, 0x69, 0x64]);
         out.extend_from_slice(&margin.to_le_bytes());
         out.extend_from_slice(&[0x4d, 0x00]); // no compression
-        for y in (0..lines).rev() {
-            out.extend_from_slice(&[0x67, 0x00, (QL_HEAD / 8) as u8]);
-            out.extend(line(img, y, QL_HEAD, offset));
+        for y in (0..rows).rev() {
+            let l = line(img, y, QL_HEAD, offset);
+            for _ in 0..rep {
+                out.extend_from_slice(&[0x67, 0x00, (QL_HEAD / 8) as u8]);
+                out.extend_from_slice(&l);
+            }
         }
         out.push(if page + 1 == copies { 0x1a } else { 0x0c });
     }
@@ -237,7 +243,7 @@ mod tests {
     #[test]
     fn geometry_by_size() {
         let g = geometry("QL", 54.0, 0.0).unwrap();
-        assert_eq!((g.dots, g.margin, g.length), (590, 94, None));
+        assert_eq!((g.dots, g.margin, g.length), (590, 130, None));
         let g = geometry("QL", 17.0, 54.0).unwrap();
         assert_eq!((g.dots, g.length), (165, Some(566)));
         assert_eq!(geometry("PT", 12.0, 0.0).unwrap().dots, 70);
@@ -251,7 +257,7 @@ mod tests {
         let g = geometry("QL", 54.0, 0.0).unwrap();
         // a vertical line at x = 0 and a dot at the end of the first row
         let img = bitmap(590, 200, |x, y| x == 0 || (y == 0 && x == 589));
-        let job = ql_job(&img, &g, 2).unwrap();
+        let job = ql_job(&img, &g, 2, false).unwrap();
         assert!(job[..400].iter().all(|b| *b == 0));
         assert_eq!(&job[400..402], &[0x1b, 0x40]);
         // print information: continuous, 54 mm, 200 lines, first page
@@ -260,13 +266,13 @@ mod tests {
         // 2 pages × 200 raster lines of 90 bytes
         let lines: Vec<usize> = job.windows(3).enumerate().filter(|(_, w)| *w == [0x67, 0x00, 90]).map(|(i, _)| i).collect();
         assert_eq!(lines.len(), 400);
-        // the first raster line sent is the last image row: only x = 0, at head dot 720-94-590 = 36
+        // the first raster line sent is the last image row: only x = 0, at head dot 720-130-590 = 0
         let first = &job[lines[0] + 3..lines[0] + 93];
-        assert_eq!(first[36 / 8], 0x80 >> (36 % 8));
+        assert_eq!(first[0], 0x80);
         assert_eq!(first.iter().map(|b| b.count_ones()).sum::<u32>(), 1);
-        // the last line of page 1 is image row 0: also the dot at x = 589 → head dot 625
+        // the last line of page 1 is image row 0: also the dot at x = 589 → head dot 589
         let last = &job[lines[199] + 3..lines[199] + 93];
-        assert_eq!(last[625 / 8], 0x80 >> (625 % 8));
+        assert_eq!(last[589 / 8], 0x80 >> (589 % 8));
         assert_eq!(*job.last().unwrap(), 0x1a);
         assert!(job.contains(&0x0c), "page break between copies");
     }
@@ -274,12 +280,32 @@ mod tests {
     #[test]
     fn die_cut_is_padded_and_checked() {
         let g = geometry("QL", 17.0, 54.0).unwrap();
-        let job = ql_job(&bitmap(165, 300, |_, _| false), &g, 1).unwrap();
+        let job = ql_job(&bitmap(165, 300, |_, _| false), &g, 1, false).unwrap();
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
         assert_eq!(&job[pi + 3..pi + 11], &[0xce, 0x0b, 17, 54, 0x36, 0x02, 0, 0]); // 566 lines
-        assert!(ql_job(&bitmap(165, 600, |_, _| false), &g, 1).is_err(), "longer than the label");
-        assert!(ql_job(&bitmap(160, 300, |_, _| false), &g, 1).is_err(), "wrong width");
+        assert!(ql_job(&bitmap(165, 600, |_, _| false), &g, 1, false).is_err(), "longer than the label");
+        assert!(ql_job(&bitmap(160, 300, |_, _| false), &g, 1, false).is_err(), "wrong width");
         assert!(Bitmap::new(8, 2, vec![0]).is_err());
+    }
+
+    #[test]
+    fn dense_doubles_every_row() {
+        let g = geometry("QL", 54.0, 0.0).unwrap();
+        let img = bitmap(590, 200, |x, y| x == 0 && y == 199);
+        let job = ql_job(&img, &g, 1, true).unwrap();
+        let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
+        assert_eq!(&job[pi + 7..pi + 9], &[144, 1], "400 lines");
+        assert!(job.windows(4).any(|w| w == [0x1b, 0x69, 0x4b, 0x48]), "high resolution on");
+        let lines: Vec<usize> = job.windows(3).enumerate().filter(|(_, w)| *w == [0x67, 0x00, 90]).map(|(i, _)| i).collect();
+        assert_eq!(lines.len(), 400);
+        // the last image row comes first, twice
+        assert_eq!(job[lines[0] + 3], 0x80);
+        assert_eq!(job[lines[1] + 3], 0x80);
+        assert_eq!(job[lines[2] + 3], 0);
+        let g = geometry("QL", 17.0, 54.0).unwrap();
+        let job = ql_job(&bitmap(165, 566, |_, _| false), &g, 1, true).unwrap();
+        let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
+        assert_eq!(u32::from_le_bytes(job[pi + 7..pi + 11].try_into().unwrap()), 1132);
     }
 
     #[test]

@@ -595,6 +595,8 @@ export default {
   'labels.removable': "removível",
   'labels.cut_out': "para recortar",
   'labels.outline': "imprimir contorno",
+  'labels.dense': "Impressão escura (cada ponto aquecido duas vezes, para cartão)",
+  'labels.dense_short': 'escuro',
   'labels.size': "Tamanho",
   'labels.properties': "Propriedades",
   'settings.tab.elager': "ElageR.ini",

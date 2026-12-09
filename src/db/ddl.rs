@@ -24,7 +24,8 @@
 //! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
 //! als Eindeutigkeit (alle Datenbanken gleich) und ein Trigger auf
 //! `bauteilvariante`, der beim Löschen einer Variante (auch durch EleLa) ihre
-//! Zuordnungen entfernt; v4 die Tabellen für den Etikettendruck. Eine ältere Datenbank wird beim Start (nicht
+//! Zuordnungen entfernt; v4 die Tabellen für den Etikettendruck; v5 die
+//! Druckeinstellung `Kraeftig` am Medium. Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -35,7 +36,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 4;
+pub const DDL_VERSION: i64 = 5;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -141,7 +142,7 @@ pub async fn install(db: &Db) -> Result<usize> {
 
 /// Raises an installed older extension to [`DDL_VERSION`] (v1 → v2: table
 /// `elager_cad` with its triggers; v2 → v3: `path_hash`, cleanup trigger; v3 → v4:
-/// the label tables). Does nothing in read-only mode or without
+/// the label tables; v4 → v5: `elager_medium.Kraeftig`). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -279,7 +280,8 @@ fn meta_upsert(backend: Backend, version: i64) -> String {
 /// (Papier, Film, Karton …); Breite/Laenge in mm (Laenge NULL = endless);
 /// Druckfarben (schwarz, schwarz-rot); Farbe (text on background); Klebend,
 /// Abloesbar, Ausschneiden (labels to be cut out by hand), Umriss (print the
-/// outline by default); Variante_GUID optionally links the consumable to a
+/// outline by default), Kraeftig (v5: heat every spot twice, for cardboard;
+/// NULL = automatic from material/ausschneiden); Variante_GUID optionally links the consumable to a
 /// part variant in stock.
 ///
 /// `elager_drucker`: Serie, Modell (from the interface), Anschluss (usb,
@@ -306,8 +308,13 @@ pub fn label_statements(backend: Backend) -> Vec<String> {
             "CREATE TABLE IF NOT EXISTS elager_medium ({common}, Bezeichnung VARCHAR(50) NOT NULL, \
              Serie VARCHAR(4) NOT NULL, Art VARCHAR(20), Material VARCHAR(30), Breite {real}, Laenge {real}, \
              Druckfarben VARCHAR(20), Farbe VARCHAR(50), Klebend SMALLINT, Abloesbar SMALLINT, \
-             Ausschneiden SMALLINT, Umriss SMALLINT, Variante_GUID VARCHAR(38), Info VARCHAR(255)){cs}"
+             Ausschneiden SMALLINT, Umriss SMALLINT, Kraeftig SMALLINT, Variante_GUID VARCHAR(38), Info VARCHAR(255)){cs}"
         ),
+        // v5: print setting of the medium on a v4 table (fails harmlessly where the column exists)
+        match backend {
+            Backend::Postgres => "ALTER TABLE elager_medium ADD COLUMN IF NOT EXISTS Kraeftig SMALLINT".into(),
+            _ => format!("{TRY}ALTER TABLE elager_medium ADD COLUMN Kraeftig SMALLINT"),
+        },
         format!(
             "CREATE TABLE IF NOT EXISTS elager_drucker ({common}, Bezeichnung VARCHAR(100) NOT NULL, \
              Serie VARCHAR(4), Modell VARCHAR(50), Anschluss VARCHAR(10), Adresse VARCHAR(200), \

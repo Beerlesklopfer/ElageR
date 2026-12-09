@@ -595,6 +595,8 @@ export default {
   'labels.removable': "removable",
   'labels.cut_out': "to cut out",
   'labels.outline': "print outline",
+  'labels.dense': "Print dark (every spot heated twice, for cardboard)",
+  'labels.dense_short': 'dark',
   'labels.size': "Size",
   'labels.properties': "Properties",
   'settings.tab.elager': "ElageR.ini",

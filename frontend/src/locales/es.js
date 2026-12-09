@@ -595,6 +595,8 @@ export default {
   'labels.removable': "removible",
   'labels.cut_out': "para recortar",
   'labels.outline': "imprimir contorno",
+  'labels.dense': "Impresión intensa (cada punto calentado dos veces, para cartón)",
+  'labels.dense_short': 'intenso',
   'labels.size': "Tamaño",
   'labels.properties': "Propiedades",
   'settings.tab.elager': "ElageR.ini",
