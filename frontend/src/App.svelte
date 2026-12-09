@@ -12,6 +12,7 @@
   import { partPopup, closePart } from './lib/partpopup.svelte.js';
   import { untrack } from 'svelte';
   import { remote, startRemote, stopRemote, report } from './lib/remote.svelte.js';
+  import { camera, onCameraChange, resumeCameras, stopCameras } from './lib/camera.svelte.js';
   // moving to another page closes a part opened over the old one
   $effect(() => { route.view; route.id; untrack(() => (partPopup.id = null)); });
   import Overview from './views/Overview.svelte';
@@ -51,10 +52,15 @@
   $effect(() => {
     session.remote; session.token; session.user;
     // typing a token: connect once it rests, not with every keystroke
-    const t = setTimeout(() => untrack(() => { stopRemote(); if (session.remote) startRemote(); }), 600);
+    const t = setTimeout(() => untrack(() => {
+      stopRemote();
+      // the cameras are shared only with the remote control on
+      if (session.remote) { startRemote(); resumeCameras(); } else stopCameras();
+    }), 600);
     return () => clearTimeout(t);
   });
   $effect(() => { route.view; route.id; route.sub; untrack(() => setTimeout(report, 50)); });
+  onCameraChange(report);
   $effect(() => {
     const f = () => report();
     document.addEventListener('visibilitychange', f);
@@ -122,6 +128,7 @@
       <div class="who">
         {#if app.info?.readonly}<span class="chip warn">{t('common.readonly')}</span>{/if}
         {#if remote.connected}<span class="chip" class:copper={remote.active} title={t('remote.chip_hint')}>{remote.active ? t('remote.chip_active') : t('remote.chip')}</span>{/if}
+        {#if remote.connected && camera.live.length}<span class="chip" class:copper={remote.camera} title={t('camera.chip_hint')}>{remote.camera ? t('camera.chip_active') : t('camera.chip')}</span>{/if}
         <button class="btn quiet small" onclick={() => go('settings')} title={t('settings.user')}>{session.user || '—'}</button>
       </div>
     </header>

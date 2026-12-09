@@ -4,6 +4,18 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Kamera für die KI (PR `feat/kamera`)
+
+- **Bauteile per Kamera erkennen:** Unter Einstellungen → „Kamera für die KI“ schaltet man eine oder mehrere Kameras des Arbeitsplatzes ein (bis zu vier, mit Vorschau). Der Browser hält die Streams offen, auch beim Seitenwechsel, und merkt sich die Auswahl. Das neue MCP-Werkzeug `camera_snapshot` holt je Kamera ein aktuelles JPEG (`camera` wählt eine, `max_width` 320–3840, Standard 1600). Standardmäßig fragt es den zuletzt benutzten Tab mit eingeschalteter Kamera; `ui_status` zeigt die Kameras jedes Tabs.
+- **Datenschutz:** Bilder werden nur auf Anfrage aufgenommen und nicht gespeichert. Die Kamera gibt es nur zusammen mit der Fernsteuerung („KI darf diese Oberfläche steuern“). Die Kopfzeile zeigt „Kamera an“ und beim Aufnehmen „KI fotografiert“. Der Browser verlangt https:// oder localhost.
+- **Übertragung:** Der Tab schickt die Bilder per `POST /api/ui/frame?client=…&cmd=…&key=…` (zu groß für den WebSocket), mit Token wie jede API-Anfrage. Angenommen werden nur JPEGs bis 3,75 MB (als Base64 die 5-MB-Grenze der Claude-API), höchstens vier je Auftrag und nur mit dem Einmalschlüssel, den der Auftrag an den gefragten Tab mitgibt; der Rumpf wird erst danach gelesen.
+- Nach dem Review:
+  - Kamerabilder holt die KI nur von Tabs des Benutzers, für den sie arbeitet (kein `user: "*"`, keine fremde `client_id`), und nur von Tabs mit eingeschalteter Kamera.
+  - Eine Kamera, deren Freigabe erst nach dem Abschalten der Fernsteuerung kommt, wird sofort wieder gestoppt; gleichzeitiges Öffnen derselben Kamera hält keinen zweiten Stream mehr offen.
+  - Bis zu 30 s Zeit für einen Auftrag, höchstens ein Auftrag je Tab. Zu große Bilder verkleinert der Tab selbst.
+  - Die Bilder kommen in der Reihenfolge der Kameranamen an. Eine Kamera, die man abhakt, während sie noch startet, bleibt aus.
+  - Der Haken in den Einstellungen springt zurück, wenn die Kamera nicht startet. Fehlermeldungen und Ersatznamen sind übersetzt; die Hinweise in es/fr/pt zitieren den Schalter richtig.
+
 ### 2026-12-09 – Datenblatt hochladen und im Handbuch-Ordner ablegen (PR `feat/handbuch-upload`)
 
 - **Hochladen:** In der Bauteilansicht steht neben dem Datenblatt ein Knopf „Hochladen“, sobald ein Handbuch-Ordner eingerichtet ist. ElageR legt die Datei unter `($H)\<Typ-Pfad>\` ab (z. B. `($H)\Aktive Bauteile\Transceiver\cc1101.pdf`), legt fehlende Ordner an und trägt sie als Datenblatt ein. So geht es auch von Clients im Netz, ohne Zugriff auf die Freigabe. Endpunkt `POST /api/files/upload?name=…&part_id=…` (oder `variant_id`), Rohdaten im Rumpf, höchstens 64 MB.
