@@ -10,6 +10,7 @@
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
   import Photo from '../components/Photo.svelte';
+  import PhotoManager from '../components/PhotoManager.svelte';
   import StockDialog from '../components/StockDialog.svelte';
 
   let boxes = $state([]);
@@ -73,7 +74,12 @@
     { key: 'nummer', label: t('storage.number') },
     { key: 'lagerort', label: t('storage.location') },
     { key: 'groesse', label: t('storage.size') },
+    { key: 'posx', label: t('storage.box_pos_x'), type: 'int' },
+    { key: 'posy', label: t('storage.box_pos_y'), type: 'int' },
     { key: 'barcode', label: t('variant.barcode') },
+    { key: 'status', label: t('common.status'), type: 'int', hint: t('storage.status_hint') },
+    { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
+    { key: 'info', label: t('common.info'), wide: true },
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
   ]);
   function newBox() { editId = null; boxValues = {}; boxOpen = true; }
@@ -122,6 +128,7 @@
       <p class="empty">{t('storage.select')}</p>
     {:else}
       <header class="head">
+        {#if box?.foto_id}<Photo id={box.foto_id} size={96} preview={900} alt={box.bezeichnung} />{/if}
         <div class="grow">
           {#if box?.lagerort}<p class="muted small">{box.lagerort}</p>{/if}
           <h1>{sel === 0 ? t('storage.without_box') : (box?.bezeichnung ?? '')}</h1>
@@ -158,7 +165,7 @@
           <tbody>
             {#each contents as e (e.id)}
               <tr class:low={low(e)} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)}>
-                <td class="mono">{e.lagernr ?? ''}{#if e.lagerposx} <span class="muted">({e.lagerposx}/{e.lagerposy})</span>{/if}</td>
+                <td><span class="mono">{e.lagernr ?? ''}</span>{#if e.lagerposx} <span class="muted mono">({e.lagerposx}/{e.lagerposy})</span>{/if}{#if e.bezeichnung}<div class="small muted">{e.bezeichnung}</div>{/if}</td>
                 <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh)}><strong>{e.bauteil}</strong></a></span></td>
                 <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
                 <td class="num mono strong">{qty(e.menge)}</td>
@@ -176,6 +183,7 @@
       {:else}
         <p class="empty">{t('storage.empty_box')}</p>
       {/if}
+      {#if sel > 0}<PhotoManager kind="box" id={sel} label={t('photos.box')} onchange={loadBoxes} />{/if}
     {/if}
   </section>
 </div>
