@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Schriftlizenz vollständig, Nacharbeiten an Kistenarten und Blattdruck (PR `fix/etiketten-nacharbeit`)
+
+- Lizenz der eingebetteten Schriften DejaVu Sans vollständig: neben Bitstream Vera auch die Arev-Lizenz (Glyphen von Tavmjong Bah). Der Text kommt aus dem DejaVu-Projekt: `assets/fonts/LICENSE`, `LICENSES/LicenseRef-Arev.txt`; `REUSE.toml` lautet jetzt `Bitstream-Vera AND LicenseRef-Arev`. Das README nennt die Schriften.
+- Aus dem Review von PR #47:
+  - Wird eine Kistenart gelöscht, zeigen auch übrig gebliebene Raster in EleLa gelöschter Kisten nicht mehr auf sie. Eine gespeicherte Art, die es nicht mehr gibt, wird beim nächsten Speichern entfernt.
+  - Ein gemerktes Papier (Serie A4) geht nie an einen Etikettendrucker, auch wenn seine Maße ungültig sind.
+  - Der Druckdialog erkennt Papier auch bei einer Serie mit Leerzeichen.
+
 ### 2026-12-09 – Kistenarten mit Deckelmaß, Inhaltsliste auf dem Bürodrucker, KI druckt Kistenetiketten (PR `feat/kisten-etiketten`)
 
 - **Kistenarten** (Einstellungen → Kistenarten, Erweiterung v7): Fächer und Innenmaß des Deckels je Art (z. B. Sortimentskasten, Allit-Magazin). Eine Kiste bekommt im Kistendialog ihre Art; ein noch leeres Fachraster übernimmt die Fächer der Art. Neue Tabelle `elager_kistenart`, `elager_fachraster.Kistenart_ID`; `GET /api/boxes/kinds`, `set_box_grid` nimmt `box_kind_id`.
