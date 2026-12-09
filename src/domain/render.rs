@@ -1161,7 +1161,6 @@ impl Layout {
         Ok(())
     }
 
-    #[cfg(test)]
     pub fn art(&self) -> &'static str {
         match self {
             Layout::Kiste { .. } => "kiste",

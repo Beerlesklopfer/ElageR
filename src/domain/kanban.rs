@@ -72,20 +72,28 @@ fn card_of(part: &Row, v: &Row, lager: &[Row], offers: &[Row]) -> Job {
     }
 }
 
-/// Where and how a card is printed: the printer given, else the one meant for
-/// Kanban cards, else the one holding the card's medium, else the first; the
-/// medium given, else the card's saved one, else the printer's own. Frame and
-/// length come from the card's saved label.
+/// Where and how a label is printed: the printer given, else the one meant for
+/// this kind of label (`verwendung`), else the one holding the label's medium,
+/// else the first; the medium given, else the label's saved one, else the
+/// printer's own. Frame and size come from the label saved for its owner.
 pub struct Setup {
     pub drucker_id: i64,
     pub medium_id: Option<i64>,
 }
 
-async fn setup(db: &Db, variant_id: i64, printer: Option<i64>, medium: Option<i64>, job: &mut Job) -> Result<Setup> {
-    let label = super::printers::labels(db, "bauteilvariante", variant_id).await?.into_iter().find(|l| l.text("art").as_deref() == Some("kanban"));
+pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i64>, medium: Option<i64>, job: &mut Job) -> Result<Setup> {
+    let art = job.layout.art();
+    let label = super::printers::labels(db, tabelle, ref_id).await?.into_iter().find(|l| l.text("art").as_deref() == Some(art));
     if let Some(l) = &label {
         job.umriss = l.int("umriss").map(|u| u != 0);
-        job.laenge = l.float("hoehe").filter(|h| *h > 0.0);
+        let size = |k: &str| l.float(k).filter(|h| *h > 0.0);
+        match &mut job.layout {
+            Layout::Fach { fw, fh, .. } => {
+                *fw = size("breite").or(*fw);
+                *fh = size("hoehe").or(*fh);
+            }
+            _ => job.laenge = size("hoehe"),
+        }
     }
     let saved = label.as_ref().and_then(|l| l.int("medium_id"));
     let all = super::printers::printers(db).await?;
@@ -101,7 +109,7 @@ async fn setup(db: &Db, variant_id: i64, printer: Option<i64>, medium: Option<i6
         Some(p) => p,
         None => printers
             .iter()
-            .find(|p| p.text("verwendung").as_deref() == Some("kanban"))
+            .find(|p| p.text("verwendung").as_deref() == Some(art))
             .or_else(|| printers.iter().find(|p| saved.is_some() && p.int("medium_id") == saved))
             .or(printers.first())
             .and_then(|p| p.int("id"))
@@ -113,6 +121,29 @@ async fn setup(db: &Db, variant_id: i64, printer: Option<i64>, medium: Option<i6
     let saved = saved.filter(|m| own.is_none() || own == Some(*m));
     let medium_id = medium.or(saved).or(own);
     Ok(Setup { drucker_id, medium_id })
+}
+
+/// Prints a label laid out by the server on the printer and medium set up.
+pub(crate) async fn print_job(db: &Db, s: &Setup, job: Job, copies: Option<i64>) -> Result<super::printers::PrintReport> {
+    let req = super::printers::PrintRequest {
+        drucker_id: s.drucker_id,
+        medium_id: s.medium_id,
+        tabelle: None,
+        ref_id: None,
+        art: None,
+        copies,
+        schnitt: None,
+        schnitt_alle: None,
+        halbschnitt: false,
+        etikett: job,
+    };
+    super::printers::print(db, &req).await
+}
+
+/// The preview of a label on the medium set up.
+pub(crate) async fn preview_job(db: &Db, s: &Setup, job: &Job) -> Result<super::printers::Preview> {
+    let m = s.medium_id.ok_or_else(|| invalid("Welches Medium? medium_id angeben oder dem Drucker bzw. dem Etikett ein Medium zuordnen"))?;
+    super::printers::preview(db, m, job).await
 }
 
 #[derive(Debug, Serialize)]
@@ -137,20 +168,8 @@ pub async fn print(db: &Db, variant_ids: &[i64], printer: Option<i64>, medium: O
     for &vid in variant_ids {
         let r = async {
             let mut job = card(db, vid).await?;
-            let s = setup(db, vid, printer, medium, &mut job).await?;
-            let req = super::printers::PrintRequest {
-                drucker_id: s.drucker_id,
-                medium_id: s.medium_id,
-                tabelle: None,
-                ref_id: None,
-                art: None,
-                copies,
-                schnitt: None,
-                schnitt_alle: None,
-                halbschnitt: false,
-                etikett: job,
-            };
-            super::printers::print(db, &req).await
+            let s = setup(db, "bauteilvariante", vid, printer, medium, &mut job).await?;
+            print_job(db, &s, job, copies).await
         }
         .await;
         out.push(match r {
@@ -165,9 +184,8 @@ pub async fn print(db: &Db, variant_ids: &[i64], printer: Option<i64>, medium: O
 /// printing: the PNG preview.
 pub async fn preview(db: &Db, variant_id: i64, printer: Option<i64>, medium: Option<i64>) -> Result<super::printers::Preview> {
     let mut job = card(db, variant_id).await?;
-    let s = setup(db, variant_id, printer, medium, &mut job).await?;
-    let m = s.medium_id.ok_or_else(|| invalid("Welches Medium? medium_id angeben oder dem Drucker bzw. der Karte ein Medium zuordnen"))?;
-    super::printers::preview(db, m, &job).await
+    let s = setup(db, "bauteilvariante", variant_id, printer, medium, &mut job).await?;
+    preview_job(db, &s, &job).await
 }
 
 #[cfg(test)]
