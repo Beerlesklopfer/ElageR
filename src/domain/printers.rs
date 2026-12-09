@@ -337,17 +337,26 @@ impl Conn {
         }
     }
 
+    /// Sends a job. A long job (many labels, each cut) takes as long as the
+    /// printer needs: the limit is 30 s without progress, not for the whole job.
     pub fn send(&mut self, data: &[u8]) -> Result<()> {
+        const STALL: Duration = Duration::from_secs(30);
         match self {
             Conn::File(f) => {
                 // non-blocking: retry while the driver's buffer is full
-                let deadline = Instant::now() + Duration::from_secs(30);
+                let mut deadline = Instant::now() + STALL;
                 let mut rest = data;
                 while !rest.is_empty() {
                     match f.write(rest) {
-                        Ok(n) => rest = &rest[n..],
+                        Ok(n) => {
+                            rest = &rest[n..];
+                            deadline = Instant::now() + STALL;
+                        }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
                             std::thread::sleep(Duration::from_millis(20))
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            bail!("Der Drucker nimmt seit {} s nichts mehr an", STALL.as_secs())
                         }
                         Err(e) => return Err(e.into()),
                     }
@@ -359,7 +368,11 @@ impl Conn {
                 w.flush()?;
                 Ok(())
             }
-            Conn::Serial(p) => Ok(p.write_all(data)?),
+            Conn::Serial(p) => {
+                // each write may wait for the printer (hardware flow control) up to STALL
+                p.set_timeout(STALL)?;
+                Ok(p.write_all(data)?)
+            }
             Conn::Tcp(s) => Ok(s.write_all(data)?),
         }
     }
@@ -796,8 +809,12 @@ async fn need_tables(db: &Db) -> Result<()> {
 pub async fn media(db: &Db) -> Result<Vec<Row>> {
     need_tables(db).await?;
     db.query(
+        // in the catalogue's order: QL before PT, then by kind, width and length
         "SELECT ID, Bezeichnung, Serie, Art, Material, Breite, Laenge, Druckfarben, Farbe, Klebend, Abloesbar, \
-         Ausschneiden, Umriss, Variante_GUID, Info FROM elager_medium ORDER BY Serie, Breite, Laenge, Bezeichnung",
+         Ausschneiden, Umriss, Kraeftig, Variante_GUID, Info FROM elager_medium \
+         ORDER BY CASE UPPER(Serie) WHEN 'QL' THEN 0 ELSE 1 END, \
+         CASE LOWER(Art) WHEN 'endlos' THEN 0 WHEN 'gestanzt' THEN 1 WHEN 'rund' THEN 2 WHEN 'tze' THEN 3 WHEN 'hse' THEN 4 ELSE 5 END, \
+         Art, Breite, Laenge, Bezeichnung",
         &[],
     )
     .await
@@ -1252,12 +1269,24 @@ pub struct PrintRequest {
     pub tabelle: Option<String>,
     pub ref_id: Option<i64>,
     pub art: Option<String>,
+    /// One label (width/height/data) or several different ones (`pages`, e.g.
+    /// the compartment labels of a box), each printed and cut on its own
+    #[serde(flatten)]
+    pub single: Option<PrintPage>,
+    #[serde(default)]
+    pub pages: Vec<PrintPage>,
+    /// The whole set this many times
+    #[serde(default)]
+    pub copies: Option<i64>,
+}
+
+/// One label as drawn by the client.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PrintPage {
     pub width: u32,
     pub height: u32,
     /// Base64 of the packed rows (MSB first, 1 = black)
     pub data: String,
-    #[serde(default)]
-    pub copies: Option<i64>,
 }
 
 /// How dark the medium is printed (its setting `kraeftig`): 0 normal; 1 every
@@ -1276,6 +1305,7 @@ fn dense_print(medium: &Row) -> u32 {
 #[derive(Debug, Serialize)]
 pub struct PrintReport {
     pub meldung: String,
+    /// How many times the whole set was sent
     pub kopien: u8,
     /// Bytes sent to the printer
     pub bytes: usize,
@@ -1293,8 +1323,25 @@ pub struct PrintArea {
 }
 
 pub fn area_of(s: &Status) -> Result<PrintArea> {
-    let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
-    Ok(PrintArea { serie: s.serie.clone(), dots: g.dots, length: g.length, dpi: g.dpi, breite: g.width_mm, laenge: g.length_mm })
+    area_for(&s.serie, s.medium.breite as f64, s.medium.laenge as f64)
+}
+
+fn area_for(serie: &str, breite: f64, laenge: f64) -> Result<PrintArea> {
+    let g = raster::geometry(serie, breite, laenge).map_err(|e| invalid(format!("{e:#}")))?;
+    Ok(PrintArea { serie: serie.to_string(), dots: g.dots, length: g.length, dpi: g.dpi, breite: g.width_mm, laenge: g.length_mm })
+}
+
+/// The print area of a medium from the table (series, width, length), so a
+/// label can be laid out for it before it is loaded.
+pub async fn medium_area(db: &Db, id: i64) -> Result<PrintArea> {
+    need_tables(db).await?;
+    let m = crate::db::crud::get(db, "elager_medium", id).await?.ok_or_else(|| super::not_found(format!("Medium #{id} nicht gefunden")))?;
+    let serie = text(&m, "serie").unwrap_or_default().to_uppercase();
+    let num = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    if num("breite") <= 0.0 {
+        return Err(invalid(format!("Medium {} hat keine Breite", text(&m, "bezeichnung").unwrap_or_default())));
+    }
+    area_for(&serie, num("breite"), num("laenge"))
 }
 
 /// Prints a label after checking that the medium needed is loaded: a wrong
@@ -1340,14 +1387,29 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
         return Err(invalid("Zweifarbige Rollen (schwarz-rot) druckt ElageR noch nicht"));
     }
     let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
-    let data = base64::engine::general_purpose::STANDARD.decode(req.data.trim()).map_err(|_| invalid("Bilddaten sind kein gültiges Base64"))?;
-    let img = raster::Bitmap::new(req.width, req.height, data).map_err(|e| invalid(format!("{e:#}")))?;
+    let pages: Vec<&PrintPage> = req.single.iter().chain(req.pages.iter()).collect();
+    if pages.is_empty() {
+        return Err(invalid("Kein Etikett zum Drucken: width, height und data eines Etiketts oder pages fehlen bzw. sind unvollständig"));
+    }
+    if pages.len() * req.copies.unwrap_or(1).clamp(1, 50) as usize > 500 {
+        return Err(invalid("Höchstens 500 Etiketten in einem Auftrag"));
+    }
+    let imgs = pages
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(p.data.trim())
+                .map_err(|_| invalid(format!("Etikett {}: Bilddaten sind kein gültiges Base64", i + 1)))?;
+            raster::Bitmap::new(p.width, p.height, data).map_err(|e| invalid(format!("Etikett {}: {e:#}", i + 1)))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let copies = req.copies.unwrap_or(1).clamp(1, 50) as u8;
     let level = dense_print(&check.erwartet);
-    let img = img.thicken(level.saturating_sub(1));
+    let imgs: Vec<raster::Bitmap> = imgs.iter().map(|i| i.thicken(level.saturating_sub(1))).collect();
     let job = match s.serie.as_str() {
-        "QL" => raster::ql_job(&img, &g, copies, level > 0),
-        _ => raster::pt_job(&img, &g, copies),
+        "QL" => raster::ql_job(&imgs, &g, copies, level > 0),
+        _ => raster::pt_job(&imgs, &g, copies),
     }
     .map_err(|e| invalid(format!("{e:#}")))?;
     let (anschluss, adresse) = (text(&p, "anschluss").unwrap_or_default(), text(&p, "adresse").unwrap_or_default());
@@ -1356,7 +1418,8 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
         .await?
         .map_err(|e| invalid(format!("Senden an den Drucker fehlgeschlagen: {e:#}")))?;
     let name = text(&p, "bezeichnung").unwrap_or_default();
-    let what = if copies == 1 { "1 Etikett".to_string() } else { format!("{copies} Etiketten") };
+    let total = imgs.len() * copies as usize;
+    let what = if total == 1 { "1 Etikett".to_string() } else { format!("{total} Etiketten") };
     Ok(PrintReport { meldung: format!("{what} an {name} gesendet"), kopien: copies, bytes })
 }
 
@@ -1540,6 +1603,17 @@ mod tests {
     }
 
     #[test]
+    fn print_request_single_or_pages() {
+        let one: PrintRequest = serde_json::from_value(serde_json::json!({"drucker_id": 1, "width": 8, "height": 2, "data": "AAA="})).unwrap();
+        assert!(one.single.is_some() && one.pages.is_empty());
+        let many: PrintRequest = serde_json::from_value(serde_json::json!({"drucker_id": 1, "copies": 2,
+            "pages": [{"width": 8, "height": 1, "data": "AA=="}, {"width": 8, "height": 1, "data": "/w=="}]})).unwrap();
+        assert!(many.single.is_none());
+        assert_eq!(many.pages.len(), 2);
+        assert_eq!(many.copies, Some(2));
+    }
+
+    #[test]
     fn catalogue_parses() {
         let rows = parse_media_csv(CATALOGUE).unwrap();
         let mut seen = std::collections::HashSet::new();
@@ -1597,6 +1671,14 @@ mod tests {
         assert_eq!(media(&db).await.unwrap().len(), 2);
         let again = import_media(&db, &actor, Some(csv), false).await.unwrap();
         assert!(again.neu.is_empty());
+        // the list carries the print strength and keeps the catalogue's order
+        let csv2 = "bezeichnung;serie;art;breite;kraeftig\nTZe-231;PT;tze;12;\nDK-11209;QL;gestanzt;62;\nKarton;QL;endlos;40;3\n";
+        import_media(&db, &actor, Some(csv2), false).await.unwrap();
+        let all = media(&db).await.unwrap();
+        let names: Vec<String> = all.iter().filter_map(|r| text(r, "bezeichnung")).collect();
+        // dk-n55224 was saved without kind and width: last among QL
+        assert_eq!(names, ["Karton", "DK-22205", "DK-11209", "dk-n55224", "TZe-231"]);
+        assert_eq!(all[0].get("kraeftig").and_then(Value::as_i64), Some(3));
     }
 
     #[test]

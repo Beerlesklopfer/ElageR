@@ -1,17 +1,23 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
-  // Print a label of a box (front label, contents list for the lid) or a project.
-  // The label is drawn at the printer's resolution for the medium it reports; before
+  // Print the labels of a box (front label, contents list for the lid, compartment
+  // labels) or a project. The labels are drawn at the printer's resolution for the
+  // medium it reports; the print preview shows every page as it comes out. Before
   // printing the server checks that the medium set up for this label is loaded.
-  import { untrack } from 'svelte';
+  import { untrack, tick } from 'svelte';
   import Modal from './Modal.svelte';
+  import PrintPreview from './PrintPreview.svelte';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
-  import { fail, toast } from '../lib/toast.svelte.js';
-  import { drawBox, drawContents, drawProject, maskOf, paint, dilate, thin, rotate, bitsOf, thickening, dots, mm } from '../lib/labels.js';
+  import { toast } from '../lib/toast.svelte.js';
+  import { singlePage, fachPages, maskOf, dilate, thin, rotate, bitsOf, thickening, dots, mm } from '../lib/labels.js';
 
-  /** kind: 'kiste' | 'inhalt' | 'projekt'; owner: { tabelle, id }; defaults: the texts (and for 'inhalt' cols, rows, cells) */
+  /**
+   * kind: 'kiste' | 'inhalt' | 'fach' | 'projekt'; owner: { tabelle, id };
+   * defaults: the texts; for 'inhalt' cols, rows, cells; for 'fach' cells
+   * [{ nr, text }] and selected (the drawer numbers to print, null = all)
+   */
   let { open = $bindable(false), kind = 'kiste', owner, defaults = {} } = $props();
 
   let printers = $state([]);
@@ -27,33 +33,50 @@
   let busy = $state(false);
   let asking = $state(false);
   let error = $state(null);
-  let canvas = $state();
-  let media = $state([]); // all media, for the names in the choice
-  let chosen = $state(null); // medium picked in the dialog when several match
+  let media = $state([]); // all media, for the choice
+  let mediumSel = $state(null); // the medium the labels are laid out and printed for
+  let marea = $state(null); // its print area: what is drawn
+  let mseq = 0;
+  let mediumError = $state(null); // the chosen medium has no known print area
   let seq = 0; // answers of an earlier printer or opening are dropped
-  let send = null; // the mask sent to the printer (thinned by what the server thickens)
+  // compartment labels: field size (mm), fields across the tape, the drawers to print
+  let fw = $state(27);
+  let fh = $state(12);
+  let turn = $state(false);
+  let picked = $state([]);
+  // the job: what is sent (thinned by what the server thickens) and what comes out
+  let send = $state.raw([]);
+  let shown = $state.raw([]);
+  let cellAt = []; // fach: where each printed cell sits, for picking in the preview
+  let side = $state();
 
   const title = $derived(t(`print.title_${kind}`));
-  const geo = $derived(area?.area);
-  const width = $derived(geo?.dots ?? 0);
-  // along the tape; endless labels 13–300 mm (Brother's shortest is 12.7 mm)
-  const height = $derived(geo ? (geo.length ?? dots(Math.min(300, Math.max(13, Number(lengthMm) || 0)), geo.dpi)) : 0);
+  // laid out for the medium chosen, whatever is loaded right now
+  const geo = $derived(marea);
   const loaded = $derived(area?.status);
-  // PT tapes are narrow: the label is drawn along the tape and turned for the head
-  const pt = $derived(loaded?.serie === 'PT');
-  const drawW = $derived(pt ? height : width);
-  const drawH = $derived(pt ? width : height);
+  const pt = $derived(geo?.serie === 'PT');
+  const fach = $derived(kind === 'fach');
+  // the printable dots across the tape; for single labels the length along it (13–300 mm)
+  const across = $derived(geo?.dots ?? 0);
+  const along = $derived(geo ? (geo.length ?? dots(Math.min(300, Math.max(13, Number(lengthMm) || 0)), geo.dpi)) : 0);
+  const cells = $derived(fach ? (v.cells ?? []).filter((c) => picked.includes(c.nr)) : []);
+  // a series (several drawers) may lie across the tape; a reprint of one drawer comes normal
+  const series = $derived(cells.length > 1);
 
   // fresh state each time the window opens
   $effect(() => {
     if (!open) return;
     untrack(() => {
-      v = { ...defaults };
+      v = structuredClone($state.snapshot(defaults));
+      picked = fach ? (defaults.selected ?? (defaults.cells ?? []).map((c) => c.nr)) : [];
       copies = 1;
       error = null;
       check = null;
       area = null;
-      chosen = null;
+      mediumSel = null;
+      marea = null;
+      send = [];
+      shown = [];
       init();
     });
   });
@@ -66,76 +89,156 @@
       media = md;
       printers = ps.filter((p) => p.aktiv !== 0);
       label = ls.find((l) => l.art === kind) ?? null;
-      lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : 25);
-      outline = label?.umriss != null ? !!label.umriss : kind !== 'projekt';
+      if (label?.medium_id) mediumSel = label.medium_id;
+      if (fach) {
+        fw = label?.breite ?? 27;
+        fh = label?.hoehe ?? 12;
+        outline = label?.umriss != null ? !!label.umriss : true;
+      } else {
+        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : 25);
+        outline = label?.umriss != null ? !!label.umriss : kind !== 'projekt';
+      }
       const pref = printers.find((p) => p.verwendung === kind) ?? printers.find((p) => label?.medium_id && p.medium_id === label.medium_id) ?? printers[0];
       printerId = pref?.id ?? null;
       if (printerId) await ask();
     } catch (e) { error = e.message; }
   }
 
+  // the printer's status: what is loaded (shown, and checked against the medium chosen)
   async function ask() {
     if (!printerId) return;
     const n = ++seq;
     asking = true;
     error = null;
     check = null;
-    chosen = null;
     try {
       const a = await api.get(`/printers/${printerId}/area`);
       if (n !== seq) return;
       area = a;
-      if (!a.area) error = t('print.unknown_medium');
-      if (label?.medium_id) {
-        const c = await api.post('/printers/check', { drucker_id: printerId, tabelle: owner.tabelle, ref_id: owner.id, art: kind });
-        if (n === seq) check = c;
+      // first status: the medium set up for the label, else the printer's own if it
+      // matches what is loaded, else the first match, else the printer's own
+      if (mediumSel == null) {
+        const own = printers.find((p) => p.id === printerId)?.medium_id ?? null;
+        const matches = a.status?.medien ?? [];
+        mediumSel = label?.medium_id ?? (matches.includes(own) ? own : (matches[0] ?? own));
       }
     } catch (e) { if (n === seq) { error = e.message; area = null; } }
     finally { if (n === seq) asking = false; }
   }
 
-  // redraw whenever texts, size or outline change
+  // the chosen medium's print area, and whether it is the one loaded
   $effect(() => {
-    if (!canvas || !geo || !drawW || !drawH) return;
-    const r = thick;
-    canvas.width = drawW;
-    canvas.height = drawH;
-    const ctx = canvas.getContext('2d');
-    const opts = { ...v, frame: outline, outline };
-    if (kind === 'inhalt') drawContents(ctx, drawW, drawH, geo.dpi, opts);
-    else if (kind === 'projekt') drawProject(ctx, drawW, drawH, geo.dpi, opts);
-    else drawBox(ctx, drawW, drawH, geo.dpi, opts);
-    // the server thickens strokes for pale media: send them thinner by as much,
-    // and preview what comes out of the printer
-    const drawn = maskOf(canvas);
-    send = r ? thin(drawn, r) : drawn;
-    paint(canvas, r ? dilate(send, r) : drawn);
+    const id = mediumSel;
+    const p = printerId;
+    const st = area; // re-check after every status
+    const n = ++mseq; // also drops answers for a medium chosen before
+    if (id == null) { marea = null; mediumError = null; return; }
+    untrack(async () => {
+      try {
+        const a = await api.get(`/printers/media/${id}/area`);
+        if (n !== mseq) return;
+        marea = a;
+        mediumError = null;
+      } catch (e) { if (n === mseq) { marea = null; mediumError = e.message; } }
+      if (!p || !st) return;
+      try {
+        const c = await api.post('/printers/check', { drucker_id: p, medium_id: id });
+        if (n === mseq) check = c;
+      } catch (e) { if (n === mseq) check = { ok: false, meldung: e.message }; }
+    });
   });
 
-  // the medium the label is printed on: the one set up for it, else the printer's own
-  // if it matches what is loaded, else the only match; several matches: the user picks
-  const printerMedium = $derived(printers.find((p) => p.id === printerId)?.medium_id ?? null);
-  const matches = $derived(loaded?.medien ?? []);
-  const ambiguous = $derived(!label?.medium_id && !matches.includes(printerMedium) && matches.length > 1);
-  const mediumId = $derived(
-    label?.medium_id ?? (matches.includes(printerMedium) ? printerMedium : matches.length === 1 ? matches[0] : ambiguous ? chosen : printerMedium),
-  );
+  const mediumId = $derived(mediumSel);
   const thick = $derived(thickening(media.find((m) => m.id === mediumId)));
-  const mediumName = (id) => media.find((m) => m.id === id)?.bezeichnung ?? `#${id}`;
+  // the choice: all media grouped as in the catalogue (series, then kind), by width and length
+  const KINDS = ['endlos', 'gestanzt', 'rund', 'tze', 'hse'];
+  const kindRank = (a) => { const i = KINDS.indexOf((a ?? '').toLowerCase()); return i < 0 ? KINDS.length : i; };
+  const mediaBySeries = $derived.by(() => {
+    const groups = new Map();
+    const sorted = [...media].sort(
+      (a, b) =>
+        ((a.serie ?? '').toUpperCase() === 'PT') - ((b.serie ?? '').toUpperCase() === 'PT') ||
+        kindRank(a.art) - kindRank(b.art) ||
+        (a.art ?? '').localeCompare(b.art ?? '') ||
+        (a.breite ?? 0) - (b.breite ?? 0) ||
+        (a.laenge ?? 0) - (b.laenge ?? 0) ||
+        (a.bezeichnung ?? '').localeCompare(b.bezeichnung ?? ''),
+    );
+    for (const m of sorted) {
+      const g = `${(m.serie ?? '').toUpperCase()}${m.art ? ` · ${m.art}` : ''}`;
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(m);
+    }
+    return [...groups];
+  });
+
+  // field sizes kept within what the input allows (5–300 mm)
+  const mmIn = (x, dflt) => { const n = Number(x); return Number.isFinite(n) && n > 0 ? Math.min(300, Math.max(5, n)) : dflt; };
+  let drawing = $state(false);
+
+  // draw the job whenever texts, sizes or the medium change; typing is let settle
+  // for a moment, since every page is drawn, thinned and thickened again
+  $effect(() => {
+    if (!geo || !across) { send = []; shown = []; return; }
+    const r = thick;
+    const g = geo;
+    const job = fach
+      ? { cells: $state.snapshot(cells), fw: mmIn(fw, 27), fh: mmIn(fh, 12), turn: series && turn && !pt && !g.length, outline }
+      : { opts: { ...$state.snapshot(v), frame: outline, outline } };
+    const dims = { across, along, pt };
+    drawing = true;
+    const timer = setTimeout(() => {
+      let canvases;
+      if (fach) {
+        const laid = fachPages(job.cells, { across: dims.across, dpi: g.dpi, pt: dims.pt, dieLength: g.length, fw: job.fw, fh: job.fh, turn: job.turn, outline: job.outline });
+        canvases = laid.pages;
+        cellAt = laid.at;
+      } else {
+        // PT tapes are narrow: the label is drawn along the tape
+        canvases = [dims.pt ? singlePage(kind, dims.along, dims.across, g.dpi, job.opts) : singlePage(kind, dims.across, dims.along, g.dpi, job.opts)];
+        cellAt = [];
+      }
+      // the server thickens strokes for pale media: send them thinner by as much,
+      // and preview what comes out of the printer
+      const drawn = canvases.map(maskOf);
+      const out = r ? drawn.map((d) => thin(d, r)) : drawn;
+      send = out;
+      shown = r ? out.map((m) => dilate(m, r)) : drawn;
+      drawing = false;
+    }, 150);
+    return () => clearTimeout(timer);
+  });
+
+  // a click on a label in the preview: its text field
+  async function pickInPreview(page, x, y) {
+    let input = null;
+    if (fach) {
+      const i = cellAt.findIndex((a) => a.page === page && x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h);
+      if (i >= 0) input = side?.querySelector(`[data-nr="${CSS.escape(String(cells[i].nr))}"]`);
+    } else {
+      input = side?.querySelector('input[type="text"]');
+    }
+    await tick();
+    input?.focus();
+    input?.select?.();
+  }
 
   async function print() {
     busy = true;
     error = null;
     try {
-      const body = { drucker_id: printerId, copies: Math.min(50, Math.max(1, Math.round(Number(copies) || 1))), ...bitsOf(pt ? rotate(send) : send) };
-      if (label?.medium_id) Object.assign(body, { tabelle: owner.tabelle, ref_id: owner.id, art: kind });
-      else body.medium_id = mediumId;
+      const body = {
+        drucker_id: printerId,
+        copies: Math.min(50, Math.max(1, Math.round(Number(copies) || 1))),
+        pages: send.map((m) => bitsOf(pt ? rotate(m) : m)),
+      };
+      body.medium_id = mediumId;
       const r = await api.post('/printers/print', body);
       if (remember && mediumId) {
         await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, {
           medium_id: mediumId,
           umriss: outline,
-          hoehe: geo.length ? null : Math.round(mm(height, geo.dpi)),
+          ...(fach ? { breite: mmIn(fw, null), hoehe: mmIn(fh, null) } : { hoehe: geo.length ? null : Math.round(mm(along, geo.dpi)) }),
         });
       }
       toast(r.meldung);
@@ -144,17 +247,17 @@
     finally { busy = false; }
   }
 
-  const sizeText = $derived(geo ? `${Math.round(mm(drawW, geo.dpi))} × ${Math.round(mm(drawH, geo.dpi))} mm` : '');
   const fields = $derived(
     kind === 'projekt'
       ? [['name', t('print.name')], ['subtitle', t('print.subtitle')], ['version', t('print.version')]]
-      : [['title', t('print.text')], ...(kind === 'kiste' ? [['subtitle', t('print.subtitle')]] : [])],
+      : kind === 'fach' ? [] : [['title', t('print.text')], ...(kind === 'kiste' ? [['subtitle', t('print.subtitle')]] : [])],
   );
+  const toggle = (nr) => (picked = picked.includes(nr) ? picked.filter((x) => x !== nr) : [...picked, nr]);
 </script>
 
-<Modal bind:open {title} width={760}>
+<Modal bind:open {title} width={1040}>
   <div class="cols">
-    <div class="side">
+    <div class="side" bind:this={side}>
       <label>{t('print.printer')}
         <select bind:value={printerId} onchange={ask}>
           {#each printers as p (p.id)}<option value={p.id}>{p.bezeichnung}{p.medium ? ` · ${p.medium}` : ''}</option>{/each}
@@ -166,18 +269,18 @@
           {#if loaded.fehler.length}<span class="bad"> · {loaded.fehler.join(', ')}</span>{/if}
           <button class="btn small quiet" onclick={ask} disabled={asking}>{t('labels.ask')}</button></p>
       {:else if asking}<p class="muted small">{t('labels.asking')}</p>{/if}
-      {#if ambiguous}
-        <label>{t('print.choose_medium')}
-          <select bind:value={chosen}>
-            <option value={null}>–</option>
-            {#each matches as id (id)}<option value={id}>{mediumName(id)}</option>{/each}
-          </select>
-        </label>
-      {/if}
-      {#if label?.medium}
-        <p class="small">{t('print.needed')}: <strong>{label.medium}</strong></p>
-        {#if check}<p class="small" class:good={check.ok} class:bad={!check.ok}>{check.meldung}</p>{/if}
-      {/if}
+      <label>{t('print.medium')}
+        <select bind:value={mediumSel}>
+          <option value={null} disabled>{t('common.choose')}</option>
+          {#each mediaBySeries as [serie, list] (serie)}
+            <optgroup label={serie}>
+              {#each list as m (m.id)}<option value={m.id}>{m.bezeichnung}{m.breite ? ` · ${m.breite}${m.laenge ? ` × ${m.laenge}` : ''} mm` : ''}{m.id === label?.medium_id ? ` (${t('print.saved')})` : ''}</option>{/each}
+            </optgroup>
+          {/each}
+        </select>
+      </label>
+      {#if mediumError}<p class="small bad">{mediumError}</p>{/if}
+      {#if check}<p class="small" class:good={check.ok} class:bad={!check.ok}>{check.meldung}</p>{/if}
 
       {#each fields as [k, l] (k)}
         <label>{l}<input type="text" bind:value={v[k]} /></label>
@@ -185,17 +288,42 @@
       {#if kind === 'inhalt'}
         <p class="muted small">{t('print.cells', { n: (v.cols ?? 0) * (v.rows ?? 0) })}</p>
       {/if}
-      {#if geo && !geo.length}
+      {#if fach}
+        <div class="size">
+          <label>{t('print.field_width')}<input type="number" min="5" max="300" step="0.5" bind:value={fw} /></label>
+          <label>{t('print.field_height')}<input type="number" min="5" max="300" step="0.5" bind:value={fh} /></label>
+        </div>
+        {#if geo && !pt && !geo.length && series}<label class="row"><input type="checkbox" bind:checked={turn} /> {t('print.turn')}</label>{/if}
+        <div class="drawers">
+          <div class="dhead small">
+            <span>{t('print.drawers', { n: picked.length, of: (v.cells ?? []).length })}</span>
+            <span>
+              <button type="button" class="btn small quiet" onclick={() => (picked = (v.cells ?? []).map((c) => c.nr))}>{t('print.all')}</button>
+              <button type="button" class="btn small quiet" onclick={() => (picked = [])}>{t('print.none')}</button>
+            </span>
+          </div>
+          <ul>
+            {#each v.cells ?? [] as c (c.nr)}
+              <li class:off={!picked.includes(c.nr)}>
+                <input type="checkbox" checked={picked.includes(c.nr)} onchange={() => toggle(c.nr)} aria-label={`${t('storage.drawer')} ${c.nr}`} />
+                <span class="mono nr">{c.nr}</span>
+                <input type="text" data-nr={c.nr} bind:value={c.text} />
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {:else if geo && !geo.length}
         <label>{t('print.length')}<input type="number" min="13" max="300" step="1" bind:value={lengthMm} /></label>
       {/if}
-      <label class="row"><input type="checkbox" bind:checked={outline} /> {kind === 'inhalt' ? t('labels.outline') : t('print.frame')}</label>
+      <label class="row"><input type="checkbox" bind:checked={outline} /> {kind === 'inhalt' || fach ? t('labels.outline') : t('print.frame')}</label>
       <label>{t('print.copies')}<input type="number" min="1" max="50" bind:value={copies} /></label>
       <label class="row small"><input type="checkbox" bind:checked={remember} /> {t('print.remember')}</label>
     </div>
     <div class="preview">
-      {#if geo}
-        <canvas bind:this={canvas} style:width={`${Math.min(360, mm(drawW, geo.dpi) * 5)}px`} aria-label={t('print.preview')}></canvas>
-        <p class="muted small">{sizeText} · {geo.dpi} dpi</p>
+      {#if geo && shown.length}
+        <PrintPreview pages={shown} dpi={geo.dpi} {pt} tapeMm={geo.breite} dieCut={!!geo.length} labelMm={geo.length ? geo.laenge : 0} copies={Math.max(1, Number(copies) || 1)} onpick={pickInPreview} />
+      {:else if geo && fach}
+        <div class="empty muted small">{t('print.no_drawer')}</div>
       {:else}
         <div class="empty muted small">{t('print.no_preview')}</div>
       {/if}
@@ -204,19 +332,25 @@
   {#if error}<p class="bad">{error}</p>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (open = false)}>{t('common.cancel')}</button>
-    <button class="btn primary" onclick={print} disabled={busy || !geo || !printerId || (check && !check.ok) || (ambiguous && !chosen)}>{busy ? t('print.printing') : t('print.print')}</button>
+    <button class="btn primary" onclick={print} disabled={busy || drawing || !geo || !printerId || !mediumId || !send.length || !check?.ok}>{busy ? t('print.printing') : t('print.print')}</button>
   {/snippet}
 </Modal>
 
 <style>
-  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s4); align-items: start; }
+  .cols { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: var(--s4); align-items: start; }
   .side { display: grid; gap: var(--s2); }
   .side label { display: grid; gap: 2px; }
   .side label.row { display: flex; gap: var(--s2); align-items: center; }
-  .preview { display: grid; justify-items: center; gap: var(--s2); }
-  canvas { background: #fff; border: 1px solid var(--line, #ccc); box-shadow: 0 1px 4px rgb(0 0 0 / 0.15); image-rendering: auto; max-width: 100%; height: auto; }
+  .size { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+  .drawers { border: 1px solid var(--line, #ccc); border-radius: 6px; }
+  .dhead { display: flex; justify-content: space-between; align-items: center; padding: 4px var(--s2); border-bottom: 1px solid var(--line, #ccc); }
+  .drawers ul { list-style: none; margin: 0; padding: 4px; max-height: 32vh; overflow: auto; display: grid; gap: 2px; }
+  .drawers li { display: grid; grid-template-columns: auto 2.2em minmax(0, 1fr); gap: var(--s2); align-items: center; }
+  .drawers li.off .nr, .drawers li.off input[type='text'] { opacity: 0.45; }
+  .nr { text-align: right; font-weight: 700; }
+  .preview { min-width: 0; }
   .empty { padding: var(--s5) var(--s3); border: 1px dashed var(--line, #ccc); border-radius: 6px; text-align: center; }
   .good { color: var(--green, #2e7d32); }
   .bad { color: var(--red); }
-  @media (max-width: 640px) { .cols { grid-template-columns: 1fr; } }
+  @media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
 </style>

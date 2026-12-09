@@ -30,17 +30,16 @@
   // label printing: front label or contents list of the box shown
   let printOpen = $state(false);
   let printKind = $state('kiste');
+  let printDrawers = $state(null); // compartment labels: the drawers to print (null = all)
+  const cellText = (c) => c.label || [...new Set(c.items.map((e) => e.bauteil))].join(', ');
   const printDefaults = $derived(
     printKind === 'inhalt' && sorter
-      ? {
-          title: box?.bezeichnung ?? '',
-          cols: sorter.cols,
-          rows: sorter.rows,
-          cells: sorter.cells.map((c) => ({ nr: c.nr, text: c.label || [...new Set(c.items.map((e) => e.bauteil))].join(', ') })),
-        }
-      : { title: box?.bezeichnung ?? '', subtitle: '' },
+      ? { title: box?.bezeichnung ?? '', cols: sorter.cols, rows: sorter.rows, cells: sorter.cells.map((c) => ({ nr: c.nr, text: cellText(c) })) }
+      : printKind === 'fach' && sorter
+        ? { cells: sorter.cells.map((c) => ({ nr: c.nr, text: cellText(c) })), selected: printDrawers }
+        : { title: box?.bezeichnung ?? '', subtitle: '' },
   );
-  function printLabel(kind) { printKind = kind; printOpen = true; }
+  function printLabel(kind, drawers = null) { printKind = kind; printDrawers = drawers; printOpen = true; }
   let boxError = $state(null);
 
   // route.id: box id, "0" = entries without box
@@ -227,7 +226,8 @@
         </div>
         {#if sel > 0}
           <button class="btn" onclick={() => printLabel('kiste')}>{t('print.box_label')}</button>
-          {#if sorter}<button class="btn" onclick={() => printLabel('inhalt')}>{t('print.contents')}</button>{/if}
+          {#if sorter}<button class="btn" onclick={() => printLabel('inhalt')}>{t('print.contents')}</button>
+            <button class="btn" onclick={() => printLabel('fach')}>{t('print.fach_labels')}</button>{/if}
           <button class="btn" onclick={editBox}>{t('common.edit')}</button>
           <button class="btn quiet danger" onclick={deleteBox} disabled={contents.length > 0}>{t('common.delete')}</button>
         {/if}
@@ -300,6 +300,7 @@
 
 <Window bind:open={drawerOpen} width={820} trail={drawer ? [{ label: box?.bezeichnung ?? '', onclick: () => (drawerOpen = false) }, { label: drawerTitle(drawer) }] : []}>
   {#if drawer}
+    <div class="drawerbar"><button class="btn small" onclick={() => printLabel('fach', [drawer.nr])}>{t('print.drawer_label')}</button></div>
     {#if drawer.items.length}
       <table class="data">
         <thead><tr><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th></th></tr></thead>
@@ -330,6 +331,7 @@
 <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} ondone={refresh} />
 
 <style>
+  .drawerbar { display: flex; justify-content: flex-end; margin-bottom: var(--s2); }
   .layout { display: grid; grid-template-columns: 300px 1fr; height: 100%; min-height: 0; }
   .boxes { display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; overflow: hidden; border-right: 1px solid var(--line); background: var(--silk); }
   .tools { display: flex; gap: var(--s2); padding: var(--s3); border-bottom: 1px solid var(--line); }

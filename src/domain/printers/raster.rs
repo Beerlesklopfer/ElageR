@@ -181,22 +181,39 @@ fn line(img: &Bitmap, y: u32, head: u32, offset: u32) -> Vec<u8> {
     out
 }
 
-/// Print job for a QL printer: `copies` labels, cut after each (endless media
-/// and die-cut alike); the last one is fed out. `dense` prints in the printer's
+/// A page's error naming the label when the job has several.
+fn page_error(e: anyhow::Error, page: usize, labels: usize) -> anyhow::Error {
+    if labels > 1 { anyhow::anyhow!("Etikett {}: {e:#}", page % labels + 1) } else { e }
+}
+
+/// The pages of a job: every image in turn, the whole set `copies` times.
+fn sequence(imgs: &[Bitmap], copies: u8) -> Result<Vec<&Bitmap>> {
+    if imgs.is_empty() {
+        bail!("Kein Etikett zum Drucken");
+    }
+    if imgs.len() * copies.max(1) as usize > 500 {
+        bail!("Höchstens 500 Etiketten in einem Auftrag");
+    }
+    Ok((0..copies.max(1)).flat_map(|_| imgs.iter()).collect())
+}
+
+/// Print job for a QL printer: the labels `imgs` (each its own page), the set
+/// `copies` times, cut after each (endless media and die-cut alike); the last
+/// one is fed out. `dense` prints in the printer's
 /// high-resolution mode (600 dpi along the tape) with every row sent twice: each
 /// spot is heated twice, which blackens cardboard and thick paper. The printer
 /// keeps its own head temperature control in this mode.
-pub fn ql_job(img: &Bitmap, g: &Geometry, copies: u8, dense: bool) -> Result<Vec<u8>> {
-    let rows = fit(img, g)?;
+pub fn ql_job(imgs: &[Bitmap], g: &Geometry, copies: u8, dense: bool) -> Result<Vec<u8>> {
+    let pages = sequence(imgs, copies)?;
     let rep = if dense { 2 } else { 1 };
-    let lines = rows * rep;
-    let copies = copies.max(1);
     let mut out = vec![0u8; 400]; // invalidate
     out.extend_from_slice(&[0x1b, 0x40]); // initialise
     // Brother's head order: the image sits at the far end of the 720 dots and
     // runs from its last row to its first.
     let offset = QL_HEAD - g.margin - g.dots;
-    for page in 0..copies {
+    for (page, img) in pages.iter().enumerate() {
+        let rows = fit(img, g).map_err(|e| page_error(e, page, imgs.len()))?;
+        let lines = rows * rep;
         out.extend_from_slice(&[0x1b, 0x69, 0x61, 0x01]); // raster mode
         out.extend_from_slice(&[0x1b, 0x69, 0x21, 0x00]); // status notifications on
         let (kind, valid) = if g.length.is_some() { (0x0b, 0x0e) } else { (0x0a, 0x06) };
@@ -219,20 +236,20 @@ pub fn ql_job(img: &Bitmap, g: &Geometry, copies: u8, dense: bool) -> Result<Vec
                 out.extend_from_slice(&l);
             }
         }
-        out.push(if page + 1 == copies { 0x1a } else { 0x0c });
+        out.push(if page + 1 == pages.len() { 0x1a } else { 0x0c });
     }
     Ok(out)
 }
 
-/// Print job for a PT printer (TZe tape): `copies` labels with a cut between
-/// them and after the last. Like QL, rows go out last to first, so the text is
+/// Print job for a PT printer (TZe tape): the labels `imgs`, the set `copies`
+/// times, with a cut between them and after the last. Like QL, rows go out last to first, so the text is
 /// not mirrored (as in ptouch-print).
-pub fn pt_job(img: &Bitmap, g: &Geometry, copies: u8) -> Result<Vec<u8>> {
-    let lines = fit(img, g)?;
-    let copies = copies.max(1);
+pub fn pt_job(imgs: &[Bitmap], g: &Geometry, copies: u8) -> Result<Vec<u8>> {
+    let pages = sequence(imgs, copies)?;
     let mut out = vec![0u8; 100];
     out.extend_from_slice(&[0x1b, 0x40]);
-    for page in 0..copies {
+    for (page, img) in pages.iter().enumerate() {
+        let lines = fit(img, g).map_err(|e| page_error(e, page, imgs.len()))?;
         out.extend_from_slice(&[0x1b, 0x69, 0x61, 0x01]);
         out.extend_from_slice(&[0x1b, 0x69, 0x7a, 0x84, 0x00, g.width_mm, 0x00]);
         out.extend_from_slice(&lines.to_le_bytes());
@@ -252,7 +269,7 @@ pub fn pt_job(img: &Bitmap, g: &Geometry, copies: u8) -> Result<Vec<u8>> {
                 out.extend(l);
             }
         }
-        out.push(if page + 1 == copies { 0x1a } else { 0x0c });
+        out.push(if page + 1 == pages.len() { 0x1a } else { 0x0c });
     }
     Ok(out)
 }
@@ -291,7 +308,7 @@ mod tests {
         let g = geometry("QL", 54.0, 0.0).unwrap();
         // a vertical line at x = 0 and a dot at the end of the first row
         let img = bitmap(590, 200, |x, y| x == 0 || (y == 0 && x == 589));
-        let job = ql_job(&img, &g, 2, false).unwrap();
+        let job = ql_job(std::slice::from_ref(&img), &g, 2, false).unwrap();
         assert!(job[..400].iter().all(|b| *b == 0));
         assert_eq!(&job[400..402], &[0x1b, 0x40]);
         // print information: continuous, 54 mm, 200 lines, first page
@@ -314,11 +331,11 @@ mod tests {
     #[test]
     fn die_cut_is_padded_and_checked() {
         let g = geometry("QL", 17.0, 54.0).unwrap();
-        let job = ql_job(&bitmap(165, 300, |_, _| false), &g, 1, false).unwrap();
+        let job = ql_job(&[bitmap(165, 300, |_, _| false)], &g, 1, false).unwrap();
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
         assert_eq!(&job[pi + 3..pi + 11], &[0xce, 0x0b, 17, 54, 0x36, 0x02, 0, 0]); // 566 lines
-        assert!(ql_job(&bitmap(165, 600, |_, _| false), &g, 1, false).is_err(), "longer than the label");
-        assert!(ql_job(&bitmap(160, 300, |_, _| false), &g, 1, false).is_err(), "wrong width");
+        assert!(ql_job(&[bitmap(165, 600, |_, _| false)], &g, 1, false).is_err(), "longer than the label");
+        assert!(ql_job(&[bitmap(160, 300, |_, _| false)], &g, 1, false).is_err(), "wrong width");
         assert!(Bitmap::new(8, 2, vec![0]).is_err());
     }
 
@@ -339,7 +356,7 @@ mod tests {
     fn dense_doubles_every_row() {
         let g = geometry("QL", 54.0, 0.0).unwrap();
         let img = bitmap(590, 200, |x, y| x == 0 && y == 199);
-        let job = ql_job(&img, &g, 1, true).unwrap();
+        let job = ql_job(std::slice::from_ref(&img), &g, 1, true).unwrap();
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
         assert_eq!(&job[pi + 7..pi + 9], &[144, 1], "400 lines");
         assert!(job.windows(4).any(|w| w == [0x1b, 0x69, 0x4b, 0x48]), "high resolution on");
@@ -350,16 +367,39 @@ mod tests {
         assert_eq!(job[lines[1] + 3], 0x80);
         assert_eq!(job[lines[2] + 3], 0);
         let g = geometry("QL", 17.0, 54.0).unwrap();
-        let job = ql_job(&bitmap(165, 566, |_, _| false), &g, 1, true).unwrap();
+        let job = ql_job(&[bitmap(165, 566, |_, _| false)], &g, 1, true).unwrap();
         let pi = job.windows(3).position(|w| w == [0x1b, 0x69, 0x7a]).unwrap();
         assert_eq!(u32::from_le_bytes(job[pi + 7..pi + 11].try_into().unwrap()), 1132);
+    }
+
+    #[test]
+    fn pages_in_turn() {
+        // two different PT labels, the set twice: four pages a, b, a, b
+        let g = geometry("PT", 12.0, 0.0).unwrap();
+        let a = bitmap(70, 100, |_, _| false);
+        let b = bitmap(70, 150, |_, _| false);
+        let job = pt_job(&[a.clone(), b.clone()], &g, 2).unwrap();
+        let heads: Vec<u32> = job
+            .windows(3)
+            .enumerate()
+            .filter(|(_, w)| *w == [0x1b, 0x69, 0x7a])
+            .map(|(i, _)| u32::from_le_bytes(job[i + 7..i + 11].try_into().unwrap()))
+            .collect();
+        assert_eq!(heads, [100, 150, 100, 150]);
+        assert_eq!(job.iter().filter(|b| **b == 0x0c).count() >= 3, true);
+        assert_eq!(*job.last().unwrap(), 0x1a);
+        // QL: each page checked on its own
+        let q = geometry("QL", 62.0, 29.0).unwrap();
+        let e = ql_job(&[bitmap(696, 271, |_, _| false), bitmap(696, 400, |_, _| false)], &q, 1, false).unwrap_err();
+        assert!(e.to_string().starts_with("Etikett 2:"), "{e}");
+        assert!(pt_job(&[], &g, 1).is_err());
     }
 
     #[test]
     fn pt_job_layout() {
         let g = geometry("PT", 12.0, 0.0).unwrap();
         let img = bitmap(70, 100, |x, y| y < 50 && x == 0);
-        let job = pt_job(&img, &g, 1).unwrap();
+        let job = pt_job(std::slice::from_ref(&img), &g, 1).unwrap();
         let g_lines = job.windows(4).filter(|w| *w == [0x47, 17, 0, 15]).count();
         assert_eq!(g_lines, 50);
         let first = job.windows(4).position(|w| w == [0x47, 17, 0, 15]).unwrap();
