@@ -278,12 +278,18 @@ impl Conn {
         }
         match anschluss {
             "usb" if adresse.starts_with('/') => open_file(adresse),
+            "usb" if adresse.contains(['/', '\\']) => bail!("{adresse} ist keine USB-Druckeradresse (/dev/usb/lpN, Seriennummer oder 04f9:pid)"),
             "usb" => open_usb(adresse),
             "seriell" => {
                 let (port, baud) = match adresse.rsplit_once('@') {
                     Some((p, b)) => (p, b.parse::<u32>().map_err(|_| anyhow!("Baudrate „{b}“ ist keine Zahl"))?),
                     None => (adresse, 9600),
                 };
+                // only ports the system lists as serial ports: never an arbitrary file
+                let known = serialport::available_ports().unwrap_or_default();
+                if !known.iter().any(|k| k.port_name == port) {
+                    bail!("{port} ist keine serielle Schnittstelle dieses Rechners");
+                }
                 let p = serialport::new(port, baud)
                     .timeout(TIMEOUT)
                     .flow_control(serialport::FlowControl::Hardware)
@@ -293,7 +299,9 @@ impl Conn {
             }
             "netz" => {
                 use std::net::ToSocketAddrs;
-                let target = if adresse.contains(':') && !adresse.starts_with('[') && adresse.matches(':').count() == 1 {
+                let target = if let Ok(ip) = adresse.parse::<std::net::IpAddr>() {
+                    std::net::SocketAddr::new(ip, 9100).to_string()
+                } else if adresse.contains(':') && !adresse.starts_with('[') && adresse.matches(':').count() == 1 {
                     adresse.to_string()
                 } else if adresse.starts_with('[') && adresse.contains("]:") {
                     adresse.to_string()
@@ -378,10 +386,19 @@ impl Conn {
     }
 }
 
+/// `/dev/usb/lp<N>`: the only device files a USB printer is reached by.
+fn is_lp_path(path: &str) -> bool {
+    path.strip_prefix("/dev/usb/lp").is_some_and(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 #[cfg(target_os = "linux")]
 fn open_file(path: &str) -> Result<Conn> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     const O_NONBLOCK: i32 = 0o4000;
+    // never open (and write the status request into) anything but a printer device
+    if !is_lp_path(path) || !std::fs::metadata(path).is_ok_and(|m| m.file_type().is_char_device()) {
+        bail!("{path} ist kein USB-Drucker (/dev/usb/lpN)");
+    }
     let f = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -442,20 +459,28 @@ fn open_usb(adresse: &str) -> Result<Conn> {
 }
 
 /// Opens, asks for the status, closes. Blocking. Network printers are asked
-/// by SNMP first, then on the raw port.
-pub fn query_status(anschluss: &str, adresse: &str) -> Result<Status> {
+/// by SNMP first; the raw port (status request as data) only if `raw` – a
+/// printer that is no Brother might print it as text.
+pub fn query_status(anschluss: &str, adresse: &str, raw: bool) -> Result<Status> {
     if anschluss == "netz" {
         let host = host_of(adresse);
         match snmp_get(&host, BROTHER_STATUS_OID) {
             Ok(b) => return parse_status(&b),
-            Err(snmp) => {
+            Err(snmp) if raw => {
                 return Conn::open(anschluss, adresse)
                     .and_then(|mut c| c.status())
                     .map_err(|e| anyhow!("{e:#} (SNMP: {snmp:#})"));
             }
+            Err(snmp) => bail!("{snmp:#} – den Rohport fragt ElageR nur bei eingetragenen Druckern oder mit Port in der Adresse (host:9100)"),
         }
     }
     Conn::open(anschluss, adresse)?.status()
+}
+
+/// "host:port" or "[v6]:port" (not a bare IPv6 address).
+fn has_port(adresse: &str) -> bool {
+    let a = adresse.trim();
+    a.contains("]:") || (!a.starts_with('[') && a.matches(':').count() == 1)
 }
 
 /// Host part of "host", "host:port", "[v6]:port".
@@ -517,11 +542,15 @@ fn ber_read(b: &[u8], i: usize) -> Result<(u8, &[u8], usize)> {
         (l0, i + 2)
     } else {
         let n = l0 & 0x7f;
+        if n == 0 || n > 4 {
+            bail!("SNMP-Antwort mit ungültiger Länge");
+        }
         let bytes = b.get(i + 2..i + 2 + n).ok_or_else(short)?;
         (bytes.iter().fold(0usize, |a, x| (a << 8) | *x as usize), i + 2 + n)
     };
-    let v = b.get(start..start + len).ok_or_else(short)?;
-    Ok((tag, v, start + len))
+    let end = start.checked_add(len).ok_or_else(short)?;
+    let v = b.get(start..end).ok_or_else(short)?;
+    Ok((tag, v, end))
 }
 
 fn snmp_request(oid: &str, id: u8) -> Result<Vec<u8>> {
@@ -531,8 +560,8 @@ fn snmp_request(oid: &str, id: u8) -> Result<Vec<u8>> {
     Ok(ber(0x30, &[int(0), ber(0x04, b"public"), pdu].concat()))
 }
 
-/// The OCTET STRING value of `oid` in an SNMP response.
-fn snmp_value(d: &[u8]) -> Result<Vec<u8>> {
+/// The OCTET STRING value of `oid` in an SNMP response to request `id`.
+fn snmp_value(d: &[u8], id: u8) -> Result<Vec<u8>> {
     let (_, msg, _) = ber_read(d, 0)?;
     let (_, _, i) = ber_read(msg, 0)?; // version
     let (_, _, i) = ber_read(msg, i)?; // community
@@ -540,7 +569,10 @@ fn snmp_value(d: &[u8]) -> Result<Vec<u8>> {
     if tag != 0xa2 {
         bail!("keine SNMP-Antwort (PDU {tag:#04x})");
     }
-    let (_, _, j) = ber_read(pdu, 0)?; // request id
+    let (_, rid, j) = ber_read(pdu, 0)?;
+    if rid != [id] {
+        bail!("SNMP-Antwort gehört zu einer anderen Anfrage");
+    }
     let (_, err, j) = ber_read(pdu, j)?;
     if err.iter().any(|x| *x != 0) {
         bail!("SNMP-Fehler {}", err.last().copied().unwrap_or(0));
@@ -561,13 +593,17 @@ fn snmp_get(host: &str, oid: &str) -> Result<Vec<u8>> {
     use std::net::{ToSocketAddrs, UdpSocket};
     let addr = (host, 161).to_socket_addrs()?.next().ok_or_else(|| anyhow!("{host} ist nicht auflösbar"))?;
     let sock = UdpSocket::bind(if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
+    // connected: only datagrams from the printer are received
+    sock.connect(addr)?;
     sock.set_read_timeout(Some(Duration::from_millis(1500)))?;
-    let req = snmp_request(oid, 1)?;
+    // request id from a fresh UUID, 1..=127 (one byte, positive INTEGER)
+    let id = uuid::Uuid::new_v4().as_bytes()[0] % 127 + 1;
+    let req = snmp_request(oid, id)?;
     let mut buf = [0u8; 1500];
     for _ in 0..2 {
-        sock.send_to(&req, addr)?;
-        if let Ok((n, _)) = sock.recv_from(&mut buf) {
-            return snmp_value(&buf[..n]);
+        sock.send(&req)?;
+        if let Ok(n) = sock.recv(&mut buf) {
+            return snmp_value(&buf[..n], id);
         }
     }
     bail!("keine SNMP-Antwort von {host}")
@@ -765,15 +801,31 @@ pub async fn printers(db: &Db) -> Result<Vec<Row>> {
     .await
 }
 
+/// Whether a medium of the table is what the printer reports: same series,
+/// width and length (endless media report length 0), each within 0.6 mm.
+pub fn medium_fits(status: &Status, medium: &Row) -> bool {
+    let num = |k: &str| medium.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    // PT printers report 3.5 mm tape as 4 mm
+    let breite = match (status.serie.as_str(), status.medium.breite) {
+        ("PT", 4) if (num("breite") - 3.5).abs() < 0.1 => 3.5,
+        (_, b) => b as f64,
+    };
+    text(medium, "serie").as_deref() == Some(status.serie.as_str())
+        && status.medium.breite > 0
+        && (num("breite") - breite).abs() < 0.6
+        && (num("laenge") - status.medium.laenge as f64).abs() < 0.6
+}
+
 /// Media of the table that fit what the printer reports (series, width, length).
 pub fn matching_media<'a>(status: &Status, media: &'a [Row]) -> Vec<&'a Row> {
-    let num = |r: &Row, k: &str| r.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-    media
-        .iter()
-        .filter(|r| text(r, "serie").as_deref() == Some(status.serie.as_str()))
-        .filter(|r| status.medium.breite > 0 && (num(r, "breite") - status.medium.breite as f64).abs() < 0.6)
-        .filter(|r| (num(r, "laenge") - status.medium.laenge as f64).abs() < 0.6)
-        .collect()
+    media.iter().filter(|r| medium_fits(status, r)).collect()
+}
+
+/// "54 mm endlos", "17 × 54 mm gestanzt", "12 mm tze" – for messages.
+fn size_text(breite: f64, laenge: f64, art: &str) -> String {
+    let mm = |x: f64| format!("{x}").replace('.', ",");
+    let size = if laenge > 0.0 { format!("{} × {} mm", mm(breite), mm(laenge)) } else { format!("{} mm", mm(breite)) };
+    if art.is_empty() { size } else { format!("{size} {art}") }
 }
 
 /// Status of a connection plus the matching media of the table.
@@ -786,13 +838,263 @@ pub struct StatusReport {
 }
 
 pub async fn status(db: &Db, anschluss: &str, adresse: &str) -> Result<StatusReport> {
+    // raw port: for printers set up, or when the port is written out
+    let raw = anschluss == "netz"
+        && (has_port(adresse)
+            || printers(db).await.unwrap_or_default().iter().any(|r| {
+                text(r, "anschluss").as_deref() == Some(anschluss) && text(r, "adresse").as_deref().map(str::trim) == Some(adresse.trim())
+            }));
     let (a, b) = (anschluss.to_string(), adresse.to_string());
-    let status = tokio::task::spawn_blocking(move || query_status(&a, &b))
+    let status = tokio::task::spawn_blocking(move || query_status(&a, &b, raw))
         .await?
         .map_err(|e| invalid(format!("{e:#}")))?;
     let all = if available(db).await { media(db).await? } else { vec![] };
     let medien = matching_media(&status, &all).iter().filter_map(|r| r.get("id").and_then(Value::as_i64)).collect();
     Ok(StatusReport { status, medien })
+}
+// ---------------------------------------------------------------------------
+// Labels of a box or project, and the check of the loaded medium
+// ---------------------------------------------------------------------------
+
+/// What can carry labels, with its kinds of labels.
+pub const LABEL_OWNERS: [(&str, &[&str]); 2] = [("kiste", &["inhalt", "kiste", "fach"]), ("projekt", &["projekt", "geraet"])];
+
+fn kind_name(art: &str) -> &'static str {
+    match art {
+        "inhalt" => "Inhaltsetikett",
+        "kiste" => "Kistenetikett",
+        "fach" => "Fachetiketten",
+        "projekt" => "Projektetikett",
+        _ => "Geräteetikett",
+    }
+}
+
+fn owner_name(tabelle: &str) -> &'static str {
+    if tabelle == "kiste" { "Kiste" } else { "Projekt" }
+}
+
+async fn need_label_table(db: &Db) -> Result<()> {
+    need_tables(db).await?;
+    if !db.schema().await.has_table("elager_etikett") {
+        return Err(invalid("Die Tabelle elager_etikett fehlt (ElageR-Erweiterung v4 nicht vollständig installiert)"));
+    }
+    Ok(())
+}
+
+/// Checks owner table and kind (`art` None: only the table).
+fn check_kind(tabelle: &str, art: Option<&str>) -> Result<()> {
+    let Some((_, kinds)) = LABEL_OWNERS.iter().find(|(t, _)| *t == tabelle) else {
+        return Err(invalid(format!("Etiketten gibt es nur für Kisten und Projekte, nicht für '{tabelle}'")));
+    };
+    match art {
+        Some(a) if !kinds.contains(&a) => Err(invalid(format!("Unbekannte Etikettenart '{a}' für {} ({})", owner_name(tabelle), kinds.join(", ")))),
+        _ => Ok(()),
+    }
+}
+
+/// The labels set up for a box or project, with their medium.
+pub async fn labels(db: &Db, tabelle: &str, ref_id: i64) -> Result<Vec<Row>> {
+    need_label_table(db).await?;
+    check_kind(tabelle, None)?;
+    db.query(
+        "SELECT e.ID, e.Tabelle, e.Ref_ID, e.Art, e.Medium_ID, m.Bezeichnung AS medium, m.Serie, m.Breite AS medium_breite, \
+         m.Laenge AS medium_laenge, e.Umriss, e.Breite, e.Hoehe, e.Info FROM elager_etikett e \
+         LEFT JOIN elager_medium m ON m.ID = e.Medium_ID WHERE e.Tabelle = ? AND e.Ref_ID = ? ORDER BY e.Art",
+        &[Value::Text(tabelle.into()), Value::Int(ref_id)],
+    )
+    .await
+}
+
+/// A label as entered: medium, outline, size, note. An absent field stays as
+/// it is; `null` clears it.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct LabelInput {
+    #[serde(default, deserialize_with = "some")]
+    pub medium_id: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "some")]
+    pub umriss: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "some")]
+    pub breite: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "some")]
+    pub hoehe: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "some")]
+    pub info: Option<Option<String>>,
+}
+
+/// A present field (also `null`) becomes `Some(..)`, an absent one stays `None`.
+fn some<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(d: D) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Ok(Some(<Option<T> as serde::Deserialize>::deserialize(d)?))
+}
+
+/// Sets the label `art` of a box or project (creates it, or changes the
+/// fields given). Returns its ID.
+pub async fn save_label(db: &Db, actor: &super::Actor, tabelle: &str, ref_id: i64, art: &str, input: LabelInput) -> Result<i64> {
+    need_label_table(db).await?;
+    check_kind(tabelle, Some(art))?;
+    for (name, v) in [("Breite", input.breite), ("Höhe", input.hoehe)] {
+        if let Some(Some(x)) = v {
+            if !(x.is_finite() && x > 0.0 && x <= 1000.0) {
+                return Err(invalid(format!("{name} des Etiketts: mehr als 0 und höchstens 1000 mm")));
+            }
+        }
+    }
+    if let Some(Some(i)) = &input.info {
+        if i.chars().count() > 255 {
+            return Err(invalid("Info: höchstens 255 Zeichen"));
+        }
+    }
+    let mut tx = db.begin(&actor.user).await?;
+    // exclusive lock on the owner: two saves of the same label do not both insert
+    if crate::db::crud::lock_row(&mut tx, tabelle, ref_id).await?.is_none() {
+        return Err(super::not_found(format!("{} #{ref_id} nicht gefunden", owner_name(tabelle))));
+    }
+    if let Some(Some(m)) = input.medium_id {
+        if crate::db::crud::lock_ref(&mut tx, "elager_medium", m).await?.is_none() {
+            return Err(super::not_found(format!("Medium #{m} nicht gefunden")));
+        }
+    }
+    let mut d = crate::db::crud::Data::new();
+    let opt = |v: Option<Value>| v.unwrap_or(Value::Null);
+    if let Some(v) = input.medium_id {
+        d.insert("medium_id".into(), opt(v.map(Value::Int)));
+    }
+    if let Some(v) = input.umriss {
+        d.insert("umriss".into(), opt(v.map(|b| Value::Int(b as i64))));
+    }
+    if let Some(v) = input.breite {
+        d.insert("breite".into(), opt(v.map(Value::Float)));
+    }
+    if let Some(v) = input.hoehe {
+        d.insert("hoehe".into(), opt(v.map(Value::Float)));
+    }
+    if let Some(v) = input.info {
+        d.insert("info".into(), opt(v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(Value::Text)));
+    }
+    let key = [Value::Text(tabelle.into()), Value::Int(ref_id), Value::Text(art.into())];
+    let existing = crate::db::crud::lock_where(&mut tx, "elager_etikett", "Tabelle = ? AND Ref_ID = ? AND Art = ?", &key).await?;
+    let id = match existing.first().and_then(|r| r.get("id")).and_then(Value::as_i64) {
+        Some(id) => {
+            if !d.is_empty() {
+                crate::db::crud::update(&mut tx, "elager_etikett", id, &d).await?;
+            }
+            id
+        }
+        None => {
+            d.insert("tabelle".into(), Value::Text(tabelle.into()));
+            d.insert("ref_id".into(), Value::Int(ref_id));
+            d.insert("art".into(), Value::Text(art.into()));
+            crate::db::crud::insert(&mut tx, "elager_etikett", &d).await?
+        }
+    };
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Removes the label `art` of a box or project.
+pub async fn delete_label(db: &Db, actor: &super::Actor, tabelle: &str, ref_id: i64, art: &str) -> Result<()> {
+    need_label_table(db).await?;
+    check_kind(tabelle, Some(art))?;
+    let mut tx = db.begin(&actor.user).await?;
+    let key = [Value::Text(tabelle.into()), Value::Int(ref_id), Value::Text(art.into())];
+    let rows = crate::db::crud::lock_where(&mut tx, "elager_etikett", "Tabelle = ? AND Ref_ID = ? AND Art = ?", &key).await?;
+    if rows.is_empty() {
+        return Err(super::not_found(format!("{} #{ref_id} hat kein {}", owner_name(tabelle), kind_name(art))));
+    }
+    for id in rows.iter().filter_map(|r| r.get("id").and_then(Value::as_i64)) {
+        crate::db::crud::delete(&mut tx, "elager_etikett", id).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Which printer to ask (one set up, or a connection) and which medium is
+/// needed (directly, or the one of a label of a box or project).
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct CheckRequest {
+    pub drucker_id: Option<i64>,
+    pub anschluss: Option<String>,
+    pub adresse: Option<String>,
+    pub medium_id: Option<i64>,
+    /// 'kiste' or 'projekt', with ref_id and art
+    pub tabelle: Option<String>,
+    pub ref_id: Option<i64>,
+    pub art: Option<String>,
+}
+
+/// Result of [`check_loaded`]: `ok` only if the printer is ready and holds the
+/// medium needed.
+#[derive(Debug, Serialize)]
+pub struct CheckReport {
+    pub ok: bool,
+    pub meldung: String,
+    /// The medium needed (row of elager_medium)
+    pub erwartet: Row,
+    /// What the printer reports
+    pub eingelegt: StatusReport,
+}
+
+/// Asks the printer and compares its medium with the one needed: before a
+/// print, so a label does not come out on the wrong tape.
+pub async fn check_loaded(db: &Db, req: &CheckRequest) -> Result<CheckReport> {
+    need_tables(db).await?;
+    let mut drucker = None;
+    let (anschluss, adresse) = match req.drucker_id {
+        Some(id) => {
+            let p = crate::db::crud::get(db, "elager_drucker", id).await?.ok_or_else(|| super::not_found(format!("Drucker #{id} nicht gefunden")))?;
+            drucker = text(&p, "bezeichnung");
+            (text(&p, "anschluss").unwrap_or_default(), text(&p, "adresse").unwrap_or_default())
+        }
+        None => match (&req.anschluss, &req.adresse) {
+            (Some(a), Some(b)) if !a.trim().is_empty() && !b.trim().is_empty() => (a.trim().to_string(), b.trim().to_string()),
+            _ => return Err(invalid("drucker_id oder anschluss + adresse angeben")),
+        },
+    };
+    let mut fuer = String::new();
+    let medium_id = match (req.medium_id, req.tabelle.as_deref(), req.ref_id) {
+        (Some(m), _, _) => m,
+        (None, Some(t), Some(r)) => {
+            let art = req.art.as_deref().ok_or_else(|| invalid("Etikettenart (art) angeben"))?;
+            check_kind(t, Some(art))?;
+            let owner = crate::db::crud::get(db, t, r).await?.ok_or_else(|| super::not_found(format!("{} #{r} nicht gefunden", owner_name(t))))?;
+            let name = text(&owner, "bezeichnung").unwrap_or_else(|| format!("#{r}"));
+            fuer = format!(" für das {} von „{name}“", kind_name(art));
+            let label = labels(db, t, r).await?.into_iter().find(|l| text(l, "art").as_deref() == Some(art));
+            match label.as_ref().and_then(|l| l.get("medium_id")).and_then(Value::as_i64) {
+                Some(m) => m,
+                None => return Err(invalid(format!("Kein Medium{fuer} festgelegt"))),
+            }
+        }
+        _ => return Err(invalid("medium_id oder tabelle + ref_id + art angeben")),
+    };
+    let erwartet = crate::db::crud::get(db, "elager_medium", medium_id)
+        .await?
+        .ok_or_else(|| super::not_found(format!("Medium #{medium_id} nicht gefunden")))?;
+    let eingelegt = status(db, &anschluss, &adresse).await?;
+    let (ok, meldung) = judge(&eingelegt.status, &erwartet, drucker.as_deref(), &fuer);
+    Ok(CheckReport { ok, meldung, erwartet, eingelegt })
+}
+
+/// Verdict and message of [`check_loaded`].
+fn judge(s: &Status, erwartet: &Row, drucker: Option<&str>, fuer: &str) -> (bool, String) {
+    let num = |k: &str| erwartet.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let soll = format!(
+        "{} ({})",
+        text(erwartet, "bezeichnung").unwrap_or_default(),
+        size_text(num("breite"), num("laenge"), &text(erwartet, "art").unwrap_or_default())
+    );
+    let wer = drucker.map(str::to_string).unwrap_or_else(|| s.modell.clone());
+    if !medium_fits(s, erwartet) {
+        let ist = if s.medium.breite == 0 {
+            "kein Medium".to_string()
+        } else {
+            format!("{} {}", s.serie, size_text(s.medium.breite as f64, s.medium.laenge as f64, &s.medium.art))
+        };
+        (false, format!("Im {wer} liegt {ist}, gebraucht wird {soll}{fuer}"))
+    } else if !s.fehler.is_empty() {
+        (false, format!("{wer}: {} – das richtige Medium {soll} liegt ein", s.fehler.join(", ")))
+    } else {
+        (true, format!("Im {wer} liegt das richtige Medium {soll}{fuer}"))
+    }
 }
 
 #[cfg(test)]
@@ -853,6 +1155,7 @@ mod tests {
         let mut dbs = vec![crate::db::test_db(dir.path()).await];
         if let Ok(url) = std::env::var("ELAGER_TEST_LABEL_URL") {
             let db = Db::connect(crate::db::ConnectOptions { url, readonly: false, create: false }).await.unwrap();
+            db.execute_raw("DROP TABLE IF EXISTS elager_etikett").await.unwrap();
             db.execute_raw("DROP TABLE IF EXISTS elager_drucker").await.unwrap();
             db.execute_raw("DROP TABLE IF EXISTS elager_medium").await.unwrap();
             dbs.push(db);
@@ -890,6 +1193,85 @@ mod tests {
         }
     }
 
+    /// Labels of a box and a project: upsert by kind, partial changes, wrong
+    /// kinds refused, a medium in use not deletable, removed with the box; the
+    /// verdict of the check for the right, a wrong and no medium.
+    #[tokio::test]
+    async fn labels_and_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        for st in crate::db::ddl::label_statements(db.backend) {
+            db.execute_raw(&st).await.unwrap();
+        }
+        db.reload_schema().await.unwrap();
+        let actor = super::super::Actor::new("test");
+        let gen = |t: &'static str, v: serde_json::Value| {
+            let (db, actor) = (db.clone(), actor.clone());
+            async move { super::super::misc::generic_save(&db, &actor, t, None, crate::db::crud::data_from_json(&v).unwrap()).await.unwrap() }
+        };
+        let m = gen("elager_medium", serde_json::json!({"bezeichnung": "DK-N55224", "serie": "QL", "art": "endlos", "breite": 54})).await;
+        let k = gen("kiste", serde_json::json!({"bezeichnung": "Sortierbox rot 1"})).await;
+        let mut tx = db.begin("test").await.unwrap();
+        let p = crate::db::crud::insert(&mut tx, "projekt", &crate::data! {"bezeichnung" => "Netzteil"}).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let input = |v: serde_json::Value| serde_json::from_value::<LabelInput>(v).unwrap();
+        let id = save_label(&db, &actor, "kiste", k, "inhalt", input(serde_json::json!({"medium_id": m, "umriss": true, "breite": 50}))).await.unwrap();
+        // same kind again: the same row, only the fields given change
+        let id2 = save_label(&db, &actor, "kiste", k, "inhalt", input(serde_json::json!({"hoehe": 80.5, "breite": null}))).await.unwrap();
+        assert_eq!(id, id2);
+        save_label(&db, &actor, "projekt", p, "projekt", input(serde_json::json!({"medium_id": m}))).await.unwrap();
+        let l = labels(&db, "kiste", k).await.unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].get("medium").and_then(Value::to_text).as_deref(), Some("DK-N55224"));
+        assert_eq!(l[0].get("umriss").and_then(Value::as_i64), Some(1));
+        assert_eq!(l[0].get("breite").and_then(Value::as_f64), None);
+        assert_eq!(l[0].get("hoehe").and_then(Value::as_f64), Some(80.5));
+        assert_eq!(labels(&db, "projekt", p).await.unwrap().len(), 1);
+
+        assert!(save_label(&db, &actor, "kiste", k, "projekt", LabelInput::default()).await.is_err(), "kind of another owner");
+        assert!(save_label(&db, &actor, "bauteil", 1, "inhalt", LabelInput::default()).await.is_err());
+        assert!(save_label(&db, &actor, "kiste", 999_999, "inhalt", LabelInput::default()).await.is_err());
+        assert!(save_label(&db, &actor, "kiste", k, "fach", input(serde_json::json!({"medium_id": 999_999}))).await.is_err());
+        assert!(save_label(&db, &actor, "kiste", k, "fach", input(serde_json::json!({"breite": -3}))).await.is_err());
+        assert!(labels(&db, "kiste; DROP TABLE kiste", k).await.is_err());
+
+        let e = super::super::misc::generic_delete(&db, &actor, "elager_medium", m).await.unwrap_err();
+        assert!(e.to_string().contains("Etikett"), "{e}");
+        delete_label(&db, &actor, "projekt", p, "projekt").await.unwrap();
+        assert!(delete_label(&db, &actor, "projekt", p, "projekt").await.is_err());
+        super::super::misc::generic_delete(&db, &actor, "kiste", k).await.unwrap();
+        assert!(labels(&db, "kiste", k).await.unwrap().is_empty(), "labels go with their box");
+        super::super::misc::generic_delete(&db, &actor, "elager_medium", m).await.unwrap();
+
+        // the verdict
+        let mut want = Row::new();
+        want.insert("bezeichnung".into(), Value::Text("DK-N55224".into()));
+        want.insert("serie".into(), Value::Text("QL".into()));
+        want.insert("art".into(), Value::Text("endlos".into()));
+        want.insert("breite".into(), Value::Float(54.0));
+        want.insert("laenge".into(), Value::Null);
+        let fuer = " für das Inhaltsetikett von „Sortierbox rot 1“";
+        let (ok, msg) = judge(&parse_status(&reply(0x34, 0x37, 54, 0x0a, 0)).unwrap(), &want, Some("QL-720NW"), fuer);
+        assert!(ok, "{msg}");
+        let (ok, msg) = judge(&parse_status(&reply(0x34, 0x37, 62, 0x0a, 0)).unwrap(), &want, Some("QL-720NW"), fuer);
+        assert!(!ok);
+        assert_eq!(msg, "Im QL-720NW liegt QL 62 mm endlos, gebraucht wird DK-N55224 (54 mm endlos) für das Inhaltsetikett von „Sortierbox rot 1“");
+        let (ok, msg) = judge(&parse_status(&reply(0x34, 0x37, 0, 0x00, 0)).unwrap(), &want, None, "");
+        assert!(!ok && msg.contains("kein Medium"), "{msg}");
+        let mut b = reply(0x34, 0x37, 54, 0x0a, 0);
+        b[9] = 0x10; // cover open
+        let (ok, msg) = judge(&parse_status(&b).unwrap(), &want, None, "");
+        assert!(!ok && msg.contains("Deckel offen"), "{msg}");
+        // PT: 3.5 mm tape is reported as 4 mm
+        let mut pt = want.clone();
+        pt.insert("serie".into(), Value::Text("PT".into()));
+        pt.insert("art".into(), Value::Text("tze".into()));
+        pt.insert("breite".into(), Value::Float(3.5));
+        assert!(medium_fits(&parse_status(&reply(0x30, 0x68, 4, 0x01, 0)).unwrap(), &pt));
+        assert!(!medium_fits(&parse_status(&reply(0x30, 0x68, 6, 0x01, 0)).unwrap(), &pt));
+    }
+
     #[test]
     fn snmp_round_trip() {
         let req = snmp_request(BROTHER_STATUS_OID, 1).unwrap();
@@ -903,11 +1285,20 @@ mod tests {
         let int = |x: u8| ber(0x02, &[x]);
         let vb = ber(0x30, &ber(0x30, &[ber_oid(BROTHER_STATUS_OID).unwrap(), ber(0x04, &status)].concat()));
         let resp = ber(0x30, &[int(0), ber(0x04, b"public"), ber(0xa2, &[int(1), int(0), int(0), vb].concat())].concat());
-        let s = parse_status(&snmp_value(&resp).unwrap()).unwrap();
+        let s = parse_status(&snmp_value(&resp, 1).unwrap()).unwrap();
+        assert!(snmp_value(&resp, 2).is_err(), "answer to another request");
+        // long-form length with too many bytes, length past the end
+        assert!(ber_read(&[0x04, 0x85, 1, 0, 0, 0, 0], 0).is_err());
+        assert!(ber_read(&[0x04, 0x84, 0xff, 0xff, 0xff, 0xff], 0).is_err());
+        assert!(is_lp_path("/dev/usb/lp0") && is_lp_path("/dev/usb/lp12"));
+        assert!(!is_lp_path("/dev/usb/lp") && !is_lp_path("/dev/usb/lp0/../../sda") && !is_lp_path("/home/x/EleLa.db3"));
+        assert!(Conn::open("usb", "/tmp/EleLa.db3").is_err());
         assert_eq!((s.modell.as_str(), s.medium.breite, s.medium.art.as_str()), ("QL-720NW", 54, "endlos"));
         assert_eq!(host_of("192.168.24.174:9100"), "192.168.24.174");
         assert_eq!(host_of("[fe80::1]:9100"), "fe80::1");
         assert_eq!(host_of("drucker"), "drucker");
+        assert!(has_port("drucker:9100") && has_port("[fe80::1]:9100"));
+        assert!(!has_port("drucker") && !has_port("fe80::1") && !has_port("[fe80::1]"));
     }
 
     #[test]

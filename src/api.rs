@@ -287,6 +287,9 @@ pub fn router(state: Shared) -> Router {
         .route("/printers/media", get(printers_media))
         .route("/printers/discover", get(printers_discover))
         .route("/printers/status", post(printers_status))
+        .route("/printers/check", post(printers_check))
+        .route("/labels/{table}/{id}", get(labels_list))
+        .route("/labels/{table}/{id}/{art}", put(label_save).delete(label_delete))
         .route("/t/{table}", post(generic_create))
         .route("/t/{table}/{id}", get(generic_get).put(generic_update).delete(generic_delete))
         .route("/photos/{id}", get(photo).delete(photo_delete))
@@ -732,6 +735,7 @@ struct DiscoverQ {
 }
 
 async fn printers_discover(State(st): State<Shared>, Query(q): Query<DiscoverQ>) -> R<Vec<domain::printers::Found>> {
+    server_tools_allowed(&st)?;
     let wait = std::time::Duration::from_millis(q.wait.unwrap_or(2500).min(10_000));
     Ok(Json(domain::printers::discover(&st.db, wait).await?))
 }
@@ -743,7 +747,36 @@ struct PrinterAddr {
 }
 
 async fn printers_status(State(st): State<Shared>, Json(b): Json<PrinterAddr>) -> R<domain::printers::StatusReport> {
+    server_tools_allowed(&st)?;
     Ok(Json(domain::printers::status(&st.db, &b.anschluss, &b.adresse).await?))
+}
+
+/// Is the medium needed loaded? (before a print)
+async fn printers_check(State(st): State<Shared>, Json(b): Json<domain::printers::CheckRequest>) -> R<domain::printers::CheckReport> {
+    // a printer set up may be asked from anywhere, a free connection only locally
+    if b.drucker_id.is_none() {
+        server_tools_allowed(&st)?;
+    }
+    Ok(Json(domain::printers::check_loaded(&st.db, &b).await?))
+}
+
+async fn labels_list(State(st): State<Shared>, Path((t, id)): Path<(String, i64)>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(domain::printers::labels(&st.db, &t, id).await?))
+}
+
+async fn label_save(
+    State(st): State<Shared>,
+    User(a): User,
+    Path((t, id, art)): Path<(String, i64, String)>,
+    Json(b): Json<domain::printers::LabelInput>,
+) -> R<J> {
+    let id = domain::printers::save_label(&st.db, &a, &t, id, &art, b).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "id": id })))
+}
+
+async fn label_delete(State(st): State<Shared>, User(a): User, Path((t, id, art)): Path<(String, i64, String)>) -> R<J> {
+    domain::printers::delete_label(&st.db, &a, &t, id, &art).await?;
+    Ok(ok())
 }
 
 async fn boxes(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
