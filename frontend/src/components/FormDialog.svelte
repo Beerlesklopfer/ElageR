@@ -4,7 +4,7 @@
   // Generic edit dialog driven by a field list.
   // A select field may carry `add: async () => id | null` (e.g. "new address"):
   // a "+" next to it creates the entry and selects it.
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import PathField from './PathField.svelte';
   import { t } from '../lib/i18n.svelte.js';
@@ -33,7 +33,8 @@
   $effect(() => {
     if (open) {
       const w = { ...values };
-      for (const f of fields) if (f.type === 'date') w[f.key] = dateOf(values[f.key]);
+      // fields untracked: a lookup reload (e.g. a new address via "+") must not reset the inputs
+      for (const f of untrack(() => fields)) if (f.type === 'date') w[f.key] = dateOf(values[f.key]);
       v = w;
     }
   });

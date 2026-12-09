@@ -190,6 +190,7 @@ export default {
   'storage.best_before': "À utiliser avant",
   'storage.bware': "État (2e choix)",
   'storage.weight': "Poids",
+  'storage.manual': "Manuel",
   'code.bware.0': "Neuf",
   'code.bware.1': "2e choix",
   'code.bware.2': "usagé",

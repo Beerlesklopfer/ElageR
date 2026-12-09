@@ -66,7 +66,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "codes", description: "Meaning of numeric status codes (variant status, order status, condition, RoHS, kind).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "book_stock", description: "Book stock in (+) or out (-) in pieces. Identify the place by bauteilkiste_id, or by variant_id (+ optional box_id). Writes a movement journal entry.", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "variant_id": {"type": "integer"}, "box_id": {"type": "integer"}, "quantity": {"type": "number", "description": "pieces, negative = withdrawal"}, "reason": {"type": "string"}, "project_id": {"type": "integer"}}), &["quantity"]), read_only: false, destructive: false },
         Tool { name: "create_storage_place", description: "Create an empty storage place (stock entry, quantity 0) for a variant in a box, optionally with compartment and minimum quantity, without booking. Refused if the variant already has an entry in that box with the same compartment. Book stock into it with book_stock (bauteilkiste_id); booking by variant_id/box_id is ambiguous once a variant has several places (in a box: the one place without compartment is taken, if there is exactly one).", schema: || obj(json!({"variant_id": {"type": "integer"}, "box_id": {"type": "integer"}, "compartment": {"type": "string", "description": "compartment / drawer number (Lagernr), e.g. \"07\""}, "minimum": {"type": "number", "description": "minimum quantity (pieces)"}, "label": {"type": "string", "description": "content label of the compartment as printed on its label (EleLa bauteilkiste.Bezeichnung), e.g. \"low noise OpAmps\""}}), &["variant_id", "box_id"]), read_only: false, destructive: false },
-        Tool { name: "update_storage_place", description: "Change master data of a storage place (stock entry) by bauteilkiste_id; only the given fields change, null or an empty string clears a field. Quantity is changed with book_stock / set_stock_count, not here. Moving to another box or compartment is refused if the variant already has a place there with that compartment.", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "box_id": {"type": ["integer", "null"]}, "compartment": {"type": ["string", "null"], "description": "compartment / drawer number (Lagernr)"}, "label": {"type": ["string", "null"], "description": "content label of the compartment as printed on its label (EleLa Bezeichnung)"}, "minimum": {"type": ["number", "null"]}, "info": {"type": ["string", "null"]}, "note": {"type": ["string", "null"]}}), &["bauteilkiste_id"]), read_only: false, destructive: false },
+        Tool { name: "update_storage_place", description: "Change master data of a storage place (stock entry) by bauteilkiste_id; only the given fields change, null or an empty string clears a field. Quantity is changed with book_stock / set_stock_count, not here. Changing box or compartment moves the whole place without a journal entry; to move pieces use transfer_stock. Refused if the variant already has a place there with that compartment.", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "box_id": {"type": ["integer", "null"]}, "compartment": {"type": ["string", "null"], "description": "compartment / drawer number (Lagernr)"}, "label": {"type": ["string", "null"], "description": "content label of the compartment as printed on its label (EleLa Bezeichnung)"}, "minimum": {"type": ["number", "null"]}, "info": {"type": ["string", "null"]}, "note": {"type": ["string", "null"]}}), &["bauteilkiste_id"]), read_only: false, destructive: false },
         Tool { name: "set_stock_count", description: "Stocktaking: set the counted quantity of a storage entry (books the difference).", schema: || obj(json!({"bauteilkiste_id": {"type": "integer"}, "quantity": {"type": "number"}, "reason": {"type": "string"}}), &["bauteilkiste_id", "quantity"]), read_only: false, destructive: false },
         Tool { name: "transfer_stock", description: "Move pieces from one storage entry into another box (optional compartment). Target: the variant's place in that box with this compartment (compared trimmed; created if missing); without a compartment its place without one, else its only place in the box, else an error asking for the compartment. Moving onto the source place itself is refused.", schema: || obj(json!({"from_bauteilkiste_id": {"type": "integer"}, "to_box_id": {"type": "integer"}, "quantity": {"type": "number"}, "to_compartment": {"type": "string"}}), &["from_bauteilkiste_id", "to_box_id", "quantity"]), read_only: false, destructive: false },
         Tool { name: "create_part", description: "Create a part (name must be unique). type_id is required: an existing category from list_types.", schema: || obj(field_props(PART_FIELDS, None), &["name", "type_id"]), read_only: false, destructive: false },
@@ -748,17 +748,15 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 let val = match v {
                     J::Null => Value::Null,
                     J::String(t) if t.trim().is_empty() => Value::Null,
+                    J::String(t) if col == "mengemin" => Value::Float(
+                        t.trim().replace(',', ".").parse().map_err(|_| domain::invalid("Mindestmenge muss eine Zahl ≥ 0 sein"))?,
+                    ),
                     J::String(t) => Value::Text(t.trim().to_string()),
                     J::Number(n) if col == "kiste_id" => Value::Int(n.as_i64().ok_or_else(|| domain::invalid("box_id muss eine ganze Zahl sein"))?),
                     J::Number(n) if col == "lagernr" => Value::Text(n.to_string()),
                     J::Number(n) => Value::Float(n.as_f64().unwrap_or(0.0)),
                     _ => return Err(domain::invalid(format!("Parameter {arg}: ungültiger Typ"))),
                 };
-                if let Value::Text(t) = &val {
-                    if let Some((_, max)) = misc::too_long(&*db.schema().await, "bauteilkiste", col, &val) {
-                        return Err(domain::invalid(format!("{arg}: höchstens {max} Zeichen ({} angegeben)", t.chars().count())));
-                    }
-                }
                 d.insert(col.into(), val);
             }
             if d.is_empty() {
@@ -1476,6 +1474,10 @@ mod tests {
         assert_eq!(v["entry"]["bezeichnung"], J::Null);
         let (err, _) = call(&st, "update_storage_place", json!({"bauteilkiste_id": id})).await;
         assert!(err);
+        let (err, _) = call(&st, "update_storage_place", json!({"bauteilkiste_id": id, "minimum": "zehn"})).await;
+        assert!(err);
+        let (err, v) = call(&st, "update_storage_place", json!({"bauteilkiste_id": id, "minimum": "2,5"})).await;
+        assert!(!err && v["entry"]["mengemin"] == json!(2.5), "{v}");
     }
 
     #[tokio::test]

@@ -78,7 +78,7 @@
     { key: 'posy', label: t('storage.box_pos_y'), type: 'int' },
     { key: 'barcode', label: t('variant.barcode') },
     { key: 'status', label: t('common.status'), type: 'int', hint: t('storage.status_hint') },
-    { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
+    { key: 'handbuch', label: t('storage.manual'), type: 'file', wide: true },
     { key: 'info', label: t('common.info'), wide: true },
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
   ]);

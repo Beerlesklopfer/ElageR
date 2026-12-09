@@ -542,12 +542,9 @@ async fn transfer_once(
             crud::insert(&mut tx, "bauteilkiste", &d).await?
         }
     };
-    let quell_text = place_text(&mut tx, src.int("kiste_id"), &norm_fach(src.text("lagernr")), src.text("bezeichnung")).await;
-    let ziel_label = match existing {
-        Some(id) => entries.iter().find(|e| e.int("id") == Some(id)).and_then(|e| e.text("bezeichnung")),
-        None => None,
-    };
-    let ziel_text = place_text(&mut tx, Some(nach_kiste_id), &nach_lagernr, ziel_label).await;
+    // journal texts without the content label: Grund holds 200 characters
+    let quell_text = place_text(&mut tx, src.int("kiste_id"), &norm_fach(src.text("lagernr")), None).await;
+    let ziel_text = place_text(&mut tx, Some(nach_kiste_id), &nach_lagernr, None).await;
     let a = book_in_tx(
         &mut tx,
         actor,
@@ -586,6 +583,22 @@ pub async fn update_entry(db: &Db, actor: &Actor, id: i64, mut data: Data) -> Re
             "Variante/Bauteil eines Lagereintrags lassen sich nicht ändern – Bestand umbuchen \
              und einen neuen Lagereintrag anlegen",
         ));
+    }
+    if let Some(v) = data.get("mengemin") {
+        let ok = match v {
+            Value::Null | Value::NullOf(_) => true,
+            Value::Text(t) if t.trim().is_empty() => true,
+            _ => v.as_f64().is_some_and(|m| m.is_finite() && m >= 0.0),
+        };
+        if !ok {
+            return Err(invalid("Mindestmenge muss eine Zahl ≥ 0 sein"));
+        }
+    }
+    {
+        let schema = db.schema().await;
+        if let Some((col, max)) = data.iter().find_map(|(k, v)| super::misc::too_long(&schema, "bauteilkiste", k, v)) {
+            return Err(invalid(format!("{col}: höchstens {max} Zeichen")));
+        }
     }
     if !data.contains_key("kiste_id") && !data.contains_key("lagernr") {
         let mut tx = db.begin(&actor.user).await?;
@@ -1106,7 +1119,7 @@ mod tests {
         let r = results(tasks).await;
         let mut p = Vec::new();
         // A transfer may legitimately find A empty (productions took from it).
-        unexpected(&tag, &r, &["Nicht genug Bestand in Lagereintrag"], &mut p);
+        unexpected(&tag, &r, &["Nicht genug Bestand in"], &mut p);
         for (i, x) in r.iter().enumerate() {
             if i.is_multiple_of(2) && x.is_err() {
                 p.push(format!("{tag}: production {i} failed: {}", x.as_ref().err().unwrap()));
@@ -1688,6 +1701,9 @@ mod entry_tests {
         assert_eq!(err, format!("„47µF“ hat in Kiste „Sorter 3“, Fach 16 (Elkos 47 µF) schon einen Lagerplatz (#{e16})"));
         // unchanged place and other fields pass; the compartment is stored trimmed
         update_entry(&db, &a, e17, data! {"lagernr" => "17", "mengemin" => 2.0}).await.unwrap();
+        assert!(update_entry(&db, &a, e17, data! {"mengemin" => -1.0}).await.is_err());
+        assert!(update_entry(&db, &a, e17, data! {"mengemin" => "zehn"}).await.is_err());
+        assert!(update_entry(&db, &a, e17, data! {"bezeichnung" => "x".repeat(101)}).await.is_err());
         update_entry(&db, &a, e17, data! {"lagernr" => " 18 "}).await.unwrap();
         assert_eq!(fach(e17).await, (Some(k1), Some("18".into())));
         // into another box with the same compartment is fine
