@@ -201,6 +201,7 @@ export default {
   'orders.item': 'Artikel',
   'orders.supplier': 'Lieferant',
   'orders.packs': 'Anzahl',
+  'overview.ordered': 'Bestellt',
   'orders.received': 'Erhalten',
   'orders.order_no': 'Bestellnr.',
   'orders.total': 'Summe',

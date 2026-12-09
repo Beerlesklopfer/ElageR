@@ -201,6 +201,7 @@ export default {
   'orders.item': 'Item',
   'orders.supplier': 'Supplier',
   'orders.packs': 'Packs',
+  'overview.ordered': 'Ordered',
   'orders.received': 'Received',
   'orders.order_no': 'Order no.',
   'orders.total': 'Total',
