@@ -67,11 +67,22 @@ pub async fn overview(db: &Db) -> Result<Overview> {
 }
 
 pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
+    // blocked and joined compartments (extension v6), of this very box only (IDGUID)
+    let (cols, join) = if db.schema().await.has_table(super::fachraster::TABLE) {
+        (
+            ", r.Gesperrt AS gesperrt, r.Verbunden AS verbunden, r.Geteilt AS geteilt",
+            " LEFT JOIN elager_fachraster r ON r.Kiste_ID = x.ID AND (r.Kiste_GUID IS NULL OR r.Kiste_GUID = x.IDGUID)",
+        )
+    } else {
+        ("", "")
+    };
     db.query(
-        "SELECT x.ID, x.ID_ID, x.Bezeichnung, x.Nummer, x.Lagerort, x.Groesse, x.Barcode, x.Status, x.Foto_ID, x.PosX, x.PosY, x.Info, \
-         (SELECT COUNT(*) FROM bauteilkiste k WHERE k.Kiste_ID = x.ID) AS eintraege, \
-         (SELECT COALESCE(SUM(k.Menge), 0) FROM bauteilkiste k WHERE k.Kiste_ID = x.ID) AS menge \
-         FROM kiste x ORDER BY x.Bezeichnung",
+        &format!(
+            "SELECT x.ID, x.ID_ID, x.Bezeichnung, x.Nummer, x.Lagerort, x.Groesse, x.Barcode, x.Status, x.Foto_ID, x.PosX, x.PosY, x.Info{cols}, \
+             (SELECT COUNT(*) FROM bauteilkiste k WHERE k.Kiste_ID = x.ID) AS eintraege, \
+             (SELECT COALESCE(SUM(k.Menge), 0) FROM bauteilkiste k WHERE k.Kiste_ID = x.ID) AS menge \
+             FROM kiste x{join} ORDER BY x.Bezeichnung"
+        ),
         &[],
     )
     .await
@@ -557,6 +568,9 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
     // The labels of a box (ElageR's own table) go with it.
     if table == "kiste" && tx.schema.has_table("elager_etikett") {
         tx.execute("DELETE FROM elager_etikett WHERE Tabelle = 'kiste' AND Ref_ID = ?", &[Value::Int(id)]).await?;
+    }
+    if table == "kiste" && tx.schema.has_table(super::fachraster::TABLE) {
+        tx.execute("DELETE FROM elager_fachraster WHERE Kiste_ID = ?", &[Value::Int(id)]).await?;
     }
     // Project documents carry EleLa's "Geloescht" flag: mark instead of removing.
     let n = if table == "projektdoku" {

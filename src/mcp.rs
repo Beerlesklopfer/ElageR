@@ -52,7 +52,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "list_types", description: "Category tree of parts (tree_typ) with part counts.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "list_parts", description: "List parts with total stock. Filters: type (incl. subtypes), free text, only in stock, only below minimum.", schema: || obj(json!({"type_id": {"type": "integer"}, "query": {"type": "string"}, "in_stock_only": {"type": "boolean"}, "below_minimum": {"type": "boolean"}, "limit": {"type": "integer", "default": 50}, "offset": {"type": "integer"}}), &[]), read_only: true, destructive: false },
         Tool { name: "get_part", description: "Full detail of a part: variants with stock and their CAD files (cad_files: STEP, SolidCraft … linked to the variant, with id, kind, exists), storage places (bauteilkiste entries), supplier offers and prices, recent movements, projects using it, open orders.", schema: || obj(json!({"part_id": {"type": "integer"}}), &["part_id"]), read_only: true, destructive: false },
-        Tool { name: "list_boxes", description: "Storage boxes/places (kiste) with number of entries and pieces.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
+        Tool { name: "list_boxes", description: "Storage boxes/places (kiste) with number of entries and pieces, size (groesse: columns × rows of the compartment grid) and grid layout (gesperrt = blocked, verbunden = joined, geteilt = split front/back; see set_box_grid).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "list_label_media", description: "Label rolls and tapes for the Brother printers (table elager_medium): series QL/PT, kind (endlos, gestanzt, tze …), material, width/length in mm (length null = endless), print colours, adhesive/removable, 'ausschneiden' (labels to cut out by hand), 'umriss' (print the outline by default), optional linked variant (consumable in stock).", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "list_printers", description: "Label printers set up in ElageR (table elager_drucker) with connection (usb, seriell, netz), address, model and medium. With discover=true also searches USB, serial ports and the network (mDNS) for Brother printers (takes a few seconds); found entries carry drucker_id when already set up.", schema: || obj(json!({"discover": {"type": "boolean", "default": false}}), &[]), read_only: true, destructive: false },
         Tool { name: "printer_status", description: "Ask a Brother QL/PT printer for its status: model, loaded medium (width, length, kind, tape/print colour), errors (no medium, cover open …) and matching media of the table. Give printer_id, or connection + address (e.g. netz + 192.168.24.174, usb + /dev/usb/lp0, seriell + /dev/ttyUSB0@9600; free connections only when ElageR runs locally or with a token). With medium_id, or box_id / project_id + label_kind, it also checks that the medium needed is loaded (ok, meldung, erwartet). Sends only the status request, prints nothing.", schema: || obj(json!({"printer_id": {"type": "integer"}, "connection": {"type": "string", "enum": ["usb", "seriell", "netz"]}, "address": {"type": "string"}, "medium_id": {"type": "integer"}, "box_id": {"type": "integer"}, "project_id": {"type": "integer"}, "label_kind": {"type": "string", "enum": ["inhalt", "kiste", "fach", "projekt", "geraet"]}}), &[]), read_only: false, destructive: false },
@@ -60,6 +60,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "list_labels", description: "Labels set up for a box (kinds inhalt = contents grid, kiste = box label, fach = compartment labels) or a project (projekt, geraet = device plate): medium (elager_medium) the label is printed on, outline yes/no (null = the medium's default), label size in mm. Give box_id or project_id.", schema: || obj(json!({"box_id": {"type": "integer"}, "project_id": {"type": "integer"}}), &[]), read_only: true, destructive: false },
         Tool { name: "set_label", description: "Set a label of a box or project: which medium (tape/roll of list_label_media) it is printed on, outline (umriss), size in mm, note. Creates it or changes only the fields given (null clears). remove=true deletes the label. Kinds: box inhalt/kiste/fach, project projekt/geraet.", schema: || obj(json!({"box_id": {"type": "integer"}, "project_id": {"type": "integer"}, "label_kind": {"type": "string", "enum": ["inhalt", "kiste", "fach", "projekt", "geraet"]}, "medium_id": {"type": ["integer", "null"]}, "umriss": {"type": ["boolean", "null"]}, "breite": {"type": ["number", "null"], "description": "label width in mm"}, "hoehe": {"type": ["number", "null"], "description": "label height in mm"}, "info": {"type": ["string", "null"]}, "remove": {"type": "boolean"}}), &["label_kind"]), read_only: false, destructive: false },
         Tool { name: "box_contents", description: "What lies in a box (0 = entries without box).", schema: || obj(json!({"box_id": {"type": "integer"}}), &["box_id"]), read_only: true, destructive: false },
+        Tool { name: "set_box_grid", description: "Set the compartment grid of a box whose size (Groesse) names columns × rows, e.g. \"8x6\"; compartments are numbered row by row from the top left (01, 02 …). blocked: compartments that hold nothing (e.g. where the handle is), they keep their numbers. joined: rectangles of compartments that form one (movable dividers), as \"top left-bottom right\", numbered by the top left; the other numbers are unused. split: compartments divided front/back, their places are <nr>v and <nr>h (e.g. 15v, 15h). Only the parts given change: a part left out stays as it is, an empty string clears it. Refused where a storage place would end up in a blocked, covered or split compartment. Storage places in a blocked compartment, a covered one or a split one without v/h are refused from then on.", schema: || obj(json!({"box_id": {"type": "integer"}, "blocked": {"type": "string", "description": "e.g. \"44 45 46\" or \"44-46\""}, "joined": {"type": "string", "description": "e.g. \"3-4 11-13\""}, "split": {"type": "string", "description": "e.g. \"15 16\""}}), &["box_id"]), read_only: false, destructive: false },
         Tool { name: "below_minimum", description: "Storage entries whose quantity is at or below their minimum quantity, with quantity already on order.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "recent_movements", description: "Latest stock movements of all parts.", schema: || obj(json!({"limit": {"type": "integer", "default": 50}}), &[]), read_only: true, destructive: false },
         Tool { name: "list_packages", description: "Packages/footprints (gehause). Optional family filter (path as in list_package_families, sub-families included; empty string = packages without family).", schema: || obj(json!({"query": {"type": "string"}, "family": {"type": "string", "description": "e.g. IC or IC/DIP"}}), &[]), read_only: true, destructive: false },
@@ -727,6 +728,13 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 };
                 json!({"label_id": domain::printers::save_label(db, &actor, t, id, &art, input).await?})
             }
+        }
+        "set_box_grid" => {
+            // unlike arg_s an empty string counts: it clears that part
+            let part = |k: &str| a.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            let input = domain::fachraster::LayoutInput { gesperrt: part("blocked"), verbunden: part("joined"), geteilt: part("split") };
+            let l = domain::fachraster::save(db, &actor, need_i(a, "box_id")?, &input).await?;
+            json!({"ok": true, "gesperrt": l.gesperrt_text(), "verbunden": l.verbunden_text(), "geteilt": l.geteilt_text()})
         }
         "box_contents" => {
             let id = need_i(a, "box_id")?;
@@ -1542,6 +1550,28 @@ mod tests {
         let res = &r["result"];
         let text = res["content"][0]["text"].as_str().unwrap().to_string();
         (res["isError"].as_bool().unwrap(), serde_json::from_str(&text).unwrap_or(J::String(text)))
+    }
+
+    #[tokio::test]
+    async fn box_grid_tool_clears_with_empty_text() {
+        use crate::data;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        for s in crate::db::ddl::raster_statements(db.backend) {
+            let r = db.execute_raw(&s).await;
+            assert!(r.is_ok() || s.starts_with(crate::db::ddl::TRY), "{s}: {r:?}");
+        }
+        db.reload_schema().await.unwrap();
+        let mut tx = db.begin("t").await.unwrap();
+        let k = crate::db::crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Koffer", "groesse" => "8x6"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let st = state(db, false);
+        let (err, v) = call(&st, "set_box_grid", json!({"box_id": k, "blocked": "44 45 46", "split": "1"})).await;
+        assert!(!err && v["gesperrt"] == "44-46" && v["geteilt"] == "1", "{v}");
+        let (err, v) = call(&st, "set_box_grid", json!({"box_id": k, "blocked": ""})).await;
+        assert!(!err && v["gesperrt"] == "" && v["geteilt"] == "1", "{v}");
+        let (err, v) = call(&st, "set_box_grid", json!({"box_id": k, "split": ""})).await;
+        assert!(!err && v["geteilt"] == "", "{v}");
     }
 
     #[tokio::test]

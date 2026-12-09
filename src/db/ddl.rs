@@ -19,13 +19,15 @@
 //! * `elager_etikett` – (ab v4) Etiketten einer Kiste (Inhalt, Kiste, Fach) oder
 //!   eines Projekts (Projekt, Gerät) mit ihrem Medium; vor dem Druck prüft
 //!   ElageR, ob es eingelegt ist
+//! * `elager_fachraster` – (ab v6) Fachraster einer Kiste (1:1): gesperrte,
+//!   verbundene und vorne/hinten geteilte Fächer
 //! * `elager_temp`    – Upgrade-Marker (siehe `db::guard`)
 //!
 //! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
 //! als Eindeutigkeit (alle Datenbanken gleich) und ein Trigger auf
 //! `bauteilvariante`, der beim Löschen einer Variante (auch durch EleLa) ihre
 //! Zuordnungen entfernt; v4 die Tabellen für den Etikettendruck; v5 die
-//! Druckeinstellung `Kraeftig` am Medium. Eine ältere Datenbank wird beim Start (nicht
+//! Druckeinstellung `Kraeftig` am Medium; v6 `elager_fachraster`. Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -36,7 +38,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 5;
+pub const DDL_VERSION: i64 = 6;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -106,7 +108,7 @@ pub fn uninstall_statements(backend: Backend, tables: &[String], purge: bool) ->
             }
         }
     }
-    // elager_cad and the label tables hold user data and stay, also with purge.
+    // elager_cad, the label tables and elager_fachraster hold user data and stay, also with purge.
     if purge {
         v.push("DROP TABLE IF EXISTS elager_audit".into());
         v.push("DROP TABLE IF EXISTS elager_session".into());
@@ -136,13 +138,13 @@ pub async fn install(db: &Db) -> Result<usize> {
     db.reload_schema().await?;
     upgrade(db)
         .await
-        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad und Etikettendruck) ist fehlgeschlagen")))?;
+        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad, Etikettendruck und Fachraster) ist fehlgeschlagen")))?;
     Ok(tables.len())
 }
 
 /// Raises an installed older extension to [`DDL_VERSION`] (v1 → v2: table
 /// `elager_cad` with its triggers; v2 → v3: `path_hash`, cleanup trigger; v3 → v4:
-/// the label tables; v4 → v5: `elager_medium.Kraeftig`). Does nothing in read-only mode or without
+/// the label tables; v4 → v5: `elager_medium.Kraeftig`; v5 → v6: `elager_fachraster`). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -183,6 +185,7 @@ pub async fn run(db: &Db, statements: &[String]) -> Result<()> {
 pub fn upgrade_statements(backend: Backend) -> Vec<String> {
     let mut v = cad_statements(backend);
     v.extend(label_statements(backend));
+    v.extend(raster_statements(backend));
     v.push(meta_upsert(backend, DDL_VERSION));
     v
 }
@@ -328,6 +331,35 @@ pub fn label_statements(backend: Backend) -> Vec<String> {
         match backend {
             Backend::MySql => format!("{TRY}CREATE UNIQUE INDEX elager_etikett_ix ON elager_etikett (Tabelle, Ref_ID, Art)"),
             _ => "CREATE UNIQUE INDEX IF NOT EXISTS elager_etikett_ix ON elager_etikett (Tabelle, Ref_ID, Art)".into(),
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// elager_fachraster (v6): compartment grid of a box
+// ---------------------------------------------------------------------------
+
+/// `elager_fachraster`: at most one row per box (Kiste_ID, Kiste_GUID = the
+/// box's IDGUID: a row left behind by a box deleted elsewhere never shows up at
+/// a new box with the same ID). Gesperrt: blocked compartment numbers ("44 45
+/// 46"); Verbunden: joins as top left-bottom right ("3-4 11-13"); Geteilt:
+/// compartments split front/back ("15 16"). See `domain::fachraster`. Removed
+/// with its box. Like the label tables without stamp/audit triggers.
+pub fn raster_statements(backend: Backend) -> Vec<String> {
+    let (id, real, ts) = match backend {
+        Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME"),
+        Backend::Postgres => ("ID BIGSERIAL PRIMARY KEY", "DOUBLE PRECISION", "TIMESTAMP(3)"),
+        Backend::MySql => ("ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", "DOUBLE", "DATETIME(3)"),
+    };
+    let cs = if backend == Backend::MySql { " DEFAULT CHARSET=utf8mb4" } else { "" };
+    vec![
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_fachraster ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
+             Kiste_ID INTEGER NOT NULL, Kiste_GUID VARCHAR(38), Gesperrt VARCHAR(1000), Verbunden VARCHAR(2000), Geteilt VARCHAR(1000)){cs}"
+        ),
+        match backend {
+            Backend::MySql => format!("{TRY}CREATE UNIQUE INDEX elager_fachraster_ix ON elager_fachraster (Kiste_ID)"),
+            _ => "CREATE UNIQUE INDEX IF NOT EXISTS elager_fachraster_ix ON elager_fachraster (Kiste_ID)".into(),
         },
     ]
 }
