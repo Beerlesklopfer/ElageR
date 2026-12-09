@@ -207,8 +207,9 @@
   // the preview whenever texts, sizes or the medium change; typing is let settle
   // for a moment, the server draws every page again
   let pseq = 0;
+  let previewError = $state(null); // the preview could not be drawn (kept apart from print errors)
   $effect(() => {
-    if (!geo || !across || mediumId == null) { shown = []; warning = null; return; }
+    if (!geo || !across || mediumId == null) { ++pseq; shown = []; warning = null; previewError = null; drawing = false; return; }
     const job = jobOf();
     const id = mediumId;
     const n = ++pseq;
@@ -220,11 +221,11 @@
         shown = r.seiten.map((p) => ({ w: p.width, h: p.height, png: p.png }));
         cellAt = r.at ?? [];
         warning = r.warnung ? t('kanban.too_small') : null;
-        error = null;
+        previewError = null;
       } catch (e) {
         if (n !== pseq) return;
         shown = [];
-        error = e.message;
+        previewError = e.message;
       } finally {
         if (n === pseq) drawing = false;
       }
@@ -308,6 +309,7 @@
       {#if mediumError}<p class="small bad">{mediumError}</p>{/if}
       {#if check}<p class="small" class:good={check.ok} class:bad={!check.ok}>{check.meldung}</p>{/if}
       {#if warning}<p class="small bad">{warning}</p>{/if}
+      {#if previewError}<p class="small bad">{previewError}</p>{/if}
 
       {#each fields as [k, l] (k)}
         <label>{l}<input type="text" bind:value={v[k]} /></label>

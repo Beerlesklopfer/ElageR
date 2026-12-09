@@ -293,7 +293,7 @@ pub fn router(state: Shared) -> Router {
         .route("/printers/status", post(printers_status))
         .route("/printers/check", post(printers_check))
         // several labels (compartments of a box) at up to 300 dpi: more than the 2 MB default
-        .route("/printers/print", post(printers_print).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)))
+        .route("/printers/print", post(printers_print))
         .route("/printers/{id}/area", get(printers_area))
         .route("/printers/media/{id}/area", get(medium_area))
         .route("/printers/media/{id}/preview", post(medium_preview))

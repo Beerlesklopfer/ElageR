@@ -64,7 +64,8 @@ pub struct Rect {
 pub struct Canvas {
     pub w: u32,
     pub h: u32,
-    ink: Vec<f32>,
+    /// 0 white … 255 black
+    ink: Vec<u8>,
     /// Ink colour of the next drawing: 1 black, 0 white
     color: f32,
     keep: Option<Rect>,
@@ -74,7 +75,7 @@ pub struct Canvas {
 impl Canvas {
     pub fn new(w: u32, h: u32) -> Canvas {
         let (w, h) = (w.max(1), h.max(1));
-        Canvas { w, h, ink: vec![0.0; (w * h) as usize], color: 1.0, keep: None, warn: None }
+        Canvas { w, h, ink: vec![0; (w * h) as usize], color: 1.0, keep: None, warn: None }
     }
 
     fn blend(&mut self, x: i64, y: i64, a: f32) {
@@ -83,7 +84,8 @@ impl Canvas {
         }
         let i = (y as u32 * self.w + x as u32) as usize;
         let a = a.min(1.0);
-        self.ink[i] = self.ink[i] * (1.0 - a) + self.color * a;
+        let old = self.ink[i] as f32 / 255.0;
+        self.ink[i] = ((old * (1.0 - a) + self.color * a) * 255.0).round() as u8;
     }
 
     /// Fills a rectangle; partly covered dots get their share (like a canvas).
@@ -210,7 +212,7 @@ impl Canvas {
 
     /// Black and white mask (threshold 50 %), with the barcode area and a warning.
     pub fn mask(&self) -> Mask {
-        Mask { w: self.w, h: self.h, m: self.ink.iter().map(|&a| u8::from(a > 0.5)).collect(), keep: self.keep, warn: self.warn }
+        Mask { w: self.w, h: self.h, m: self.ink.iter().map(|&a| u8::from(a > 127)).collect(), keep: self.keep, warn: self.warn }
     }
 
     /// Copies `src` turned a quarter clockwise into this canvas at (x, y).
@@ -309,25 +311,48 @@ pub fn draw_project(cv: &mut Canvas, dpi: u32, name: &str, subtitle: &str, versi
 pub struct Cell {
     #[serde(default, deserialize_with = "text_or_number")]
     pub nr: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_number")]
     pub text: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_u32")]
     pub col: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_u32")]
     pub row: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_u32")]
     pub w: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_u32")]
     pub h: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_bool")]
     pub blocked: bool,
 }
 
+/// A text that may come as null (empty), a number or a boolean (written out).
 fn text_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
-    Ok(match serde_json::Value::deserialize(d)? {
+    Ok(text_of(serde_json::Value::deserialize(d)?))
+}
+
+fn text_of(v: serde_json::Value) -> String {
+    match v {
         serde_json::Value::String(s) => s,
         serde_json::Value::Null => String::new(),
         v => v.to_string(),
+    }
+}
+
+/// A count that may come as null (0), a text or a fraction.
+fn lenient_u32<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => n.as_f64().map_or(0, |f| f.clamp(0.0, u32::MAX as f64) as u32),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().map_or(0, |f| f.clamp(0.0, u32::MAX as f64) as u32),
+        _ => 0,
+    })
+}
+
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(b) => b,
+        serde_json::Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        serde_json::Value::String(s) => matches!(s.trim(), "1" | "true" | "ja"),
+        _ => false,
     })
 }
 
@@ -400,7 +425,7 @@ pub fn draw_contents(cv: &mut Canvas, dpi: u32, title: &str, cols: u32, rows: u3
                 cv.line_clipped((x + d, y + chi), (x + d + chi, y), lw, (x, y, cwi, chi));
                 d += 14.0 * u;
             }
-            if !c.nr.is_empty() {
+            if !c.nr.is_empty() && c.nr != "0" {
                 let tw = Canvas::measure(&c.nr, Weight::Bold, nr_px);
                 cv.color = 0.0;
                 cv.fill_rect(x + 4.0 * u, y + 3.0 * u, tw + 4.0 * u, nr_px + 4.0 * u);
@@ -461,7 +486,9 @@ pub fn draw_fach(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64, dpi: u32, nr: 
     let mut px = fit_size(&[&all], Weight::Regular, tw, (ih * caps[0]).floor());
     let mut lines = vec![all];
     for parts in 2..=words.len().min(3) {
-        for cand in splits(&words, 0, parts) {
+        // many words: only the split with lines of about equal length
+        let cands = if words.len() > 12 { vec![balanced(&words, parts)] } else { splits(&words, 0, parts) };
+        for cand in cands {
             let refs: Vec<&str> = cand.iter().map(String::as_str).collect();
             let p = fit_size(&refs, Weight::Regular, tw, (ih * caps[parts - 1]).floor());
             if p > px {
@@ -475,6 +502,27 @@ pub fn draw_fach(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64, dpi: u32, nr: 
     for (k, l) in lines.iter().enumerate() {
         cv.text(l, Weight::Regular, px, left, y + h / 2.0 + (k as f64 - mid) * lh, Align::Left, Baseline::Middle);
     }
+}
+
+/// `words` split into `parts` lines of about the same number of characters.
+fn balanced(words: &[&str], parts: usize) -> Vec<String> {
+    let total: usize = words.iter().map(|w| w.chars().count() + 1).sum();
+    let mut out = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    let mut acc = 0;
+    for (i, w) in words.iter().enumerate() {
+        cur.push(w);
+        acc += w.chars().count() + 1;
+        let left = words.len() - i - 1;
+        if out.len() + 1 < parts && acc * parts >= total * (out.len() + 1) && left >= parts - out.len() - 1 {
+            out.push(cur.join(" "));
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur.join(" "));
+    }
+    out
 }
 
 /// All ways to split `words[from..]` into `parts` lines.
@@ -610,10 +658,8 @@ fn wrap(text: &str, weight: Weight, px: f64, max_w: f64) -> Vec<String> {
             line = word.to_string();
             while !fits(&line) && line.chars().count() > 1 {
                 let chars: Vec<char> = line.chars().collect();
-                let mut k = chars.len() - 1;
-                while k > 1 && !fits(&chars[..k].iter().collect::<String>()) {
-                    k -= 1;
-                }
+                // the longest head that fits (at least one character)
+                let k = longest(chars.len(), |k| fits(&chars[..k].iter().collect::<String>())).max(1);
                 lines.push(chars[..k].iter().collect());
                 line = chars[k..].iter().collect();
             }
@@ -631,16 +677,38 @@ fn cut(text: &str, weight: Weight, px: f64, max_w: f64) -> String {
         return text.to_string();
     }
     let chars: Vec<char> = text.chars().collect();
-    let mut k = chars.len();
-    while k > 1 && Canvas::measure(&format!("{}…", chars[..k].iter().collect::<String>()), weight, px) > max_w {
-        k -= 1;
-    }
+    let k = longest(chars.len(), |k| Canvas::measure(&format!("{}…", chars[..k].iter().collect::<String>()), weight, px) <= max_w).max(1);
     format!("{}…", chars[..k].iter().collect::<String>())
 }
 
+/// The largest k in 0..n for which `ok(k)` holds (ok grows false with k), by
+/// halving: text widths grow with every character.
+fn longest(n: usize, ok: impl Fn(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if ok(mid) { lo = mid } else { hi = mid - 1 }
+    }
+    lo
+}
+
 /// A line of a Kanban card: label, value and the short label used on the card.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct KanbanRow(pub String, pub String, #[serde(default)] pub Option<String>);
+#[derive(Debug, Clone, Serialize)]
+pub struct KanbanRow(pub String, pub String, pub Option<String>);
+
+impl<'de> Deserialize<'de> for KanbanRow {
+    /// [label, value, short?]: values may be numbers or null (an AI writes
+    /// quantities as numbers)
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let v = Vec::<serde_json::Value>::deserialize(d)?;
+        if v.len() < 2 || v.len() > 3 {
+            return Err(serde::de::Error::custom("Kanban-Zeile: [Beschriftung, Wert] oder [Beschriftung, Wert, Kurzform]"));
+        }
+        let mut it = v.into_iter().map(text_of);
+        let (l, val) = (it.next().unwrap_or_default(), it.next().unwrap_or_default());
+        Ok(KanbanRow(l, val, it.next().filter(|s| !s.is_empty())))
+    }
+}
 
 /// Kanban card of a variant: part (bold), then label: value lines in 8 pt, the
 /// note wrapped into what room is left, and at the bottom the Code 128 of
@@ -703,8 +771,11 @@ pub fn draw_kanban(cv: &mut Canvas, dpi: u32, title: &str, rows: &[KanbanRow], n
             }
             i = k;
         }
-        if bx >= 0.0 && y_bar >= 0.0 {
-            cv.keep = Some(Rect { x: bx as u32, y: y_bar as u32, w: bw.max(0) as u32, h: bar_h as u32 });
+        // the bars' area clamped to the card: they must not be thinned again
+        let (kx, ky) = (bx.max(0.0), y_bar.max(0.0));
+        let (kx1, ky1) = ((bx + bw as f64).min(w), (y_bar + bar_h).min(h));
+        if kx1 > kx && ky1 > ky {
+            cv.keep = Some(Rect { x: kx as u32, y: ky as u32, w: (kx1 - kx) as u32, h: (ky1 - ky) as u32 });
         }
         bottom = y_bar - (6.0 * u).round();
     }
@@ -901,37 +972,37 @@ impl Mask {
 #[serde(tag = "art", rename_all = "lowercase")]
 pub enum Layout {
     Kiste {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "text_or_number")]
         title: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "text_or_number")]
         subtitle: String,
     },
     Inhalt {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "text_or_number")]
         title: String,
-        #[serde(default = "two")]
+        #[serde(default = "two", deserialize_with = "lenient_u32")]
         cols: u32,
-        #[serde(default = "four")]
+        #[serde(default = "four", deserialize_with = "lenient_u32")]
         rows: u32,
         #[serde(default)]
         cells: Vec<Cell>,
     },
     Projekt {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "text_or_number")]
         name: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "text_or_number")]
         subtitle: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "text_or_number")]
         version: String,
     },
     Kanban {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "text_or_number")]
         title: String,
         #[serde(default)]
         rows: Vec<KanbanRow>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "text_or_number")]
         note: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "text_or_number")]
         code: String,
     },
     Fach {
@@ -942,10 +1013,17 @@ pub enum Layout {
         #[serde(default)]
         fh: Option<f64>,
         /// Endless QL: fields across the tape, text turned
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_bool")]
         turn: bool,
     },
 }
+
+/// Columns and rows of a contents list at most
+const MAX_GRID: u32 = 50;
+/// Labels of one job at most
+pub const MAX_LABELS: usize = 500;
+/// Characters of a text on a label at most
+const MAX_TEXT: usize = 300;
 
 fn two() -> u32 {
     2
@@ -955,6 +1033,72 @@ fn four() -> u32 {
 }
 
 impl Layout {
+    /// Refuses what would take unbounded time or memory to draw, and shortens
+    /// texts to what a label can show.
+    pub fn bounded(&mut self) -> Result<()> {
+        fn clip(s: &mut String, max: usize) {
+            if s.chars().count() > max {
+                *s = s.chars().take(max).collect();
+            }
+        }
+        match self {
+            Layout::Kiste { title, subtitle } => {
+                clip(title, 200);
+                clip(subtitle, 200);
+            }
+            Layout::Projekt { name, subtitle, version } => {
+                clip(name, 200);
+                clip(subtitle, 200);
+                clip(version, 100);
+            }
+            Layout::Inhalt { title, cols, rows, cells } => {
+                if *cols == 0 || *rows == 0 || *cols > MAX_GRID || *rows > MAX_GRID {
+                    return Err(anyhow!("Inhaltsliste: Spalten und Zeilen zwischen 1 und {MAX_GRID}"));
+                }
+                if cells.len() > (MAX_GRID * MAX_GRID) as usize {
+                    return Err(anyhow!("Inhaltsliste: höchstens {} Fächer", MAX_GRID * MAX_GRID));
+                }
+                clip(title, 200);
+                for c in cells.iter_mut() {
+                    clip(&mut c.nr, 10);
+                    clip(&mut c.text, MAX_TEXT);
+                    // a span reaching past the grid is cut at its edge
+                    c.col = c.col.min(*cols);
+                    c.row = c.row.min(*rows);
+                    c.w = c.w.min(*cols);
+                    c.h = c.h.min(*rows);
+                }
+            }
+            Layout::Kanban { title, rows, note, code } => {
+                if rows.len() > 30 {
+                    return Err(anyhow!("Kanban-Karte: höchstens 30 Zeilen"));
+                }
+                clip(title, 200);
+                clip(note, 1000);
+                if code.chars().count() > 80 {
+                    return Err(anyhow!("Barcode: höchstens 80 Zeichen"));
+                }
+                for r in rows.iter_mut() {
+                    clip(&mut r.0, 40);
+                    clip(&mut r.1, MAX_TEXT);
+                    if let Some(s) = r.2.as_mut() {
+                        clip(s, 20);
+                    }
+                }
+            }
+            Layout::Fach { cells, .. } => {
+                if cells.len() > MAX_LABELS {
+                    return Err(anyhow!("Höchstens {MAX_LABELS} Fachetiketten in einem Auftrag"));
+                }
+                for c in cells.iter_mut() {
+                    clip(&mut c.nr, 10);
+                    clip(&mut c.text, MAX_TEXT);
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub fn art(&self) -> &'static str {
         match self {
@@ -1017,9 +1161,12 @@ pub fn default_length(layout: &Layout) -> f64 {
 /// on this medium (see printers::dense_print): the pages are sent thinner by as
 /// much.
 pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
-    if g.dots == 0 || g.dpi == 0 {
-        return Err(anyhow!("Medium ohne Druckfläche"));
+    if g.dots == 0 || g.dpi == 0 || g.dots > 4000 || g.dpi > 600 {
+        return Err(anyhow!("Medium ohne gültige Druckfläche"));
     }
+    let mut job = job.clone();
+    job.layout.bounded()?;
+    let job = &job;
     let pt = g.serie.eq_ignore_ascii_case("PT");
     let across = g.dots;
     let along = g.length.unwrap_or_else(|| dots(job.laenge.unwrap_or_else(|| default_length(&job.layout)).clamp(13.0, 300.0), g.dpi));
@@ -1122,6 +1269,32 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].2, None);
         assert_eq!(rows[1].2.as_deref(), Some("Var."));
+    }
+
+    #[test]
+    fn nulls_numbers_and_limits() {
+        // null texts, numbers as values: taken as text
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "projekt", "name": null, "version": 2})).unwrap();
+        let Layout::Projekt { name, version, .. } = &job.layout else { panic!() };
+        assert_eq!((name.as_str(), version.as_str()), ("", "2"));
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "kanban", "rows": [["Min.", 10, "M"], ["Best.", null]]})).unwrap();
+        let Layout::Kanban { rows, .. } = &job.layout else { panic!() };
+        assert_eq!((rows[0].1.as_str(), rows[1].1.as_str()), ("10", ""));
+        let g = Geometry { serie: "QL", dots: 696, length: None, dpi: 300 };
+        // huge grids and jobs are refused before drawing
+        let big: Job = serde_json::from_value(serde_json::json!({"art": "inhalt", "cols": 70000, "rows": 70000})).unwrap();
+        assert!(render(&big, g, 0).is_err());
+        let cells: Vec<serde_json::Value> = (0..MAX_LABELS + 1).map(|i| serde_json::json!({"nr": i, "text": "x"})).collect();
+        let many: Job = serde_json::from_value(serde_json::json!({"art": "fach", "cells": cells})).unwrap();
+        assert!(render(&many, g, 0).is_err());
+        // long texts without spaces are cut and drawn quickly
+        let t0 = std::time::Instant::now();
+        let long: Job = serde_json::from_value(serde_json::json!({"art": "kanban", "title": "T".repeat(3000), "note": "x".repeat(5000), "code": "EL-V1"})).unwrap();
+        render(&long, g, 2).unwrap();
+        let words = vec!["Wort"; 300].join(" ");
+        let fach: Job = serde_json::from_value(serde_json::json!({"art": "fach", "cells": [{"nr": 1, "text": words}]})).unwrap();
+        render(&fach, g, 0).unwrap();
+        assert!(t0.elapsed() < std::time::Duration::from_secs(20), "{:?}", t0.elapsed());
     }
 
     #[test]

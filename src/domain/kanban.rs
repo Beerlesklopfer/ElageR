@@ -88,7 +88,15 @@ async fn setup(db: &Db, variant_id: i64, printer: Option<i64>, medium: Option<i6
         job.laenge = l.float("hoehe").filter(|h| *h > 0.0);
     }
     let saved = label.as_ref().and_then(|l| l.int("medium_id"));
-    let printers: Vec<Row> = super::printers::printers(db).await?.into_iter().filter(|p| p.int("aktiv") != Some(0)).collect();
+    let all = super::printers::printers(db).await?;
+    if let Some(p) = printer {
+        match all.iter().find(|r| r.int("id") == Some(p)) {
+            None => return Err(super::not_found(format!("Drucker #{p} nicht gefunden"))),
+            Some(r) if r.int("aktiv") == Some(0) => return Err(invalid(format!("Drucker {} ist abgeschaltet (Einstellungen)", r.text("bezeichnung").unwrap_or_default()))),
+            _ => {}
+        }
+    }
+    let printers: Vec<Row> = all.into_iter().filter(|p| p.int("aktiv") != Some(0)).collect();
     let drucker_id = match printer {
         Some(p) => p,
         None => printers
@@ -99,7 +107,10 @@ async fn setup(db: &Db, variant_id: i64, printer: Option<i64>, medium: Option<i6
             .and_then(|p| p.int("id"))
             .ok_or_else(|| invalid("Kein Drucker eingerichtet"))?,
     };
-    let medium_id = medium.or(saved).or_else(|| printers.iter().find(|p| p.int("id") == Some(drucker_id)).and_then(|p| p.int("medium_id")));
+    // the saved medium only on a printer that holds it (or has none set up)
+    let own = printers.iter().find(|p| p.int("id") == Some(drucker_id)).and_then(|p| p.int("medium_id"));
+    let saved = saved.filter(|m| printer.is_none() || own.is_none() || own == Some(*m));
+    let medium_id = medium.or(saved).or(own);
     Ok(Setup { drucker_id, medium_id })
 }
 

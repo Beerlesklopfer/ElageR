@@ -1426,8 +1426,7 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
     let level = dense_print(&check.erwartet);
     // laid out for the medium loaded (checked above to be the one needed)
-    let r = super::render::render(&req.etikett, super::render::Geometry { serie: &s.serie, dots: g.dots, length: g.length, dpi: g.dpi }, level.saturating_sub(1))
-        .map_err(|e| invalid(format!("{e:#}")))?;
+    let r = render_blocking(req.etikett.clone(), s.serie.clone(), g.dots, g.length, g.dpi, level.saturating_sub(1)).await?;
     let warnung = r.warn.map(warning_text);
     let imgs = r.send.iter().map(|m| raster::Bitmap::new(m.w, m.h, m.bits()).map_err(|e| invalid(format!("{e:#}")))).collect::<Result<Vec<_>>>()?;
     if imgs.is_empty() {
@@ -1453,6 +1452,14 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     let total = imgs.len() * copies as usize;
     let what = if total == 1 { "1 Etikett".to_string() } else { format!("{total} Etiketten") };
     Ok(PrintReport { meldung: format!("{what} an {name} gesendet"), warnung, kopien: copies, bytes })
+}
+
+/// Draws a label on a blocking thread: large jobs take a while and must not
+/// stall the server.
+async fn render_blocking(job: super::render::Job, serie: String, dots: u32, length: Option<u32>, dpi: u32, spread: u32) -> Result<super::render::Rendered> {
+    tokio::task::spawn_blocking(move || super::render::render(&job, super::render::Geometry { serie: &serie, dots, length, dpi }, spread))
+        .await?
+        .map_err(|e| invalid(format!("{e:#}")))
 }
 
 fn warning_text(w: &str) -> String {
@@ -1489,15 +1496,21 @@ pub async fn preview(db: &Db, medium_id: i64, job: &super::render::Job) -> Resul
     let area = medium_area(db, medium_id).await?;
     let m = crate::db::crud::get(db, "elager_medium", medium_id).await?.ok_or_else(|| super::not_found(format!("Medium #{medium_id} nicht gefunden")))?;
     let spread = dense_print(&m).saturating_sub(1);
-    let g = super::render::Geometry { serie: &area.serie, dots: area.dots, length: area.length, dpi: area.dpi };
-    let r = super::render::render(job, g, spread).map_err(|e| invalid(format!("{e:#}")))?;
-    let seiten = r
-        .shown
-        .iter()
-        .map(|m| Ok(PreviewPage { width: m.w, height: m.h, png: base64::engine::general_purpose::STANDARD.encode(m.png()?) }))
-        .collect::<Result<Vec<_>>>()?;
-    let laenge = area.length.unwrap_or_else(|| super::render::dots(job.laenge.unwrap_or_else(|| super::render::default_length(&job.layout)).clamp(13.0, 300.0), area.dpi));
-    Ok(Preview { seiten, at: r.at, warnung: r.warn.map(warning_text), dpi: area.dpi, dots: area.dots, laenge })
+    let mut r = render_blocking(job.clone(), area.serie.clone(), area.dots, area.length, area.dpi, spread).await?;
+    let (at, warn) = (std::mem::take(&mut r.at), r.warn);
+    let pt = area.serie == "PT";
+    let (seiten, laenge) = tokio::task::spawn_blocking(move || -> Result<(Vec<PreviewPage>, u32)> {
+        let seiten = r
+            .shown
+            .iter()
+            .map(|m| Ok(PreviewPage { width: m.w, height: m.h, png: base64::engine::general_purpose::STANDARD.encode(m.png()?) }))
+            .collect::<Result<Vec<_>>>()?;
+        // along the tape: the longest page (PT pages run across the screen)
+        let laenge = r.shown.iter().map(|m| if pt { m.w } else { m.h }).max().unwrap_or(0);
+        Ok((seiten, laenge))
+    })
+    .await??;
+    Ok(Preview { seiten, at, warnung: warn.map(warning_text), dpi: area.dpi, dots: area.dots, laenge })
 }
 
 #[cfg(test)]
