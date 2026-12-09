@@ -20,14 +20,16 @@
 //!   eines Projekts (Projekt, Gerät) mit ihrem Medium; vor dem Druck prüft
 //!   ElageR, ob es eingelegt ist
 //! * `elager_fachraster` – (ab v6) Fachraster einer Kiste (1:1): gesperrte,
-//!   verbundene und vorne/hinten geteilte Fächer
+//!   verbundene und vorne/hinten geteilte Fächer; ab v7 auch ihre Kistenart
+//! * `elager_kistenart` – (ab v7) Kistenarten (z. B. WORKZONE-Koffer) mit
+//!   Fächern und Innenmaß des Deckels, für die Inhaltsliste in echter Größe
 //! * `elager_temp`    – Upgrade-Marker (siehe `db::guard`)
 //!
 //! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
 //! als Eindeutigkeit (alle Datenbanken gleich) und ein Trigger auf
 //! `bauteilvariante`, der beim Löschen einer Variante (auch durch EleLa) ihre
 //! Zuordnungen entfernt; v4 die Tabellen für den Etikettendruck; v5 die
-//! Druckeinstellung `Kraeftig` am Medium; v6 `elager_fachraster`. Eine ältere Datenbank wird beim Start (nicht
+//! Druckeinstellung `Kraeftig` am Medium; v6 `elager_fachraster`; v7 `elager_kistenart`. Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -38,7 +40,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 6;
+pub const DDL_VERSION: i64 = 7;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -138,13 +140,14 @@ pub async fn install(db: &Db) -> Result<usize> {
     db.reload_schema().await?;
     upgrade(db)
         .await
-        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad, Etikettendruck und Fachraster) ist fehlgeschlagen")))?;
+        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad, Etikettendruck, Fachraster und Kistenarten) ist fehlgeschlagen")))?;
     Ok(tables.len())
 }
 
 /// Raises an installed older extension to [`DDL_VERSION`] (v1 → v2: table
 /// `elager_cad` with its triggers; v2 → v3: `path_hash`, cleanup trigger; v3 → v4:
-/// the label tables; v4 → v5: `elager_medium.Kraeftig`; v5 → v6: `elager_fachraster`). Does nothing in read-only mode or without
+/// the label tables; v4 → v5: `elager_medium.Kraeftig`; v5 → v6: `elager_fachraster`;
+/// v6 → v7: `elager_kistenart`, `elager_fachraster.Kistenart_ID`). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -343,8 +346,13 @@ pub fn label_statements(backend: Backend) -> Vec<String> {
 /// box's IDGUID: a row left behind by a box deleted elsewhere never shows up at
 /// a new box with the same ID). Gesperrt: blocked compartment numbers ("44 45
 /// 46"); Verbunden: joins as top left-bottom right ("3-4 11-13"); Geteilt:
-/// compartments split front/back ("15 16"). See `domain::fachraster`. Removed
-/// with its box. Like the label tables without stamp/audit triggers.
+/// compartments split front/back ("15 16"); Kistenart_ID (v7): the box's kind
+/// (`elager_kistenart`). See `domain::fachraster`. Removed with its box.
+///
+/// `elager_kistenart` (v7): kinds of boxes with their compartments (Spalten ×
+/// Zeilen) and the inner size of the lid in mm (Deckel_Breite × Deckel_Hoehe),
+/// for the contents list printed at real size. Like the label tables without
+/// stamp/audit triggers.
 pub fn raster_statements(backend: Backend) -> Vec<String> {
     let (id, real, ts) = match backend {
         Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME"),
@@ -361,6 +369,15 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
             Backend::MySql => format!("{TRY}CREATE UNIQUE INDEX elager_fachraster_ix ON elager_fachraster (Kiste_ID)"),
             _ => "CREATE UNIQUE INDEX IF NOT EXISTS elager_fachraster_ix ON elager_fachraster (Kiste_ID)".into(),
         },
+        // v7: the box's kind on a v6 table (fails harmlessly where the column exists)
+        match backend {
+            Backend::Postgres => "ALTER TABLE elager_fachraster ADD COLUMN IF NOT EXISTS Kistenart_ID INTEGER".into(),
+            _ => format!("{TRY}ALTER TABLE elager_fachraster ADD COLUMN Kistenart_ID INTEGER"),
+        },
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_kistenart ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
+             Bezeichnung VARCHAR(100) NOT NULL, Spalten INTEGER, Zeilen INTEGER, Deckel_Breite {real}, Deckel_Hoehe {real}, Info VARCHAR(255)){cs}"
+        ),
     ]
 }
 

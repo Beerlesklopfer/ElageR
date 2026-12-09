@@ -5,6 +5,7 @@
 //! ausschließlich diese Funktionen auf – es gibt nur eine Wahrheit.
 
 pub mod bommatch;
+pub mod boxlabel;
 pub mod cadfiles;
 pub mod codes;
 pub mod ecad;
@@ -20,6 +21,7 @@ pub mod render;
 pub mod projects;
 pub mod revisions;
 pub mod search;
+pub mod sheet;
 pub mod stock;
 
 use crate::db::{Row, Value};

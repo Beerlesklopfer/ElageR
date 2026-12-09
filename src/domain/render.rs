@@ -603,9 +603,10 @@ pub struct At {
 /// The pages of a compartment label job in display orientation (PT pages run
 /// along the tape). PT and die-cut media: one label per page. Endless QL: the
 /// fields as a grid to cut out (`turn`: fields across the tape, text turned),
-/// pages of at most 300 mm.
+/// pages of at most `page_len` dots (300 mm on tape, the printable height on a
+/// sheet).
 #[allow(clippy::too_many_arguments)]
-pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: Option<u32>, fw: f64, fh: f64, turn: bool, outline: bool) -> Result<(Vec<Canvas>, Vec<At>)> {
+pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: Option<u32>, fw: f64, fh: f64, turn: bool, outline: bool, page_len: u32) -> Result<(Vec<Canvas>, Vec<At>)> {
     let mut pages = Vec::new();
     let mut at = Vec::new();
     let fw_d = dots(fw, dpi);
@@ -640,7 +641,7 @@ pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: O
     let cell_a = across.min(if turn { fh_d } else { fw_d }).max(1);
     let cell_l = (if turn { fw_d } else { fh_d }).max(1);
     let cols = (across / cell_a).max(1);
-    let per_page = (cols * (dots(300.0, dpi) / cell_l).max(1)) as usize;
+    let per_page = (cols * (page_len / cell_l).max(1)) as usize;
     let x0 = across.saturating_sub(cols * cell_a) / 2;
     too_big(cells.chunks(per_page).map(|part| across as u64 * dots(13.0, dpi).max((part.len() as u32).div_ceil(cols) * cell_l) as u64).sum())?;
     for part in cells.chunks(per_page) {
@@ -1078,7 +1079,7 @@ pub enum Layout {
 }
 
 /// Columns and rows of a contents list at most
-const MAX_GRID: u32 = 50;
+pub const MAX_GRID: u32 = 50;
 /// Dots of all pages of one job together at most: about 7 m of 62 mm tape or
 /// 250 die-cut 62 × 29 mm labels at 300 dpi (a few bytes per dot while drawing)
 const MAX_AREA: u64 = 60_000_000;
@@ -1161,7 +1162,6 @@ impl Layout {
         Ok(())
     }
 
-    #[cfg(test)]
     pub fn art(&self) -> &'static str {
         match self {
             Layout::Kiste { .. } => "kiste",
@@ -1189,7 +1189,20 @@ pub struct Job {
     /// card lies with its long side level, the others across
     #[serde(default, deserialize_with = "lenient_opt_text")]
     pub ausrichtung: Option<String>,
+    /// On a sheet of paper (office printer): the label's width and height in
+    /// mm, e.g. the lid of a box; the height falls back to `laenge`
+    #[serde(default, deserialize_with = "lenient_mm")]
+    pub breite: Option<f64>,
+    #[serde(default, deserialize_with = "lenient_mm")]
+    pub hoehe: Option<f64>,
 }
+
+/// Labels drawn at a time at most: a large job takes a few hundred MB while it
+/// is drawn.
+pub static DRAWING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// The series of a sheet of paper on an office printer (see crate::domain::sheet).
+pub const SHEET: &str = "A4";
 
 /// Where the label is printed: series, printable dots across, die-cut length, resolution.
 #[derive(Debug, Clone, Copy)]
@@ -1235,11 +1248,13 @@ pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
     let outline = job.umriss.unwrap_or(!matches!(job.layout, Layout::Projekt { .. }));
     let (canvases, at, turn_card) = match &job.layout {
         Layout::Fach { cells, fw, fh, turn } => {
-            let (p, at) = fach_pages(cells, across, g.dpi, pt, g.length, fw.unwrap_or(27.0).clamp(5.0, 300.0), fh.unwrap_or(12.0).clamp(5.0, 300.0), *turn && !pt && g.length.is_none(), outline)?;
+            let (p, at) = fach_pages(cells, across, g.dpi, pt, g.length, fw.unwrap_or(27.0).clamp(5.0, 300.0), fh.unwrap_or(12.0).clamp(5.0, 300.0), *turn && !pt && g.length.is_none(), outline, dots(300.0, g.dpi))?;
             (p, at, false)
         }
         layout => {
             let along_text = match job.ausrichtung.as_deref() {
+                // on a sheet the label lies as given (crate::domain::sheet turns it to fit)
+                _ if g.serie == SHEET => false,
                 Some("laengs") => true,
                 Some("quer") => false,
                 _ => matches!(layout, Layout::Kanban { .. }) && along > across,

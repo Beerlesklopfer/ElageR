@@ -18,6 +18,8 @@
 //! * `netz`: `host` or `host:port` (raw port 9100). The status comes by SNMP
 //!   (Brother OID `1.3.6.1.4.1.2435.3.3.9.1.6.1.0` holds the same 32 bytes);
 //!   older models (QL-7xx) do not answer the status request on port 9100.
+//! * `cups`: the name of a CUPS queue: an office printer, labels on sheets of
+//!   paper (see `super::sheet`)
 
 pub mod raster;
 
@@ -648,7 +650,7 @@ pub struct Found {
     /// Model as the interface names it (USB product, mDNS), if any
     pub modell: Option<String>,
     pub serie: Option<String>,
-    /// Where it was found: "USB", "USB (Druckertreiber)", "seriell", "Netz (mDNS)"
+    /// Where it was found: "USB", "USB (Druckertreiber)", "seriell", "Netz (mDNS)", "CUPS"
     pub quelle: String,
     /// Already set up in elager_drucker (its ID)
     pub drucker_id: Option<i64>,
@@ -763,6 +765,14 @@ fn find_network(wait: Duration) -> Vec<Found> {
     out
 }
 
+/// CUPS: the queues of office printers (labels on sheets of paper).
+fn find_cups() -> Vec<Found> {
+    super::sheet::queues()
+        .into_iter()
+        .map(|q| Found { anschluss: super::sheet::CUPS.into(), adresse: q, modell: None, serie: Some(super::render::SHEET.into()), quelle: "CUPS".into(), drucker_id: None })
+        .collect()
+}
+
 /// Searches all interfaces (blocking, about `wait` long for the network) and
 /// marks what is already set up.
 pub async fn discover(db: &Db, wait: Duration) -> Result<Vec<Found>> {
@@ -770,6 +780,7 @@ pub async fn discover(db: &Db, wait: Duration) -> Result<Vec<Found>> {
         let net = std::thread::spawn(move || find_network(wait));
         let mut v = find_usb();
         v.extend(find_serial());
+        v.extend(find_cups());
         v.extend(net.join().unwrap_or_default());
         v
     })
@@ -909,8 +920,8 @@ pub fn parse_media_csv(csv: &str) -> Result<Vec<crate::db::crud::Data>> {
                         _ => return Err(invalid(format!("Zeile {row}: {h} „{v}“ ist nicht 0 oder 1"))),
                     }),
                     "serie" => match v.to_uppercase().as_str() {
-                        s @ ("QL" | "PT") => Value::Text(s.into()),
-                        _ => return Err(invalid(format!("Zeile {row}: Serie „{v}“ (QL oder PT)"))),
+                        s @ ("QL" | "PT" | "A4") => Value::Text(s.into()),
+                        _ => return Err(invalid(format!("Zeile {row}: Serie „{v}“ (QL, PT oder A4 für Papier)"))),
                     },
                     _ => {
                         // the column sizes of elager_medium: the dry run must refuse what the import would
@@ -978,6 +989,10 @@ pub struct StatusReport {
 }
 
 pub async fn status(db: &Db, anschluss: &str, adresse: &str) -> Result<StatusReport> {
+    if anschluss.trim().eq_ignore_ascii_case(super::sheet::CUPS) {
+        let (_, meldung) = super::sheet::queue_state(adresse).await;
+        return Err(invalid(format!("{meldung} – ein Bürodrucker meldet kein eingelegtes Medium")));
+    }
     // raw port: for printers set up, or when the port is written out
     // raw port 9100: only for printers set up (a written-out other port only for a
     // free connection, which the callers allow only locally or with a token)
@@ -1356,8 +1371,9 @@ pub struct PrintArea {
     pub dots: u32,
     pub length: Option<u32>,
     pub dpi: u32,
-    pub breite: u8,
-    pub laenge: u8,
+    /// Medium width and length in mm (a sheet of paper is wider than any tape)
+    pub breite: u16,
+    pub laenge: u16,
 }
 
 pub fn area_of(s: &Status) -> Result<PrintArea> {
@@ -1366,7 +1382,7 @@ pub fn area_of(s: &Status) -> Result<PrintArea> {
 
 fn area_for(serie: &str, breite: f64, laenge: f64) -> Result<PrintArea> {
     let g = raster::geometry(serie, breite, laenge).map_err(|e| invalid(format!("{e:#}")))?;
-    Ok(PrintArea { serie: serie.to_string(), dots: g.dots, length: g.length, dpi: g.dpi, breite: g.width_mm, laenge: g.length_mm })
+    Ok(PrintArea { serie: serie.to_string(), dots: g.dots, length: g.length, dpi: g.dpi, breite: g.width_mm.into(), laenge: g.length_mm.into() })
 }
 
 /// The print area of a medium from the table (series, width, length), so a
@@ -1374,6 +1390,11 @@ fn area_for(serie: &str, breite: f64, laenge: f64) -> Result<PrintArea> {
 pub async fn medium_area(db: &Db, id: i64) -> Result<PrintArea> {
     need_tables(db).await?;
     let m = crate::db::crud::get(db, "elager_medium", id).await?.ok_or_else(|| super::not_found(format!("Medium #{id} nicht gefunden")))?;
+    if let Some(p) = super::sheet::paper_of(&m) {
+        use super::render::dots;
+        let dpi = super::sheet::DPI;
+        return Ok(PrintArea { serie: super::render::SHEET.into(), dots: dots(p.w, dpi), length: Some(dots(p.h, dpi)), dpi, breite: p.w.round() as u16, laenge: p.h.round() as u16 });
+    }
     let serie = text(&m, "serie").unwrap_or_default().to_uppercase();
     let num = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0);
     if num("breite") <= 0.0 {
@@ -1389,6 +1410,10 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     let p = crate::db::crud::get(db, "elager_drucker", req.drucker_id)
         .await?
         .ok_or_else(|| super::not_found(format!("Drucker #{} nicht gefunden", req.drucker_id)))?;
+    // an office printer: on a sheet of paper, through CUPS
+    if super::sheet::is_sheet_printer(&p) {
+        return super::sheet::print(db, &p, req).await;
+    }
     let medium_id = match (req.medium_id, &req.tabelle) {
         (Some(m), _) => Some(m),
         (None, Some(_)) => None,
@@ -1457,12 +1482,13 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
 /// Draws a label on a blocking thread: large jobs take a while and must not
 /// stall the server.
 async fn render_blocking(job: super::render::Job, serie: String, dots: u32, length: Option<u32>, dpi: u32, spread: u32) -> Result<super::render::Rendered> {
+    let _permit = super::render::DRAWING.acquire().await?;
     tokio::task::spawn_blocking(move || super::render::render(&job, super::render::Geometry { serie: &serie, dots, length, dpi }, spread))
         .await?
         .map_err(|e| invalid(format!("{e:#}")))
 }
 
-fn warning_text(w: &str) -> String {
+pub(crate) fn warning_text(w: &str) -> String {
     match w {
         "barcode" => "Die Karte ist für Text und Barcode zu klein: Barcode ohne ausreichende Ruhezone oder Zeilen weggelassen – längeres oder breiteres Medium wählen".into(),
         w => w.into(),
@@ -1490,11 +1516,27 @@ pub struct Preview {
     pub laenge: u32,
 }
 
+/// The preview on a printer: an office printer draws sheets (its medium's
+/// paper, else A4), a label printer the medium given or its own.
+pub async fn preview_on(db: &Db, printer_id: i64, medium_id: Option<i64>, job: &super::render::Job) -> Result<Preview> {
+    need_tables(db).await?;
+    let p = crate::db::crud::get(db, "elager_drucker", printer_id).await?.ok_or_else(|| super::not_found(format!("Drucker #{printer_id} nicht gefunden")))?;
+    let medium = medium_id.or_else(|| p.get("medium_id").and_then(Value::as_i64));
+    if super::sheet::is_sheet_printer(&p) {
+        return super::sheet::preview(db, medium, job).await;
+    }
+    preview(db, medium.ok_or_else(|| invalid("Welches Medium? medium_id angeben oder dem Drucker ein Medium zuordnen"))?, job).await
+}
+
 /// Draws a label for a medium without printing (the preview of the print dialog).
 pub async fn preview(db: &Db, medium_id: i64, job: &super::render::Job) -> Result<Preview> {
     use base64::Engine;
-    let area = medium_area(db, medium_id).await?;
+    need_tables(db).await?;
     let m = crate::db::crud::get(db, "elager_medium", medium_id).await?.ok_or_else(|| super::not_found(format!("Medium #{medium_id} nicht gefunden")))?;
+    if super::sheet::paper_of(&m).is_some() {
+        return super::sheet::preview(db, Some(medium_id), job).await;
+    }
+    let area = medium_area(db, medium_id).await?;
     let spread = dense_print(&m).saturating_sub(1);
     let mut r = render_blocking(job.clone(), area.serie.clone(), area.dots, area.length, area.dpi, spread).await?;
     let (at, warn) = (std::mem::take(&mut r.at), r.warn);

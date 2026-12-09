@@ -594,6 +594,14 @@ fn mcp_reports_the_real_start_error() {
 
 // --- protection of the ElageR extension: version check and upgrade marker ---
 
+/// The extension version this build installs, read from its source so the
+/// tests follow every new version.
+fn ddl() -> i64 {
+    let src = include_str!("../src/db/ddl.rs");
+    let line = src.lines().find(|l| l.starts_with("pub const DDL_VERSION")).expect("DDL_VERSION");
+    line.rsplit('=').next().unwrap().trim().trim_end_matches(';').parse().unwrap()
+}
+
 /// Runs SQL directly on a test database (SQLite file or the disposable
 /// PostgreSQL); returns the first column of the last statement as text.
 fn sql(url: &str, stmts: &[&str]) -> Vec<String> {
@@ -705,9 +713,9 @@ fn wait_until(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
 fn check_newer_extension_refused(env: &Env, db: &str, port: u16) {
     install(env, db);
     let me = env!("CARGO_PKG_VERSION");
-    assert_eq!(meta(db, "elager_version"), Some(format!("4|{me}")));
+    assert_eq!(meta(db, "elager_version"), Some(format!("{}|{me}", ddl())));
     sql(db, &["UPDATE elager_meta SET val = 99 WHERE name = 'ddl_version'", "UPDATE elager_meta SET txt = '9.9.9' WHERE name = 'elager_version'"]);
-    let expect = format!("Die Datenbank hat ElageR-Schema v99 (zuletzt aktualisiert von ElageR 9.9.9), diese ElageR-Version ({me}) kennt nur bis v4 – bitte ElageR aktualisieren.");
+    let expect = format!("Die Datenbank hat ElageR-Schema v99 (zuletzt aktualisiert von ElageR 9.9.9), diese ElageR-Version ({me}) kennt nur bis v{} – bitte ElageR aktualisieren.", ddl());
     let bind = format!("127.0.0.1:{port}");
     let o = env.cmd().args(["serve", "-f", "--db", db, "--bind", &bind]).output().unwrap();
     assert!(!o.status.success() && text(&o).contains(&expect), "{}", text(&o));
@@ -721,7 +729,7 @@ fn check_newer_extension_refused(env: &Env, db: &str, port: u16) {
     // the proxy starts a server, which refuses: the client gets the real reason
     let log = env.path("mcp-newer.log");
     let o = env.cmd().args(["--mcp", "--db", db, "--bind", &bind, "--log", log.to_str().unwrap()]).stdin(Stdio::null()).output().unwrap();
-    assert!(!o.status.success() && text(&o).contains("kennt nur bis v4"), "{}", text(&o));
+    assert!(!o.status.success() && text(&o).contains(&format!("kennt nur bis v{}", ddl())), "{}", text(&o));
     let o = env.cmd().args(["db", "info", "--db", db]).output().unwrap();
     assert!(o.status.success() && text(&o).contains("v99 installiert"), "{}", text(&o));
     // nothing was touched
@@ -860,7 +868,7 @@ fn check_uninstall_marker(env: &Env, db: &str, port: u16) {
 }
 
 fn upgraded(s: &Server) -> bool {
-    s.log().contains("v1 → v4 aktualisiert")
+    s.log().contains(&format!("v1 → v{} aktualisiert", ddl()))
 }
 
 /// Two ElageR on the same database that do not see each other (other run and
@@ -889,12 +897,12 @@ fn check_concurrent_starts(db: &str, ports: [u16; 2]) {
     sb.wait_log("ElageR läuft");
     assert_eq!([&sa, &sb].iter().filter(|s| upgraded(s)).count(), 1, "A:\n{}\nB:\n{}", sa.log(), sb.log());
     let (who, other) = if upgraded(&sa) { (&sa, &sb) } else { (&sb, &sa) };
-    assert!(who.log().contains("Upgrade-Marker elager_temp.upgrade_v4_") && who.log().contains("entfernt"), "{}", who.log());
-    assert!(other.log().contains("Warte auf das laufende Upgrade der ElageR-Erweiterung auf v4"), "{}", other.log());
+    assert!(who.log().contains(&format!("Upgrade-Marker elager_temp.upgrade_v{}_", ddl())) && who.log().contains("entfernt"), "{}", who.log());
+    assert!(other.log().contains(&format!("Warte auf das laufende Upgrade der ElageR-Erweiterung auf v{}", ddl())), "{}", other.log());
     assert!(!other.log().contains("ließ sich nicht aktualisieren"), "{}", other.log());
     assert!(markers(db).is_empty(), "{:?}", markers(db));
-    assert_eq!(meta(db, "ddl_version").unwrap().split('|').next(), Some("4"));
-    assert_eq!(meta(db, "elager_version"), Some(format!("4|{}", env!("CARGO_PKG_VERSION"))));
+    assert_eq!(meta(db, "ddl_version").unwrap().split('|').next(), Some(ddl().to_string().as_str()));
+    assert_eq!(meta(db, "elager_version"), Some(format!("{}|{}", ddl(), env!("CARGO_PKG_VERSION"))));
     drop(sa);
     drop(sb);
 
@@ -924,7 +932,7 @@ fn check_reused_pid_marker(env: &Env, db: &str, port: u16) {
     let s = env.serve_with(c, db, port, "reused-pid.log");
     assert!(started.elapsed() < Duration::from_secs(15), "auf den eigenen Namen gewartet:\n{}", s.log());
     assert!(s.log().contains("PID inzwischen neu vergeben"), "{}", s.log());
-    s.wait_log("v1 → v4 aktualisiert");
+    s.wait_log(&format!("v1 → v{} aktualisiert", ddl()));
     assert!(markers(db).is_empty(), "{:?}", markers(db));
     drop(s);
 }
@@ -947,7 +955,7 @@ fn check_pid_namespace(env: &Env, db: &str, port: u16) {
     let mut c = other.cmd_in_pid_ns();
     c.env("ELAGER_UPGRADE_WAIT", "60");
     let s = other.spawn_serve(c, db, port, "pidns.log");
-    s.wait_log("Warte auf das laufende Upgrade der ElageR-Erweiterung auf v4");
+    s.wait_log(&format!("Warte auf das laufende Upgrade der ElageR-Erweiterung auf v{}", ddl()));
     let o = inst.join().unwrap();
     assert!(o.status.success(), "{}", text(&o));
     s.wait_log("ElageR läuft");

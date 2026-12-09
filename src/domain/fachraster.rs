@@ -291,13 +291,43 @@ pub async fn check_place(tx: &mut Tx, kiste_id: i64, lagernr: Option<&str>) -> R
 }
 
 /// Input of [`save`]: the texts as stored ("44-46", "3-4 11-13", "15 16"); an
-/// empty text clears that part, a missing one keeps it as stored.
+/// empty text clears that part, a missing one keeps it as stored. The box's
+/// kind (`elager_kistenart`, extension v7): missing keeps it, null clears it.
 #[derive(Debug, Default, Deserialize)]
 pub struct LayoutInput {
     pub gesperrt: Option<String>,
     pub verbunden: Option<String>,
     pub geteilt: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub kistenart_id: Option<Option<i64>>,
 }
+
+/// A field given (also as null) is `Some`, a missing one `None`.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<i64>>, D::Error> {
+    Ok(Some(Option::<i64>::deserialize(d)?))
+}
+
+/// The kind kept with the layout: the one given, else the stored one; checked to exist.
+async fn kind_of(tx: &mut Tx, input: &LayoutInput, stored: Option<&Row>) -> Result<Option<i64>> {
+    let kind = match input.kistenart_id {
+        Some(k) => k.filter(|k| *k > 0),
+        None => stored.and_then(|r| r.int("kistenart_id")).filter(|k| *k > 0),
+    };
+    if input.kistenart_id.is_some_and(|k| k.is_some_and(|k| k > 0)) {
+        if !tx.schema.has_col(TABLE, "Kistenart_ID") || !tx.schema.has_table(KINDS) {
+            return Err(invalid("Kistenarten gibt es erst mit der ElageR-Erweiterung v7 (Server neu starten)"));
+        }
+        let k = kind.unwrap_or(0);
+        // share-locked: the kind cannot be deleted under the reference
+        if crud::lock_ref(tx, KINDS, k).await?.is_none() {
+            return Err(not_found(format!("Kistenart #{k} nicht gefunden")));
+        }
+    }
+    Ok(kind)
+}
+
+/// Kinds of boxes (extension v7): compartments and inner size of the lid.
+pub const KINDS: &str = "elager_kistenart";
 
 /// Sets the blocked, joined and split compartments of box `kiste_id` (the
 /// parts given replace the stored ones; all empty removes the row). The box must have a grid in Groesse; no
@@ -343,6 +373,7 @@ pub async fn save(db: &Db, actor: &Actor, kiste_id: i64, input: &LayoutInput) ->
             }
         }
     }
+    let kind = kind_of(&mut tx, input, stored).await?;
     let mut current = None;
     for r in &rows {
         let Some(id) = r.int("id") else { continue };
@@ -362,7 +393,11 @@ pub async fn save(db: &Db, actor: &Actor, kiste_id: i64, input: &LayoutInput) ->
     d.insert("gesperrt".into(), text(l.gesperrt_text()));
     d.insert("verbunden".into(), text(l.verbunden_text()));
     d.insert("geteilt".into(), text(l.geteilt_text()));
-    match (current, l.is_empty()) {
+    if tx.schema.has_col(TABLE, "Kistenart_ID") {
+        d.insert("kistenart_id".into(), kind.map(Value::Int).unwrap_or_else(|| tx.schema.coerce(TABLE, "kistenart_id", Value::Null)));
+    }
+    // the row stays while it holds a layout or the box's kind
+    match (current, l.is_empty() && kind.is_none()) {
         (Some(id), true) => {
             crud::delete(&mut tx, TABLE, id).await?;
         }
@@ -456,6 +491,57 @@ mod tests {
     /// Saved per box, refused without grid or over a stock entry, places
     /// refused in blocked/covered compartments, removed with the box.
     #[tokio::test]
+    async fn box_kind_set_kept_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("test");
+        let gen = |t: &'static str, v: serde_json::Value| {
+            let (db, actor) = (db.clone(), actor.clone());
+            async move { super::super::misc::generic_save(&db, &actor, t, None, crud::data_from_json(&v).unwrap()).await.unwrap() }
+        };
+        let kind = gen(KINDS, serde_json::json!({"bezeichnung": "Sortimentskasten", "spalten": 4, "zeilen": 3, "deckel_breite": 120, "deckel_hoehe": 85})).await;
+        let k = gen("kiste", serde_json::json!({"bezeichnung": "Kasten", "groesse": "4x3"})).await;
+        let kind_of_box = || {
+            let db = db.clone();
+            async move { db.query(&format!("SELECT * FROM {TABLE} WHERE Kiste_ID = ?"), &[crate::db::Value::Int(k)]).await.unwrap().first().and_then(|r| r.int("kistenart_id")) }
+        };
+        let rows = || {
+            let db = db.clone();
+            async move { db.query(&format!("SELECT * FROM {TABLE}"), &[]).await.unwrap().len() }
+        };
+        // a kind alone keeps the row
+        save(&db, &actor, k, &LayoutInput { kistenart_id: Some(Some(kind)), ..Default::default() }).await.unwrap();
+        assert_eq!(kind_of_box().await, Some(kind));
+        // a layout change leaves the kind as it is
+        save(&db, &actor, k, &LayoutInput { gesperrt: Some("12".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(kind_of_box().await, Some(kind));
+        // an unknown kind is refused, nothing changes
+        let e = save(&db, &actor, k, &LayoutInput { kistenart_id: Some(Some(9999)), ..Default::default() }).await.unwrap_err().to_string();
+        assert!(e.contains("9999"), "{e}");
+        assert_eq!(kind_of_box().await, Some(kind));
+        // counted with its box; a row of a box that is gone does not count
+        let kinds = super::super::misc::box_kinds(&db).await.unwrap();
+        assert_eq!(kinds[0].int("kisten"), Some(1));
+        // cleared with the layout: the row goes
+        save(&db, &actor, k, &LayoutInput { gesperrt: Some(String::new()), kistenart_id: Some(None), ..Default::default() }).await.unwrap();
+        assert_eq!(rows().await, 0);
+        // the boxes list carries kind and lid
+        save(&db, &actor, k, &LayoutInput { kistenart_id: Some(Some(kind)), ..Default::default() }).await.unwrap();
+        let bx = super::super::misc::boxes(&db).await.unwrap();
+        let r = bx.iter().find(|r| r.int("id") == Some(k)).unwrap();
+        assert_eq!((r.int("kistenart_id"), r.float("deckel_breite"), r.float("deckel_hoehe")), (Some(kind), Some(120.0), Some(85.0)));
+        // in use: not deleted; a row left behind by a box EleLa deleted does not count
+        let e = super::super::misc::generic_delete(&db, &actor, KINDS, kind).await.unwrap_err().to_string();
+        assert!(e.contains("Kiste"), "{e}");
+        let mut tx = db.begin("test").await.unwrap();
+        crud::insert(&mut tx, TABLE, &crate::data! {"kiste_id" => 9999, "kistenart_id" => kind}).await.unwrap();
+        tx.commit().await.unwrap();
+        save(&db, &actor, k, &LayoutInput { kistenart_id: Some(None), ..Default::default() }).await.unwrap();
+        assert_eq!(super::super::misc::box_kinds(&db).await.unwrap()[0].int("kisten"), Some(0));
+        super::super::misc::generic_delete(&db, &actor, KINDS, kind).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn save_and_guard() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::test_db(dir.path()).await;
@@ -471,7 +557,7 @@ mod tests {
         };
         let k = gen("kiste", serde_json::json!({"bezeichnung": "Koffer", "groesse": "8x6 + 2 Fächer"})).await;
         let ohne = gen("kiste", serde_json::json!({"bezeichnung": "Karton"})).await;
-        let input = |g: &str, v: &str| LayoutInput { gesperrt: Some(g.into()), verbunden: Some(v.into()), geteilt: Some(String::new()) };
+        let input = |g: &str, v: &str| LayoutInput { gesperrt: Some(g.into()), verbunden: Some(v.into()), geteilt: Some(String::new()), ..Default::default() };
         let e = save(&db, &actor, ohne, &input("1", "")).await.unwrap_err().to_string();
         assert!(e.contains("kein Fachraster"), "{e}");
         let l = save(&db, &actor, k, &input("44-46", "23-24")).await.unwrap();
@@ -497,7 +583,7 @@ mod tests {
             assert!(e.contains(msg), "{f}: {e}");
         }
         // split front/back: only 05v / 05h
-        save(&db, &actor, k, &LayoutInput { gesperrt: Some("44-46".into()), verbunden: Some("23-24 7-8".into()), geteilt: Some("5".into()) }).await.unwrap();
+        save(&db, &actor, k, &LayoutInput { gesperrt: Some("44-46".into()), verbunden: Some("23-24 7-8".into()), geteilt: Some("5".into()), ..Default::default() }).await.unwrap();
         let e = super::super::stock::create_entry(&db, &actor, v, k, Some("05".into()), None, None).await.unwrap_err().to_string();
         assert!(e.contains("05v"), "{e}");
         let vorne = super::super::stock::create_entry(&db, &actor, v, k, Some("05v".into()), None, None).await.unwrap();

@@ -39,7 +39,12 @@
   const fachCells = (cells) => cells.filter((c) => !c.blocked).flatMap((c) => c.halves ? c.halves.map((x) => ({ nr: x.nr, text: textOf(x) })) : [{ nr: c.nr, text: textOf(c) }]);
   const printDefaults = $derived(
     printKind === 'inhalt' && sorter
-      ? { title: box?.bezeichnung ?? '', cols: sorter.cols, rows: sorter.rows, cells: sorter.cells.map((c) => ({ nr: c.nr, text: c.blocked ? '' : cellText(c), col: c.col, row: c.row, w: c.w, h: c.h, blocked: c.blocked })) }
+      ? {
+          title: box?.bezeichnung ?? '', cols: sorter.cols, rows: sorter.rows,
+          cells: sorter.cells.map((c) => ({ nr: c.nr, text: c.blocked ? '' : cellText(c), col: c.col, row: c.row, w: c.w, h: c.h, blocked: c.blocked })),
+          // the inside lid of the box's kind: the size of the list on a sheet of paper
+          lid: box?.deckel_breite > 0 && box?.deckel_hoehe > 0 ? [box.deckel_breite, box.deckel_hoehe] : null,
+        }
       : printKind === 'fach' && sorter
         ? { cells: fachCells(sorter.cells), selected: printDrawers }
         : { title: box?.bezeichnung ?? '', subtitle: '' },
@@ -128,8 +133,12 @@
     return { cols, rows, cells, rest, ar, fit };
   });
 
+  // kinds of boxes (settings): compartments and lid size
+  let kinds = $state([]);
+  api.get('/boxes/kinds').then((k) => (kinds = k)).catch(() => {});
   const boxFields = $derived([
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
+    ...(kinds.length ? [{ key: 'kistenart_id', label: t('storage.box_kind'), type: 'select', numeric: true, wide: true, options: kinds.map((k) => ({ value: k.id, label: k.bezeichnung })) }] : []),
     { key: 'nummer', label: t('storage.number') },
     { key: 'lagerort', label: t('storage.location') },
     { key: 'g_w', label: t('storage.front_w'), type: 'number' },
@@ -152,10 +161,16 @@
   };
   function newBox() { editId = null; boxValues = {}; boxError = null; boxOpen = true; }
   async function editBox() {
-    try { boxValues = withSize(await api.get(`/t/kiste/${sel}`)); editId = sel; boxError = null; boxOpen = true; } catch (e) { fail(e); }
+    try { boxValues = { ...withSize(await api.get(`/t/kiste/${sel}`)), kistenart_id: box?.kistenart_id ?? null }; editId = sel; boxError = null; boxOpen = true; } catch (e) { fail(e); }
   }
   async function saveBox(input) {
     const v = { ...input };
+    // the kind lives in ElageR's own table; its compartments fill an empty grid
+    const kindGiven = 'kistenart_id' in v;
+    const kindId = v.kistenart_id ?? null;
+    delete v.kistenart_id;
+    const kind = kinds.find((k) => k.id === kindId);
+    if (kind?.spalten > 0 && kind?.zeilen > 0 && !(({ ...boxValues, ...v }).g_cols > 0)) { v.g_cols = kind.spalten; v.g_rows = kind.zeilen; }
     const keys = ['g_w', 'g_h', 'g_cols', 'g_rows', 'g_text'];
     if (keys.some((k) => k in v)) {
       const all = { ...boxValues, ...v };
@@ -168,11 +183,25 @@
     for (const k of keys) delete v[k];
     if ((v.groesse ?? '').length > 100) { boxError = t('storage.size_long'); throw new Error(boxError); }
     boxError = null;
+    // the kind only when it changed; on an existing box before the box itself,
+    // so a refused kind leaves nothing half saved
+    const kindChanged = kindGiven && kindId !== (editId ? (box?.kistenart_id ?? null) : null);
+    let saved = false;
     try {
-      if (editId) await api.put(`/t/kiste/${editId}`, v);
-      else { const r = await api.post('/t/kiste', v); go('storage', r.id); }
+      let id = editId;
+      if (editId) {
+        if (kindChanged) await api.put(`/boxes/${id}/raster`, { kistenart_id: kindId });
+        if (Object.keys(v).length) await api.put(`/t/kiste/${editId}`, v);
+      } else {
+        const r = await api.post('/t/kiste', v); id = r.id; saved = true; go('storage', r.id);
+        if (kindChanged) await api.put(`/boxes/${id}/raster`, { kistenart_id: kindId });
+      }
       toast(t('common.saved')); loadBoxes(); loadLookups().catch(() => {});
-    } catch (e) { fail(e); throw e; }
+    } catch (e) {
+      // a new box saved without its kind: shown as it is now
+      if (saved) loadBoxes();
+      fail(e); throw e;
+    }
   }
   async function deleteBox() {
     if (!confirm(t('common.confirm_delete', { name: box?.bezeichnung }))) return;

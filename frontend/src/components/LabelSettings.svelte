@@ -48,7 +48,7 @@
   const kinds = ['endlos', 'gestanzt', 'tze', 'tze-unlaminiert', 'schrumpfschlauch', 'fle', 'textil', 'satin', 'flex-id'];
   const mediumFields = $derived([
     { key: 'bezeichnung', label: t('labels.medium_name'), required: true, max: 50, hint: t('labels.medium_name_hint') },
-    { key: 'serie', label: t('labels.series'), type: 'select', required: true, options: [{ value: 'QL', label: 'QL' }, { value: 'PT', label: 'PT' }] },
+    { key: 'serie', label: t('labels.series'), type: 'select', required: true, options: [{ value: 'QL', label: 'QL' }, { value: 'PT', label: 'PT' }, { value: 'A4', label: t('labels.paper') }] },
     { key: 'art', label: t('labels.kind'), suggest: kinds, max: 20 },
     { key: 'material', label: t('labels.material'), suggest: ['Papier', 'Karton', 'Film', 'laminiert', 'Textil', 'Schrumpfschlauch'], max: 30 },
     { key: 'breite', label: t('labels.width'), type: 'number' },
@@ -113,9 +113,9 @@
   // ---- printers ----
   const printerFields = $derived([
     { key: 'bezeichnung', label: t('common.name'), required: true, max: 100 },
-    { key: 'serie', label: t('labels.series'), type: 'select', options: [{ value: 'QL', label: 'QL' }, { value: 'PT', label: 'PT' }] },
+    { key: 'serie', label: t('labels.series'), type: 'select', options: [{ value: 'QL', label: 'QL' }, { value: 'PT', label: 'PT' }, { value: 'A4', label: t('labels.paper') }] },
     { key: 'modell', label: t('labels.model'), max: 50 },
-    { key: 'anschluss', label: t('labels.connection'), type: 'select', required: true, options: [{ value: 'usb', label: 'USB' }, { value: 'seriell', label: t('labels.serial') }, { value: 'netz', label: t('labels.network') }] },
+    { key: 'anschluss', label: t('labels.connection'), type: 'select', required: true, options: [{ value: 'usb', label: 'USB' }, { value: 'seriell', label: t('labels.serial') }, { value: 'netz', label: t('labels.network') }, { value: 'cups', label: t('labels.cups') }] },
     { key: 'adresse', label: t('labels.address'), required: true, max: 200, hint: t('labels.address_hint') },
     { key: 'medium_id', label: t('labels.medium'), type: 'select', numeric: true, options: media.map((m) => ({ value: m.id, label: `${m.bezeichnung} (${m.serie} ${size(m)})` })) },
     { key: 'verwendung', label: t('labels.use'), max: 50, suggest: ['fach', 'kiste', 'bauteil'], hint: t('labels.use_hint') },
