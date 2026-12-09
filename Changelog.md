@@ -4,6 +4,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Kanban-Karten als ein Auftrag, beschäftigter Drucker wird abgewartet (PR `fix/kanban-ein-auftrag`)
+
+- **Viele Kanban-Karten auf einmal:** `print_kanban` schickte jede Karte als eigenen Auftrag über eine eigene Verbindung. Ein QL-720NW nahm die ersten an und wies danach jede weitere Verbindung ab, solange er druckte („Connection refused“), alle übrigen Karten scheiterten. Jetzt gehen die Karten für denselben Drucker und dasselbe Medium als ein Auftrag mit mehreren Etiketten über eine Verbindung; das eingelegte Medium wird einmal je Auftrag geprüft. Auf dem Bürodrucker bleibt jede Karte ein eigenes Blatt.
+- **Netzdrucker beschäftigt:** Lehnt ein Netzdrucker die Verbindung ab, weil er noch einen früheren Auftrag druckt, wartet ElageR bis zu 2 Minuten und versucht es erneut, statt sofort abzubrechen.
+
 ### 2026-12-09 – Zieldrucker je Etikett und je Etikettenart, großer Deckel auf ganzer Seite (PR `feat/deckel-gross`)
 
 - **Kein Etikett landet mehr zufällig auf dem Bürodrucker.** Bisher nahm ElageR ohne Angabe den ersten Drucker der Liste, und eine Kanban-Karte kam als A4-Seite aus dem Laser. Jetzt gilt: der gewählte Drucker, sonst der beim Etikett gemerkte, sonst der für die Etikettenart eingetragene, sonst eine klare Meldung.

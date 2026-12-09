@@ -154,6 +154,7 @@ pub(crate) async fn print_job(db: &Db, s: &Setup, job: Job, copies: Option<i64>)
         schnitt_alle: None,
         halbschnitt: false,
         etikett: job,
+        weitere: Vec::new(),
     };
     super::printers::print(db, &req).await
 }
@@ -176,8 +177,10 @@ pub struct Printed {
     pub warnung: Option<String>,
 }
 
-/// Prints the cards of the variants given, one after the other. A card that
-/// fails (wrong medium loaded, printer off) is reported, the others still go.
+/// Prints the cards of the variants given. Cards going to the same label
+/// printer and medium are sent as one job over one connection: a printer busy
+/// with the first cards would refuse each further connection. A card that
+/// cannot be set up (variant gone, printer off) is reported, the others still go.
 pub async fn print(db: &Db, variant_ids: &[i64], printer: Option<i64>, medium: Option<i64>, copies: Option<i64>) -> Result<Vec<Printed>> {
     if variant_ids.is_empty() {
         return Err(invalid("Welche Varianten? variant_ids angeben"));
@@ -185,20 +188,52 @@ pub async fn print(db: &Db, variant_ids: &[i64], printer: Option<i64>, medium: O
     if variant_ids.len() > 100 {
         return Err(invalid("Höchstens 100 Karten in einem Auftrag"));
     }
-    let mut out = Vec::new();
+    let mut out: Vec<Option<Printed>> = Vec::new();
+    // consecutive cards with the same printer and medium: (setup, [(index, variant, job)])
+    let mut groups: Vec<(Setup, Vec<(usize, i64, Job)>)> = Vec::new();
     for &vid in variant_ids {
+        let i = out.len();
+        out.push(None);
         let r = async {
             let mut job = card(db, vid).await?;
             let s = setup(db, "bauteilvariante", vid, printer, medium, &mut job).await?;
-            print_job(db, &s, job, copies).await
+            Ok::<_, anyhow::Error>((s, job))
         }
         .await;
-        out.push(match r {
-            Ok(rep) => Printed { variante_id: vid, ok: true, meldung: rep.meldung, warnung: rep.warnung },
-            Err(e) => Printed { variante_id: vid, ok: false, meldung: format!("{:#}", crate::db::user_error(e)), warnung: None },
-        });
+        match r {
+            Err(e) => out[i] = Some(Printed { variante_id: vid, ok: false, meldung: format!("{:#}", crate::db::user_error(e)), warnung: None }),
+            // a sheet printer: each card on its own (a page each)
+            Ok((s, job)) => match groups.last_mut() {
+                Some((g, cards)) if !s.blatt && !g.blatt && g.drucker_id == s.drucker_id && g.medium_id == s.medium_id => cards.push((i, vid, job)),
+                _ => groups.push((s, vec![(i, vid, job)])),
+            },
+        }
     }
-    Ok(out)
+    for (s, cards) in groups {
+        let mut jobs = cards.iter().map(|c| c.2.clone());
+        let first = jobs.next().expect("a group has a card");
+        let req = super::printers::PrintRequest {
+            drucker_id: s.drucker_id,
+            medium_id: s.medium_id,
+            tabelle: None,
+            ref_id: None,
+            art: None,
+            copies,
+            schnitt: None,
+            schnitt_alle: None,
+            halbschnitt: false,
+            etikett: first,
+            weitere: jobs.collect(),
+        };
+        let r = super::printers::print(db, &req).await.map_err(|e| format!("{:#}", crate::db::user_error(e)));
+        for (i, vid, _) in &cards {
+            out[*i] = Some(match &r {
+                Ok(rep) => Printed { variante_id: *vid, ok: true, meldung: rep.meldung.clone(), warnung: rep.warnung.clone() },
+                Err(m) => Printed { variante_id: *vid, ok: false, meldung: m.clone(), warnung: None },
+            });
+        }
+    }
+    Ok(out.into_iter().flatten().collect())
 }
 
 /// The card of a variant drawn for the medium it would be printed on, without

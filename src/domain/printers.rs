@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 pub const BROTHER_VID: u16 = 0x04f9;
 const STATUS_LEN: usize = 32;
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a printer busy with an earlier job may refuse a new one
+const BUSY_WAIT: Duration = Duration::from_secs(120);
 
 // ---------------------------------------------------------------------------
 // Status reply
@@ -329,8 +331,14 @@ impl Conn {
                     .with_context(|| format!("Adresse {target} ist ungültig"))?
                     .next()
                     .ok_or_else(|| anyhow!("Adresse {target} ist nicht auflösbar"))?;
-                let s = std::net::TcpStream::connect_timeout(&addr, TIMEOUT)
-                    .with_context(|| format!("Drucker unter {target} ist nicht erreichbar"))?;
+                // a QL busy printing refuses new connections: wait for it
+                let deadline = Instant::now() + BUSY_WAIT;
+                let s = loop {
+                    match std::net::TcpStream::connect_timeout(&addr, TIMEOUT) {
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
+                        r => break r.with_context(|| format!("Drucker unter {target} ist nicht erreichbar"))?,
+                    }
+                };
                 s.set_read_timeout(Some(TIMEOUT))?;
                 s.set_write_timeout(Some(Duration::from_secs(30)))?;
                 Ok(Conn::Tcp(s))
@@ -1395,6 +1403,10 @@ pub struct PrintRequest {
     /// The label, laid out for the medium loaded, see [`super::render`];
     /// compartment labels give several pages, each printed and cut on its own
     pub etikett: super::render::Job,
+    /// More labels after it in the same job (several Kanban cards): one
+    /// connection, so a busy printer does not refuse the later ones
+    #[serde(skip)]
+    pub weitere: Vec<super::render::Job>,
 }
 
 /// PT models with a half cutter.
@@ -1537,9 +1549,19 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
     let level = dense_print(&check.erwartet);
     // laid out for the medium loaded (checked above to be the one needed)
-    let r = render_blocking(req.etikett.clone(), s.serie.clone(), g.dots, g.length, g.dpi, level.saturating_sub(1)).await?;
-    let warnung = r.warn.map(warning_text);
-    let imgs = r.send.iter().map(|m| raster::Bitmap::new(m.w, m.h, m.bits()).map_err(|e| invalid(format!("{e:#}")))).collect::<Result<Vec<_>>>()?;
+    let mut warn = None;
+    let mut imgs = Vec::new();
+    for job in std::iter::once(&req.etikett).chain(&req.weitere) {
+        let r = render_blocking(job.clone(), s.serie.clone(), g.dots, g.length, g.dpi, level.saturating_sub(1)).await?;
+        warn = warn.or(r.warn);
+        for m in &r.send {
+            imgs.push(raster::Bitmap::new(m.w, m.h, m.bits()).map_err(|e| invalid(format!("{e:#}")))?);
+        }
+        if imgs.len() > 500 {
+            return Err(invalid("Höchstens 500 Etiketten in einem Auftrag"));
+        }
+    }
+    let warnung = warn.map(warning_text);
     if imgs.is_empty() {
         return Err(invalid("Das Etikett hat nichts zu drucken (keine Fächer gewählt?)"));
     }
@@ -1741,6 +1763,27 @@ mod tests {
     }
 
     /// Where a label goes: Verwendung checked, the saved printer, never a guess.
+    #[test]
+    fn busy_printer_is_waited_for() {
+        // a port that refuses at first (nothing listens), then accepts: as a QL
+        // does while it prints an earlier job
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            let l = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+            let (mut c, _) = l.accept().unwrap();
+            let mut got = Vec::new();
+            c.read_to_end(&mut got).unwrap();
+            got
+        });
+        let t = Instant::now();
+        let mut conn = Conn::open("netz", &format!("127.0.0.1:{port}")).unwrap();
+        conn.send(b"job").unwrap();
+        drop(conn);
+        assert_eq!(later.join().unwrap(), b"job");
+        assert!(t.elapsed() >= Duration::from_secs(1));
+    }
+
     #[tokio::test]
     async fn target_printer_and_usage() {
         let dir = tempfile::tempdir().unwrap();
