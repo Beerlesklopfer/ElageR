@@ -66,7 +66,7 @@
   const A4 = { serie: 'A4', dots: 2480, length: 3508, dpi: 300, breite: 210, laenge: 297 };
   const isSheetMedium = (m) => (m?.serie ?? '').trim().toUpperCase() === 'A4';
   // laid out for the medium chosen, whatever is loaded right now
-  const geo = $derived(sheet ? (marea?.serie === 'A4' ? marea : A4) : marea);
+  const geo = $derived(sheet ? (isSheetMedium(marea) ? marea : A4) : marea);
   // ready to print: the queue takes jobs, or the medium needed is loaded
   const ready = $derived(sheet ? area.blatt : check);
   const loaded = $derived(area?.status);

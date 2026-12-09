@@ -311,7 +311,12 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option
 async fn kind_of(tx: &mut Tx, input: &LayoutInput, stored: Option<&Row>) -> Result<Option<i64>> {
     let kind = match input.kistenart_id {
         Some(k) => k.filter(|k| *k > 0),
-        None => stored.and_then(|r| r.int("kistenart_id")).filter(|k| *k > 0),
+        // the stored kind is kept only while it exists (a deleted kind leaves
+        // no dangling reference behind on the next save)
+        None => match stored.and_then(|r| r.int("kistenart_id")).filter(|k| *k > 0) {
+            Some(k) if tx.schema.has_table(KINDS) => crud::lock_ref(tx, KINDS, k).await?.map(|_| k),
+            _ => None,
+        },
     };
     if input.kistenart_id.is_some_and(|k| k.is_some_and(|k| k > 0)) {
         if !tx.schema.has_col(TABLE, "Kistenart_ID") || !tx.schema.has_table(KINDS) {
@@ -539,6 +544,9 @@ mod tests {
         save(&db, &actor, k, &LayoutInput { kistenart_id: Some(None), ..Default::default() }).await.unwrap();
         assert_eq!(super::super::misc::box_kinds(&db).await.unwrap()[0].int("kisten"), Some(0));
         super::super::misc::generic_delete(&db, &actor, KINDS, kind).await.unwrap();
+        // the row left behind no longer points at the deleted kind
+        let left = db.query(&format!("SELECT * FROM {TABLE} WHERE Kiste_ID = 9999"), &[]).await.unwrap();
+        assert_eq!(left[0].int("kistenart_id"), None);
     }
 
     #[tokio::test]

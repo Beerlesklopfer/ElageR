@@ -115,7 +115,10 @@ pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i
     let blatt = printers.iter().find(|p| p.int("id") == Some(drucker_id)).is_some_and(super::sheet::is_sheet_printer);
     // paper saved for the label does not go on a label printer
     let saved = match saved {
-        Some(m) if !blatt => crate::db::crud::get(db, "elager_medium", m).await?.filter(|r| super::sheet::paper_of(r).is_none()).map(|_| m),
+        Some(m) if !blatt => crate::db::crud::get(db, "elager_medium", m)
+            .await?
+            .filter(|r| !r.text("serie").is_some_and(|s| s.trim().eq_ignore_ascii_case(super::render::SHEET)))
+            .map(|_| m),
         s => s,
     };
     let medium_id = medium.or(saved).or(own);

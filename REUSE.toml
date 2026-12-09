@@ -30,10 +30,11 @@ precedence = "override"
 SPDX-FileCopyrightText = "EleLa (MMVisual)"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
-# DejaVu Sans (Bitstream Vera licence, DejaVu changes public domain), embedded
+# DejaVu Sans (Bitstream Vera and Arev licences, DejaVu changes public domain;
+# upstream text in assets/fonts/LICENSE), embedded
 # for drawing labels on the server.
 [[annotations]]
-path = "assets/fonts/*.ttf"
+path = ["assets/fonts/*.ttf", "assets/fonts/LICENSE"]
 precedence = "override"
-SPDX-FileCopyrightText = "2003 Bitstream, Inc.; DejaVu changes are in the public domain"
-SPDX-License-Identifier = "Bitstream-Vera"
+SPDX-FileCopyrightText = ["2003 Bitstream, Inc.; DejaVu changes are in the public domain", "2006 Tavmjong Bah (glyphs imported from Arev)"]
+SPDX-License-Identifier = "Bitstream-Vera AND LicenseRef-Arev"
