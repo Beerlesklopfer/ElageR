@@ -74,7 +74,8 @@
   // an entry sits in the drawer its compartment number (Lagernr) names.
   const sorter = $derived.by(() => {
     if (grid || !box) return null;
-    const m = /(\d+)\s*[x×*]\s*(\d+)/i.exec(box.groesse ?? '');
+    // Only a bare "C x R": no decimals, no third dimension, no unit (outer sizes like "20x10x5 cm").
+    const m = /(?<![\d.,])(\d+)\s*[x×*]\s*(\d+)(?![\d.,]|\s*[x×*]\s*\d|\s*(?:mm|cm|m)\b)/i.exec(box.groesse ?? '');
     if (!m) return null;
     const cols = Number(m[1]), rows = Number(m[2]);
     if (!cols || !rows || cols > 20 || rows > 40) return null;
@@ -89,6 +90,8 @@
       else rest.push(e);
     }
     for (const c of cells) c.label = c.items.map((e) => e.bezeichnung?.trim()).find(Boolean) ?? '';
+    // Contents that fit no drawer at all mean the size is not a drawer layout.
+    if (contents.length && rest.length === contents.length) return null;
     return { cols, rows, cells, rest };
   });
 
@@ -164,7 +167,7 @@
       </header>
 
       {#if grid}
-        <div class="tray" style:--cols={grid.cols} aria-label={t('storage.compartments')}>
+        <div class="tray" style:--cols={grid.cols} role="group" aria-label={t('storage.compartments')}>
           {#each grid.cells as c (c.x + ':' + c.y)}
             <div class="cell" class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
               {#each c.items as e (e.id)}
@@ -183,19 +186,19 @@
       {/if}
 
       {#if sorter}
-        <div class="tray sorter" style:--cols={sorter.cols} aria-label={t('storage.drawers')}>
+        <div class="trayscroll"><div class="tray sorter" style:--cols={sorter.cols} role="list" aria-label={t('storage.drawers')}>
           {#each sorter.cells as c (c.nr)}
-            <div class="cell drawer" class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
+            <div class="cell drawer" role="listitem" aria-label={`${t('storage.drawer')} ${c.nr}${c.label ? ' – ' + c.label : ''}`} class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
               <div class="dhead"><span class="dnr mono">{c.nr}</span>{#if c.label}<span class="dlabel">{c.label}</span>{/if}</div>
               {#each c.items as e (e.id)}
-                <a class="ditem" href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh)} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} title={`${e.bauteil} ${e.variante ?? ''} ${e.gehause ?? ''}`}>
+                <a class="ditem" class:low={low(e)} href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh)} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} onfocus={() => (hover = e.id)} onblur={() => (hover = null)} title={`${e.bauteil} ${e.variante ?? ''} ${e.gehause ?? ''}`}>
                   <span class="cname">{e.bauteil}{#if e.gehause} <span class="dgeh">{e.gehause}</span>{/if}</span>
                   <span class="cqty mono">{qty(e.menge)}</span>
                 </a>
               {/each}
             </div>
           {/each}
-        </div>
+        </div></div>
         {#if sorter.rest.length}<p class="muted small">{t('storage.no_drawer', { n: sorter.rest.length })}</p>{/if}
       {/if}
 
@@ -204,7 +207,7 @@
           <thead><tr><th>{t('storage.compartment')}</th><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th></th></tr></thead>
           <tbody>
             {#each contents as e (e.id)}
-              <tr class:low={low(e)} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)}>
+              <tr class:low={low(e)} class:hl={e.id === hover} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)}>
                 <td><span class="mono">{e.lagernr ?? ''}</span>{#if e.lagerposx} <span class="muted mono">({e.lagerposx}/{e.lagerposy})</span>{/if}{#if e.bezeichnung}<div class="small muted">{e.bezeichnung}</div>{/if}</td>
                 <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh)}><strong>{e.bauteil}</strong></a></span></td>
                 <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
@@ -240,7 +243,7 @@
   .boxrow { display: flex; width: 100%; gap: var(--s2); align-items: baseline; text-align: left; border: 0; background: none; padding: 6px var(--s3); cursor: pointer; border-left: 3px solid transparent; white-space: normal; overflow-wrap: anywhere; }
   .boxrow:hover { background: #eef2f0; }
   .boxrow.sel { background: var(--copper-tint); border-left-color: var(--copper); }
-  .content { padding: var(--s5); display: grid; gap: var(--s4); align-content: start; }
+  .content { padding: var(--s5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-content: start; }
   .head { display: flex; gap: var(--s2); align-items: flex-start; }
 
   /* The compartment tray: a sorting box seen from above. */
@@ -251,22 +254,25 @@
     max-width: 1100px;
   }
   .cell {
-    min-height: 64px; border-radius: 3px; padding: 6px; display: grid; align-content: space-between; gap: 2px;
+    grid-template-columns: minmax(0, 1fr); min-height: 64px; border-radius: 3px; padding: 6px; display: grid; align-content: space-between; gap: 2px;
     background: #3a4643; color: #9fb0ab;
   }
   .cell.filled { background: var(--silk); color: var(--ink); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.4) inset; }
   .cell.low { background: var(--amber-tint); box-shadow: inset 0 0 0 2px var(--amber); }
   .cell.hl { box-shadow: inset 0 0 0 2px var(--copper); }
-  .cell a { color: inherit; text-decoration: none; display: grid; gap: 2px; }
+  .cell a { color: inherit; text-decoration: none; display: grid; gap: 2px; min-width: 0; }
+  .trayscroll { overflow-x: auto; max-width: 1100px; }
+  .trayscroll .tray { width: max-content; min-width: 100%; max-width: none; box-sizing: border-box; }
   .tray.sorter { grid-template-columns: repeat(var(--cols), minmax(120px, 1fr)); }
   .drawer { align-content: start; min-height: 72px; }
   .dhead { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
   .dnr { font-size: 0.95rem; font-weight: 700; color: var(--ink-3); }
-  .cell:not(.filled) .dnr { color: #6f817c; }
+  .cell:not(.filled) .dnr { color: #9fb0ab; }
   .dlabel { font-size: 0.78rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .ditem { display: flex !important; justify-content: space-between; gap: 4px; align-items: baseline; }
+  .cell a.ditem { display: flex; min-width: 0; justify-content: space-between; gap: 4px; align-items: baseline; }
   .ditem:hover .cname { text-decoration: underline; }
-  .ditem .cname { font-weight: 400; font-size: 0.76rem; -webkit-line-clamp: 1; }
+  .ditem .cname { font-weight: 400; font-size: 0.76rem; display: block; white-space: nowrap; min-width: 0; }
+  .ditem.low .cqty { color: var(--amber); font-weight: 700; }
   .ditem .cqty { font-size: 0.82rem; }
   .dgeh { color: var(--ink-3); }
   .cname { font-size: 0.82rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
@@ -277,9 +283,11 @@
   .crow { display: flex; justify-content: space-between; gap: 4px; align-items: flex-start; }
   .rowbtns { white-space: nowrap; }
   tr.low td { background: var(--amber-tint); }
+  table.data tr.hl td { background: var(--copper-tint); }
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }
     .layout.has-detail .boxes { display: none; }
     .layout:not(.has-detail) .content { display: none; }
+    .tray.sorter { grid-template-columns: repeat(var(--cols), minmax(96px, 1fr)); }
   }
 </style>
