@@ -287,7 +287,8 @@ fn meta_upsert(backend: Backend, version: i64) -> String {
 /// Medium_ID, Verwendung (fach, kiste, bauteil …), Aktiv.
 ///
 /// `elager_etikett`: the labels of a box or project (Tabelle 'kiste' |
-/// 'projekt', Ref_ID), one per Art (kiste: inhalt = contents grid, kiste = box
+/// 'projekt', Ref_ID, Ref_GUID = the owner's IDGUID: a label left behind by a
+/// box deleted elsewhere never shows up at a new box with the same ID), one per Art (kiste: inhalt = contents grid, kiste = box
 /// label, fach = compartment labels; projekt: projekt, geraet = device plate)
 /// with Medium_ID, Umriss (print the outline; NULL = the medium's default) and
 /// Breite/Hoehe of the label in mm (NULL = from the medium). Removed with its box.
@@ -313,9 +314,14 @@ pub fn label_statements(backend: Backend) -> Vec<String> {
              Medium_ID INTEGER, Verwendung VARCHAR(50), Aktiv SMALLINT, Info VARCHAR(255)){cs}"
         ),
         format!(
-            "CREATE TABLE IF NOT EXISTS elager_etikett ({common}, Tabelle VARCHAR(20) NOT NULL, Ref_ID INTEGER NOT NULL, Art VARCHAR(20) NOT NULL, \
+            "CREATE TABLE IF NOT EXISTS elager_etikett ({common}, Tabelle VARCHAR(20) NOT NULL, Ref_ID INTEGER NOT NULL, Ref_GUID VARCHAR(38), Art VARCHAR(20) NOT NULL, \
              Medium_ID INTEGER, Umriss SMALLINT, Breite {real}, Hoehe {real}, Info VARCHAR(255)){cs}"
         ),
+        // one label per owner and kind; MySQL lacks CREATE INDEX IF NOT EXISTS
+        match backend {
+            Backend::MySql => format!("{TRY}CREATE UNIQUE INDEX elager_etikett_ix ON elager_etikett (Tabelle, Ref_ID, Art)"),
+            _ => "CREATE UNIQUE INDEX IF NOT EXISTS elager_etikett_ix ON elager_etikett (Tabelle, Ref_ID, Art)".into(),
+        },
     ]
 }
 

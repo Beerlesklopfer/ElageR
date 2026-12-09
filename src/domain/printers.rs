@@ -810,7 +810,7 @@ pub fn medium_fits(status: &Status, medium: &Row) -> bool {
         ("PT", 4) if (num("breite") - 3.5).abs() < 0.1 => 3.5,
         (_, b) => b as f64,
     };
-    text(medium, "serie").as_deref() == Some(status.serie.as_str())
+    text(medium, "serie").is_some_and(|s| s.trim().eq_ignore_ascii_case(&status.serie))
         && status.medium.breite > 0
         && (num("breite") - breite).abs() < 0.6
         && (num("laenge") - status.medium.laenge as f64).abs() < 0.6
@@ -839,11 +839,13 @@ pub struct StatusReport {
 
 pub async fn status(db: &Db, anschluss: &str, adresse: &str) -> Result<StatusReport> {
     // raw port: for printers set up, or when the port is written out
-    let raw = anschluss == "netz"
-        && (has_port(adresse)
-            || printers(db).await.unwrap_or_default().iter().any(|r| {
-                text(r, "anschluss").as_deref() == Some(anschluss) && text(r, "adresse").as_deref().map(str::trim) == Some(adresse.trim())
-            }));
+    // raw port 9100: only for printers set up (a written-out other port only for a
+    // free connection, which the callers allow only locally or with a token)
+    let registered = printers(db).await.unwrap_or_default().iter().any(|r| {
+        text(r, "anschluss").as_deref() == Some(anschluss) && text(r, "adresse").as_deref().map(str::trim) == Some(adresse.trim())
+    });
+    let port_9100 = !has_port(adresse) || adresse.trim().ends_with(":9100");
+    let raw = anschluss == "netz" && if registered { port_9100 } else { has_port(adresse) };
     let (a, b) = (anschluss.to_string(), adresse.to_string());
     let status = tokio::task::spawn_blocking(move || query_status(&a, &b, raw))
         .await?
@@ -899,8 +901,11 @@ pub async fn labels(db: &Db, tabelle: &str, ref_id: i64) -> Result<Vec<Row>> {
     db.query(
         "SELECT e.ID, e.Tabelle, e.Ref_ID, e.Art, e.Medium_ID, m.Bezeichnung AS medium, m.Serie, m.Breite AS medium_breite, \
          m.Laenge AS medium_laenge, e.Umriss, e.Breite, e.Hoehe, e.Info FROM elager_etikett e \
-         LEFT JOIN elager_medium m ON m.ID = e.Medium_ID WHERE e.Tabelle = ? AND e.Ref_ID = ? ORDER BY e.Art",
-        &[Value::Text(tabelle.into()), Value::Int(ref_id)],
+         LEFT JOIN elager_medium m ON m.ID = e.Medium_ID WHERE e.Tabelle = ? AND e.Ref_ID = ? \
+         AND COALESCE(e.Ref_GUID, '') = COALESCE((SELECT o.IDGUID FROM {tabelle} o WHERE o.ID = ?), '') ORDER BY e.Art"
+            .replace("{tabelle}", tabelle)
+            .as_str(),
+        &[Value::Text(tabelle.into()), Value::Int(ref_id), Value::Int(ref_id)],
     )
     .await
 }
@@ -939,15 +944,16 @@ pub async fn save_label(db: &Db, actor: &super::Actor, tabelle: &str, ref_id: i6
         }
     }
     if let Some(Some(i)) = &input.info {
-        if i.chars().count() > 255 {
+        if i.trim().chars().count() > 255 {
             return Err(invalid("Info: höchstens 255 Zeichen"));
         }
     }
     let mut tx = db.begin(&actor.user).await?;
     // exclusive lock on the owner: two saves of the same label do not both insert
-    if crate::db::crud::lock_row(&mut tx, tabelle, ref_id).await?.is_none() {
-        return Err(super::not_found(format!("{} #{ref_id} nicht gefunden", owner_name(tabelle))));
-    }
+    let owner = crate::db::crud::lock_row(&mut tx, tabelle, ref_id)
+        .await?
+        .ok_or_else(|| super::not_found(format!("{} #{ref_id} nicht gefunden", owner_name(tabelle))))?;
+    let guid = text(&owner, "idguid");
     if let Some(Some(m)) = input.medium_id {
         if crate::db::crud::lock_ref(&mut tx, "elager_medium", m).await?.is_none() {
             return Err(super::not_found(format!("Medium #{m} nicht gefunden")));
@@ -972,7 +978,17 @@ pub async fn save_label(db: &Db, actor: &super::Actor, tabelle: &str, ref_id: i6
     }
     let key = [Value::Text(tabelle.into()), Value::Int(ref_id), Value::Text(art.into())];
     let existing = crate::db::crud::lock_where(&mut tx, "elager_etikett", "Tabelle = ? AND Ref_ID = ? AND Art = ?", &key).await?;
-    let id = match existing.first().and_then(|r| r.get("id")).and_then(Value::as_i64) {
+    // a row of an earlier owner with this ID (deleted outside ElageR) is dropped
+    let mut current = None;
+    for r in &existing {
+        let Some(rid) = r.get("id").and_then(Value::as_i64) else { continue };
+        if text(r, "ref_guid") == guid {
+            current = Some(rid);
+        } else {
+            crate::db::crud::delete(&mut tx, "elager_etikett", rid).await?;
+        }
+    }
+    let id = match current {
         Some(id) => {
             if !d.is_empty() {
                 crate::db::crud::update(&mut tx, "elager_etikett", id, &d).await?;
@@ -982,6 +998,7 @@ pub async fn save_label(db: &Db, actor: &super::Actor, tabelle: &str, ref_id: i6
         None => {
             d.insert("tabelle".into(), Value::Text(tabelle.into()));
             d.insert("ref_id".into(), Value::Int(ref_id));
+            d.insert("ref_guid".into(), guid.clone().map(Value::Text).unwrap_or(Value::Null));
             d.insert("art".into(), Value::Text(art.into()));
             crate::db::crud::insert(&mut tx, "elager_etikett", &d).await?
         }
@@ -996,8 +1013,9 @@ pub async fn delete_label(db: &Db, actor: &super::Actor, tabelle: &str, ref_id: 
     check_kind(tabelle, Some(art))?;
     let mut tx = db.begin(&actor.user).await?;
     let key = [Value::Text(tabelle.into()), Value::Int(ref_id), Value::Text(art.into())];
+    let guid = crate::db::crud::get_tx(&mut tx, tabelle, ref_id).await?.and_then(|o| text(&o, "idguid"));
     let rows = crate::db::crud::lock_where(&mut tx, "elager_etikett", "Tabelle = ? AND Ref_ID = ? AND Art = ?", &key).await?;
-    if rows.is_empty() {
+    if !rows.iter().any(|r| text(r, "ref_guid") == guid) {
         return Err(super::not_found(format!("{} #{ref_id} hat kein {}", owner_name(tabelle), kind_name(art))));
     }
     for id in rows.iter().filter_map(|r| r.get("id").and_then(Value::as_i64)) {
@@ -1163,7 +1181,9 @@ mod tests {
         for db in dbs {
             for _ in 0..2 {
                 for st in crate::db::ddl::label_statements(db.backend) {
-                    db.execute_raw(&st).await.unwrap();
+                    let r = db.execute_raw(&st).await;
+                    // MySQL: the index statement fails once the index exists
+                    assert!(r.is_ok() || st.starts_with(crate::db::ddl::TRY), "{st}: {r:?}");
                 }
             }
             db.reload_schema().await.unwrap();

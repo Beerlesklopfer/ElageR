@@ -662,6 +662,12 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 return Err(domain::conflict("Im Netzwerk ohne --token nur eingetragene Drucker (printer_id)"));
             }
             let owner = label_owner(a)?;
+            match (arg_i(a, "medium_id").is_some(), owner.is_some(), a.get("label_kind").is_some_and(|v| !v.is_null())) {
+                (true, true, _) => return Err(domain::invalid("Entweder medium_id oder box_id/project_id + label_kind angeben, nicht beides")),
+                (_, true, false) => return Err(domain::invalid("Zu box_id/project_id gehört label_kind")),
+                (_, false, true) => return Err(domain::invalid("label_kind braucht box_id oder project_id")),
+                _ => {}
+            }
             if arg_i(a, "medium_id").is_some() || owner.is_some() {
                 let req = domain::printers::CheckRequest {
                     drucker_id: arg_i(a, "printer_id"),
@@ -699,12 +705,22 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 domain::printers::delete_label(db, &actor, t, id, &art).await?;
                 json!({"ok": true, "removed": true})
             } else {
-                let mut fields = a.clone();
-                if let Some(o) = fields.as_object_mut() {
-                    o.retain(|k, _| ["medium_id", "umriss", "breite", "hoehe", "info"].contains(&k.as_str()));
+                // like the other tools: numbers also as text, flags also as 0/1; null clears
+                fn field<T>(a: &J, k: &str, get: impl Fn(&J, &str) -> Option<T>, what: &str) -> Result<Option<Option<T>>> {
+                    match a.get(k) {
+                        None => Ok(None),
+                        Some(J::Null) => Ok(Some(None)),
+                        Some(_) => get(a, k).map(|v| Some(Some(v))).ok_or_else(|| domain::invalid(format!("Parameter {k} ist {what}"))),
+                    }
                 }
-                let input: domain::printers::LabelInput =
-                    serde_json::from_value(fields).map_err(|e| domain::invalid(format!("Ungültige Angabe: {e}")))?;
+                let flag = |a: &J, k: &str| arg_b(a, k).or_else(|| arg_i(a, k).filter(|n| *n == 0 || *n == 1).map(|n| n == 1));
+                let input = domain::printers::LabelInput {
+                    medium_id: field(a, "medium_id", arg_i, "keine ganze Zahl")?,
+                    umriss: field(a, "umriss", flag, "kein Ja/Nein")?,
+                    breite: field(a, "breite", arg_f, "keine Zahl")?,
+                    hoehe: field(a, "hoehe", arg_f, "keine Zahl")?,
+                    info: field(a, "info", |a, k| a.get(k)?.as_str().map(str::to_string), "kein Text")?,
+                };
                 json!({"label_id": domain::printers::save_label(db, &actor, t, id, &art, input).await?})
             }
         }

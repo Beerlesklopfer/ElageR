@@ -843,12 +843,23 @@ async fn generic_get(State(st): State<Shared>, Path((t, id)): Path<(String, i64)
     Ok(Json(misc::generic_get(&st.db, &t, id).await?))
 }
 
+/// Connection and address of a printer decide where ElageR sends data: set
+/// only locally or with a token (the status request trusts the table).
+fn printer_target_allowed(st: &AppState, t: &str, b: &J) -> Result<(), ApiError> {
+    if t.eq_ignore_ascii_case("elager_drucker") && b.as_object().is_some_and(|o| o.keys().any(|k| k.eq_ignore_ascii_case("anschluss") || k.eq_ignore_ascii_case("adresse"))) {
+        server_tools_allowed(st)?;
+    }
+    Ok(())
+}
+
 async fn generic_create(State(st): State<Shared>, User(a): User, Path(t): Path<String>, Json(b): Json<J>) -> R<J> {
+    printer_target_allowed(&st, &t, &b)?;
     let id = misc::generic_save(&st.db, &a, &t, None, data_from_json(&b)?).await?;
     Ok(Json(json!({"id": id})))
 }
 
 async fn generic_update(State(st): State<Shared>, User(a): User, Path((t, id)): Path<(String, i64)>, Json(b): Json<J>) -> R<J> {
+    printer_target_allowed(&st, &t, &b)?;
     misc::generic_save(&st.db, &a, &t, Some(id), data_from_json(&b)?).await?;
     Ok(ok())
 }
