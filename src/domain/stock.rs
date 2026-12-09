@@ -1621,7 +1621,7 @@ mod entry_tests {
         // no compartment, two places with compartments in the target box: ask
         assert!(transfer(&db, &a, e16, k2, 1.0, None).await.is_err());
         // also when the source is one of them (dialog default: own box, empty compartment)
-        let e19 = create_entry(&db, &a, var, k1, Some("19".into()), None).await.unwrap();
+        let _e19 = create_entry(&db, &a, var, k1, Some("19".into()), None).await.unwrap();
         assert!(transfer(&db, &a, e16, k1, 1.0, None).await.is_err());
         // the source as only place of the box, no compartment: same place
         let k3 = {
@@ -1645,7 +1645,6 @@ mod entry_tests {
         book(&db, &a, &Booking { bauteilkiste_id: Some(d1), delta: 4.0, ..Default::default() }).await.unwrap();
         let (_, to) = transfer(&db, &a, d1, k3, 4.0, Some("9".into())).await.unwrap();
         assert_eq!(to.bauteilkiste_id, d2);
-        let _ = e19;
         // update: empty box id string clears the box like null
         update_entry(&db, &a, solo, data! {"kiste_id" => ""}).await.unwrap();
         assert_eq!(fach(solo).await.0, None);
