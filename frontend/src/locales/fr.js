@@ -191,6 +191,8 @@ export default {
   'storage.bware': "État (2e choix)",
   'storage.weight': "Poids",
   'storage.manual': "Manuel",
+  'storage.drawers': "Tiroirs",
+  'storage.no_drawer': "{n} entrées sans tiroir correspondant – voir le tableau",
   'code.bware.0': "Neuf",
   'code.bware.1': "2e choix",
   'code.bware.2': "usagé",

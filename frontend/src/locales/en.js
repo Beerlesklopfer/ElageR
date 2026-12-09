@@ -191,6 +191,8 @@ export default {
   'storage.bware': "Condition (B-stock)",
   'storage.weight': "Weight",
   'storage.manual': "Manual",
+  'storage.drawers': "Drawers",
+  'storage.no_drawer': "{n} entries without a matching drawer (no or out-of-range compartment) – see table",
   'code.bware.0': "New",
   'code.bware.1': "Second choice",
   'code.bware.2': "used",

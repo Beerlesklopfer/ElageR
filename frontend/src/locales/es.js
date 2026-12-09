@@ -191,6 +191,8 @@ export default {
   'storage.bware': "Estado (2.ª calidad)",
   'storage.weight': "Peso",
   'storage.manual': "Manual",
+  'storage.drawers': "Cajones",
+  'storage.no_drawer': "{n} entradas sin cajón correspondiente – ver la tabla",
   'code.bware.0': "Nuevo",
   'code.bware.1': "2.ª calidad",
   'code.bware.2': "usado",

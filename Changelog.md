@@ -4,6 +4,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-09 – Sorter-Ansicht: Schubladen mit Nummer, Etikett und Inhalt (PR `feat/sorter-ansicht`)
+
+- Die Kistenansicht zeichnet Kisten mit einer Größe wie „5x10 Einschübe“ (auch „5*10“, „2x4 Fächer“; Spalten × Reihen) als Sorter: Schubladen zeilenweise von oben links nummeriert (01, 02 …) wie ihre Aufkleber, die Nummer groß als Orientierung, daneben die Fachbezeichnung (Etikett), darunter Teile mit Gehäuse und Menge. Ein Lagerplatz liegt in der Schublade, deren Nummer sein Fach nennt; Plätze ohne passendes Fach nennt ein Hinweis, sie stehen weiter in der Tabelle. Unterbestand färbt die Schublade, Überfahren hebt sie und die Tabellenzeile hervor.
+- Kisten, deren Plätze Pos. X/Y haben, zeigen weiter das Raster nach Positionen.
+
 ### 2026-12-09 – Fachbezeichnung, Kistenbild, alle EleLa-Felder von Kiste und Lagerplatz (PR `feat/fach-bezeichnung`)
 
 - **Fachbezeichnung** (EleLa `bauteilkiste.Bezeichnung`, Inhaltsetikett des Fachs, z. B. „low noise OpAmps“): in den Dialogen „Lagerplatz anlegen“ und Lagerplatz-Einstellungen als „Inhalt (Etikett)“, in der Kistenansicht unter der Fachnummer. KI: `create_storage_place` mit `label`, neues Werkzeug `update_storage_place` (Kiste, Fach, Inhalt, Mindestmenge, Info, Bemerkung; 64 Werkzeuge). Grundlage für den Etikettendruck.

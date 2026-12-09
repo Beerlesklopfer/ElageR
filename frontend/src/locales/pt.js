@@ -191,6 +191,8 @@ export default {
   'storage.bware': "Estado (2.ª escolha)",
   'storage.weight': "Peso",
   'storage.manual': "Manual",
+  'storage.drawers': "Gavetas",
+  'storage.no_drawer': "{n} entradas sem gaveta correspondente – ver a tabela",
   'code.bware.0': "Novo",
   'code.bware.1': "2.ª escolha",
   'code.bware.2': "usado",

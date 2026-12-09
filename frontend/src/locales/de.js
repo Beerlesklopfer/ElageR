@@ -191,6 +191,8 @@ export default {
   'storage.bware': "Zustand (B-Ware)",
   'storage.weight': "Gewicht",
   'storage.manual': "Handbuch",
+  'storage.drawers': "Schubladen",
+  'storage.no_drawer': "{n} Einträge ohne passende Schublade (Fach fehlt oder liegt außerhalb) – siehe Tabelle",
   'code.bware.0': "Neu",
   'code.bware.1': "2. Wahl",
   'code.bware.2': "gebraucht",

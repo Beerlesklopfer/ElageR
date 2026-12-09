@@ -69,6 +69,29 @@
     return { cols, rows, cells };
   });
 
+  // Sorter view: the box size ("5x10 Einschübe" = 5 columns × 10 rows) gives the
+  // drawers, numbered row by row from the top left (01, 02 …) like their stickers;
+  // an entry sits in the drawer its compartment number (Lagernr) names.
+  const sorter = $derived.by(() => {
+    if (grid || !box) return null;
+    const m = /(\d+)\s*[x×*]\s*(\d+)/i.exec(box.groesse ?? '');
+    if (!m) return null;
+    const cols = Number(m[1]), rows = Number(m[2]);
+    if (!cols || !rows || cols > 20 || rows > 40) return null;
+    const n = cols * rows;
+    const width = Math.max(2, String(n).length);
+    const cells = Array.from({ length: n }, (_, i) => ({ nr: String(i + 1).padStart(width, '0'), items: [] }));
+    const rest = [];
+    for (const e of contents) {
+      const f = String(e.lagernr ?? '').trim();
+      const k = /^\d+$/.test(f) ? Number(f) : 0;
+      if (k >= 1 && k <= n) cells[k - 1].items.push(e);
+      else rest.push(e);
+    }
+    for (const c of cells) c.label = c.items.map((e) => e.bezeichnung?.trim()).find(Boolean) ?? '';
+    return { cols, rows, cells, rest };
+  });
+
   const boxFields = $derived([
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
     { key: 'nummer', label: t('storage.number') },
@@ -159,6 +182,23 @@
         </div>
       {/if}
 
+      {#if sorter}
+        <div class="tray sorter" style:--cols={sorter.cols} aria-label={t('storage.drawers')}>
+          {#each sorter.cells as c (c.nr)}
+            <div class="cell drawer" class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
+              <div class="dhead"><span class="dnr mono">{c.nr}</span>{#if c.label}<span class="dlabel">{c.label}</span>{/if}</div>
+              {#each c.items as e (e.id)}
+                <a class="ditem" href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh)} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} title={`${e.bauteil} ${e.variante ?? ''} ${e.gehause ?? ''}`}>
+                  <span class="cname">{e.bauteil}{#if e.gehause} <span class="dgeh">{e.gehause}</span>{/if}</span>
+                  <span class="cqty mono">{qty(e.menge)}</span>
+                </a>
+              {/each}
+            </div>
+          {/each}
+        </div>
+        {#if sorter.rest.length}<p class="muted small">{t('storage.no_drawer', { n: sorter.rest.length })}</p>{/if}
+      {/if}
+
       {#if contents.length}
         <table class="data">
           <thead><tr><th>{t('storage.compartment')}</th><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th></th></tr></thead>
@@ -218,6 +258,17 @@
   .cell.low { background: var(--amber-tint); box-shadow: inset 0 0 0 2px var(--amber); }
   .cell.hl { box-shadow: inset 0 0 0 2px var(--copper); }
   .cell a { color: inherit; text-decoration: none; display: grid; gap: 2px; }
+  .tray.sorter { grid-template-columns: repeat(var(--cols), minmax(120px, 1fr)); }
+  .drawer { align-content: start; min-height: 72px; }
+  .dhead { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+  .dnr { font-size: 0.95rem; font-weight: 700; color: var(--ink-3); }
+  .cell:not(.filled) .dnr { color: #6f817c; }
+  .dlabel { font-size: 0.78rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .ditem { display: flex !important; justify-content: space-between; gap: 4px; align-items: baseline; }
+  .ditem:hover .cname { text-decoration: underline; }
+  .ditem .cname { font-weight: 400; font-size: 0.76rem; -webkit-line-clamp: 1; }
+  .ditem .cqty { font-size: 0.82rem; }
+  .dgeh { color: var(--ink-3); }
   .cname { font-size: 0.82rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .cqty { font-size: 1rem; color: var(--copper-2); }
   .pos { font-size: 0.72rem; align-self: end; }
