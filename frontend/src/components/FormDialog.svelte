@@ -43,7 +43,7 @@
     const old = values[f.key];
     if (f.type === 'checkbox') return !!x === !!old;
     if (f.type === 'date') return (x ?? '') === dateOf(old);
-    if (f.type === 'multi') return (x ?? null) === (picks(old).join(',') || null);
+    if (f.type === 'multi') return (picks(x).join(',') || null) === (picks(old).join(',') || null);
     if ((x === '' || x === undefined) && (old === null || old === undefined || old === '')) return true;
     return x === old;
   }

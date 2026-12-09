@@ -297,6 +297,8 @@
       // the printer is kept either way; a sheet keeps nothing else: its size
       // comes from the box kind, and medium and length belong to the label printer
       if (remember && (sheet || !mediumId)) {
+        // nothing to keep and nothing kept yet: no empty label row
+        if (keptPrinter() != null || label)
         await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, { drucker_id: keptPrinter() });
       } else if (remember) {
         await api.put(`/labels/${owner.tabelle}/${owner.id}/${kind}`, {

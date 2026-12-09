@@ -604,12 +604,12 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
     if table == "kiste" && tx.schema.has_table(super::fachraster::TABLE) {
         tx.execute("DELETE FROM elager_fachraster WHERE Kiste_ID = ?", &[Value::Int(id)]).await?;
     }
-    // A box kind: layouts left behind by boxes EleLa deleted no longer point at it.
     // labels saved for a printer deleted: back to the printer meant for their
     // kind (an ID handed out again must not take them along)
     if table == "elager_drucker" && tx.schema.has_col("elager_etikett", "Drucker_ID") {
         tx.execute("UPDATE elager_etikett SET Drucker_ID = NULL WHERE Drucker_ID = ?", &[Value::Int(id)]).await?;
     }
+    // A box kind: layouts left behind by boxes EleLa deleted no longer point at it.
     if table == super::fachraster::KINDS && tx.schema.has_col(super::fachraster::TABLE, "Kistenart_ID") {
         tx.execute("UPDATE elager_fachraster SET Kistenart_ID = NULL WHERE Kistenart_ID = ?", &[Value::Int(id)]).await?;
     }

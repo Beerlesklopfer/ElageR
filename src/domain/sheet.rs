@@ -63,12 +63,12 @@ pub struct Sheets {
     pub warn: Option<&'static str>,
 }
 
-/// Lays a label out on sheets: a single label at its size in mm (turned if it
-/// only fits that way) with its outline to cut along; compartment labels as a
-/// grid filling the printable area, page after page.
 /// Warning: the label was larger than the paper and fills the page instead
 pub const SHRUNK: &str = "verkleinert";
 
+/// Lays a label out on sheets: a single label at its size in mm (turned if it
+/// only fits that way) with its outline to cut along; compartment labels as a
+/// grid filling the printable area, page after page.
 pub fn lay_out(job: &Job, paper: Paper) -> Result<Sheets> {
     let (pw_mm, ph_mm) = (paper.w - 2.0 * MARGIN_MM, paper.h - 2.0 * MARGIN_MM);
     if pw_mm < 20.0 || ph_mm < 20.0 || paper.w > MAX_PAPER.0 || paper.h > MAX_PAPER.1 {

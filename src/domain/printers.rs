@@ -1047,7 +1047,7 @@ pub(crate) async fn check_usage(tx: &mut crate::db::Tx, id: Option<i64>, data: &
     }
     // in the settings' order
     kinds.sort_by_key(|k| label_kinds().position(|l| l == k));
-        // all printers locked: one getting its first kind meanwhile is seen too
+    // all printers locked: one getting its first kind meanwhile is seen too
     let others: Vec<Row> = crate::db::crud::lock_where(tx, "elager_drucker", "ID IS NOT NULL", &[]).await?.into_iter().filter(|o| o.int("id") != id).collect();
     for k in &kinds {
         if let Some(o) = others.iter().find(|o| meant_for(o, k)) {
@@ -1740,9 +1740,7 @@ mod tests {
         }
     }
 
-    /// Labels of a box and a project: upsert by kind, partial changes, wrong
-    /// kinds refused, a medium in use not deletable, removed with the box; the
-    /// verdict of the check for the right, a wrong and no medium.
+    /// Where a label goes: Verwendung checked, the saved printer, never a guess.
     #[tokio::test]
     async fn target_printer_and_usage() {
         let dir = tempfile::tempdir().unwrap();
@@ -1804,6 +1802,9 @@ mod tests {
         assert_eq!(labels(&db, "bauteilvariante", v).await.unwrap()[0].int("drucker_id"), None);
     }
 
+    /// Labels of a box and a project: upsert by kind, partial changes, wrong
+    /// kinds refused, a medium in use not deletable, removed with the box; the
+    /// verdict of the check for the right, a wrong and no medium.
     #[tokio::test]
     async fn labels_and_check() {
         let dir = tempfile::tempdir().unwrap();
