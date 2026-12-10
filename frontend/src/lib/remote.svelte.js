@@ -130,7 +130,7 @@ async function exec(cmd, a, id) {
       const index = Number.isInteger(a.camera) ? a.camera : null;
       const width = Number(a.max_width) || 1600;
       const frozen = a.live === true ? null : await heldPictures(index, width);
-      const pics = frozen ?? await takePictures(index, width);
+      const pics = frozen?.pics ?? await takePictures(index, width);
       const headers = { 'Content-Type': 'image/jpeg', 'X-ElageR-User': encodeURIComponent(session.user || '') };
       if (session.token) headers['Authorization'] = `Bearer ${session.token}`;
       const q = new URLSearchParams({ client: String(remote.clientId), cmd: String(id), key: String(a.key ?? '') });
@@ -142,7 +142,7 @@ async function exec(cmd, a, id) {
       remote.camera = true;
       setTimeout(() => (remote.camera = false), 3000);
       const out = { frames: pics.length, cameras: pics.map((p) => p.name) };
-      return frozen ? { ...out, held: true, taken_at: held.at } : out;
+      return frozen ? { ...out, held: true, taken_at: frozen.at } : out;
     }
     case 'notify':
       if (askState.state === 'taken') setAsk('answered');

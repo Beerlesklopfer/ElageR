@@ -9,6 +9,7 @@ import { t } from './i18n.svelte.js';
 import { session } from './session.svelte.js';
 
 const KEY = 'elager.cameras';
+const KEY_ENHANCE = 'elager.cameras.enhance';
 /** the Claude API takes at most 5 MB of base64 per picture: 3.75 MB raw (server limit, too) */
 const MAX_BYTES = (5 * 1024 * 1024 / 4) * 3;
 
@@ -17,6 +18,8 @@ export const camera = $state({
   devices: [],
   /** device ids the user switched on (remembered in this browser) */
   chosen: loadChosen(),
+  /** device ids whose pictures are enhanced for reading chip markings (grey, contrast, edges) */
+  enhance: loadChosen(KEY_ENHANCE),
   /** device ids with a running stream */
   live: [],
   /** the browser revealed the names (the user allowed a camera once) */
@@ -36,9 +39,9 @@ let enabled = false;
 const wanted = new Set();
 let onChange = () => {};
 
-function loadChosen() {
+function loadChosen(key = KEY) {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) || '[]');
+    const v = JSON.parse(localStorage.getItem(key) || '[]');
     return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 4) : [];
   } catch { return []; }
 }
@@ -49,6 +52,12 @@ function saveChosen() {
 
 /** Called after cameras went on or off (the remote control reports them). */
 export function onCameraChange(fn) { onChange = fn; }
+
+/** Switches the marking enhancement of one camera (remembered in this browser). */
+export function setEnhance(id, on) {
+  camera.enhance = on ? [...new Set([...camera.enhance, id])].slice(0, 8) : camera.enhance.filter((x) => x !== id);
+  localStorage.setItem(KEY_ENHANCE, JSON.stringify(camera.enhance));
+}
 
 /** Names of the running cameras, in the order the AI addresses them. */
 export function cameraNames() {
@@ -108,6 +117,8 @@ function close(id, report = false) {
 
 function sync() {
   camera.live = camera.chosen.filter((id) => streams.has(id));
+  // frozen pictures belong to the cameras of their moment: the AI addresses them by index
+  if (held.pics.length && held.pics.map((p) => p.id).join() !== camera.live.join()) releasePictures();
 }
 
 /** Switches camera `id` on or off and remembers the choice. */
@@ -187,9 +198,11 @@ export async function takePictures(index, maxWidth = 1600) {
   const names = cameraNames();
   const out = [];
   for (const id of ids) {
-    const { video } = streams.get(id);
+    const video = streams.get(id)?.video;
+    if (!video) throw new Error('Kamera wurde ausgeschaltet');
     if (video.readyState < 2) await new Promise((r) => { video.onloadeddata = r; setTimeout(r, 2000); });
     const w = video.videoWidth, h = video.videoHeight;
+    const enhanced = camera.enhance.includes(id);
     if (!w || !h) throw new Error('Die Kamera liefert kein Bild');
     // smaller until the picture fits the 5 MB limit
     let width = Math.min(w, maxWidth), blob = null;
@@ -197,14 +210,17 @@ export async function takePictures(index, maxWidth = 1600) {
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(width);
       canvas.height = Math.round((h * width) / w);
-      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      const ctx = canvas.getContext('2d', { willReadFrequently: enhanced });
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      if (enhanced) enhance(ctx, canvas.width, canvas.height);
       blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', i ? 0.75 : 0.85));
       if (!blob) throw new Error('Bild konnte nicht erzeugt werden');
       if (blob.size <= MAX_BYTES) break;
       width *= 0.7;
     }
     if (blob.size > MAX_BYTES) throw new Error('Bild zu groß');
-    out.push({ id, name: names[camera.live.indexOf(id)], blob });
+    const name = names[camera.live.indexOf(id)];
+    out.push({ id, name: enhanced ? t('camera.enhanced_name', { name }) : name, blob });
   }
   return out;
 }
@@ -217,15 +233,23 @@ export async function takePictures(index, maxWidth = 1600) {
 export const held = $state({ at: '', auto: false, pics: [] });
 let heldBlobs = [];
 let holding = null;
+/** counts holds and releases: a release cancels a hold still being taken */
+let generation = 0;
+let staleTimer;
 
 /** Freezes one picture per running camera; `auto`: taken for a question, let go with its answer. */
 export function holdPictures(auto = false) {
   if (!holding) {
+    const gen = ++generation;
     holding = takePictures(null, 3840)
       .then((pics) => {
+        if (gen !== generation) throw new Error('Kamera wurde ausgeschaltet');
         releasePictures();
+        generation = gen;
         heldBlobs = pics;
         Object.assign(held, { at: new Date().toISOString(), auto, pics: pics.map((p) => ({ id: p.id, name: p.name, url: URL.createObjectURL(p.blob) })) });
+        // a question nobody answers in this tab must not keep its picture for good
+        if (auto) staleTimer = setTimeout(() => gen === generation && held.auto && releasePictures(), 16 * 60 * 1000);
       })
       .finally(() => { holding = null; });
   }
@@ -234,17 +258,23 @@ export function holdPictures(auto = false) {
 
 /** Lets the frozen pictures go: camera_snapshot looks live again. */
 export function releasePictures() {
+  generation++;
+  clearTimeout(staleTimer);
   for (const p of held.pics) URL.revokeObjectURL(p.url);
   heldBlobs = [];
   Object.assign(held, { at: '', auto: false, pics: [] });
 }
 
-/** The frozen pictures (or only number `index`), at most `maxWidth` wide; null if none are held. */
+/**
+ * The frozen pictures (or only number `index`), at most `maxWidth` wide, with the moment they
+ * were taken: {at, pics}; null if none are held.
+ */
 export async function heldPictures(index, maxWidth = 1600) {
   if (!heldBlobs.length) return null;
+  const at = held.at;
   const pics = index == null ? heldBlobs : [heldBlobs[index]].filter(Boolean);
   if (!pics.length) throw new Error(`Kein eingefrorenes Bild Nr. ${index}`);
-  return Promise.all(pics.map(async (p) => ({ ...p, blob: await shrink(p.blob, maxWidth) })));
+  return { at, pics: await Promise.all(pics.map(async (p) => ({ ...p, blob: await shrink(p.blob, maxWidth) }))) };
 }
 
 async function shrink(blob, maxWidth) {
@@ -257,4 +287,59 @@ async function shrink(blob, maxWidth) {
     canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
     return (await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.85))) || blob;
   } finally { img.close(); }
+}
+
+/**
+ * Makes laser-etched chip markings readable: grey, contrast stretched to the 1st/99th
+ * percentile, local contrast (unsharp mask with a wide radius) and sharpened edges
+ * (unsharp mask with a small radius). Works on the canvas in place.
+ */
+export function enhance(ctx, w, h) {
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data, n = w * h;
+  let g = new Float32Array(n);
+  const hist = new Uint32Array(256);
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    const v = 0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2];
+    g[i] = v;
+    hist[v | 0]++;
+  }
+  // contrast stretch
+  let lo = 0, hi = 255, acc = 0;
+  while (lo < 255 && (acc += hist[lo]) < n * 0.01) lo++;
+  acc = 0;
+  while (hi > 0 && (acc += hist[hi]) < n * 0.01) hi--;
+  const scale = hi > lo ? 255 / (hi - lo) : 1;
+  for (let i = 0; i < n; i++) g[i] = (g[i] - lo) * scale;
+  g = unsharp(g, w, h, Math.max(4, Math.round(w / 60)), 0.8); // local contrast
+  g = unsharp(g, w, h, Math.max(1, Math.round(w / 800)), 1.2); // edges
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    const v = g[i] < 0 ? 0 : g[i] > 255 ? 255 : g[i];
+    d[j] = d[j + 1] = d[j + 2] = v;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/** out = v + amount * (v - box blur of radius r), the blur from a summed-area table. */
+function unsharp(v, w, h, r, amount) {
+  const sat = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += v[y * w + x];
+      sat[(y + 1) * (w + 1) + x + 1] = sat[y * (w + 1) + x + 1] + row;
+    }
+  }
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+      const sum = sat[y1 * (w + 1) + x1] - sat[y0 * (w + 1) + x1] - sat[y1 * (w + 1) + x0] + sat[y0 * (w + 1) + x0];
+      const blur = sum / ((y1 - y0) * (x1 - x0));
+      const i = y * w + x;
+      out[i] = v[i] + amount * (v[i] - blur);
+    }
+  }
+  return out;
 }
