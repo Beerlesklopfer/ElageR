@@ -14,6 +14,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **MCP:** Neues Werkzeug `knowledge_page` (nur lesend): Eintrag nach Id oder Titel mit Markdown, HTML und aufgelösten Links.
 - Nach dem Review: Bilder werden nur noch von ElageR selbst geladen (`/api/photos/…`, `#/…`). Ein Bild von einem anderen Server wird ein Link mit dem Alternativtext, so ruft der Browser beim Lesen und in der Vorschau keine fremden Adressen ab (auch keine Geräte im Intranet). Ein Autolink in der Beschriftung eines Wiki-Links schließt den Link nicht mehr doppelt. `[[ ]]` ohne Ziel bleibt reiner Text.
 
+### 2026-12-10 – Bestellungen als Liste (PR `feat/bestellungen-liste`)
+
+- Die Bestellungen erscheinen als Liste: eine Zeile je Bestellung (Lieferant und Bestellnummer, z. B. „I-189846“) mit Datum, Zahl der Positionen, Status und Summe, die neueste oben. Positionen ohne Bestellnummer bilden je Lieferant eine Zeile „ohne Bestellnr.“. Ein Klick klappt die Positionen darunter auf, mit Wareneingang, Bearbeiten, Archivieren und Löschen wie bisher. Beim Filtern sind alle Treffer aufgeklappt.
+- Nach dem Review: Bestellungen ohne Datum (noch nicht bestellt) stehen oben, danach die mit dem jüngsten Statusdatum. Eine Position, die beim Bearbeiten eine andere Bestellnummer oder einen anderen Lieferanten bekommt, bleibt aufgeklappt sichtbar. Beim Filtern lässt sich nichts zuklappen, und das Aufklappen wartet auf die gefilterte Liste.
+
+### 2026-12-10 – Kistenetikett: 55 mm lang auf Endlosband (PR `fix/kistenetikett-endlos`)
+
+- Das Kistenetikett ist standardmäßig 55 mm lang, wie ein DK-11204. Auf einem Band schmaler als 55 mm (QL 29 mm endlos, PT 12/24 mm) läuft es längs, auf 62 mm passen die 55 mm quer: dort liegt es quer und ist 25 mm lang wie bisher. Im Druckdialog folgt die Länge dem gewählten Medium, bis eine Länge gemerkt ist; eine gemerkte Länge gilt weiter. Nach dem Review: Eine eingetippte Länge bleibt stehen, auch wenn der Drucker erneut abgefragt wird. Die automatische Länge wird nicht als gemerkte Länge gespeichert, und eine mit der alten Vorgabe 25 mm gemerkte Länge folgt ebenfalls dem Medium.
+
 ### 2026-12-10 – Kistenetikett: Zeilenumbruch und größerer QR-Code (PR `fix/kistenetikett-umbruch`)
 
 - Ein langer Kistenname wird an Wortgrenzen auf bis zu drei Zeilen umbrochen, wenn die Schrift dadurch deutlich größer wird (z. B. „Sortimentskoffer / Spannungsversorgung“). Die Zeilen sind gleich breit verteilt und gleich groß.
