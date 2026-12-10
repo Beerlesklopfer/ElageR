@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Einlagern direkt im Fach (PR `feat/fach-einlagern`)
+
+- Das Fenster eines Fachs (Klick auf die Fachnummer im Kistenraster) hat einen Knopf „Einlagern“, auch wenn das Fach leer ist. Man sucht das Bauteil, wählt die Variante (bei nur einer ist sie vorgewählt) und gibt die Menge ein. Leer oder 0 legt nur den Lagerplatz an. Bei einem geteilten Fach wählt man vorne oder hinten.
+- Hat die Variante in diesem Fach schon einen Platz, kommt die Menge dazu. Hat sie in der Kiste einen Platz ohne Fachnummer, wandert der in dieses Fach. Sonst entsteht ein neuer Lagerplatz. Der Dialog sagt vorher, welcher Fall eintritt. Scheitert die Buchung, wird ein gerade angelegter Platz wieder entfernt.
+- Nach dem Review: Eine ungültige Menge (z. B. „abc“) meldet einen Fehler statt still nichts zu tun. Scheitert ein Schritt, zeigt der Dialog den aktuellen Stand der Plätze, das Fach dahinter aktualisiert sich, und bleibt ein leerer Platz zurück, sagt die Meldung das. Während des Speicherns lässt sich nicht abbrechen. Ist die Variante schon im Fach und die Menge 0, schließt der Dialog ohne Meldung. Der Fokus springt nach der Bauteilwahl ins Mengenfeld bzw. zur ersten Variante, Fehler werden vorgelesen.
+
 ### 2026-12-10 – Wissen als Wiki: Markdown, Wiki-Links, Vorschau (PR `feat/wissen-wiki-1`)
 
 - **Lesen:** Ein Klick auf einen Wissenseintrag öffnet ihn als Seite. Der Text (`wissen.Beschreibung`) wird als Markdown dargestellt: Überschriften, Listen, Tabellen, Durchstreichen, Aufgabenlisten, Links. Einfache Zeilenumbrüche bleiben erhalten, so sehen die in EleLa geschriebenen Texte aus wie bisher. EleLa sieht weiter den reinen Text.

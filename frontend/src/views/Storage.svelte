@@ -13,6 +13,7 @@
   import Photo from '../components/Photo.svelte';
   import PhotoManager from '../components/PhotoManager.svelte';
   import StockDialog from '../components/StockDialog.svelte';
+  import PutAway from '../components/PutAway.svelte';
   import { parseSize, formatSize } from '../lib/boxsize.js';
   import LabelPrint from '../components/LabelPrint.svelte';
   import { parseLayout, layoutTexts, drawers, fachOf, members, growRect, joinOf, fitLayout } from '../lib/fachraster.js';
@@ -26,6 +27,7 @@
   let stockOpen = $state(false);
   let stockMode = $state('in');
   let stockEntry = $state(null);
+  let putOpen = $state(false); // put a part away into the drawer shown
   let hover = $state(null);
   let drawerNr = $state(null);
   // label printing: front label or contents list of the box shown
@@ -460,7 +462,10 @@
 {/if}
 <Window bind:open={drawerOpen} width={820} name="drawer" trail={drawer ? [{ label: box?.bezeichnung ?? '', onclick: () => (drawerOpen = false) }, { label: drawerTitle(drawer) }] : []}>
   {#if drawer}
-    <div class="drawerbar"><button class="btn small" onclick={() => printLabel('fach', drawerLabels(drawer))}>{t('print.drawer_label')}</button></div>
+    <div class="drawerbar">
+      <button class="btn small primary" onclick={() => (putOpen = true)}>{t('putaway.title')}</button>
+      <button class="btn small" onclick={() => printLabel('fach', drawerLabels(drawer))}>{t('print.drawer_label')}</button>
+    </div>
     {#if drawer.items.length}
       <table class="data">
         <thead><tr><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th></th></tr></thead>
@@ -488,10 +493,11 @@
 </Window>
 <FormDialog bind:open={boxOpen} title={editId ? t('common.edit') : t('storage.new_box')} fields={boxFields} values={boxValues} error={boxError} onsave={saveBox} />
 {#if sel > 0}<LabelPrint bind:open={printOpen} kind={printKind} owner={{ tabelle: 'kiste', id: sel }} defaults={printDefaults} />{/if}
+{#if drawer}<PutAway bind:open={putOpen} box={box} places={drawer.halves ? drawer.halves.map((x) => x.nr) : [drawer.nr]} ondone={refresh} />{/if}
 <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} ondone={refresh} />
 
 <style>
-  .drawerbar { display: flex; justify-content: flex-end; margin-bottom: var(--s2); }
+  .drawerbar { display: flex; justify-content: flex-end; gap: var(--s2); margin-bottom: var(--s2); }
   .layout { display: grid; grid-template-columns: 300px 1fr; height: 100%; min-height: 0; }
   .boxes { display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; overflow: hidden; border-right: 1px solid var(--line); background: var(--silk); }
   .tools { display: flex; gap: var(--s2); padding: var(--s3); border-bottom: 1px solid var(--line); }
