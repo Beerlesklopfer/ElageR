@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Wissen: Kategorien (PR `feat/wissen-kategorien`)
+
+- Der Reiter „Wissen“ hat jetzt links einen Kategorienbaum, wie die Familien bei den Gehäusen. Die Kategorie steht im EleLa-Feld `wissen.Thema` als Pfad mit „/“ (z. B. „Bauteile/Quarze & Oszillatoren“), EleLa zeigt sie weiter als Thema an.
+- Wie bei den Gehäusen: filtern nach Kategorie samt Unterkategorien, „Ohne Kategorie“, Einträge ankreuzen und eine Kategorie zuweisen oder auf den Baum ziehen, Kategorie umbenennen oder verschieben. Im Bearbeiten-Dialog schlägt das Feld vorhandene Kategorien vor.
+- API: `GET /api/knowledge?topic=`, `GET /api/knowledge/topics`, `POST /api/knowledge/topic`, `POST /api/knowledge/topics/rename`. Die Logik der Gehäuse-Familien ist dafür auf beliebige Pfad-Spalten verallgemeinert (`Grouping`), Verhalten und Meldungen bei den Gehäusen bleiben gleich.
+
 ### 2026-12-10 – Kamera: Bild einfrieren für die KI (PR `feat/kamera-snapshot`)
 
 - **Bild der Frage:** „KI fragen“ fotografiert jetzt sofort mit allen eingeschalteten Kameras und friert die Bilder ein. `camera_snapshot` liefert der KI diese Bilder, nicht das Livebild von dem Moment, in dem sie nachsieht (bis zu einer Minute später). Bei kleinen ICs war das IC bis dahin oft schon weggelegt oder gedreht. Mit der Antwort der KI (oder wenn die Frage verfällt oder verloren geht) läuft das Bild wieder live.

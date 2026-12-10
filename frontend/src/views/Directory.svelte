@@ -2,6 +2,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   // Addresses, packages and knowledge: simple searchable lists with a generic editor.
+  // Packages (family, gehause.Typ) and knowledge (category, wissen.Thema) are grouped in a
+  // tree of "/"-separated paths; EleLa's own columns, so EleLa keeps working.
   import { untrack } from 'svelte';
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
@@ -22,19 +24,27 @@
   let values = $state({});
   let editId = $state(null);
   let timer;
-  // package families: EleLa's type field as a path ("IC/DIP"); null = all, '' = without family
+  const GROUPS = {
+    packages: { field: 'typ', tree: '/packages/families', rename: '/packages/families/rename', set: '/packages/family', param: 'family' },
+    knowledge: { field: 'thema', tree: '/knowledge/topics', rename: '/knowledge/topics/rename', set: '/knowledge/topic', param: 'topic' },
+  };
+  const grp = $derived(GROUPS[kind] ?? null);
+  /** texts of the grouping: packages.* (families) or knowledge.* (categories) */
+  const tg = (k, p) => t(`${kind === 'knowledge' ? 'knowledge' : 'packages'}.${k}`, p);
+  const DRAG = 'application/x-elager-rows';
+  // the group of the list: a path ("IC/DIP"); null = all, '' = without group
   let family = $state(null);
   let families = $state([]);
   let renameOpen = $state(false);
   // packages ticked for "assign family" / dragging onto the tree
   let picked = $state(new Set());
   let assignOpen = $state(false);
-  const pkg = $derived(kind === 'packages');
+  const grouping = $derived(!!grp);
   function pick(id, on) { const s = new Set(picked); on ? s.add(id) : s.delete(id); picked = s; }
   const allPicked = $derived(rows.length > 0 && rows.every((r) => picked.has(r.id)));
   async function assignFamily(fam, ids = [...picked]) {
     try {
-      const r = await api.post('/packages/family', { ids, family: fam ?? '' });
+      const r = await api.post(grp.set, { ids, family: fam ?? '' });
       toast(t('packages.family_assigned', { n: r.changed, family: fam || t('packages.no_family') }));
       picked = new Set();
       await loadFamilies(); load();
@@ -42,11 +52,11 @@
   }
   function dragRow(e, r) {
     const ids = picked.has(r.id) ? [...picked] : [r.id];
-    e.dataTransfer.setData('application/x-elager-packages', JSON.stringify(ids));
+    e.dataTransfer.setData(DRAG, JSON.stringify(ids));
     e.dataTransfer.effectAllowed = 'move';
   }
   function dropOn(fam, e) {
-    const raw = e.dataTransfer.getData('application/x-elager-packages');
+    const raw = e.dataTransfer.getData(DRAG);
     if (raw) assignFamily(fam, JSON.parse(raw)).catch(() => {});
   }
   // The table mirrors the tree: below the selected family one heading row per
@@ -54,17 +64,17 @@
   // family last. null: flat list (other kinds, "without family", no families yet).
   const famKey = (p) => (p ?? '').split('/').map((x) => x.trim().toLowerCase()).filter(Boolean).join('/');
   const grouped = $derived.by(() => {
-    if (!pkg || family === '' || !families.length) return null;
+    if (!grouping || family === '' || !families.length) return null;
     const base = famKey(family);
     const depthOf = (k) => (k ? k.split('/').length : 0);
     const bd = depthOf(base);
     const byKey = new Map();
     for (const r of rows) {
-      const k = famKey(r.typ);
+      const k = famKey(r[grp.field]);
       if (!byKey.has(k)) byKey.set(k, []);
       byKey.get(k).push(r);
     }
-    const under = (k) => rows.filter((r) => { const x = famKey(r.typ); return x === k || x.startsWith(k + '/'); });
+    const under = (k) => rows.filter((r) => { const x = famKey(r[grp.field]); return x === k || x.startsWith(k + '/'); });
     const out = [];
     const used = new Set();
     const put = (k, depth) => { for (const r of byKey.get(k) ?? []) out.push({ row: r, depth }); used.add(k); };
@@ -86,7 +96,7 @@
     // whatever the tree does not hold (without family, odd spellings) comes last
     for (const [k, list] of byKey) {
       if (used.has(k)) continue;
-      out.push({ head: k ? list[0].typ : t('packages.no_family'), key: k ? list[0].typ : '', depth: 0, ids: list.map((r) => r.id), none: !k });
+      out.push({ head: k ? list[0][grp.field] : tg('no_family'), key: k ? list[0][grp.field] : '', depth: 0, ids: list.map((r) => r.id), none: !k });
       put(k, 1);
     }
     return out;
@@ -107,7 +117,7 @@
   }
   async function loadFamilies() {
     try {
-      families = await api.get('/packages/families');
+      families = await api.get(grp.tree);
       // a family that vanished (last package moved or deleted) is no filter any more
       if (family) family = treeId(family);
     } catch (e) { fail(e); }
@@ -154,12 +164,12 @@
     knowledge: {
       cols: [
         { key: 'bezeichnung', label: t('common.name'), strong: true },
-        { key: 'thema', label: t('knowledge.topic') },
+        { key: 'thema', label: t('knowledge.family') },
         { key: 'beschreibung', label: t('common.description'), clip: true },
       ],
       fields: [
         { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
-        { key: 'thema', label: t('knowledge.topic'), wide: true },
+        { key: 'thema', label: t('knowledge.family'), wide: true, suggest: familyPaths, hint: t('knowledge.family_hint') },
         { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
         { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
       ],
@@ -173,7 +183,7 @@
       const path = { addresses: '/addresses', packages: '/packages', knowledge: '/knowledge' }[kind];
       let url = `${path}${qs({ q, role: kind === 'addresses' ? role : '' })}`;
       // '' (without family) is a filter of its own, qs would drop it
-      if (kind === 'packages' && family !== null) url += `${url.includes('?') ? '&' : '?'}family=${encodeURIComponent(family)}`;
+      if (grp && family !== null) url += `${url.includes('?') ? '&' : '?'}${grp.param}=${encodeURIComponent(family)}`;
       const r = await api.get(url);
       // only the latest request counts (fast clicks through the families)
       if (my === seq) rows = r;
@@ -182,7 +192,7 @@
   // reset first: effects run in order, so the load below sees the reset values
   $effect(() => { kind; untrack(() => { q = ''; role = ''; family = null; picked = new Set(); }); });
   $effect(() => { kind; role; family; untrack(load); });
-  $effect(() => { if (kind === 'packages') loadFamilies(); });
+  $effect(() => { if (grp) { families = []; loadFamilies(); } });
   function onQ() { clearTimeout(timer); timer = setTimeout(load, 200); }
 
   // Addresses have their own dialog (AddressDialog) with all fields.
@@ -192,7 +202,7 @@
   function create() {
     editId = null;
     if (kind === 'addresses') { adrOpen = true; return; }
-    values = kind === 'packages' && family ? { typ: family } : {}; open = true;
+    values = grp && family ? { [grp.field]: family } : {}; open = true;
   }
   async function edit(r) {
     if (kind === 'addresses') { editId = r.id; adrOpen = true; return; }
@@ -212,12 +222,12 @@
       if (editId) await api.put(`/t/${table}/${editId}`, v);
       else await api.post(`/t/${table}`, v);
       toast(t('common.saved')); load(); loadLookups().catch(() => {});
-      if (kind === 'packages') loadFamilies();
+      if (grp) loadFamilies();
     } catch (e) { fail(e); throw e; }
   }
   async function del() {
     if (!confirm(t('common.confirm_delete', { name: values.bezeichnung }))) return;
-    try { await api.del(`/t/${table}/${editId}`); toast(t('common.deleted')); open = false; load(); if (kind === 'packages') loadFamilies(); } catch (e) { fail(e); }
+    try { await api.del(`/t/${table}/${editId}`); toast(t('common.deleted')); open = false; load(); if (grp) loadFamilies(); } catch (e) { fail(e); }
   }
   async function renameFamily(v) {
     const to = (v.to ?? '').split('/').map((x) => x.trim()).filter(Boolean).join('/');
@@ -230,12 +240,12 @@
       const dest = [to, rest].filter(Boolean).join('/');
       return dest && treeId(dest) && !inside(treeId(dest)) ? treeId(dest) : null;
     }).filter(Boolean);
-    if (!to && !confirm(t('packages.family_remove_confirm', { name: family }))) throw new Error('cancelled');
-    if (merges.length && !confirm(t('packages.family_merge_confirm', { name: family, into: merges.join(', ') }))) throw new Error('cancelled');
+    if (!to && !confirm(tg('family_remove_confirm', { name: family }))) throw new Error('cancelled');
+    if (merges.length && !confirm(tg('family_merge_confirm', { name: family, into: merges.join(', ') }))) throw new Error('cancelled');
     try {
-      const r = await api.post('/packages/families/rename', { from: family, to });
-      toast(t('packages.family_renamed', { n: r.changed }));
-      families = await api.get('/packages/families');
+      const r = await api.post(grp.rename, { from: family, to });
+      toast(tg('family_renamed', { n: r.changed }));
+      families = await api.get(grp.tree);
       // removed: show the packages now without family; else the tree's spelling
       family = to ? (treeId(to) ?? null) : '';
       load(); // also when the selection stays the same (spelling normalised)
@@ -244,14 +254,14 @@
   }
 </script>
 
-<div class="wrap" class:withtree={kind === 'packages'}>
-{#if kind === 'packages'}
-  <aside class="tree scroll" aria-label={t('packages.families')}>
-    <button class="all" class:sel={family === null} onclick={() => (family = null)}>{t('packages.all')}</button>
+<div class="wrap" class:withtree={!!grp}>
+{#if grp}
+  <aside class="tree scroll" aria-label={tg('families')}>
+    <button class="all" class:sel={family === null} onclick={() => (family = null)}>{tg('all')}</button>
     <TypeTree nodes={families} selected={family} onselect={(id) => (family = id)} ondropnode={dropOn} />
     <button class="all" class:sel={family === ''} onclick={() => (family = '')}
-      ondragover={(e) => e.preventDefault()} ondrop={(e) => { e.preventDefault(); dropOn('', e); }}>{t('packages.no_family')}</button>
-    <p class="small muted dndhint">{t('packages.drag_hint')}</p>
+      ondragover={(e) => e.preventDefault()} ondrop={(e) => { e.preventDefault(); dropOn('', e); }}>{tg('no_family')}</button>
+    <p class="small muted dndhint">{tg('drag_hint')}</p>
   </aside>
 {/if}
 <div class="page">
@@ -265,24 +275,24 @@
       </div>
     {/if}
     <input type="search" class="grow" bind:value={q} oninput={onQ} placeholder={t('common.filter')} aria-label={t('common.filter')} />
-    {#if pkg && picked.size}<button class="btn primary" onclick={() => (assignOpen = true)}>{t('packages.family_assign', { n: picked.size })}</button>{/if}
-    {#if kind === 'packages' && family}<button class="btn" onclick={() => (renameOpen = true)}>{t('packages.family_rename')}</button>{/if}
+    {#if grouping && picked.size}<button class="btn primary" onclick={() => (assignOpen = true)}>{tg('family_assign', { n: picked.size })}</button>{/if}
+    {#if grp && family}<button class="btn" onclick={() => (renameOpen = true)}>{tg('family_rename')}</button>{/if}
     <button class="btn primary" onclick={create}>{t('common.new')}</button>
   </header>
-  {#if kind === 'packages' && family}<p class="muted small crumbs">{family.split('/').join(' › ')}</p>{/if}
+  {#if grp && family}<p class="muted small crumbs">{family.split('/').join(' › ')}</p>{/if}
 
   {#if rows.length}
     <div class="panel scroll">
       <table class="data">
         <thead><tr>
-          {#if pkg}<th class="pick"><input type="checkbox" checked={allPicked} aria-label={t('common.all')}
+          {#if grouping}<th class="pick"><input type="checkbox" checked={allPicked} aria-label={t('common.all')}
             onchange={(e) => (picked = e.currentTarget.checked ? new Set(rows.map((r) => r.id)) : new Set())} /></th>{/if}
           {#each cfg.cols as c}<th class:num={c.num}>{c.label}</th>{/each}</tr></thead>
         <tbody>
           {#each items as it (it.row ? it.row.id : `h:${it.key}`)}
             {#if it.head !== undefined}
               <tr class="group" class:none={it.none}
-                ondragover={(e) => { if (e.dataTransfer.types.includes('application/x-elager-packages')) { e.preventDefault(); e.currentTarget.classList.add('over'); } }}
+                ondragover={(e) => { if (e.dataTransfer.types.includes(DRAG)) { e.preventDefault(); e.currentTarget.classList.add('over'); } }}
                 ondragleave={(e) => e.currentTarget.classList.remove('over')}
                 ondrop={(e) => { e.preventDefault(); e.currentTarget.classList.remove('over'); dropOn(it.key, e); }}>
                 <td class="pick"><input type="checkbox" aria-label={it.head} checked={it.ids.every((id) => picked.has(id))}
@@ -295,8 +305,8 @@
             {:else}
             {@const r = it.row}
             <tr class="click" onclick={() => edit(r)} class:blocked={r.gesperrt} class:picked={picked.has(r.id)}
-              draggable={pkg ? 'true' : undefined} ondragstart={pkg ? (e) => dragRow(e, r) : null}>
-              {#if pkg}<td class="pick" onclick={(e) => e.stopPropagation()}><input type="checkbox" checked={picked.has(r.id)}
+              draggable={grouping ? 'true' : undefined} ondragstart={grouping ? (e) => dragRow(e, r) : null}>
+              {#if grouping}<td class="pick" onclick={(e) => e.stopPropagation()}><input type="checkbox" checked={picked.has(r.id)}
                 aria-label={r.bezeichnung} onchange={(e) => pick(r.id, e.currentTarget.checked)} /></td>{/if}
               {#each cfg.cols as c}
                 <td class:num={c.num} class:clip={c.clip} style:padding-left={c.strong && it.depth ? `${12 + it.depth * 20}px` : null}>
@@ -326,11 +336,11 @@
   <AddressDialog bind:open={adrOpen} id={editId} defaults={presets[role] ?? {}} onsaved={adrDone} ondeleted={adrDone} />
 {:else}
   <FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} extra={kind === 'packages' && editId && open ? pics : null} />
-  {#if kind === 'packages'}
-    <FormDialog bind:open={assignOpen} title={t('packages.family_assign', { n: picked.size })} values={{ family: family || '' }} saveLabel={t('packages.family_assign_do')}
-      fields={[{ key: 'family', label: t('packages.family'), wide: true, suggest: familyPaths, hint: t('packages.family_assign_hint') }]} onsave={(v) => assignFamily(v.family)} />
-    <FormDialog bind:open={renameOpen} title={t('packages.family_rename')} values={{ to: family }} saveLabel={t('packages.family_rename_do')}
-      fields={[{ key: 'to', label: t('packages.family_new_path'), wide: true, suggest: familyPaths, hint: t('packages.family_rename_hint') }]} onsave={renameFamily} />
+  {#if grp}
+    <FormDialog bind:open={assignOpen} title={tg('family_assign', { n: picked.size })} values={{ family: family || '' }} saveLabel={tg('family_assign_do')}
+      fields={[{ key: 'family', label: tg('family'), wide: true, suggest: familyPaths, hint: tg('family_assign_hint') }]} onsave={(v) => assignFamily(v.family)} />
+    <FormDialog bind:open={renameOpen} title={tg('family_rename')} values={{ to: family }} saveLabel={tg('family_rename_do')}
+      fields={[{ key: 'to', label: tg('family_new_path'), wide: true, suggest: familyPaths, hint: tg('family_rename_hint') }]} onsave={renameFamily} />
   {/if}
   {#snippet pics()}<PhotoManager kind="package" id={editId} label={t('photos.title')} onchange={load} />{/snippet}
 {/if}
