@@ -92,7 +92,7 @@ pub fn lay_out(job: &Job, paper: Paper) -> Result<Sheets> {
     }
     // default: a contents list as wide as a small lid, others like a 62 mm label
     let w = job.breite.unwrap_or(if matches!(job.layout, Layout::Inhalt { .. }) { 100.0 } else { 62.0 }).max(10.0);
-    let h = job.hoehe.or(job.laenge).unwrap_or_else(|| render::default_length(&job.layout)).max(10.0);
+    let h = job.hoehe.or(job.laenge).unwrap_or_else(|| render::default_length_across(&job.layout, w)).max(10.0);
     // larger than the paper either way (a big case's lid): the whole printable
     // area in landscape, with its outline
     let (w, h, turned, shrunk) = if w <= pw_mm && h <= ph_mm {
