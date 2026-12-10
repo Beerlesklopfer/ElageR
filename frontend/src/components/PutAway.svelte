@@ -16,6 +16,9 @@
   // `box`: { id, bezeichnung }; `places`: the drawer's compartment numbers ("14", or "15v"/"15h");
   // `preset`: { part_id, variant_id, quantity } chosen already (e.g. proposed by the AI chat)
   let { open = $bindable(false), box = null, places = [], preset = null, ondone } = $props();
+  // several instances can be on one page (storage view and part window): the button must name its own form
+  const uid = $props.id();
+  const formId = `putaway-form-${uid}`;
 
   let q = $state('');
   let parts = $state([]);
@@ -163,7 +166,7 @@
       <p class="empty">{t('assign.no_parts')}</p>
     {/if}
   {:else}
-    <form id="putaway-form" class="form" onsubmit={submit}>
+    <form id={formId} class="form" onsubmit={submit}>
       <div class="row">
         <button type="button" class="btn small quiet" onclick={back}>← {t('assign.back')}</button>
         <strong class="grow">{part.bauteil.bezeichnung}</strong>
@@ -198,7 +201,7 @@
   {/if}
   {#snippet actions()}
     <button class="btn" type="button" disabled={busy} onclick={() => (open = false)}>{t('common.cancel')}</button>
-    {#if part}<button class="btn primary" type="submit" form="putaway-form" disabled={busy || !variantId}>{t('putaway.title')}</button>{/if}
+    {#if part}<button class="btn primary" type="submit" form={formId} disabled={busy || !variantId}>{t('putaway.title')}</button>{/if}
   {/snippet}
 </Modal>
 

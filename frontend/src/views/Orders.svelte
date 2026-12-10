@@ -1,6 +1,9 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  // the button must name its own form, even with several instances on one page
+  const uid = $props.id();
+  const formId = `recv-form-${uid}`;
   import { partClick } from '../lib/partpopup.svelte.js';
   import { api, qs } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
@@ -208,7 +211,7 @@
 
 <Modal bind:open={recvOpen} title={t('orders.receive')} width={420}>
   {#if recv}
-    <form id="recv-form" class="form" onsubmit={doReceive}>
+    <form id={formId} class="form" onsubmit={doReceive}>
       <p class="muted">{recv.bauteil ?? recv.bezeichnung} {recv.variante ?? ''} · {sup(recv).name ?? ''}</p>
       <label class="field">{t('orders.packs')} ({t('supplier.pack')} {qty(sup(recv).vpe || 1)})
         <input class="big" type="text" inputmode="decimal" bind:value={recvQty} required />
@@ -224,7 +227,7 @@
   {/if}
   {#snippet actions()}
     <button class="btn" type="button" onclick={() => (recvOpen = false)}>{t('common.cancel')}</button>
-    <button class="btn primary" type="submit" form="recv-form">{t('orders.receive')}</button>
+    <button class="btn primary" type="submit" form={formId}>{t('orders.receive')}</button>
   {/snippet}
 </Modal>
 
