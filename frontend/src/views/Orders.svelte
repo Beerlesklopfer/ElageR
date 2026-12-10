@@ -38,16 +38,30 @@
     return s.ep == null ? null : (o.menge ?? 0) * s.ep * (1 - (s.rab ?? 0) / 100);
   };
 
-  const groups = $derived.by(() => {
+  // One row per order: supplier and order number (Auftrag); lines without a number
+  // form one open order per supplier. Newest first, by the latest order date.
+  const orders = $derived.by(() => {
     const m = new Map();
     for (const o of rows) {
-      const k = sup(o).name || '—';
-      if (!m.has(k)) m.set(k, []);
-      m.get(k).push(o);
+      const name = sup(o).name || '—';
+      const nr = String(o.auftrag ?? '').trim();
+      const k = `${name}\u0000${nr}`;
+      if (!m.has(k)) m.set(k, { key: k, name, nr, list: [] });
+      m.get(k).list.push(o);
     }
-    return [...m.entries()].map(([name, list]) => ({ name, list, sum: list.reduce((s, o) => s + (total(o) ?? 0), 0) }));
+    return [...m.values()]
+      .map((g) => {
+        const dates = g.list.map((o) => o.sdatum).filter(Boolean).sort();
+        const states = [...new Set(g.list.map((o) => o.status ?? 0))];
+        return { ...g, sum: g.list.reduce((s, o) => s + (total(o) ?? 0), 0), first: dates[0] ?? null, last: dates.at(-1) ?? null, status: states.length === 1 ? states[0] : null };
+      })
+      .sort((a, b) => String(b.last ?? '').localeCompare(String(a.last ?? '')) || a.name.localeCompare(b.name) || a.nr.localeCompare(b.nr));
   });
-  const sumAll = $derived(groups.reduce((s, g) => s + g.sum, 0));
+  const sumAll = $derived(orders.reduce((s, g) => s + g.sum, 0));
+  // expanded orders; while filtering every hit is shown expanded
+  let expanded = $state({});
+  const isOpen = (g) => !!q.trim() || !!expanded[g.key];
+  const toggle = (g) => (expanded = { ...expanded, [g.key]: !expanded[g.key] });
 
   const statusOpts = Array.from({ length: 7 }, (_, i) => ({ value: i, label: codeText('bestell_status', i) }));
   const canReceive = (o) => o.bauteilvariante_id && [0, 1, 2, 5].includes(o.status);
@@ -112,47 +126,66 @@
   </header>
 
   {#if rows.length}
-    {#each groups as g (g.name)}
-      <section class="panel">
-        <header class="ghead"><h2>{g.name}</h2><span class="muted">{g.list.length}</span><span class="grow"></span><span class="mono">{money(g.sum)}</span></header>
-        <table class="data">
-          <thead><tr>
-            <th>{t('orders.item')}</th><th>{t('supplier.order_no')}</th><th class="num">{t('orders.packs')}</th><th class="num">{t('supplier.pack')}</th>
-            <th class="num">{t('common.price')}</th><th class="num">{t('orders.total')}</th><th>{t('common.status')}</th><th></th>
-          </tr></thead>
-          <tbody>
-            {#each g.list as o (o.id)}
-              {@const s = sup(o)}
-              <tr>
-                <td class="withpic"><Photo id={pic(o)} alt={o.bauteil ?? o.bezeichnung} /><div>
-                  {#if o.bauteil_id}<a href={`#/parts/${o.bauteil_id}`} onclick={partClick(o.bauteil_id, load)}><strong>{o.bauteil ?? o.bezeichnung}</strong></a>{:else}<strong>{o.bezeichnung}</strong>{/if}
-                  <span class="muted">{o.variante ?? ''} {o.gehause ?? ''}</span>
-                  {#if o.projekt}<div class="small muted">{t('projects.title')}: {o.projekt}</div>{/if}
-                  {#if o.auftrag}<div class="small mono muted">{o.auftrag}</div>{/if}
-                </div></td>
-                <td class="mono">{s.nr ?? ''}</td>
-                <td class="num mono">{qty(o.menge)}{#if o.lager_mengevpesum > 0}<div class="small muted">{t('orders.received')}: {qty(o.lager_mengevpesum)}</div>{/if}</td>
-                <td class="num mono">{qty(s.vpe)}</td>
-                <td class="num mono">{money(s.ep)}</td>
-                <td class="num mono">{money(total(o))}</td>
-                <td>
-                  <select class="status {statusClass(o.status)}" value={o.status} onchange={(e) => setStatus(o, e.currentTarget.value)} aria-label={t('orders.set_status')}>
-                    {#each statusOpts as so}<option value={so.value}>{so.label}</option>{/each}
-                  </select>
-                  {#if o.sdatum}<div class="small muted">{date(o.sdatum)}</div>{/if}
-                </td>
-                <td class="num rowbtns">
-                  {#if !archive && canReceive(o)}<button class="btn small primary" onclick={() => openReceive(o)}>{t('orders.receive')}</button>{/if}
-                  <button class="btn small quiet" onclick={() => edit(o)}>{t('common.edit')}</button>
-                  <button class="btn small quiet" onclick={() => setArchive(o, !archive)}>{archive ? t('orders.unarchive') : t('orders.archive_it')}</button>
-                  <button class="btn small quiet danger" onclick={() => del(o)} aria-label={t('common.delete')}>✕</button>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </section>
-    {/each}
+    <section class="panel">
+      <table class="data orders">
+        <thead><tr>
+          <th class="tw"></th><th>{t('orders.supplier')}</th><th>{t('orders.order_no')}</th><th>{t('common.date')}</th>
+          <th class="num">{t('orders.lines')}</th><th>{t('common.status')}</th><th class="num">{t('orders.total')}</th>
+        </tr></thead>
+        <tbody>
+          {#each orders as g (g.key)}
+            <tr class="order" class:open={isOpen(g)} onclick={() => toggle(g)}>
+              <td class="tw"><button class="twisty" aria-expanded={isOpen(g)} aria-label={t('orders.toggle')} onclick={(e) => { e.stopPropagation(); toggle(g); }}>▸</button></td>
+              <td><strong>{g.name}</strong></td>
+              <td class="mono">{g.nr || t('orders.no_order_no')}</td>
+              <td class="mono">{g.first ? date(g.first) : ''}{#if g.last && g.last !== g.first} – {date(g.last)}{/if}</td>
+              <td class="num mono">{g.list.length}</td>
+              <td>{#if g.status !== null}<span class="pill {statusClass(g.status)}">{codeText('bestell_status', g.status)}</span>{:else}<span class="muted">{t('orders.mixed')}</span>{/if}</td>
+              <td class="num mono strong">{money(g.sum)}</td>
+            </tr>
+            {#if isOpen(g)}
+              <tr class="lines"><td></td><td colspan="6">
+                <table class="data">
+                  <thead><tr>
+                    <th>{t('orders.item')}</th><th>{t('supplier.order_no')}</th><th class="num">{t('orders.packs')}</th><th class="num">{t('supplier.pack')}</th>
+                    <th class="num">{t('common.price')}</th><th class="num">{t('orders.total')}</th><th>{t('common.status')}</th><th></th>
+                  </tr></thead>
+                  <tbody>
+                    {#each g.list as o (o.id)}
+                      {@const s = sup(o)}
+                      <tr>
+                        <td class="withpic"><Photo id={pic(o)} alt={o.bauteil ?? o.bezeichnung} /><div>
+                          {#if o.bauteil_id}<a href={`#/parts/${o.bauteil_id}`} onclick={partClick(o.bauteil_id, load)}><strong>{o.bauteil ?? o.bezeichnung}</strong></a>{:else}<strong>{o.bezeichnung}</strong>{/if}
+                          <span class="muted">{o.variante ?? ''} {o.gehause ?? ''}</span>
+                          {#if o.projekt}<div class="small muted">{t('projects.title')}: {o.projekt}</div>{/if}
+                        </div></td>
+                        <td class="mono">{s.nr ?? ''}</td>
+                        <td class="num mono">{qty(o.menge)}{#if o.lager_mengevpesum > 0}<div class="small muted">{t('orders.received')}: {qty(o.lager_mengevpesum)}</div>{/if}</td>
+                        <td class="num mono">{qty(s.vpe)}</td>
+                        <td class="num mono">{money(s.ep)}</td>
+                        <td class="num mono">{money(total(o))}</td>
+                        <td>
+                          <select class="status {statusClass(o.status)}" value={o.status} onchange={(e) => setStatus(o, e.currentTarget.value)} aria-label={t('orders.set_status')}>
+                            {#each statusOpts as so}<option value={so.value}>{so.label}</option>{/each}
+                          </select>
+                          {#if o.sdatum}<div class="small muted">{date(o.sdatum)}</div>{/if}
+                        </td>
+                        <td class="num rowbtns">
+                          {#if !archive && canReceive(o)}<button class="btn small primary" onclick={() => openReceive(o)}>{t('orders.receive')}</button>{/if}
+                          <button class="btn small quiet" onclick={() => edit(o)}>{t('common.edit')}</button>
+                          <button class="btn small quiet" onclick={() => setArchive(o, !archive)}>{archive ? t('orders.unarchive') : t('orders.archive_it')}</button>
+                          <button class="btn small quiet danger" onclick={() => del(o)} aria-label={t('common.delete')}>✕</button>
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </td></tr>
+            {/if}
+          {/each}
+        </tbody>
+      </table>
+    </section>
   {:else}
     <p class="empty">{t('orders.empty')}</p>
   {/if}
@@ -190,7 +223,20 @@
   .seg button.on { background: var(--ink); color: #fff; font-weight: 700; }
   .sum strong { font-size: 1.15rem; }
   .panel { padding: var(--s3) var(--s4) var(--s4); overflow: auto; }
-  .ghead { display: flex; gap: var(--s3); align-items: baseline; padding-bottom: var(--s2); }
+  .orders > tbody > tr.order { cursor: pointer; }
+  .orders > tbody > tr.order:hover { background: var(--silk); }
+  .orders > tbody > tr.order.open { background: var(--silk); }
+  .orders > tbody > tr.lines > td { padding-top: 0; padding-bottom: var(--s3); background: var(--silk); }
+  .tw { width: 28px; }
+  .twisty { border: 0; background: none; cursor: pointer; font-size: 0.9rem; transition: transform 0.12s; padding: 2px 6px; }
+  tr.open .twisty { transform: rotate(90deg); }
+  .pill { font-size: 0.85rem; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line-2); white-space: nowrap; }
+  .pill.copper { border-color: var(--copper); }
+  .pill.ok { border-color: var(--green); }
+  .pill.warn { border-color: var(--amber); background: var(--amber-tint); }
+  .pill.bad { border-color: var(--red); color: var(--red); }
+  .strong { font-weight: 700; }
+  @media (prefers-reduced-motion: reduce) { .twisty { transition: none; } }
   .rowbtns { white-space: nowrap; }
   .withpic { display: flex; gap: var(--s2); align-items: flex-start; }
   select.status { height: 28px; font-size: 0.88rem; }

@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Bestellungen als Liste (PR `feat/bestellungen-liste`)
+
+- Die Bestellungen erscheinen als Liste: eine Zeile je Bestellung (Lieferant und Bestellnummer, z. B. „I-189846“) mit Datum, Zahl der Positionen, Status und Summe, die neueste oben. Positionen ohne Bestellnummer bilden je Lieferant eine Zeile „ohne Bestellnr.“. Ein Klick klappt die Positionen darunter auf, mit Wareneingang, Bearbeiten, Archivieren und Löschen wie bisher. Beim Filtern sind alle Treffer aufgeklappt.
+
 ### 2026-12-10 – Kistenetikett: 55 mm lang auf Endlosband (PR `fix/kistenetikett-endlos`)
 
 - Das Kistenetikett ist standardmäßig 55 mm lang, wie ein DK-11204. Auf einem Band schmaler als 55 mm (QL 29 mm endlos, PT 12/24 mm) läuft es längs, auf 62 mm passen die 55 mm quer: dort liegt es quer und ist 25 mm lang wie bisher. Im Druckdialog folgt die Länge dem gewählten Medium, bis eine Länge gemerkt ist; eine gemerkte Länge gilt weiter. Nach dem Review: Eine eingetippte Länge bleibt stehen, auch wenn der Drucker erneut abgefragt wird. Die automatische Länge wird nicht als gemerkte Länge gespeichert, und eine mit der alten Vorgabe 25 mm gemerkte Länge folgt ebenfalls dem Medium.
