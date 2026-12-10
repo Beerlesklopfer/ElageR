@@ -35,7 +35,7 @@
   if (!lookups.addresses.length) loadLookups().catch(() => {});
   const suppliers = $derived(lookups.addresses.filter((a) => a.lieferant || a.id === v.lieferant_id));
 
-  const KEYS = ['bezeichnung', 'spalten', 'zeilen', 'deckel_breite', 'deckel_hoehe', 'lieferant_id', 'bestellnr', 'url', 'preis', 'info'];
+  const KEYS = ['bezeichnung', 'spalten', 'zeilen', 'deckel_breite', 'deckel_hoehe', 'lieferant_id', 'produkttyp', 'bestellnr', 'url', 'preis', 'info'];
   function add() { editId = null; v = { spalten: 4, zeilen: 3 }; layout = parseLayout(null); error = null; open = true; }
   function edit(k) {
     editId = k.id;
@@ -55,7 +55,7 @@
       bezeichnung: (v.bezeichnung ?? '').trim(),
       spalten: n(v.spalten), zeilen: n(v.zeilen),
       deckel_breite: n(v.deckel_breite), deckel_hoehe: n(v.deckel_hoehe),
-      lieferant_id: n(v.lieferant_id), bestellnr: v.bestellnr || null, url: (v.url ?? '').trim() || null, preis: n(v.preis),
+      lieferant_id: n(v.lieferant_id), produkttyp: (v.produkttyp ?? '').trim() || null, bestellnr: v.bestellnr || null, url: (v.url ?? '').trim() || null, preis: n(v.preis),
       info: v.info || null,
       // what the editor shows: cut to the grid, nothing without one
       ...layoutTexts(gridOk(data0()) ? fitLayout(layout, Number(v.spalten), Number(v.zeilen)) : parseLayout(null)),
@@ -97,7 +97,7 @@
             <td><span class="mono">{k.spalten && k.zeilen ? `${k.spalten} × ${k.zeilen}` : ''}</span>{#if special(k)}<div class="small muted">{special(k)}</div>{/if}</td>
             <td class="mono">{k.deckel_breite && k.deckel_hoehe ? `${num(k.deckel_breite)} × ${num(k.deckel_hoehe)} mm` : ''}</td>
             <td class="small">
-              {[k.lieferant, k.bestellnr, price(k.preis)].filter(Boolean).join(' – ')}
+              {[k.lieferant, k.produkttyp, k.bestellnr, price(k.preis)].filter(Boolean).join(' – ')}
               {#if safeUrl(k.url)} <a href={safeUrl(k.url)} target="_blank" rel="noopener noreferrer">{t('boxkind.shop')}</a>{/if}
             </td>
             <td>{k.kisten || ''}</td>
@@ -142,6 +142,7 @@
             <button class="btn small" type="button" title={t('addresses.new')} aria-label={t('addresses.new')} onclick={newSupplier}>+</button>
           </span>
         </label>
+        <label class="field">{t('boxkind.product_type')}<input type="text" bind:value={v.produkttyp} maxlength="100" placeholder={t('boxkind.product_type_hint')} /></label>
         <label class="field">{t('supplier.order_no')}<input type="text" bind:value={v.bestellnr} maxlength="100" /></label>
         <label class="field">{t('boxkind.price')}<input type="number" step="any" min="0" bind:value={v.preis} /></label>
       </div>

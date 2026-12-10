@@ -8,6 +8,7 @@ pub mod bommatch;
 pub mod boxlabel;
 pub mod cadfiles;
 pub mod codes;
+pub mod datasheets;
 pub mod ecad;
 pub mod fachraster;
 pub mod kanban;

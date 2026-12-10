@@ -662,12 +662,13 @@ mod tests {
         let tpl = save_t(
             None,
             serde_json::json!({"bezeichnung": "Grüne Kiste", "spalten": 4, "zeilen": 3, "gesperrt": "2", "verbunden": "3-4 5-6 7-8 9-12", "geteilt": "1",
-                "lieferant_id": adr, "bestellnr": "SK 4x3", "url": "https://example.org/sk", "preis": 4.5}),
+                "lieferant_id": adr, "produkttyp": "ProfiBox 4x3", "bestellnr": "SK 4x3", "url": "https://example.org/sk", "preis": 4.5}),
         )
         .await
         .unwrap();
         let row = crud::get(&db, KINDS, tpl).await.unwrap().unwrap();
         assert_eq!((row.text("verbunden").as_deref(), row.int("lieferant_id")), (Some("3-4 5-6 7-8 9-12"), Some(adr)));
+        assert_eq!(row.text("produkttyp").as_deref(), Some("ProfiBox 4x3"));
         // checked: a layout that does not fit, none without a grid, an unknown supplier, a negative price
         for (v, msg) in [
             (serde_json::json!({"gesperrt": "13"}), "gibt es nicht"),

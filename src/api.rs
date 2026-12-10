@@ -144,7 +144,13 @@ fn photo_token_ok(state: &AppState, req: &axum::extract::Request) -> bool {
         .strip_prefix("/api/photos/")
         .or_else(|| path.strip_prefix("/photos/"))
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
-    if req.method() != axum::http::Method::GET || !(picture || path == "/files" || path == "/api/files" || path == "/files/zip" || path == "/api/files/zip" || path == "/files/sc/thumb" || path == "/api/files/sc/thumb") {
+    // the file of a datasheet (`/datasheets/{id}/file`)
+    let datasheet = path
+        .strip_prefix("/api/datasheets/")
+        .or_else(|| path.strip_prefix("/datasheets/"))
+        .and_then(|rest| rest.strip_suffix("/file"))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    if req.method() != axum::http::Method::GET || !(picture || datasheet || path == "/files" || path == "/api/files" || path == "/files/zip" || path == "/api/files/zip" || path == "/files/sc/thumb" || path == "/api/files/sc/thumb") {
         return false;
     }
     req.uri()
@@ -234,6 +240,15 @@ pub fn router(state: Shared) -> Router {
         .route("/parts", get(list_parts).post(create_part))
         .route("/parts/{id}", get(get_part).put(update_part).delete(delete_part))
         .route("/parts/{id}/cad", get(get_part_cad))
+        .route("/parts/{id}/datasheets", get(datasheets_list))
+        .route(
+            "/datasheets/file",
+            post(datasheet_add_file).layer(axum::extract::DefaultBodyLimit::max(domain::datasheets::MAX_BYTES + 64 * 1024)),
+        )
+        .route("/datasheets/link", post(datasheet_add_link))
+        .route("/datasheets/import", post(datasheets_import))
+        .route("/datasheets/{id}", put(datasheet_update).delete(datasheet_delete))
+        .route("/datasheets/{id}/file", get(datasheet_file))
         .route("/parts/{id}/merge", post(merge_part))
         .route("/variants", post(create_variant))
         .route("/variants/{id}", put(update_variant).delete(delete_variant))
@@ -1783,6 +1798,154 @@ async fn open_solidcraft(State(st): State<Shared>, Json(b): Json<OpenKicad>) -> 
     .map_err(|_| DomainError::NotFound("SolidCraft ist auf diesem Rechner nicht installiert (oder ELAGER_SOLIDCRAFT setzen)".into()))?;
     tracing::info!("SolidCraft geöffnet ({how}): {}", file.display());
     Ok(Json(json!({ "opened": file.file_name().map(|n| n.to_string_lossy().to_string()) })))
+}
+
+// ---------------------------------------------------------------------------
+// Datasheets (elager_datenblatt)
+// ---------------------------------------------------------------------------
+
+async fn datasheets_list(State(st): State<Shared>, Path(id): Path<i64>) -> R<J> {
+    Ok(Json(serde_json::to_value(domain::datasheets::list(&st.db, id).await?)?))
+}
+
+#[derive(Deserialize)]
+struct DatasheetFileQ {
+    part_id: Option<i64>,
+    variant_id: Option<i64>,
+    /// file name as the browser knows it
+    name: String,
+    bezeichnung: Option<String>,
+}
+
+/// Upload of a datasheet into the database: the raw file as request body.
+async fn datasheet_add_file(State(st): State<Shared>, User(a): User, Query(q): Query<DatasheetFileQ>, body: axum::body::Body) -> R<J> {
+    let owner = domain::datasheets::Owner::from_ids(q.part_id, q.variant_id)?;
+    datasheets_ready(&st, true).await?;
+    // each upload may hold up to 64 MB in memory: the slot is taken before the body is read
+    let _slot = UPLOADS.acquire().await.map_err(anyhow::Error::from)?;
+    let max = domain::datasheets::MAX_BYTES;
+    let bytes = axum::body::to_bytes(body, max + 1).await.map_err(|_| {
+        DomainError::Invalid(format!("Die Datei ist zu groß (höchstens {} MB) oder die Übertragung brach ab", max >> 20))
+    })?;
+    // no copy while the buffer is not shared
+    let id = domain::datasheets::add_file(&st.db, &a, owner, &q.name, Vec::from(bytes), q.bezeichnung).await?;
+    Ok(Json(serde_json::to_value(domain::datasheets::get(&st.db, id).await?)?))
+}
+
+#[derive(Deserialize)]
+struct DatasheetLinkB {
+    part_id: Option<i64>,
+    variant_id: Option<i64>,
+    url: String,
+    bezeichnung: Option<String>,
+    info: Option<String>,
+}
+
+async fn datasheet_add_link(State(st): State<Shared>, User(a): User, Json(b): Json<DatasheetLinkB>) -> R<J> {
+    let owner = domain::datasheets::Owner::from_ids(b.part_id, b.variant_id)?;
+    let id = domain::datasheets::add_link(&st.db, &a, owner, &b.url, b.bezeichnung, b.info).await?;
+    Ok(Json(serde_json::to_value(domain::datasheets::get(&st.db, id).await?)?))
+}
+
+#[derive(Deserialize)]
+struct DatasheetUpdateB {
+    bezeichnung: Option<String>,
+    info: Option<String>,
+}
+
+async fn datasheet_update(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<DatasheetUpdateB>) -> R<J> {
+    domain::datasheets::update(&st.db, &a, id, b.bezeichnung, b.info).await?;
+    Ok(Json(serde_json::to_value(domain::datasheets::get(&st.db, id).await?)?))
+}
+
+async fn datasheet_delete(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    domain::datasheets::delete(&st.db, &a, id).await?;
+    Ok(ok())
+}
+
+/// The stored file: shown in the browser only for PDF, common pictures and plain
+/// text, else as download; sandboxed and never sniffed.
+async fn datasheet_file(State(st): State<Shared>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    datasheets_ready(&st, false).await?;
+    // each download holds its file in memory until it is sent
+    let slot = DOWNLOADS.acquire().await.map_err(anyhow::Error::from)?;
+    let f = domain::datasheets::get_file(&st.db, id).await?;
+    let d = domain::datasheets::delivery(&f.mime, &f.name);
+    let len = f.bytes.len();
+    let mut headers = HeaderMap::new();
+    for (k, v) in [
+        (header::CONTENT_TYPE, d.content_type),
+        (header::CONTENT_DISPOSITION, d.disposition),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        (header::CACHE_CONTROL, "private, max-age=60".to_string()),
+        (header::REFERRER_POLICY, "no-referrer".to_string()),
+        (header::CONTENT_LENGTH, len.to_string()),
+    ] {
+        headers.insert(k, v.parse().map_err(anyhow::Error::from)?);
+    }
+    if d.sandbox {
+        headers.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static("sandbox"));
+    }
+    // streamed from the buffer; the slot is released once the body is done
+    let reader = HeldReader { inner: std::io::Cursor::new(f.bytes), _slot: slot };
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(reader, 256 * 1024));
+    Ok((headers, body).into_response())
+}
+
+/// Downloads of stored datasheets at the same time (each holds its file in memory).
+static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+/// A reader that keeps a semaphore slot until it is dropped (end of the response body).
+struct HeldReader {
+    inner: std::io::Cursor<Vec<u8>>,
+    _slot: tokio::sync::SemaphorePermit<'static>,
+}
+
+impl tokio::io::AsyncRead for HeldReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+/// The datasheet table is there (extension v11) and, for a write, the database is writable.
+async fn datasheets_ready(st: &AppState, write: bool) -> Result<(), ApiError> {
+    if !domain::datasheets::available(&*st.db.schema().await) {
+        return Err(DomainError::Conflict(format!(
+            "Datenblätter brauchen die ElageR-Erweiterung v{} (Tabelle {})",
+            domain::datasheets::MIN_DDL_VERSION,
+            domain::datasheets::TABLE
+        ))
+        .into());
+    }
+    if write && st.db.readonly {
+        return Err(DomainError::Conflict("Datenbank ist schreibgeschützt geöffnet – es wird nichts gespeichert".into()).into());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct DatasheetImportB {
+    /// default: only check, write nothing
+    #[serde(default = "yes")]
+    dry_run: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Copies the files named by EleLa's `Handbuch` fields into the database (the
+/// fields stay unchanged). Reads files on the server: only locally or with a token.
+async fn datasheets_import(State(st): State<Shared>, User(a): User, Json(b): Json<DatasheetImportB>) -> R<J> {
+    server_tools_allowed(&st)?;
+    // a dry run only reads: allowed on a read-only database too
+    datasheets_ready(&st, !b.dry_run).await?;
+    let _slot = UPLOADS.acquire().await.map_err(anyhow::Error::from)?;
+    Ok(Json(serde_json::to_value(domain::datasheets::import_handbuch(&st.db, &a, &st.files, b.dry_run).await?)?))
 }
 
 /// Settings, folder browser and connection test only for this computer, or with a

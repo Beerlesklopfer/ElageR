@@ -40,6 +40,12 @@ fn check_ident(s: &str) -> Result<()> {
 
 /// Legt einen Datensatz an und liefert die neue ID.
 pub async fn insert(tx: &mut Tx, table: &str, data: &Data) -> Result<i64> {
+    insert_owned(tx, table, data.clone()).await
+}
+
+/// [`insert`] taking the data: large values (BLOBs) are moved into the
+/// statement instead of being copied.
+pub async fn insert_owned(tx: &mut Tx, table: &str, data: Data) -> Result<i64> {
     check_ident(table)?;
     let ti = tx
         .schema
@@ -56,9 +62,9 @@ pub async fn insert(tx: &mut Tx, table: &str, data: &Data) -> Result<i64> {
         if MANAGED.contains(&k.as_str()) {
             continue;
         }
-        if let Some(c) = ti.col(k) {
+        if let Some(c) = ti.col(&k) {
             cols.push(c.name.clone());
-            vals.push(super::schema::coerce(c.kind, v.clone()));
+            vals.push(super::schema::coerce(c.kind, v));
         }
     }
     if let Some(c) = ti.col("idguid").filter(|_| by_app) {
@@ -118,7 +124,7 @@ pub async fn insert(tx: &mut Tx, table: &str, data: &Data) -> Result<i64> {
     let mut sql = format!("INSERT INTO {} ({}) VALUES ({})", ti.name, cols.join(", "), placeholders);
     if tx.backend == Backend::Postgres {
         sql.push_str(&format!(" RETURNING {}", id_col.name));
-        let r = tx.query_one(&sql, &vals).await?;
+        let r = tx.query_owned(&sql, vals).await?.into_iter().next();
         if let Some(id) = explicit_id {
             return Ok(id);
         }
@@ -127,7 +133,7 @@ pub async fn insert(tx: &mut Tx, table: &str, data: &Data) -> Result<i64> {
             .and_then(|(_, v)| v.as_i64())
             .ok_or_else(|| anyhow!("Keine ID von INSERT erhalten"));
     }
-    let r = tx.execute(&sql, &vals).await?;
+    let r = tx.execute_owned(&sql, vals).await?;
     if let Some(id) = explicit_id {
         return Ok(id);
     }
