@@ -282,8 +282,17 @@ fn centred(cv: &mut Canvas, items: &[Item], x: f64, y: f64, w: f64, h: f64) {
 // Layouts
 // ---------------------------------------------------------------------------
 
+/// Modules of the QR code of `text` (row by row, true = dark) and its width in modules.
+pub fn qr(text: &str) -> Result<(Vec<bool>, usize)> {
+    // level M: a scratched or smudged label still reads
+    let c = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).map_err(|e| anyhow!("QR-Code: {e}"))?;
+    let n = c.width();
+    Ok((c.to_colors().into_iter().map(|m| m == qrcode::Color::Dark).collect(), n))
+}
+
 /// Box front label: title (bold) and an optional small line, in a double frame.
-pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, frame: bool) {
+/// With `code` a QR code stands left of the text, as high as the label allows.
+pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, code: &str, frame: bool) -> Result<()> {
     let (w, h) = (cv.w as f64, cv.h as f64);
     let u = dpi as f64 / 300.0;
     let mut pad = 10.0 * u;
@@ -292,8 +301,32 @@ pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, frame: b
         cv.stroke_rect(20.0 * u, 20.0 * u, w - 40.0 * u, h - 40.0 * u, 2.5 * u);
         pad = 34.0 * u;
     }
+    let mut x = pad;
+    if !code.is_empty() {
+        let (mods, n) = qr(code)?;
+        // the code with a quiet zone of 2 modules, square, at most half the width
+        let side = (h - 2.0 * pad).min((w - 2.0 * pad) / 2.0);
+        let total = n as i64 + 4;
+        let mw = (side / total as f64).floor() as i64;
+        // a module below 3 dots does not scan reliably
+        if mw < (3.0 * u).round().max(2.0) as i64 {
+            cv.warn = Some("qr");
+        }
+        let mw = mw.max(1);
+        let qs = (total * mw) as f64;
+        let (qx, qy) = (pad.round(), (pad + (h - 2.0 * pad - qs) / 2.0).round());
+        for r in 0..n {
+            for c in 0..n {
+                if mods[r * n + c] {
+                    cv.fill_rect(qx + ((c as i64 + 2) * mw) as f64, qy + ((r as i64 + 2) * mw) as f64, mw as f64, mw as f64);
+                }
+            }
+        }
+        x = qx + qs + (6.0 * u).round();
+    }
     let items = [Item { text: title, weight: Weight::Bold, rel: 1.0 }, Item { text: subtitle, weight: Weight::Regular, rel: 0.5 }];
-    centred(cv, &items, pad, pad, w - 2.0 * pad, h - 2.0 * pad);
+    centred(cv, &items, x, pad, w - pad - x, h - 2.0 * pad);
+    Ok(())
 }
 
 /// Project label: name (bold), an extra line and the version.
@@ -1044,6 +1077,9 @@ pub enum Layout {
         title: String,
         #[serde(default, deserialize_with = "text_or_number")]
         subtitle: String,
+        /// QR code content (e.g. `EL-K<box>`), empty = none
+        #[serde(default, deserialize_with = "text_or_number")]
+        code: String,
     },
     Inhalt {
         #[serde(default, deserialize_with = "text_or_number")]
@@ -1113,9 +1149,12 @@ impl Layout {
             }
         }
         match self {
-            Layout::Kiste { title, subtitle } => {
+            Layout::Kiste { title, subtitle, code } => {
                 clip(title, 200);
                 clip(subtitle, 200);
+                if code.chars().count() > 80 {
+                    return Err(anyhow!("QR-Code: höchstens 80 Zeichen"));
+                }
             }
             Layout::Projekt { name, subtitle, version } => {
                 clip(name, 200);
@@ -1299,7 +1338,8 @@ pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
                 _ if g.serie == SHEET => false,
                 Some("laengs") => true,
                 Some("quer") => false,
-                _ => matches!(layout, Layout::Kanban { .. }) && along > across,
+                // a card or box label longer than wide: text (and QR code) along it
+                _ => matches!(layout, Layout::Kanban { .. } | Layout::Kiste { .. }) && along > across,
             };
             // PT tapes are narrow: the label is drawn along the tape; a card on
             // QL with its text along the tape is drawn turned and laid across
@@ -1307,7 +1347,7 @@ pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
             let turned = pt || along_text;
             let mut cv = if turned { Canvas::new(along, across) } else { Canvas::new(across, along) };
             match layout {
-                Layout::Kiste { title, subtitle } => draw_box(&mut cv, g.dpi, title, subtitle, outline),
+                Layout::Kiste { title, subtitle, code } => draw_box(&mut cv, g.dpi, title, subtitle, code, outline)?,
                 Layout::Projekt { name, subtitle, version } => draw_project(&mut cv, g.dpi, name, subtitle, version, outline),
                 Layout::Inhalt { title, cols, rows, cells } => draw_contents(&mut cv, g.dpi, title, *cols, *rows, cells, outline),
                 Layout::Kanban { title, rows, note, code } => draw_kanban(&mut cv, g.dpi, title, rows, note, code, outline, spread)?,
@@ -1343,6 +1383,27 @@ mod tests {
         let m = code128("EL-V1").unwrap();
         assert_eq!(m.len(), 11 * 7 + 13);
         assert!(code128("Ä").is_err());
+    }
+
+    #[test]
+    fn box_label_with_qr() {
+        let (mods, n) = qr("EL-K22").unwrap();
+        assert_eq!(n, 21);
+        assert_eq!(mods.len(), n * n);
+        // DK-11204 (17 mm on a 62 mm head at 300 dpi, label 54 mm long)
+        let g = Geometry { serie: "QL", dots: 201, length: Some(638), dpi: 300 };
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "kiste", "title": "Kiste 22", "subtitle": "SMD aktiv", "code": "EL-K22"})).unwrap();
+        let r = render(&job, g, 0).unwrap();
+        assert!(r.warn.is_none(), "{:?}", r.warn);
+        let plain: Job = serde_json::from_value(serde_json::json!({"art": "kiste", "title": "Kiste 22", "subtitle": "SMD aktiv"})).unwrap();
+        let p = render(&plain, g, 0).unwrap();
+        // the QR code adds ink
+        let ink = |m: &Mask| m.m.iter().filter(|&&b| b == 1).count();
+        assert!(ink(&r.shown[0]) > ink(&p.shown[0]));
+        // too low a label warns
+        let low = Geometry { serie: "QL", dots: 70, length: Some(638), dpi: 300 };
+        assert_eq!(render(&job, low, 0).unwrap().warn, Some("qr"));
+        assert!(serde_json::from_value::<Job>(serde_json::json!({"art": "kiste", "code": "x".repeat(81)})).unwrap().layout.bounded().is_err());
     }
 
     #[test]
@@ -1543,6 +1604,7 @@ mod tests {
                 "rows": [["Variante", "grün · THT 5 mm", "Var."], ["Lager", "Fach 1 · WORKZONE Displays, Fach 9 · WORKZONE Displays", "Lager"], ["Lieferant", "Reichelt · LED 5-4500 GN · VPE 10", "Lief."], ["Hersteller", "Kingbright · L-53GD", "Herst."], ["Mindestmenge", "10", "Min."]],
                 "note": "Gemeinsame Kathode, 20 mA, Vf 2,1 V", "laenge": 40}), ql, 2),
             ("kiste", serde_json::json!({"art": "kiste", "title": "Kiste 20", "subtitle": "WORKZONE Displays", "laenge": 30}), ql, 0),
+            ("kiste_qr", serde_json::json!({"art": "kiste", "title": "Kiste 22", "subtitle": "SMD aktiv", "code": "EL-K22"}), Geometry { serie: "QL", dots: 201, length: Some(638), dpi: 300 }, 0),
             ("inhalt", serde_json::json!({"art": "inhalt", "title": "Kiste 20", "cols": 4, "rows": 3,
                 "cells": [{"nr":1,"text":"LED-Halter 5 mm","col":1,"row":1},{"nr":2,"text":"","col":2,"row":1},{"nr":3,"text":"LCD 20x4 EDT","col":3,"row":1,"w":2},
                           {"nr":5,"text":"PCF8574","col":1,"row":2},{"nr":6,"col":2,"row":2,"blocked":true},{"nr":7,"text":"Displays grün","col":3,"row":2,"w":2,"h":2},

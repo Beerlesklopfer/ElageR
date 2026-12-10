@@ -152,7 +152,7 @@ pub async fn job(db: &Db, box_id: i64, art: &str, drawers_wanted: &[String]) -> 
     let title = k.text("bezeichnung").unwrap_or_default();
     let grid = || drawers(&k.text("groesse").unwrap_or_default(), &raster, &contents).ok_or_else(|| invalid(format!("Kiste „{title}“ hat kein Fachraster (Größe „Spalten x Zeilen“, z. B. 8x6, höchstens {m}x{m})", m = super::render::MAX_GRID)));
     let layout = match art {
-        "kiste" => Layout::Kiste { title, subtitle: String::new() },
+        "kiste" => Layout::Kiste { title, subtitle: String::new(), code: format!("EL-K{box_id}") },
         "inhalt" => {
             let (cols, rows, ds) = grid()?;
             let cells = ds

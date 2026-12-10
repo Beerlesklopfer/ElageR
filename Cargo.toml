@@ -46,6 +46,7 @@ serialport = { version = "4.10.1", default-features = false }
 mdns-sd = "0.22.1"
 ab_glyph = "0.2"
 png = "0.18"
+qrcode = { version = "0.14", default-features = false }
 flate2 = "1"
 
 # Detaching from the terminal (setsid) for background operation

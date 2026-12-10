@@ -4,6 +4,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Lager: Umlagern ohne Fach und Bestand, Kistenetikett mit QR-Code (PR `feat/kiste-qr-umlagern`)
+
+- **Umlagern:** Der Dialog schlägt jetzt die ganze Menge vor. Wird alles umgelagert, zieht der Lagereintrag selbst um (Kiste und Fach ändern sich, der Bestand geht ohne Buchung mit). So lassen sich auch Einträge ohne Fachnummer und Einträge mit Bestand 0 einsortieren. Bisher brauchte Umlagern eine Menge über 0. Hat die Variante am Ziel schon einen Platz, wird wie bisher auf ihn umgebucht. Gleiches Ziel wie Quelle wird abgewiesen.
+- **Kistenetikett:** Das Etikett trägt einen QR-Code `EL-K<Kiste>`. Gescannt in die Suche öffnet er die Kiste. Ein Etikett, das länger als breit ist (z. B. DK-11204, 17 × 54 mm), wird wie die Kanban-Karte längs beschriftet. Ist das Etikett für den QR-Code zu niedrig, warnt die Vorschau. Gilt für Druckdialog und MCP `print_box_label`.
+
 ### 2026-12-10 – Varianten: Bild im Bearbeiten-Dialog
 
 - Der Dialog „Variante bearbeiten“ zeigt jetzt die Bilder der Variante. Dort lassen sich Bilder hinzufügen, als Hauptbild setzen und löschen, wie schon bei den Gehäusen. Eine neue Variante bekommt ihr Bild nach dem Anlegen über „Bearbeiten“.

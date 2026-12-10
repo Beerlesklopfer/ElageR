@@ -18,7 +18,8 @@
 
   $effect(() => {
     if (open) {
-      amount = mode === 'count' ? (entry?.menge ?? 0) : '';
+      // a move takes the whole place by default (also an empty one, which has nothing to book)
+      amount = mode === 'count' || (mode === 'move' && entry) ? (entry?.menge ?? 0) : '';
       reason = '';
       boxId = entry?.kiste_id ?? null;
       compartment = '';
@@ -33,10 +34,30 @@
   async function submit(e) {
     e.preventDefault();
     const n = Number(String(amount).replace(',', '.'));
-    if (!isFinite(n) || (mode !== 'count' && n <= 0)) return;
+    // moving the whole place (stock 0 included) moves the entry itself: box and compartment
+    // change, the stock goes along without a booking
+    const whole = mode === 'move' && entry && n === Number(entry.menge ?? 0);
+    if (!isFinite(n) || n < 0 || (n === 0 && mode !== 'count' && !whole)) return;
+    const fach = (s) => String(s ?? '').trim();
+    if (mode === 'move' && Number(boxId) === Number(entry.kiste_id) && fach(compartment) === fach(entry.lagernr)) {
+      fail(new Error(t('storage.same_place')));
+      return;
+    }
     busy = true;
     try {
       let r;
+      if (whole) {
+        try {
+          await api.put(`/stock/${entry.id}`, { kiste_id: Number(boxId), lagernr: compartment.trim() || null });
+          toast(t('common.saved'));
+          open = false;
+          ondone?.();
+          return;
+        } catch (err) {
+          // the variant already has a place there: book the stock over to it instead
+          if (err.status !== 409 || n === 0) throw err;
+        }
+      }
       if (mode === 'count') {
         r = (await api.post('/stock/count', { bauteilkiste_id: entry.id, quantity: n, reason: reason || null })).booking;
       } else if (mode === 'move') {
