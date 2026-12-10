@@ -42,14 +42,15 @@ const toDataUrl = (blob) => new Promise((ok, bad) => {
 export async function send(text, blobs = []) {
   if (chat.busy) return;
   chat.busy = true;
-  lastImages = await Promise.all(blobs.map(toDataUrl));
-  chat.messages.push({ role: 'user', content: text, pics: blobs.map((b) => URL.createObjectURL(b)) });
-  const last = chat.messages.length - 1;
-  // earlier pictures stay out (the model only looks at the latest ones)
-  const messages = chat.messages
-    .filter((m) => !m.error)
-    .map((m, i, all) => ({ role: m.role, content: m.content, images: i === all.length - 1 && m.role === 'user' ? lastImages : [] }));
+  let last = -1;
   try {
+    lastImages = await Promise.all(blobs.map(toDataUrl));
+    chat.messages.push({ role: 'user', content: text, pics: blobs.map((b) => URL.createObjectURL(b)) });
+    last = chat.messages.length - 1;
+    // earlier pictures stay out (the model only looks at the latest ones)
+    const messages = chat.messages
+      .filter((m) => !m.error)
+      .map((m, i, all) => ({ role: m.role, content: m.content, images: i === all.length - 1 && m.role === 'user' ? lastImages : [] }));
     const r = await api.post('/ai/chat', { endpoint: chat.endpoint || null, messages });
     chat.messages.push({ role: 'assistant', content: r.reply, steps: r.steps, putaway: r.putaway, question: r.question, model: r.model });
   } catch (e) {

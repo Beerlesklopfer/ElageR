@@ -938,7 +938,7 @@ export default {
   'ini.elager.LCSC.Key.hint': "Granted on request by LCSC.",
   'ini.elager.LCSC.Secret': "API secret",
   'ini.elager.KI.Standard': "Default AI",
-  'ini.elager.KI.Standard.hint': "Name of a section [KI <name>] (e.g. Eliezer). Each endpoint is its own section with Url (e.g. http://host:1234/v1), ApiKey and Modell. Empty = the first one.",
+  'ini.elager.KI.Standard.hint': "Name of a section [KI <name>] (e.g. Eliezer). Each endpoint is its own section with Url (e.g. http://host:1234/v1), ApiKey, Modell and optionally CA (PEM file of an own certificate authority, e.g. for nginx in the intranet). Empty = the first one.",
   'ini.elager.KI.Suche': "Web search (SearXNG)",
   'ini.elager.KI.Suche.hint': "Address of a SearXNG instance with JSON output, e.g. https://search.example.org. The AI looks up datasheets and SMD codes there.",
   'ini.elela.Programm.StartRO.0': "0 – off",

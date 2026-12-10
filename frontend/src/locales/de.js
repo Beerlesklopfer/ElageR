@@ -938,7 +938,7 @@ export default {
   'ini.elager.LCSC.Key.hint': "Vergibt LCSC auf Antrag.",
   'ini.elager.LCSC.Secret': "API-Secret",
   'ini.elager.KI.Standard': "Standard-KI",
-  'ini.elager.KI.Standard.hint': "Name eines Abschnitts [KI <Name>] (z. B. Eliezer). Jeder Endpunkt ist ein eigener Abschnitt mit Url (z. B. http://host:1234/v1), ApiKey und Modell. Leer = der erste.",
+  'ini.elager.KI.Standard.hint': "Name eines Abschnitts [KI <Name>] (z. B. Eliezer). Jeder Endpunkt ist ein eigener Abschnitt mit Url (z. B. http://host:1234/v1), ApiKey, Modell und optional CA (PEM-Datei einer eigenen Zertifizierungsstelle, z. B. für nginx im Intranet). Leer = der erste.",
   'ini.elager.KI.Suche': "Websuche (SearXNG)",
   'ini.elager.KI.Suche.hint': "Adresse einer SearXNG-Instanz mit JSON-Ausgabe, z. B. https://search.example.org. Die KI schlägt dort Datenblätter und SMD-Codes nach.",
   'ini.elela.Programm.StartRO.0': "0 – aus",

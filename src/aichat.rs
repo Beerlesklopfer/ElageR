@@ -27,7 +27,10 @@ const MAX_ROUNDS: usize = 8;
 const MAX_TOOL_CHARS: usize = 6000;
 /// Earlier messages kept.
 const MAX_HISTORY: usize = 30;
-const TIMEOUT: Duration = Duration::from_secs(240);
+/// The whole turn (all rounds and searches) ends after this.
+const DEADLINE: Duration = Duration::from_secs(300);
+/// Longest text of one message taken from the browser.
+const MAX_TEXT: usize = 4000;
 
 /// The inventory tools the model gets (all read-only MCP tools).
 const STOCK_TOOLS: &[&str] = &["search", "get_part", "box_contents", "list_boxes", "list_packages", "list_parts", "knowledge_page"];
@@ -35,10 +38,15 @@ const STOCK_TOOLS: &[&str] = &["search", "get_part", "box_contents", "list_boxes
 #[derive(Debug, Clone, Serialize)]
 pub struct Endpoint {
     pub name: String,
+    /// not shown: may name internal hosts or carry a key in its query
+    #[serde(skip)]
     pub url: String,
     pub model: String,
     #[serde(skip)]
     pub key: Option<String>,
+    /// extra trusted CA (PEM file) for an https endpoint with an own certificate
+    #[serde(skip)]
+    pub ca: Option<std::path::PathBuf>,
     pub default: bool,
 }
 
@@ -55,6 +63,7 @@ pub fn endpoints(ini: &ElagerIni) -> Vec<Endpoint> {
                 default: default.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(&name)),
                 model: ini.get(&sec, "Modell").unwrap_or_default(),
                 key: ini.get(&sec, "ApiKey"),
+                ca: ini.get(&sec, "CA").map(std::path::PathBuf::from),
                 url: url.trim_end_matches('/').to_string(),
                 name,
             })
@@ -153,6 +162,9 @@ fn build_messages(history: &[Msg]) -> Result<Vec<J>> {
     let last_user = hist.iter().rposition(|m| m.role == "user");
     let mut out = vec![json!({"role": "system", "content": SYSTEM})];
     for (i, m) in hist.iter().enumerate() {
+        if m.content.chars().count() > MAX_TEXT {
+            bail!("Nachricht zu lang (höchstens {MAX_TEXT} Zeichen)");
+        }
         match m.role.as_str() {
             "assistant" => out.push(json!({"role": "assistant", "content": m.content})),
             "user" => {
@@ -182,7 +194,7 @@ fn build_messages(history: &[Msg]) -> Result<Vec<J>> {
 async fn web_search(ini: &ElagerIni, q: &str) -> Result<J> {
     let base = ini.get("KI", "Suche").ok_or_else(|| anyhow!("Keine Websuche eingerichtet (Einstellungen: [KI] Suche = SearXNG-Adresse)"))?;
     let url = format!("{}/search?format=json&q={}", base.trim_end_matches('/'), percent_encoding::utf8_percent_encode(q, percent_encoding::NON_ALPHANUMERIC));
-    let r = crate::httpc::get_json(&url, &[], Duration::from_secs(20)).await?;
+    let r = crate::httpc::get_json(&url, &[], crate::httpc::Opts::timeout(Duration::from_secs(20))).await?;
     let hits: Vec<J> = r
         .get("results")
         .and_then(J::as_array)
@@ -217,6 +229,13 @@ async fn putaway(st: &Shared, a: &J) -> Result<Putaway> {
 }
 
 pub async fn chat(st: &Shared, req: ChatReq) -> Result<ChatReply> {
+    match tokio::time::timeout(DEADLINE, chat_turn(st, req)).await {
+        Ok(r) => r,
+        Err(_) => Err(anyhow!("Die KI hat nicht innerhalb von {} Minuten geantwortet", DEADLINE.as_secs() / 60)),
+    }
+}
+
+async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
     let ini = ElagerIni::load(st.elager_ini.clone())?;
     let eps = endpoints(&ini);
     if eps.is_empty() {
@@ -238,11 +257,13 @@ pub async fn chat(st: &Shared, req: ChatReq) -> Result<ChatReply> {
     let mut proposals = Vec::new();
     for round in 0..=MAX_ROUNDS {
         // last round: no tools, the model must answer
-        let mut body = json!({"model": ep.model, "messages": messages, "temperature": 0.2});
-        if round < MAX_ROUNDS {
-            body["tools"] = J::Array(tools.clone());
+        // (the tools stay listed: some servers refuse earlier tool messages without them)
+        let mut body = json!({"model": ep.model, "messages": messages, "temperature": 0.2, "tools": tools});
+        if round == MAX_ROUNDS {
+            body["tool_choice"] = json!("none");
         }
-        let r = crate::httpc::post_json(&url, &headers, &body, TIMEOUT).await.map_err(|e| anyhow!("KI „{}“: {e:#}", ep.name))?;
+        let opts = crate::httpc::Opts { timeout: DEADLINE, ca: ep.ca.as_deref() };
+        let r = crate::httpc::post_json(&url, &headers, &body, opts).await.map_err(|e| anyhow!("KI „{}“: {e:#}", ep.name))?;
         let msg = r.pointer("/choices/0/message").cloned().ok_or_else(|| anyhow!("KI „{}“: Antwort ohne Nachricht", ep.name))?;
         let calls = msg.get("tool_calls").and_then(J::as_array).cloned().unwrap_or_default();
         if calls.is_empty() {
@@ -255,7 +276,12 @@ pub async fn chat(st: &Shared, req: ChatReq) -> Result<ChatReply> {
         for c in &calls {
             let id = c.get("id").and_then(J::as_str).unwrap_or("").to_string();
             let name = c.pointer("/function/name").and_then(J::as_str).unwrap_or("").to_string();
-            let args: J = c.pointer("/function/arguments").and_then(J::as_str).and_then(|s| serde_json::from_str(s).ok()).unwrap_or(json!({}));
+            // arguments as a JSON string (OpenAI) or, by some servers, as an object
+            let args: J = match c.pointer("/function/arguments") {
+                Some(J::String(s)) => serde_json::from_str(s).unwrap_or(json!({})),
+                Some(o @ J::Object(_)) => o.clone(),
+                _ => json!({}),
+            };
             steps.push(json!({"tool": name, "args": short(&args)}));
             if name == "ask_user" {
                 let q = args.get("question").and_then(J::as_str).unwrap_or("").trim().to_string();

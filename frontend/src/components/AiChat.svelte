@@ -8,7 +8,7 @@
   import { t } from '../lib/i18n.svelte.js';
   import { qty } from '../lib/format.js';
   import { chat, loadEndpoints, resetChat, send } from '../lib/aichat.svelte.js';
-  import { camera, takePictures, heldPictures } from '../lib/camera.svelte.js';
+  import { camera, takePictures, heldPictures, held } from '../lib/camera.svelte.js';
   import PutAway from './PutAway.svelte';
 
   let text = $state('');
@@ -20,7 +20,8 @@
   let putPlaces = $state([]);
   let putPreset = $state(null);
 
-  onMount(() => { if (!chat.loaded) loadEndpoints(); });
+  // read again on every opening: a [KI] section added meanwhile shows up
+  onMount(() => { loadEndpoints(); });
   const canPics = $derived(camera.live.length > 0);
 
   // the log follows new messages
@@ -39,8 +40,9 @@
     if (withPics && canPics) {
       try {
         // a snapshot held by the user wins over live pictures
-        const held = await heldPictures(null, 1280);
-        blobs = (held?.pics ?? (await takePictures(null, 1280))).map((p) => p.blob);
+        // (one held automatically for an earlier question to the external AI is not meant)
+        const kept = held.auto ? null : await heldPictures(null, 1280);
+        blobs = (kept?.pics ?? (await takePictures(null, 1280))).map((p) => p.blob);
       } catch (err) { error = err.message; return; }
     }
     text = '';
