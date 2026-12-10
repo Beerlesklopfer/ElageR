@@ -17,6 +17,7 @@
   import { parseSize, formatSize } from '../lib/boxsize.js';
   import LabelPrint from '../components/LabelPrint.svelte';
   import { parseLayout, layoutTexts, drawers, fachOf, members, growRect, joinOf, fitLayout } from '../lib/fachraster.js';
+  import { boxFromTemplate } from '../lib/boxtemplate.svelte.js';
 
   let boxes = $state([]);
   let filter = $state('');
@@ -141,12 +142,22 @@
     return { cols, rows, cells, rest, ar, fit };
   });
 
-  // kinds of boxes (settings): compartments and lid size
+  // box templates (settings): grid, lid size, procurement
   let kinds = $state([]);
-  api.get('/boxes/kinds').then((k) => (kinds = k)).catch(() => {});
+  let kindsLoaded = $state(false);
+  api.get('/boxes/kinds').then((k) => (kinds = k)).catch(() => {}).finally(() => (kindsLoaded = true));
+  // "new box from template" from the settings: the form opens with it chosen
+  $effect(() => {
+    const id = boxFromTemplate.id;
+    if (id === null || !kindsLoaded) return;
+    boxFromTemplate.id = null;
+    editId = null; boxError = null;
+    boxValues = kinds.some((k) => k.id === id) ? { kistenart_id: id } : {};
+    boxOpen = true;
+  });
   const boxFields = $derived([
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
-    ...(kinds.length ? [{ key: 'kistenart_id', label: t('storage.box_kind'), type: 'select', numeric: true, wide: true, options: kinds.map((k) => ({ value: k.id, label: k.bezeichnung })) }] : []),
+    ...(kinds.length ? [{ key: 'kistenart_id', label: t('storage.box_kind'), type: 'select', numeric: true, wide: true, hint: t('storage.box_kind_hint'), options: kinds.map((k) => ({ value: k.id, label: k.bezeichnung + (k.spalten && k.zeilen ? ` (${k.spalten} × ${k.zeilen})` : '') })) }] : []),
     { key: 'nummer', label: t('storage.number') },
     { key: 'lagerort', label: t('storage.location') },
     { key: 'g_w', label: t('storage.front_w'), type: 'number' },
@@ -173,12 +184,14 @@
   }
   async function saveBox(input) {
     const v = { ...input };
-    // the kind lives in ElageR's own table; its compartments fill an empty grid
+    // the template lives in ElageR's own table; one with a grid sets the box's
+    // columns × rows (the server copies its layout as well)
     const kindGiven = 'kistenart_id' in v;
     const kindId = v.kistenart_id ?? null;
     delete v.kistenart_id;
     const kind = kinds.find((k) => k.id === kindId);
-    if (kind?.spalten > 0 && kind?.zeilen > 0 && !(({ ...boxValues, ...v }).g_cols > 0)) { v.g_cols = kind.spalten; v.g_rows = kind.zeilen; }
+    const kindChanged = kindGiven && kindId !== (editId ? (box?.kistenart_id ?? null) : null);
+    if (kindChanged && kind?.spalten > 0 && kind?.zeilen > 0) { v.g_cols = kind.spalten; v.g_rows = kind.zeilen; }
     const keys = ['g_w', 'g_h', 'g_cols', 'g_rows', 'g_text'];
     if (keys.some((k) => k in v)) {
       const all = { ...boxValues, ...v };
@@ -193,7 +206,6 @@
     boxError = null;
     // the kind only when it changed; on an existing box before the box itself,
     // so a refused kind leaves nothing half saved
-    const kindChanged = kindGiven && kindId !== (editId ? (box?.kistenart_id ?? null) : null);
     let saved = false;
     try {
       let id = editId;
@@ -356,6 +368,10 @@
           {#if box?.lagerort}<p class="muted small">{box.lagerort}</p>{/if}
           <h1>{sel === 0 ? t('storage.without_box') : (box?.bezeichnung ?? '')}</h1>
           <p class="muted">{t('storage.entries')}: {contents.length} · {t('storage.pieces')}: {qty(contents.reduce((s, e) => s + (e.menge ?? 0), 0))}</p>
+          {#if box?.kistenart}
+            <!-- the template and where to get another box like it -->
+            <p class="muted small">{t('storage.box_kind')}: {box.kistenart}{#if box.bezug_lieferant || box.bezug_bestellnr} · {t('boxkind.source')}: {[box.bezug_lieferant, box.bezug_bestellnr, box.bezug_preis > 0 ? Number(box.bezug_preis).toLocaleString(undefined, { style: 'currency', currency: 'EUR' }) : ''].filter(Boolean).join(' – ')}{/if}{#if /^https?:\/\//i.test(box.bezug_url ?? '')} <a href={box.bezug_url} target="_blank" rel="noopener noreferrer">{t('boxkind.shop')}</a>{/if}</p>
+          {/if}
         </div>
         {#if sel > 0}
           <button class="btn" onclick={() => printLabel('kiste')}>{t('print.box_label')}</button>
