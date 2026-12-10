@@ -79,6 +79,9 @@ const readKey = () => app.info?.read_token;
 export const photoUrl = (id) =>
   id ? `/api/photos/${id}${readKey() ? `?token=${encodeURIComponent(readKey())}` : ''}` : null;
 
+// File of a datasheet stored in the database (elager_datenblatt).
+export const datasheetUrl = (id) => `/api/datasheets/${id}/file${readKey() ? `?token=${encodeURIComponent(readKey())}` : ''}`;
+
 // Document file (PDF, KiCad, Gerber …) by the path EleLa stores; zip = folder as ZIP.
 export const fileUrl = (path, zip = false) => {
   const p = new URLSearchParams({ path });

@@ -33,7 +33,7 @@ const DEADLINE: Duration = Duration::from_secs(300);
 const MAX_TEXT: usize = 4000;
 
 /// The inventory tools the model gets (all read-only MCP tools).
-const STOCK_TOOLS: &[&str] = &["search", "get_part", "box_contents", "list_boxes", "list_packages", "list_parts", "knowledge_page"];
+const STOCK_TOOLS: &[&str] = &["search", "get_part", "box_contents", "list_boxes", "list_packages", "list_parts", "knowledge_page", "list_datasheets"];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Endpoint {

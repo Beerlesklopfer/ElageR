@@ -1,0 +1,877 @@
+// SPDX-FileCopyrightText: 2026 ElageR contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Datasheets of a part or a variant (ElageR extension v11, table
+//! `elager_datenblatt`, 1:n).
+//!
+//! An entry belongs either to a part (valid for all its variants) or to one
+//! variant, never both; the owner's IDGUID is stored next to its ID, so an
+//! entry left behind by an owner deleted elsewhere never shows up at a new row
+//! with the same ID (triggers on `bauteil`/`bauteilvariante` remove them anyway).
+//! An entry is either a file stored in the database (`Daten` with name, MIME
+//! type, size and SHA-256) or a reference (`Url`: http(s) URL or a path as
+//! EleLa stores it), never both.
+//!
+//! EleLa's own single datasheet field (`Handbuch` of `bauteil` and
+//! `bauteilvariante`) stays as it is: [`import_handbuch`] copies the files it
+//! names into the database and never changes the field.
+
+use super::{conflict, invalid, not_found, Actor};
+use crate::db::{crud, Db, Row, RowExt, Tx, Value};
+use crate::files::{FileAccess, Placeholders};
+use anyhow::Result;
+use serde::Serialize;
+use std::path::PathBuf;
+
+pub const TABLE: &str = "elager_datenblatt";
+
+/// Largest file stored (bytes), the same as an upload into the manuals folder.
+pub const MAX_BYTES: usize = crate::files::UPLOAD_MAX;
+
+/// Longest reference (`Url`).
+const URL_MAX: usize = 1000;
+
+/// Metadata columns of a list (never `Daten`).
+const META: &str = "d.ID, d.Bauteil_ID, d.Variante_ID, d.Bezeichnung, d.Dateiname, d.Mime, d.Groesse, d.Sha256, d.Url, d.Info, d.AendDatum";
+
+/// An entry whose owner still exists (same ID and, where stored, same IDGUID).
+const LIVE: &str = "((d.Variante_ID IS NULL AND EXISTS (SELECT 1 FROM bauteil o WHERE o.ID = d.Bauteil_ID \
+    AND (d.Bauteil_GUID IS NULL OR d.Bauteil_GUID = o.IDGUID))) \
+    OR (d.Variante_ID IS NOT NULL AND d.Bauteil_ID IS NULL AND EXISTS (SELECT 1 FROM bauteilvariante o WHERE o.ID = d.Variante_ID \
+    AND (d.Variante_GUID IS NULL OR d.Variante_GUID = o.IDGUID))))";
+
+/// What a datasheet belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// a part: valid for all its variants
+    Part(i64),
+    Variant(i64),
+}
+
+impl Owner {
+    /// Exactly one of the two.
+    pub fn from_ids(part: Option<i64>, variant: Option<i64>) -> Result<Owner> {
+        match (part, variant) {
+            (Some(p), None) => Ok(Owner::Part(p)),
+            (None, Some(v)) => Ok(Owner::Variant(v)),
+            _ => Err(invalid("Genau eines von part_id oder variant_id angeben (Datenblatt des Bauteils oder einer Variante)")),
+        }
+    }
+    fn id(self) -> i64 {
+        match self {
+            Owner::Part(i) | Owner::Variant(i) => i,
+        }
+    }
+    fn table(self) -> &'static str {
+        match self {
+            Owner::Part(_) => "bauteil",
+            Owner::Variant(_) => "bauteilvariante",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Owner::Part(_) => "Bauteil",
+            Owner::Variant(_) => "Variante",
+        }
+    }
+    /// (ID column, GUID column, the other owner's ID column)
+    fn cols(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Owner::Part(_) => ("Bauteil_ID", "Bauteil_GUID", "Variante_ID"),
+            Owner::Variant(_) => ("Variante_ID", "Variante_GUID", "Bauteil_ID"),
+        }
+    }
+    /// Condition (alias `d`) selecting this owner's entries, with its parameters.
+    fn cond(self, guid: &Option<String>) -> (String, Vec<Value>) {
+        let (ic, gc, other) = self.cols();
+        let mut p = vec![Value::Int(self.id())];
+        let g = match guid {
+            Some(g) => {
+                p.push(Value::Text(g.clone()));
+                format!(" AND (d.{gc} IS NULL OR d.{gc} = ?)")
+            }
+            None => format!(" AND d.{gc} IS NULL"),
+        };
+        (format!("d.{ic} = ? AND d.{other} IS NULL{g}"), p)
+    }
+}
+
+fn require(schema: &crate::db::Schema) -> Result<()> {
+    if !schema.has_table(TABLE) {
+        return Err(conflict(format!("Die Tabelle {TABLE} fehlt (ElageR-Erweiterung v11 nicht installiert)")));
+    }
+    Ok(())
+}
+
+/// Whether the datasheet table exists (extension v11).
+pub fn available(schema: &crate::db::Schema) -> bool {
+    schema.has_table(TABLE)
+}
+
+/// MIME type from the content (magic bytes) and, for container and text
+/// formats, the file name's extension. Never trusts what a client claims; HTML,
+/// SVG and other active content end up as `application/octet-stream`.
+pub fn detect_mime(b: &[u8], name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    if b.starts_with(b"%PDF-") {
+        "application/pdf"
+    } else if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        "image/webp"
+    } else if b.starts_with(b"PK\x03\x04") {
+        match ext.as_str() {
+            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "odt" => "application/vnd.oasis.opendocument.text",
+            "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+            _ => "application/zip",
+        }
+    } else if b.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        match ext.as_str() {
+            "xls" => "application/vnd.ms-excel",
+            _ => "application/msword",
+        }
+    } else if matches!(ext.as_str(), "txt" | "md" | "log") && std::str::from_utf8(b).is_ok() && !b.contains(&0) {
+        "text/plain"
+    } else if ext == "csv" && std::str::from_utf8(b).is_ok() && !b.contains(&0) {
+        "text/csv"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Content-Type and Content-Disposition for serving a stored file: shown in
+/// the browser only for PDF, PNG/JPEG/GIF/WebP and plain text, everything else
+/// as download (`application/octet-stream`). The file name is RFC 5987 encoded.
+pub fn delivery(mime: &str, name: &str) -> (String, String) {
+    let enc = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC).to_string();
+    let (ctype, disp) = match mime {
+        "application/pdf" | "image/png" | "image/jpeg" | "image/gif" | "image/webp" => (mime.to_string(), "inline"),
+        "text/plain" => ("text/plain; charset=utf-8".to_string(), "inline"),
+        _ => ("application/octet-stream".to_string(), "attachment"),
+    };
+    (ctype, format!("{disp}; filename*=UTF-8''{enc}"))
+}
+
+/// SHA-256 of `b` as lower-case hex.
+pub fn sha256_hex(b: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The last segment of a file name as the browser or EleLa gives it, without
+/// control characters, at most 255 characters.
+fn clean_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let s: String = last.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(255).collect();
+    if s.is_empty() || s == "." || s == ".." {
+        "Datenblatt".into()
+    } else {
+        s
+    }
+}
+
+/// A caption from a name: trimmed, empty = None, at most 255 characters.
+fn caption(s: Option<String>) -> Option<String> {
+    s.map(|s| s.trim().chars().take(255).collect::<String>()).filter(|s| !s.is_empty())
+}
+
+/// An http(s) URL (else a path).
+pub fn is_url(s: &str) -> bool {
+    let l = s.trim().to_ascii_lowercase();
+    l.starts_with("http://") || l.starts_with("https://")
+}
+
+/// Checks a reference: an http(s) URL or a path (`($H)\…`, `\\PDC\…`, `H:\…`,
+/// `/…`, `file://…`); no other scheme (`javascript:` …).
+fn check_link(raw: &str) -> Result<String> {
+    let u = raw.trim().trim_matches('"').trim().to_string();
+    if u.is_empty() {
+        return Err(invalid("Verweis fehlt: URL oder Pfad angeben"));
+    }
+    if u.chars().count() > URL_MAX {
+        return Err(invalid(format!("Verweis zu lang (höchstens {URL_MAX} Zeichen)")));
+    }
+    if u.chars().any(|c| c.is_control()) {
+        return Err(invalid("Verweis enthält Steuerzeichen"));
+    }
+    if let Some((scheme, _)) = u.split_once(':') {
+        let s = scheme.to_ascii_lowercase();
+        let is_scheme = s.len() > 1
+            && s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        if is_scheme && !matches!(s.as_str(), "http" | "https" | "file") {
+            return Err(invalid(format!("Verweis mit „{s}:“ nicht erlaubt: nur http(s)-Adressen oder Dateipfade")));
+        }
+    }
+    Ok(u)
+}
+
+/// Datasheets of part `part_id`: its own and those of its variants (variant
+/// name in `variante`), metadata only. `art` is `datei` or `link`; a file has
+/// its download path in `download`.
+pub async fn list(db: &Db, part_id: i64) -> Result<Vec<Row>> {
+    if crud::get(db, "bauteil", part_id).await?.is_none() {
+        return Err(not_found(format!("Bauteil #{part_id} nicht gefunden")));
+    }
+    list_of(db, part_id).await
+}
+
+/// [`list`] without the check of the part (empty without the table).
+pub async fn list_of(db: &Db, part_id: i64) -> Result<Vec<Row>> {
+    if !available(&*db.schema().await) {
+        return Ok(vec![]);
+    }
+    let mut rows = db
+        .query(
+            &format!(
+                "SELECT {META}, v.Bezeichnung AS variante FROM {TABLE} d LEFT JOIN bauteilvariante v ON v.ID = d.Variante_ID \
+                 WHERE {LIVE} AND ((d.Bauteil_ID = ? AND d.Variante_ID IS NULL) OR v.Bauteil_ID = ?) \
+                 ORDER BY CASE WHEN d.Variante_ID IS NULL THEN 0 ELSE 1 END, v.Bezeichnung, d.Variante_ID, d.Bezeichnung, d.ID"
+            ),
+            &[Value::Int(part_id), Value::Int(part_id)],
+        )
+        .await?;
+    for r in &mut rows {
+        decorate(r);
+    }
+    Ok(rows)
+}
+
+fn decorate(r: &mut Row) {
+    let file = r.text("dateiname").is_some() && r.text("url").is_none();
+    r.insert("art".into(), Value::Text(if file { "datei" } else { "link" }.into()));
+    let shown = r.text("dateiname").or_else(|| r.text("url")).unwrap_or_default();
+    r.insert("kind".into(), Value::Text(crate::files::classify(&shown).into()));
+    if file {
+        if let Some(id) = r.int("id") {
+            r.insert("download".into(), Value::Text(format!("/api/datasheets/{id}/file")));
+        }
+    }
+}
+
+/// One entry (metadata) if its owner still exists.
+pub async fn get(db: &Db, id: i64) -> Result<Row> {
+    require(&*db.schema().await)?;
+    let mut r = db
+        .query_one(&format!("SELECT {META} FROM {TABLE} d WHERE d.ID = ? AND {LIVE}"), &[Value::Int(id)])
+        .await?
+        .ok_or_else(|| not_found(format!("Datenblatt #{id} nicht gefunden")))?;
+    decorate(&mut r);
+    Ok(r)
+}
+
+/// A stored file with its MIME type and name.
+pub struct FileData {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+    pub name: String,
+}
+
+/// The file of entry `id`. A reference has no file (error naming it).
+pub async fn get_file(db: &Db, id: i64) -> Result<FileData> {
+    require(&*db.schema().await)?;
+    let r = db
+        .query_one(&format!("SELECT d.Daten, d.Mime, d.Dateiname, d.Url FROM {TABLE} d WHERE d.ID = ? AND {LIVE}"), &[Value::Int(id)])
+        .await?
+        .ok_or_else(|| not_found(format!("Datenblatt #{id} nicht gefunden")))?;
+    match r.get("daten") {
+        Some(Value::Blob(b)) => Ok(FileData {
+            bytes: b.clone(),
+            mime: r.text("mime").unwrap_or_else(|| "application/octet-stream".into()),
+            name: r.text("dateiname").unwrap_or_else(|| format!("datenblatt-{id}")),
+        }),
+        _ => Err(invalid(format!("Datenblatt #{id} ist ein Verweis, keine Datei: {}", r.text("url").unwrap_or_default()))),
+    }
+}
+
+/// Opens a transaction with the owner share-locked (it cannot be deleted
+/// meanwhile); returns its IDGUID.
+async fn begin_owner(db: &Db, actor: &Actor, owner: Owner) -> Result<(Tx, Option<String>)> {
+    require(&*db.schema().await)?;
+    let mut tx = db.begin(&actor.user).await?;
+    let row = crud::lock_ref(&mut tx, owner.table(), owner.id())
+        .await?
+        .ok_or_else(|| not_found(format!("{} #{} nicht gefunden", owner.label(), owner.id())))?;
+    Ok((tx, row.text("idguid")))
+}
+
+/// An entry of this owner with the same content (`Sha256`) or reference (`Url`).
+async fn existing(tx: &mut Tx, owner: Owner, guid: &Option<String>, col: &str, val: &str) -> Result<Option<Row>> {
+    let (cond, mut p) = owner.cond(guid);
+    p.push(Value::Text(val.to_string()));
+    tx.query_one(&format!("SELECT d.ID, d.Bezeichnung, d.Dateiname, d.Url FROM {TABLE} d WHERE {cond} AND d.{col} = ?"), &p).await
+}
+
+fn owner_data(owner: Owner, guid: Option<String>) -> crud::Data {
+    let (ic, gc, _) = owner.cols();
+    let mut d = crud::Data::new();
+    d.insert(ic.to_lowercase(), Value::Int(owner.id()));
+    d.insert(gc.to_lowercase(), guid.map(Value::Text).unwrap_or(Value::Null));
+    d
+}
+
+fn check_lengths(tx: &Tx, d: &crud::Data) -> Result<()> {
+    if let Some(col) = d.iter().find_map(|(k, v)| super::misc::too_long(&tx.schema, TABLE, k, v)) {
+        return Err(invalid(format!("Feld {}: höchstens {} Zeichen", col.0, col.1)));
+    }
+    Ok(())
+}
+
+/// Stores a file as datasheet of `owner`. The MIME type is taken from the
+/// content; the same file at the same owner is refused. Returns the new ID.
+pub async fn add_file(db: &Db, actor: &Actor, owner: Owner, name: &str, bytes: Vec<u8>, bezeichnung: Option<String>) -> Result<i64> {
+    if bytes.is_empty() {
+        return Err(invalid("Die Datei ist leer"));
+    }
+    if bytes.len() > MAX_BYTES {
+        return Err(invalid(format!("Die Datei ist zu groß ({} MB, höchstens {} MB)", bytes.len() >> 20, MAX_BYTES >> 20)));
+    }
+    let name = clean_name(name);
+    let sha = sha256_hex(&bytes);
+    let (mut tx, guid) = begin_owner(db, actor, owner).await?;
+    if let Some(r) = existing(&mut tx, owner, &guid, "Sha256", &sha).await? {
+        let n = r.text("bezeichnung").or_else(|| r.text("dateiname")).unwrap_or_default();
+        return Err(conflict(format!("Diese Datei ist bei {} #{} schon als Datenblatt hinterlegt: „{n}“", owner.label(), owner.id())));
+    }
+    let id = insert_file(&mut tx, owner, guid, &name, bytes, sha, bezeichnung).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+async fn insert_file(
+    tx: &mut Tx,
+    owner: Owner,
+    guid: Option<String>,
+    name: &str,
+    bytes: Vec<u8>,
+    sha: String,
+    bezeichnung: Option<String>,
+) -> Result<i64> {
+    let stem = name.rsplit_once('.').map(|(s, _)| s).filter(|s| !s.is_empty()).unwrap_or(name).to_string();
+    let mut d = owner_data(owner, guid);
+    d.insert("bezeichnung".into(), Value::Text(caption(bezeichnung).unwrap_or(stem)));
+    d.insert("dateiname".into(), Value::Text(name.to_string()));
+    d.insert("mime".into(), Value::Text(detect_mime(&bytes, name).into()));
+    d.insert("groesse".into(), Value::Int(bytes.len() as i64));
+    d.insert("sha256".into(), Value::Text(sha));
+    check_lengths(tx, &d)?;
+    d.insert("daten".into(), Value::Blob(bytes));
+    crud::insert(tx, TABLE, &d).await
+}
+
+/// Adds a reference (http(s) URL or path) as datasheet of `owner`. The same
+/// reference at the same owner is refused. Returns the new ID.
+pub async fn add_link(db: &Db, actor: &Actor, owner: Owner, url: &str, bezeichnung: Option<String>, info: Option<String>) -> Result<i64> {
+    let url = check_link(url)?;
+    let (mut tx, guid) = begin_owner(db, actor, owner).await?;
+    if existing(&mut tx, owner, &guid, "Url", &url).await?.is_some() {
+        return Err(conflict(format!("Dieser Verweis ist bei {} #{} schon eingetragen", owner.label(), owner.id())));
+    }
+    let id = insert_link(&mut tx, owner, guid, &url, bezeichnung, info).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+async fn insert_link(tx: &mut Tx, owner: Owner, guid: Option<String>, url: &str, bezeichnung: Option<String>, info: Option<String>) -> Result<i64> {
+    let last = url.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|s| !s.is_empty() && !s.ends_with(':')).unwrap_or(url);
+    let mut d = owner_data(owner, guid);
+    d.insert("bezeichnung".into(), Value::Text(caption(bezeichnung).unwrap_or_else(|| last.chars().take(255).collect())));
+    d.insert("url".into(), Value::Text(url.to_string()));
+    if let Some(i) = caption(info) {
+        d.insert("info".into(), Value::Text(i));
+    }
+    check_lengths(tx, &d)?;
+    crud::insert(tx, TABLE, &d).await
+}
+
+/// Locks entry `id` (its owner must still exist).
+async fn lock_live(tx: &mut Tx, id: i64) -> Result<()> {
+    let live = tx.query_one(&format!("SELECT d.ID FROM {TABLE} d WHERE d.ID = ? AND {LIVE}"), &[Value::Int(id)]).await?;
+    if live.is_none() || crud::lock_row(tx, TABLE, id).await?.is_none() {
+        return Err(not_found(format!("Datenblatt #{id} nicht gefunden")));
+    }
+    Ok(())
+}
+
+/// Changes caption and note of entry `id` (None keeps, empty clears).
+pub async fn update(db: &Db, actor: &Actor, id: i64, bezeichnung: Option<String>, info: Option<String>) -> Result<()> {
+    require(&*db.schema().await)?;
+    let mut tx = db.begin(&actor.user).await?;
+    lock_live(&mut tx, id).await?;
+    let mut d = crud::Data::new();
+    for (col, v) in [("bezeichnung", bezeichnung), ("info", info)] {
+        if let Some(s) = v {
+            d.insert(col.into(), caption(Some(s)).map(Value::Text).unwrap_or(Value::Null));
+        }
+    }
+    if d.is_empty() {
+        return Ok(());
+    }
+    check_lengths(&tx, &d)?;
+    crud::update(&mut tx, TABLE, id, &d).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Deletes entry `id`.
+pub async fn delete(db: &Db, actor: &Actor, id: i64) -> Result<()> {
+    require(&*db.schema().await)?;
+    let mut tx = db.begin(&actor.user).await?;
+    lock_live(&mut tx, id).await?;
+    crud::delete(&mut tx, TABLE, id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Moves the part's own datasheets of `from` to `to` (merging parts).
+pub(crate) async fn move_part_entries(tx: &mut Tx, from: i64, to: i64) -> Result<()> {
+    if !tx.schema.has_table(TABLE) {
+        return Ok(());
+    }
+    let src = crud::get_tx(tx, "bauteil", from).await?.and_then(|r| r.text("idguid"));
+    let dst = crud::get_tx(tx, "bauteil", to).await?.and_then(|r| r.text("idguid"));
+    let (cond, p) = Owner::Part(from).cond(&src);
+    let ids: Vec<i64> = tx.query(&format!("SELECT d.ID FROM {TABLE} d WHERE {cond}"), &p).await?.iter().filter_map(|r| r.int("id")).collect();
+    let set = owner_data(Owner::Part(to), dst);
+    for id in ids {
+        crud::update(tx, TABLE, id, &set).await?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Import of EleLa's `Handbuch` files
+// ---------------------------------------------------------------------------
+
+/// One row of an import report.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportItem {
+    /// `bauteil` or `bauteilvariante`
+    pub tabelle: &'static str,
+    pub id: i64,
+    pub bauteil_id: Option<i64>,
+    /// part (and variant) name
+    pub name: String,
+    /// EleLa's `Handbuch` as stored
+    pub handbuch: String,
+    /// `datei` or `link`
+    pub art: &'static str,
+    pub groesse: Option<u64>,
+    /// why it is not imported
+    pub meldung: Option<String>,
+}
+
+/// Result of [`import_handbuch`].
+#[derive(Debug, Default, Serialize)]
+pub struct ImportReport {
+    pub dry_run: bool,
+    /// rows with a `Handbuch` entry
+    pub geprueft: usize,
+    /// files stored (dry run: would be stored)
+    pub dateien: usize,
+    /// references added (dry run: would be added)
+    pub links: usize,
+    /// bytes of the files stored
+    pub bytes: u64,
+    /// already in the database (same owner and content or reference)
+    pub vorhanden: usize,
+    /// what is (or would be) imported
+    pub eintraege: Vec<ImportItem>,
+    /// what cannot be imported, with the reason
+    pub probleme: Vec<ImportItem>,
+}
+
+/// Local file of a `Handbuch` path, readable and not too large: (path, size),
+/// or the reason why not.
+fn locate(fa: &FileAccess, raw: &str, ph: &Placeholders) -> std::result::Result<(PathBuf, u64), String> {
+    let Some(p) = fa.translate(raw, ph) else {
+        return Err("Pfad nicht auflösbar (Platzhalter ohne Wert in EleLa oder keine Pfad-Zuordnung)".into());
+    };
+    let Ok(c) = std::fs::canonicalize(&p) else {
+        return Err(format!("Datei nicht gefunden: {}", p.display()));
+    };
+    if !fa.allowed(&c) {
+        return Err(if fa.enabled() {
+            format!("Nicht freigegeben (außerhalb der Dokumentordner): {}", c.display())
+        } else {
+            "Dateizugriff nicht eingerichtet (kein Dokument- oder Handbuch-Ordner)".into()
+        });
+    }
+    let m = std::fs::metadata(&c).map_err(|e| format!("Nicht lesbar: {e}"))?;
+    if m.is_dir() {
+        return Err(format!("Ist ein Ordner, keine Datei: {}", c.display()));
+    }
+    if m.len() > MAX_BYTES as u64 {
+        return Err(format!("Zu groß ({} MB, höchstens {} MB): {}", m.len() >> 20, MAX_BYTES >> 20, c.display()));
+    }
+    Ok((c, m.len()))
+}
+
+/// Copies the datasheets EleLa's `Handbuch` fields name into the database:
+/// an http(s) URL becomes a reference, a path is resolved to a local file
+/// (placeholders, path maps, document roots as for serving files) and stored.
+/// Entries already there (same owner and content or URL) are skipped. The
+/// `Handbuch` fields stay unchanged. `dry_run` writes nothing.
+pub async fn import_handbuch(db: &Db, actor: &Actor, fa: &FileAccess, dry_run: bool) -> Result<ImportReport> {
+    let schema = db.schema().await.clone();
+    require(&schema)?;
+    if !dry_run && db.readonly {
+        return Err(conflict("Datenbank ist schreibgeschützt geöffnet – es wird nichts eingelagert"));
+    }
+    let ph = super::projects::placeholders(db).await?;
+    let mut rows: Vec<(Owner, Option<i64>, String, String)> = Vec::new();
+    if schema.has_col("bauteil", "handbuch") {
+        for r in db.query("SELECT ID, Bezeichnung, Handbuch FROM bauteil WHERE Handbuch IS NOT NULL ORDER BY Bezeichnung, ID", &[]).await? {
+            let (Some(id), Some(h)) = (r.int("id"), r.text("handbuch")) else { continue };
+            rows.push((Owner::Part(id), Some(id), r.text("bezeichnung").unwrap_or_default(), h));
+        }
+    }
+    if schema.has_col("bauteilvariante", "handbuch") {
+        let sql = "SELECT v.ID, v.Bauteil_ID, v.Bezeichnung, v.Handbuch, b.Bezeichnung AS bauteil FROM bauteilvariante v \
+                   LEFT JOIN bauteil b ON b.ID = v.Bauteil_ID WHERE v.Handbuch IS NOT NULL ORDER BY b.Bezeichnung, v.Bezeichnung, v.ID";
+        for r in db.query(sql, &[]).await? {
+            let (Some(id), Some(h)) = (r.int("id"), r.text("handbuch")) else { continue };
+            let name = [r.text("bauteil"), r.text("bezeichnung")].into_iter().flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+            rows.push((Owner::Variant(id), r.int("bauteil_id"), name, h));
+        }
+    }
+    let mut rep = ImportReport { dry_run, ..Default::default() };
+    for (owner, bauteil_id, name, raw) in rows {
+        let h = raw.trim().to_string();
+        if h.is_empty() {
+            continue;
+        }
+        rep.geprueft += 1;
+        let mut item = ImportItem {
+            tabelle: owner.table(),
+            id: owner.id(),
+            bauteil_id,
+            name,
+            handbuch: h.clone(),
+            art: if is_url(&h) { "link" } else { "datei" },
+            groesse: None,
+            meldung: None,
+        };
+        match import_one(db, actor, fa, &ph, owner, &h, dry_run, &mut item).await {
+            Ok(Step::Added) => {
+                if item.art == "link" {
+                    rep.links += 1;
+                } else {
+                    rep.dateien += 1;
+                    rep.bytes += item.groesse.unwrap_or(0);
+                }
+                rep.eintraege.push(item);
+            }
+            Ok(Step::Present) => rep.vorhanden += 1,
+            Err(e) => {
+                item.meldung = Some(crate::db::user_error(e).to_string());
+                rep.probleme.push(item);
+            }
+        }
+    }
+    Ok(rep)
+}
+
+enum Step {
+    Added,
+    Present,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn import_one(db: &Db, actor: &Actor, fa: &FileAccess, ph: &Placeholders, owner: Owner, h: &str, dry_run: bool, item: &mut ImportItem) -> Result<Step> {
+    let guid = crud::get(db, owner.table(), owner.id()).await?.and_then(|r| r.text("idguid"));
+    let (cond, p) = owner.cond(&guid);
+    if is_url(h) {
+        let url = check_link(h)?;
+        let mut q = p.clone();
+        q.push(Value::Text(url.clone()));
+        if db.query_one(&format!("SELECT d.ID FROM {TABLE} d WHERE {cond} AND d.Url = ?"), &q).await?.is_some() {
+            return Ok(Step::Present);
+        }
+        if !dry_run {
+            let (mut tx, guid) = begin_owner(db, actor, owner).await?;
+            if existing(&mut tx, owner, &guid, "Url", &url).await?.is_some() {
+                return Ok(Step::Present);
+            }
+            insert_link(&mut tx, owner, guid, &url, None, Some("aus EleLa-Handbuch".into())).await?;
+            tx.commit().await?;
+        }
+        return Ok(Step::Added);
+    }
+    let (fa2, raw, ph2) = (fa.clone(), h.to_string(), ph.clone());
+    let (path, size) = tokio::task::spawn_blocking(move || locate(&fa2, &raw, &ph2)).await?.map_err(invalid)?;
+    item.groesse = Some(size);
+    // the same content has the same size: only then the file must be read to compare
+    let mut q = p.clone();
+    q.push(Value::Int(size as i64));
+    let same_size: Vec<String> = db
+        .query(&format!("SELECT d.Sha256 FROM {TABLE} d WHERE {cond} AND d.Groesse = ?"), &q)
+        .await?
+        .iter()
+        .filter_map(|r| r.text("sha256"))
+        .collect();
+    if dry_run && same_size.is_empty() {
+        return Ok(Step::Added);
+    }
+    let p2 = path.clone();
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&p2)).await?.map_err(|e| invalid(format!("Nicht lesbar: {e}")))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(invalid(format!("Zu groß ({} MB, höchstens {} MB)", bytes.len() >> 20, MAX_BYTES >> 20)));
+    }
+    if bytes.is_empty() {
+        return Err(invalid(format!("Datei ist leer: {}", path.display())));
+    }
+    let sha = sha256_hex(&bytes);
+    if same_size.contains(&sha) {
+        return Ok(Step::Present);
+    }
+    if dry_run {
+        return Ok(Step::Added);
+    }
+    let (mut tx, guid) = begin_owner(db, actor, owner).await?;
+    if existing(&mut tx, owner, &guid, "Sha256", &sha).await?.is_some() {
+        return Ok(Step::Present);
+    }
+    let name = clean_name(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let id = insert_file(&mut tx, owner, guid, &name, bytes, sha, None).await?;
+    crud::update(&mut tx, TABLE, id, &crate::data! {"info" => "aus EleLa-Handbuch"}).await?;
+    tx.commit().await?;
+    Ok(Step::Added)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PDF: &[u8] = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+
+    async fn part_with_variants(db: &Db, name: &str) -> (i64, i64, i64) {
+        let mut tx = db.begin("test").await.unwrap();
+        let typ = crud::insert(&mut tx, "tree_typ", &crate::data! {"bezeichnung" => format!("ICs {name}")}).await.unwrap();
+        let b = crud::insert(&mut tx, "bauteil", &crate::data! {"bezeichnung" => name, "tree_typ_id" => typ}).await.unwrap();
+        let v1 = crud::insert(&mut tx, "bauteilvariante", &crate::data! {"bauteil_id" => b, "bezeichnung" => "DIP-8", "smd" => 0, "status" => 0}).await.unwrap();
+        let v2 = crud::insert(&mut tx, "bauteilvariante", &crate::data! {"bauteil_id" => b, "bezeichnung" => "SO-8", "smd" => 1, "status" => 0}).await.unwrap();
+        tx.commit().await.unwrap();
+        (b, v1, v2)
+    }
+
+    #[test]
+    fn mime_and_delivery() {
+        assert_eq!(detect_mime(PDF, "x.bin"), "application/pdf");
+        assert_eq!(detect_mime(b"\x89PNG\r\n\x1a\n....", "a.pdf"), "image/png");
+        assert_eq!(detect_mime(b"RIFF\0\0\0\0WEBPVP8 ", "a"), "image/webp");
+        assert_eq!(detect_mime(b"PK\x03\x04rest", "a.docx"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        assert_eq!(detect_mime(b"PK\x03\x04rest", "a.pdf"), "application/zip");
+        assert_eq!(detect_mime(b"hallo welt", "liesmich.txt"), "text/plain");
+        // a name claiming PDF or text does not make active content harmless
+        assert_eq!(detect_mime(b"<html><script>alert(1)</script>", "x.pdf"), "application/octet-stream");
+        assert_eq!(detect_mime(b"<svg onload=alert(1)/>", "x.svg"), "application/octet-stream");
+        assert_eq!(detect_mime(b"<html>", "x.html"), "application/octet-stream");
+        assert_eq!(detect_mime(b"a\0b", "x.txt"), "application/octet-stream");
+
+        let (c, d) = delivery("application/pdf", "NE555 Datenblatt.pdf");
+        assert_eq!(c, "application/pdf");
+        assert_eq!(d, "inline; filename*=UTF-8''NE555%20Datenblatt%2Epdf");
+        assert_eq!(delivery("text/plain", "a.txt").0, "text/plain; charset=utf-8");
+        for m in ["image/png", "image/jpeg", "image/gif", "image/webp"] {
+            assert!(delivery(m, "x").1.starts_with("inline;"), "{m}");
+        }
+        for m in ["text/html", "image/svg+xml", "application/zip", "application/octet-stream", "text/csv", "application/msword"] {
+            let (c, d) = delivery(m, "x");
+            assert_eq!(c, "application/octet-stream", "{m}");
+            assert!(d.starts_with("attachment;"), "{m}");
+        }
+        // quotes, separators and umlauts cannot break out of the header
+        assert_eq!(delivery("application/pdf", "a\"b;ä.pdf").1, "inline; filename*=UTF-8''a%22b%3B%C3%A4%2Epdf");
+    }
+
+    #[test]
+    fn ddl_for_all_dialects() {
+        use crate::db::{ddl, Backend};
+        for (b, blob) in [(Backend::Sqlite, "Daten BLOB"), (Backend::Postgres, "Daten BYTEA"), (Backend::MySql, "Daten LONGBLOB")] {
+            let s = ddl::upgrade_statements(b).join(";\n");
+            assert!(s.contains("CREATE TABLE IF NOT EXISTS elager_datenblatt") && s.contains(blob), "{b:?}");
+            assert!(s.contains("Bauteil_GUID VARCHAR(38)") && s.contains("Variante_GUID VARCHAR(38)") && s.contains("Url VARCHAR(1000)"), "{b:?}");
+            assert!(s.contains("elager_datenblatt_bt_cleanup AFTER DELETE ON bauteil "), "{b:?}");
+            assert!(s.contains("elager_datenblatt_bv_cleanup AFTER DELETE ON bauteilvariante "), "{b:?}");
+            assert!(s.contains("elager_datenblatt_bt_ix") && s.contains("elager_datenblatt_bv_ix"), "{b:?}");
+            let un = ddl::uninstall_statements(b, &["bauteil".to_string()], true).join(";\n");
+            assert!(un.contains("elager_datenblatt") && !un.contains("DROP TABLE IF EXISTS elager_datenblatt"), "{b:?}");
+            if b == Backend::Postgres {
+                assert!(!s.contains(ddl::TRY));
+            }
+        }
+    }
+
+    #[test]
+    fn links_and_names() {
+        assert!(check_link("https://example.com/ne555.pdf").is_ok());
+        assert!(check_link(r"($H)\ICs\ne555.pdf").is_ok());
+        assert!(check_link(r"\\PDC\Daten\ne555.pdf").is_ok());
+        assert!(check_link(r"H:\Daten\ne555.pdf").is_ok());
+        assert!(check_link("file:///srv/ne555.pdf").is_ok());
+        assert!(check_link("javascript:alert(1)").is_err());
+        assert!(check_link("data:text/html,x").is_err());
+        assert!(check_link("  ").is_err());
+        assert_eq!(clean_name(r"C:\fakepath\ne555.pdf"), "ne555.pdf");
+        assert_eq!(clean_name("../../etc/passwd"), "passwd");
+        assert_eq!(clean_name(""), "Datenblatt");
+    }
+
+    #[tokio::test]
+    async fn add_list_get_delete_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("tester");
+        assert_eq!(db.schema().await.elager_ddl_version, Some(crate::db::ddl::DDL_VERSION));
+        assert!(available(&*db.schema().await));
+        let (b, v1, v2) = part_with_variants(&db, "NE555").await;
+
+        let f = add_file(&db, &actor, Owner::Part(b), "ne555.pdf", PDF.to_vec(), None).await.unwrap();
+        let fv = add_file(&db, &actor, Owner::Variant(v1), "C:\\x\\dip8.pdf", [PDF, b"x"].concat(), Some("DIP-Gehäuse".into())).await.unwrap();
+        let l = add_link(&db, &actor, Owner::Variant(v2), "https://example.com/so8.pdf", None, Some("Hersteller".into())).await.unwrap();
+
+        // the same file at the same owner is refused, at another owner allowed
+        let e = add_file(&db, &actor, Owner::Part(b), "kopie.pdf", PDF.to_vec(), None).await.unwrap_err().to_string();
+        assert!(e.contains("schon als Datenblatt hinterlegt") && e.contains("ne555"), "{e}");
+        let f2 = add_file(&db, &actor, Owner::Variant(v2), "ne555.pdf", PDF.to_vec(), None).await.unwrap();
+        assert!(add_link(&db, &actor, Owner::Variant(v2), " https://example.com/so8.pdf ", None, None).await.is_err());
+        // exactly one owner; unknown owners; empty and unsafe input
+        assert!(Owner::from_ids(Some(b), Some(v1)).is_err());
+        assert!(Owner::from_ids(None, None).is_err());
+        assert!(add_file(&db, &actor, Owner::Part(999_999), "a.pdf", PDF.to_vec(), None).await.is_err());
+        assert!(add_file(&db, &actor, Owner::Part(b), "a.pdf", vec![], None).await.is_err());
+        assert!(add_link(&db, &actor, Owner::Part(b), "javascript:alert(1)", None, None).await.is_err());
+
+        let rows = list(&db, b).await.unwrap();
+        let ids: Vec<i64> = rows.iter().map(|r| r.int("id").unwrap()).collect();
+        assert_eq!(ids[0], f, "the part's own first");
+        assert_eq!(ids.len(), 4);
+        assert!(ids.contains(&fv) && ids.contains(&l) && ids.contains(&f2));
+        assert!(rows.iter().all(|r| !r.contains_key("daten")), "no file data in lists");
+        let first = &rows[0];
+        assert_eq!(first.text("art").as_deref(), Some("datei"));
+        assert_eq!(first.text("mime").as_deref(), Some("application/pdf"));
+        assert_eq!(first.int("groesse"), Some(PDF.len() as i64));
+        assert_eq!(first.text("sha256").unwrap(), sha256_hex(PDF));
+        assert_eq!(first.text("bezeichnung").as_deref(), Some("ne555"));
+        assert_eq!(first.text("download"), Some(format!("/api/datasheets/{f}/file")));
+        let link = rows.iter().find(|r| r.int("id") == Some(l)).unwrap();
+        assert_eq!((link.text("art").as_deref(), link.text("variante").as_deref()), (Some("link"), Some("SO-8")));
+        assert!(link.get("download").is_none());
+        // a variant entry carries no part ID: it follows its variant
+        let raw = crud::get(&db, TABLE, fv).await.unwrap().unwrap();
+        assert_eq!((raw.int("bauteil_id"), raw.int("variante_id")), (None, Some(v1)));
+        assert_eq!(raw.text("dateiname").as_deref(), Some("dip8.pdf"));
+        assert_eq!(raw.text("bezeichnung").as_deref(), Some("DIP-Gehäuse"));
+        assert!(raw.text("idguid").is_some());
+
+        let file = get_file(&db, f).await.unwrap();
+        assert_eq!((file.bytes.as_slice(), file.mime.as_str(), file.name.as_str()), (PDF, "application/pdf", "ne555.pdf"));
+        assert!(get_file(&db, l).await.err().unwrap().to_string().contains("Verweis"));
+
+        update(&db, &actor, f, Some(" Datenblatt TI ".into()), Some("Rev. C".into())).await.unwrap();
+        let r = get(&db, f).await.unwrap();
+        assert_eq!((r.text("bezeichnung").as_deref(), r.text("info").as_deref()), (Some("Datenblatt TI"), Some("Rev. C")));
+        update(&db, &actor, f, None, Some(String::new())).await.unwrap();
+        assert_eq!(get(&db, f).await.unwrap().text("info"), None);
+
+        delete(&db, &actor, f2).await.unwrap();
+        assert!(get(&db, f2).await.is_err());
+        assert!(delete(&db, &actor, f2).await.is_err());
+
+        // deleting a variant (also by EleLa: plain SQL) removes its datasheets
+        db.execute_raw(&format!("DELETE FROM bauteilvariante WHERE ID = {v1}")).await.unwrap();
+        assert!(crud::get(&db, TABLE, fv).await.unwrap().is_none());
+        assert!(crud::get(&db, TABLE, l).await.unwrap().is_some());
+        // an entry whose owner's GUID differs (ID handed out again) is not shown
+        db.execute_raw(&format!("UPDATE {TABLE} SET Variante_GUID = '{{OTHER}}' WHERE ID = {l}")).await.unwrap();
+        assert!(get(&db, l).await.is_err());
+        assert_eq!(list(&db, b).await.unwrap().len(), 1);
+        // deleting the part through ElageR removes the rest
+        crate::domain::parts::delete_part(&db, &actor, b).await.unwrap();
+        assert_eq!(db.scalar(&format!("SELECT COUNT(*) FROM {TABLE}"), &[]).await.unwrap().as_i64(), Some(0));
+        assert!(list(&db, b).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn part_delete_by_sql_and_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("tester");
+        let (b, _, _) = part_with_variants(&db, "NE555").await;
+        let (b2, _, _) = part_with_variants(&db, "LM555").await;
+        let f = add_file(&db, &actor, Owner::Part(b), "a.pdf", PDF.to_vec(), None).await.unwrap();
+        // merging moves the part's own datasheets along
+        crate::domain::parts::merge_part(&db, &actor, b, b2).await.unwrap();
+        assert_eq!(list(&db, b2).await.unwrap().iter().filter(|r| r.int("id") == Some(f)).count(), 1);
+        assert!(list(&db, b).await.unwrap().is_empty());
+        db.execute_raw(&format!("DELETE FROM bauteil WHERE ID = {b2}")).await.unwrap();
+        assert!(crud::get(&db, TABLE, f).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn import_dry_run_then_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("tester");
+        let (b, v1, v2) = part_with_variants(&db, "NE555").await;
+        let docs = dir.path().join("handbuch");
+        std::fs::create_dir_all(docs.join("ICs")).unwrap();
+        std::fs::write(docs.join("ICs").join("ne555.pdf"), PDF).unwrap();
+        let fa = FileAccess::default().with_handbuch(&docs).unwrap();
+        let mut tx = db.begin("test").await.unwrap();
+        crud::update(&mut tx, "bauteil", b, &crate::data! {"handbuch" => r"($H)\ICs\ne555.pdf"}).await.unwrap();
+        crud::update(&mut tx, "bauteilvariante", v1, &crate::data! {"handbuch" => "https://example.com/dip8.pdf"}).await.unwrap();
+        crud::update(&mut tx, "bauteilvariante", v2, &crate::data! {"handbuch" => r"($H)\ICs\fehlt.pdf"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let handbuch = |db: Db| async move {
+            (
+                crud::get(&db, "bauteil", b).await.unwrap().unwrap().text("handbuch"),
+                crud::get(&db, "bauteilvariante", v1).await.unwrap().unwrap().text("handbuch"),
+                crud::get(&db, "bauteilvariante", v2).await.unwrap().unwrap().text("handbuch"),
+            )
+        };
+        let before = handbuch(db.clone()).await;
+
+        let dry = import_handbuch(&db, &actor, &fa, true).await.unwrap();
+        assert_eq!((dry.geprueft, dry.dateien, dry.links, dry.vorhanden, dry.probleme.len()), (3, 1, 1, 0, 1), "{dry:?}");
+        assert!(dry.probleme[0].meldung.as_deref().unwrap().contains("nicht gefunden"), "{dry:?}");
+        assert_eq!(dry.probleme[0].tabelle, "bauteilvariante");
+        assert_eq!(db.scalar(&format!("SELECT COUNT(*) FROM {TABLE}"), &[]).await.unwrap().as_i64(), Some(0), "dry run writes nothing");
+
+        let run = import_handbuch(&db, &actor, &fa, false).await.unwrap();
+        assert_eq!((run.dateien, run.links, run.vorhanden, run.bytes), (1, 1, 0, PDF.len() as u64), "{run:?}");
+        let rows = list(&db, b).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        let file = rows.iter().find(|r| r.text("art").as_deref() == Some("datei")).unwrap();
+        assert_eq!((file.int("bauteil_id"), file.text("dateiname").as_deref()), (Some(b), Some("ne555.pdf")));
+        assert_eq!(get_file(&db, file.int("id").unwrap()).await.unwrap().bytes, PDF);
+        let link = rows.iter().find(|r| r.text("art").as_deref() == Some("link")).unwrap();
+        assert_eq!((link.int("variante_id"), link.text("url").as_deref()), (Some(v1), Some("https://example.com/dip8.pdf")));
+        // EleLa's field stays as it was
+        assert_eq!(handbuch(db.clone()).await, before);
+
+        // a second run (and dry run) finds everything there
+        for dry_run in [true, false] {
+            let again = import_handbuch(&db, &actor, &fa, dry_run).await.unwrap();
+            assert_eq!((again.dateien, again.links, again.vorhanden, again.probleme.len()), (0, 0, 2, 1), "{again:?}");
+        }
+        assert_eq!(list(&db, b).await.unwrap().len(), 2);
+        // a file outside the document roots is not read
+        let outside = dir.path().join("geheim.pdf");
+        std::fs::write(&outside, PDF).unwrap();
+        let mut tx = db.begin("test").await.unwrap();
+        crud::update(&mut tx, "bauteilvariante", v2, &crate::data! {"handbuch" => outside.to_string_lossy().to_string()}).await.unwrap();
+        tx.commit().await.unwrap();
+        let rep = import_handbuch(&db, &actor, &fa, false).await.unwrap();
+        assert_eq!(rep.dateien, 0);
+        assert!(rep.probleme[0].meldung.as_deref().unwrap().contains("Nicht freigegeben"), "{rep:?}");
+    }
+}

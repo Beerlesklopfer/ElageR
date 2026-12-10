@@ -225,6 +225,8 @@ pub struct PartDetail {
     pub fotos: Vec<Row>,
     pub projekte: Vec<Row>,
     pub bestellungen: Vec<Row>,
+    /// datasheets of the part and its variants (ElageR extension v11), metadata only
+    pub datenblaetter: Vec<Row>,
     pub menge_gesamt: f64,
 }
 
@@ -374,6 +376,7 @@ pub async fn part_detail(db: &Db, id: i64) -> Result<PartDetail> {
         fotos,
         projekte,
         bestellungen,
+        datenblaetter: super::datasheets::list_of(db, id).await?,
         menge_gesamt,
     })
 }
@@ -802,6 +805,8 @@ pub async fn merge_part(db: &Db, actor: &Actor, from: i64, to: i64) -> Result<Ve
             let null = tx.schema.coerce("bauteil", "foto_id", Value::Null);
             crud::update(&mut tx, "bauteil", from, &crate::data! {"foto_id" => null}).await?;
         }
+        // the part's own datasheets (those of the variants moved with them)
+        super::datasheets::move_part_entries(&mut tx, from, to).await?;
         tx.commit().await?;
         Ok(out)
     })

@@ -9,6 +9,7 @@
   import IniEditor from '../components/IniEditor.svelte';
   import LabelSettings from '../components/LabelSettings.svelte';
   import BoxKindSettings from '../components/BoxKindSettings.svelte';
+  import DatasheetImport from '../components/DatasheetImport.svelte';
   import { api } from '../lib/api.js';
   import { setLeaveGuard } from '../lib/router.svelte.js';
   $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; session.remote; saveSession(); });
@@ -97,6 +98,9 @@
         {#if app.info.build?.build_time}<dt>{t('settings.build_time')}</dt><dd class="mono">{app.info.build.build_time}</dd>{/if}
       </dl>
     </section>
+    {#if app.info.elager_ddl_version >= 11 && !app.info.readonly}
+      <DatasheetImport />
+    {/if}
     {#if app.info.elager_ddl_version}
       <section class="panel">
         <h2>{t('settings.changelog')}</h2>
