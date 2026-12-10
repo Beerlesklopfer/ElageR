@@ -13,8 +13,9 @@
   import { fachOf } from '../lib/fachraster.js';
   import { toast, fail } from '../lib/toast.svelte.js';
 
-  // `box`: { id, bezeichnung }; `places`: the drawer's compartment numbers ("14", or "15v"/"15h")
-  let { open = $bindable(false), box = null, places = [], ondone } = $props();
+  // `box`: { id, bezeichnung }; `places`: the drawer's compartment numbers ("14", or "15v"/"15h");
+  // `preset`: { part_id, variant_id, quantity } chosen already (e.g. proposed by the AI chat)
+  let { open = $bindable(false), box = null, places = [], preset = null, ondone } = $props();
 
   let q = $state('');
   let parts = $state([]);
@@ -47,6 +48,10 @@
       amount = '';
       reason = '';
       error = null;
+      if (preset?.part_id) {
+        amount = preset.quantity != null ? String(preset.quantity).replace('.', ',') : '';
+        pick({ id: preset.part_id }, preset.variant_id);
+      }
     });
   });
 
@@ -64,14 +69,14 @@
     return () => clearTimeout(timer);
   });
 
-  async function pick(p) {
+  async function pick(p, want = null) {
     error = null;
     const k = ++pickReq;
     try {
       const r = await api.get(`/parts/${p.id}`);
       if (k !== pickReq || !open) return;
       part = r;
-      variantId = r.varianten.length === 1 ? r.varianten[0].id : null;
+      variantId = r.varianten.some((v) => v.id === want) ? want : r.varianten.length === 1 ? r.varianten[0].id : null;
       // keyboard: on to the quantity (one variant) or the first variant
       setTimeout(() => (variantId ? qtyEl : document.querySelector('.putaway-variants button'))?.focus(), 0);
     } catch (e) { if (k === pickReq) error = e.message; }

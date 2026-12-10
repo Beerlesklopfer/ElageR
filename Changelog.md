@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – KI-Chat im Kamera-Fenster mit lokaler KI (PR `feat/ki-chat-1`)
+
+- **Chat:** Im Kamera-Fenster gibt es einen KI-Chat. ElageR fragt die KI selbst, ohne Umweg über einen externen Agenten. Die Kamerabilder (mit „Aufdruck hervorheben“, ein gehaltener Snapshot zuerst) gehen mit der Frage mit, abschaltbar. Der Verlauf bleibt im Tab, bis „Neues Gespräch“ ihn leert. Welche Werkzeuge die KI benutzt hat, lässt sich aufklappen.
+- **Was die KI darf:** nur lesen (Suche, Bauteil, Kisteninhalt, Kisten, Gehäuse, Bauteilliste, Wissen), im Web suchen (SearXNG) für Datenblätter und SMD-Codes, nachfragen, wenn sie unsicher ist, und einen Lagerplatz vorschlagen. Ein Vorschlag erscheint als Knopf „Einlagern: Bauteil → Kiste, Fach“ und öffnet den Einlagern-Dialog vorausgefüllt (Bauteil, Variante, Menge). Gebucht wird erst dort, durch den Benutzer. Die Lageransicht aktualisiert sich danach.
+- **Einstellungen:** Beliebig viele Endpunkte (OpenAI-kompatibel, z. B. ein lokaler Server), je ein Abschnitt `[KI <Name>]` in den ElageR-Einstellungen mit `Url`, `ApiKey` und `Modell`. `[KI] Standard` wählt den Standard, `[KI] Suche` die SearXNG-Adresse. Bei mehreren Endpunkten wählt man im Chat. Die Einstellungen werden bei jeder Frage neu gelesen, ein Neustart ist nicht nötig. Schlüssel verlassen den Server nie.
+- **API:** `GET /api/ai/endpoints` (Name, Modell, Standard, ohne Schlüssel), `POST /api/ai/chat` mit dem Verlauf, Antwort mit Text, Rückfrage ja/nein, Einlager-Vorschlägen und Werkzeugschritten.
+- Technik: kleiner HTTP-Client (hyper, rustls mit den Mozilla-Wurzelzertifikaten) für KI und Websuche. Die Werkzeuge sind die nur lesenden MCP-Werkzeuge.
+
 ### 2026-12-10 – Einlagern direkt im Fach (PR `feat/fach-einlagern`)
 
 - Das Fenster eines Fachs (Klick auf die Fachnummer im Kistenraster) hat einen Knopf „Einlagern“, auch wenn das Fach leer ist. Man sucht das Bauteil, wählt die Variante (bei nur einer ist sie vorgewählt) und gibt die Menge ein. Leer oder 0 legt nur den Lagerplatz an. Bei einem geteilten Fach wählt man vorne oder hinten.

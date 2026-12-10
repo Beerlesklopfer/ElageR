@@ -410,6 +410,10 @@ pub const ELAGER: &[Param] = &[
     pe("TME", "Secret", SECRET, ""),
     pe("LCSC", "Key", SECRET, ""),
     pe("LCSC", "Secret", SECRET, ""),
+    // AI chat in the camera window: endpoints are sections [KI <name>] with
+    // Url, ApiKey, Modell (read on every request)
+    pe("KI", "Standard", TEXT, ""),
+    pe("KI", "Suche", TEXT, ""),
 ];
 
 fn find_param(schema: &[Param], section: &str, key: &str) -> Option<Param> {
@@ -729,6 +733,17 @@ impl ElagerIni {
 
     pub fn flag(&self, section: &str, key: &str) -> bool {
         self.get(section, key).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"))
+    }
+
+    /// Section names in file order (each once, as written).
+    pub fn sections(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (sec, _, _) in self.doc.entries() {
+            if !out.iter().any(|s| s.eq_ignore_ascii_case(&sec)) {
+                out.push(sec);
+            }
+        }
+        out
     }
 
     /// `;`-separated list.
