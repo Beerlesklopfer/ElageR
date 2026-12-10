@@ -457,7 +457,7 @@
     {/if}
   </div>
 {/if}
-<Window bind:open={drawerOpen} width={820} trail={drawer ? [{ label: box?.bezeichnung ?? '', onclick: () => (drawerOpen = false) }, { label: drawerTitle(drawer) }] : []}>
+<Window bind:open={drawerOpen} width={820} name="drawer" trail={drawer ? [{ label: box?.bezeichnung ?? '', onclick: () => (drawerOpen = false) }, { label: drawerTitle(drawer) }] : []}>
   {#if drawer}
     <div class="drawerbar"><button class="btn small" onclick={() => printLabel('fach', drawerLabels(drawer))}>{t('print.drawer_label')}</button></div>
     {#if drawer.items.length}

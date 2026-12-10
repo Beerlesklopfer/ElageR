@@ -4,6 +4,21 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Fenster: Größe ändern und merken (PR `feat/fenster-groesse`)
+
+- Alle Fenster und Dialoge lassen sich an den vier Kanten und Ecken größer und kleiner ziehen, wie unter macOS. Die gegenüberliegende Kante bleibt stehen. Mit **Strg** wächst das Fenster symmetrisch zur Mitte. Ein Doppelklick auf einen Rand stellt die Standardgröße wieder her.
+- Die Größe merkt sich der Browser je Fensterart: Formulare mit denselben Feldern teilen sich eine Größe, andere Fenster eine nach ihrem Titel.
+- In Formularen wächst das Textfeld (z. B. die Beschreibung eines Wissenseintrags) mit der Fensterhöhe mit.
+- Nach dem Review:
+  - Das Textfeld wächst auch, wenn vor ihm eine ungerade Zahl schmaler Felder steht. Die Zeilenvorlage hatte dort eine Zeile zu viel.
+  - Beim Ziehen bleibt das ganze Fenster samt Titelleiste auf dem Bildschirm.
+  - Die Grenzen entsprechen der CSS-Grenze (96 %).
+  - Nur Formulare füllen ein höheres Fenster aus, andere Dialoge bleiben im normalen Fluss.
+  - Die Ziehgriffe sind schmaler und liegen unter den Ampel-Knöpfen.
+  - Fenster mit wechselndem Titel (Bauteil, Fach, Foto, CAD, Lagerdialog, Etikettendruck, Stückliste, Verschieben, Pfadauswahl) haben einen festen Namen für die gemerkte Größe.
+  - Doppelklick zentriert auch wieder.
+- Im Browser geprüft: Ecke ziehen, Größe nach dem Neuladen, Strg symmetrisch (mit erzeugten Mausereignissen, weil das Testwerkzeug Strg nicht an Mausbewegungen weitergibt).
+
 ### 2026-12-10 – Lager: Fachraster auch für noch leere Sortierkästen (PR `fix/lager-raster-ohne-fach`)
 
 - Eine Kiste mit Fachraster (z. B. „8x6 + 2 Fächer“) wurde ohne Raster angezeigt, solange keiner ihrer Einträge eine Fachnummer hatte, etwa die „WORKZONE® Profi-Organizer Rot 3“ mit zwei noch nicht einsortierten Buchsen. Gegen das Raster sprechen jetzt nur Fachnummern, die in kein Fach passen. Einträge ohne Fachnummer stehen wie bisher unter dem Raster als „ohne Fach“.

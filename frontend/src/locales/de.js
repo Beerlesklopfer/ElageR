@@ -35,6 +35,7 @@ export default {
   'common.close': 'Schließen',
   'common.path': "Pfad",
   'common.zoom': "Vollbild",
+  'common.resize_hint': "Ziehen ändert die Größe, mit Strg symmetrisch zur Mitte; Doppelklick: Standardgröße",
   'common.saved': 'Gespeichert',
   'common.deleted': 'Gelöscht',
   'common.loading': 'Lädt …',

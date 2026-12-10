@@ -177,7 +177,7 @@
 <FormDialog bind:open={relOpen} title={withoutTag ? t('revisions.without_tag') : t('revisions.release')} fields={relFields} values={relValues} onsave={release} saveLabel={t('revisions.release')} error={relError} />
 
 {#if bom}
-  <Modal bind:open={bomOpen} width={760} title={`${t('projects.bom')} ${bom.v.label}`}>
+  <Modal bind:open={bomOpen} width={760} name="revision-bom" title={`${t('projects.bom')} ${bom.v.label}`}>
     {#if bom.rows.length}
       <table class="data">
         <thead><tr><th>{t('projects.designator')}</th><th>{t('projects.value')}</th><th>{t('projects.package')}</th><th>{t('projects.part')}</th><th class="num">{t('common.quantity')}</th></tr></thead>

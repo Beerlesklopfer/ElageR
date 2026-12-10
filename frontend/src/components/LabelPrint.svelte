@@ -322,7 +322,7 @@
   const toggle = (nr) => (picked = picked.includes(nr) ? picked.filter((x) => x !== nr) : [...picked, nr]);
 </script>
 
-<Modal bind:open {title} width={1040}>
+<Modal bind:open {title} width={1040} name="label-print">
   <div class="cols">
     <div class="side" bind:this={side}>
       <label>{t('print.printer')}

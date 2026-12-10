@@ -16,7 +16,7 @@
   function close() { if (id) onclose?.(); }
 </script>
 
-<Window open={open} bind:zoomed width={1200} flush bench title={t('parts.title')} {trail} onclose={close}>
+<Window open={open} bind:zoomed width={1200} flush bench title={t('parts.title')} name="part" {trail} onclose={close}>
   {#if id}
     <div class="part">{#key id}<PartDetail {id} {onchange} onclose={close} />{/key}</div>
   {/if}

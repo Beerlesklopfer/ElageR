@@ -35,6 +35,7 @@ export default {
   'common.close': 'Close',
   'common.path': "Path",
   'common.zoom': "Zoom",
+  'common.resize_hint': "Drag to resize; with Ctrl symmetric about the centre; double click: default size",
   'common.saved': 'Saved',
   'common.deleted': 'Deleted',
   'common.loading': 'Loading …',

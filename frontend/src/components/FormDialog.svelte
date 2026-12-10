@@ -12,6 +12,28 @@
   // `error`: message shown inside the dialog (toasts sit behind the modal backdrop).
   // A text field may carry `max` (column length, e.g. VARCHAR(50)): the input takes no more.
   let { open = $bindable(false), title, fields, values = {}, onsave, saveLabel, ondelete = null, error = null, extra = null } = $props();
+  // the window size is remembered per kind of form (same fields = same kind)
+  const sizeName = $derived('form:' + fields.map((f) => f.key).join(','));
+  // grid rows as the browser places the fields (two columns, wide ones alone); the row of the
+  // first text area grows with the window
+  const rowsTemplate = $derived.by(() => {
+    const rows = [];
+    let col = 0;
+    let grow = false;
+    for (const f of fields) {
+      if (f.wide || f.type === 'textarea') {
+        // a wide field starts a row of its own (the row of a lone narrow field already exists)
+        const g = f.type === 'textarea' && !grow;
+        if (g) grow = true;
+        rows.push(g ? 'minmax(auto, 1fr)' : 'auto');
+        col = 0;
+      } else {
+        if (!col) rows.push('auto');
+        col = (col + 1) % 2;
+      }
+    }
+    return grow ? rows.join(' ') : null;
+  });
   // several dialogs live on one page: the save button must name its own form
   const uid = $props.id();
   const formId = `form-dialog-${uid}`;
@@ -82,8 +104,8 @@
   }
 </script>
 
-<Modal bind:open {title} width={560}>
-  <form class="grid" onsubmit={submit} id={formId}>
+<Modal bind:open {title} width={560} name={sizeName} fill>
+  <form class="grid" onsubmit={submit} id={formId} style:grid-template-rows={rowsTemplate}>
     {#each fields as f}
       {#if f.type === 'checkbox'}
         <label class="check" class:wide={f.wide}><input type="checkbox" bind:checked={v[f.key]} disabled={f.disabled} /> {f.label}</label>
@@ -104,10 +126,10 @@
           {#if f.hint}<small class="hint">{f.hint}</small>{/if}
         </div>
       {:else}
-        <label class="field" class:wide={f.wide || f.type === 'textarea'}>
+        <label class="field" class:wide={f.wide || f.type === 'textarea'} class:growing={f.type === 'textarea'}>
           {f.label}
           {#if f.type === 'textarea'}
-            <textarea rows="4" bind:value={v[f.key]} maxlength={f.max}></textarea>
+            <textarea class="grow" rows="4" bind:value={v[f.key]} maxlength={f.max}></textarea>
           {:else if f.type === 'select'}
             <span class="pick">
               <select bind:value={v[f.key]} required={f.required}>
@@ -144,7 +166,10 @@
 </Modal>
 
 <style>
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); align-content: start; }
+  /* the text field takes the room of a window made taller */
+  label.growing { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  textarea.grow { height: 100%; min-height: 5.5em; }
   .wide { grid-column: 1 / -1; }
   .hint { color: var(--ink-3); font-size: 0.8rem; }
   .error { margin: 0; padding: var(--s2) var(--s3); border-left: 3px solid var(--red); color: var(--red); background: rgba(23, 32, 30, 0.04); border-radius: var(--r-s); }

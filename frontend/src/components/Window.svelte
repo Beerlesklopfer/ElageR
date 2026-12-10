@@ -8,19 +8,75 @@
   // trail: [{ label, onclick? }, …] – crumbs with onclick lead back (e.g. box / drawer / part).
   // onclose: decides about closing (e.g. unsaved changes); without it the window just closes.
   // passive: a side window (camera) that the AI's remote control may close and does not wait for.
+  // Resized at its edges and corners (Ctrl: symmetric about the centre, double click: default
+  // size); the size is remembered per kind of window (name, else the title) in this browser.
   import { t } from '../lib/i18n.svelte.js';
 
   let {
     open = $bindable(false), title = '', trail = [], width = 720, zoomed = $bindable(false),
-    onclose = null, passive = false, flush = false, bench = false, onshow = null, children, actions, toolbar,
+    onclose = null, passive = false, flush = false, bench = false, onshow = null, name = '', children, actions, toolbar,
   } = $props();
+  const KEY = 'elager.window.';
+  const sizeKey = $derived(name || title || trail.map((c) => c.label).join('/'));
+  /** size set by the user (px); null = the default (width prop, height of the content) */
+  let w = $state(null), h = $state(null);
+  let rs = null;
+  function loadSize() {
+    try {
+      const v = sizeKey && JSON.parse(localStorage.getItem(KEY + sizeKey) || 'null');
+      w = v?.w > 0 ? v.w : null; h = v?.h > 0 ? v.h : null;
+    } catch { w = h = null; }
+  }
+  function saveSize() {
+    if (!sizeKey) return;
+    try {
+      if (w || h) localStorage.setItem(KEY + sizeKey, JSON.stringify({ w, h }));
+      else localStorage.removeItem(KEY + sizeKey);
+    } catch { /* storage full or off: the size just is not remembered */ }
+  }
+  // edge: e.g. 'e', 'sw'; the opposite edge stays put, with Ctrl both move (centre stays)
+  function rsDown(e, edge) {
+    if (zoomed || e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const r = dlg.getBoundingClientRect();
+    rs = { edge, x: e.clientX, y: e.clientY, w: r.width, h: r.height, dx, dy, ctrl: e.ctrlKey };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+  function rsMove(e) {
+    if (!rs) return;
+    // Ctrl held when grabbing or while dragging
+    const sym = e.ctrlKey || rs.ctrl ? 2 : 1;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    // limits as the CSS (96vw / 96dvh), so the fixed edge does not drift at the limit
+    if (/[ew]/.test(rs.edge)) {
+      const s = rs.edge.includes('e') ? 1 : -1;
+      const nw = Math.round(clamp(rs.w + s * sym * (e.clientX - rs.x), Math.min(320, rs.w), innerWidth * 0.96));
+      w = nw;
+      // centred dialog: shift the centre by half the growth so the other edge stays
+      const x = sym === 2 ? rs.dx : rs.dx + (s * (nw - rs.w)) / 2;
+      // and the whole window stays on screen
+      const room = Math.max(0, (innerWidth - nw) / 2);
+      dx = clamp(x, -room, room);
+    }
+    if (/[ns]/.test(rs.edge)) {
+      const s = rs.edge.includes('s') ? 1 : -1;
+      const nh = Math.round(clamp(rs.h + s * sym * (e.clientY - rs.y), Math.min(160, rs.h), innerHeight * 0.96));
+      h = nh;
+      const y = sym === 2 ? rs.dy : rs.dy + (s * (nh - rs.h)) / 2;
+      const room = Math.max(0, (innerHeight - nh) / 2);
+      dy = clamp(y, -room, room);
+    }
+  }
+  function rsUp() { if (rs) { rs = null; saveSize(); } }
+  function rsReset() { w = h = null; dx = dy = 0; saveSize(); }
+  const EDGES = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
   let dlg = $state();
   let dx = $state(0), dy = $state(0);
   let drag = null;
 
   $effect(() => {
     if (!dlg) return;
-    if (open && !dlg.open) { dx = 0; dy = 0; dlg.showModal(); onshow?.(dlg); }
+    if (open && !dlg.open) { dx = 0; dy = 0; loadSize(); dlg.showModal(); onshow?.(dlg); }
     if (!open && dlg.open) dlg.close();
   });
 
@@ -56,7 +112,7 @@
 
 <dialog
   bind:this={dlg} class="win" class:zoomed class:bench oncancel={cancel} onclose={closed} data-passive={passive || undefined}
-  style:--w={`${width}px`} style:left={zoomed ? null : `${dx}px`} style:right={zoomed ? null : `${-dx}px`}
+  style:--w={`${w ?? width}px`} style:height={zoomed || !h ? null : `${h}px`} class:sized={!!h} style:left={zoomed ? null : `${dx}px`} style:right={zoomed ? null : `${-dx}px`}
   style:top={zoomed ? null : `${dy}px`} style:bottom={zoomed ? null : `${-dy}px`}
   aria-label={title || trail.map((c) => c.label).join(' / ')}
 >
@@ -83,6 +139,12 @@
   </header>
   <div class="body" class:flush>{@render children?.()}</div>
   {#if actions}<footer>{@render actions()}</footer>{/if}
+  {#if !zoomed}
+    {#each EDGES as edge}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="rs {edge}" onpointerdown={(e) => rsDown(e, edge)} onpointermove={rsMove} onpointerup={rsUp} onpointercancel={rsUp} ondblclick={rsReset} title={t('common.resize_hint')}></div>
+    {/each}
+  {/if}
 </dialog>
 
 <style>
@@ -94,6 +156,18 @@
   }
   .win.bench { background: var(--bench); }
   .win[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .win.sized { max-height: 96dvh; }
+  /* resize handles along the edges and corners */
+  .rs { position: absolute; z-index: 2; touch-action: none; }
+  .rs.n, .rs.s { left: 12px; right: 12px; height: 4px; cursor: ns-resize; }
+  .rs.e, .rs.w { top: 12px; bottom: 12px; width: 4px; cursor: ew-resize; }
+  .rs.n { top: 0; } .rs.s { bottom: 0; } .rs.e { right: 0; } .rs.w { left: 0; }
+  .rs.ne, .rs.nw, .rs.se, .rs.sw { width: 12px; height: 12px; z-index: 3; }
+  /* the traffic lights and tools of the title bar stay above the corner handles */
+  .lights, .tools { position: relative; z-index: 4; }
+  .rs.ne { top: 0; right: 0; cursor: nesw-resize; } .rs.sw { bottom: 0; left: 0; cursor: nesw-resize; }
+  .rs.nw { top: 0; left: 0; cursor: nwse-resize; } .rs.se { bottom: 0; right: 0; cursor: nwse-resize; }
+  @media (pointer: coarse) { .rs { display: none; } }
   .win.zoomed { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
   .win::backdrop { background: rgba(11, 61, 54, 0.3); }
 
