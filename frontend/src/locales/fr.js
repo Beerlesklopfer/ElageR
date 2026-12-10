@@ -173,7 +173,6 @@ export default {
   'storage.book_out': 'Sortie',
   'storage.count': 'Inventaire',
   'storage.transfer': 'Déplacer',
-  'storage.same_place': 'La cible est le même emplacement que la source',
   'storage.reason': 'Motif',
   'storage.booked': 'Enregistré : {before} → {after}',
   'storage.without_box': 'Sans boîte',

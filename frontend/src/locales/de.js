@@ -173,7 +173,6 @@ export default {
   'storage.book_out': 'Ausbuchen',
   'storage.count': 'Inventur',
   'storage.transfer': 'Umlagern',
-  'storage.same_place': 'Ziel ist derselbe Lagerplatz wie die Quelle',
   'storage.reason': 'Grund',
   'storage.booked': 'Gebucht: {before} → {after}',
   'storage.without_box': 'Ohne Kiste',

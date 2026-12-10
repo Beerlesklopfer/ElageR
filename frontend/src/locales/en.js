@@ -173,7 +173,6 @@ export default {
   'storage.book_out': 'Take out',
   'storage.count': 'Stocktaking',
   'storage.transfer': 'Move',
-  'storage.same_place': 'Target is the same storage place as the source',
   'storage.reason': 'Reason',
   'storage.booked': 'Booked: {before} → {after}',
   'storage.without_box': 'Without box',

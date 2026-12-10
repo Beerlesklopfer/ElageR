@@ -531,10 +531,13 @@ struct TransferReq {
     to_kiste_id: i64,
     quantity: f64,
     to_lagernr: Option<String>,
+    /// the whole stock (0 too) moves the entry itself if the target has no place yet
+    #[serde(default)]
+    whole_place: bool,
 }
 
 async fn transfer(State(st): State<Shared>, User(a): User, Json(b): Json<TransferReq>) -> R<J> {
-    let (x, y) = stock::transfer(&st.db, &a, b.from_bauteilkiste_id, b.to_kiste_id, b.quantity, b.to_lagernr).await?;
+    let (x, y) = stock::transfer_place(&st.db, &a, b.from_bauteilkiste_id, b.to_kiste_id, b.quantity, b.to_lagernr, b.whole_place).await?;
     Ok(Json(json!({"from": x, "to": y})))
 }
 

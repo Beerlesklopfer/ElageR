@@ -173,7 +173,6 @@ export default {
   'storage.book_out': 'Salida',
   'storage.count': 'Inventario',
   'storage.transfer': 'Trasladar',
-  'storage.same_place': 'El destino es el mismo lugar que el origen',
   'storage.reason': 'Motivo',
   'storage.booked': 'Registrado: {before} → {after}',
   'storage.without_box': 'Sin caja',

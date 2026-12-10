@@ -31,7 +31,7 @@ pub struct Booking {
     pub anlegen: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BookingResult {
     pub bauteilkiste_id: i64,
     pub bewegung_id: i64,
@@ -450,10 +450,26 @@ pub async fn transfer(
     menge: f64,
     nach_lagernr: Option<String>,
 ) -> Result<(BookingResult, BookingResult)> {
-    if menge <= 0.0 {
+    transfer_place(db, actor, von_bauteilkiste_id, nach_kiste_id, menge, nach_lagernr, false).await
+}
+
+/// Like [`transfer`]; with `whole_place` the whole stock of a place (also none:
+/// `menge` 0) moves the entry itself when the variant has no place at the target
+/// yet – box and compartment change, the stock goes along unbooked.
+pub async fn transfer_place(
+    db: &Db,
+    actor: &Actor,
+    von_bauteilkiste_id: i64,
+    nach_kiste_id: i64,
+    menge: f64,
+    nach_lagernr: Option<String>,
+    whole_place: bool,
+) -> Result<(BookingResult, BookingResult)> {
+    // 0 only moves a place without stock (checked against the source below)
+    if !(menge > 0.0 || (whole_place && menge == 0.0)) {
         return Err(invalid("Menge muss positiv sein"));
     }
-    retrying(|| transfer_once(db, actor, von_bauteilkiste_id, nach_kiste_id, menge, nach_lagernr.clone())).await
+    retrying(|| transfer_once(db, actor, von_bauteilkiste_id, nach_kiste_id, menge, nach_lagernr.clone(), whole_place)).await
 }
 
 async fn transfer_once(
@@ -463,6 +479,7 @@ async fn transfer_once(
     nach_kiste_id: i64,
     menge: f64,
     nach_lagernr: Option<String>,
+    whole_place: bool,
 ) -> Result<(BookingResult, BookingResult)> {
     let missing = || not_found(format!("Lagereintrag #{von_bauteilkiste_id} nicht gefunden"));
     let mut tx = db.begin_stock(&actor.user).await?;
@@ -525,6 +542,39 @@ async fn transfer_once(
         return Err(invalid("Ziel ist derselbe Lagerplatz wie die Quelle"));
     }
     let existing = target.and_then(|t| t.int("id"));
+    // The whole stock of the place (also none at all): with no place of the variant
+    // at the target the entry itself moves – box and compartment change, its grid
+    // position (that of the old box) is cleared, the stock goes along unbooked.
+    let stock = src.float("menge").unwrap_or(0.0);
+    let whole = whole_place && (menge - stock).abs() < 1e-9;
+    if menge == 0.0 && !whole {
+        return Err(invalid("Menge muss positiv sein"));
+    }
+    if whole && existing.is_none() {
+        let mut d = crate::data! { "kiste_id" => nach_kiste_id };
+        let lagernr = match &nach_lagernr {
+            Some(l) => Value::Text(l.clone()),
+            None => tx.schema.coerce("bauteilkiste", "lagernr", Value::Null),
+        };
+        d.insert("lagernr".into(), lagernr);
+        for c in ["lagerposx", "lagerposy", "lagerposz"] {
+            if tx.schema.has_col("bauteilkiste", c) {
+                let v = tx.schema.coerce("bauteilkiste", c, Value::Null);
+                d.insert(c.into(), v);
+            }
+        }
+        crud::update(&mut tx, "bauteilkiste", von_bauteilkiste_id, &d).await?;
+        tx.commit().await?;
+        let r = BookingResult { bauteilkiste_id: von_bauteilkiste_id, bewegung_id: 0, menge_vorher: stock, menge_nachher: stock };
+        return Ok((r.clone(), r));
+    }
+    if menge == 0.0 {
+        let wo = place_text(&mut tx, Some(nach_kiste_id), &nach_lagernr, None).await;
+        return Err(invalid(format!(
+            "{} hat in {wo} schon einen Lagerplatz – den leeren Eintrag löschen statt umlagern",
+            variant_name(&mut tx, vid).await
+        )));
+    }
     // Create a new target *before* booking the source: the ID locks of
     // `MAX(ID)+1` are then taken in table order bauteilkiste → bauteilbewegung,
     // like in every other booking path.
@@ -1757,6 +1807,61 @@ mod entry_tests {
         // the new entry takes bookings
         let r = book(&db, &a, &Booking { bauteilkiste_id: Some(id), delta: 3.0, ..Default::default() }).await.unwrap();
         assert_eq!(r.menge_nachher, 3.0);
+    }
+
+    #[tokio::test]
+    async fn transfer_of_whole_place_moves_the_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("tester");
+        let mut tx = db.begin("t").await.unwrap();
+        let part = crud::insert(&mut tx, "bauteil", &data! {"tree_typ_id" => 0, "bezeichnung" => "MAR 1050"}).await.unwrap();
+        let var = crud::insert(&mut tx, "bauteilvariante", &data! {"bauteil_id" => part}).await.unwrap();
+        let k1 = crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Rot 3"}).await.unwrap();
+        let k2 = crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Sorter 9"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let place = |id: i64| {
+            let db = db.clone();
+            async move {
+                let e = crud::get(&db, "bauteilkiste", id).await.unwrap().unwrap();
+                (e.int("kiste_id"), e.text("lagernr"), e.float("menge").unwrap_or(0.0), e.int("lagerposx"))
+            }
+        };
+        let count = || {
+            let db = db.clone();
+            async move { db.query("SELECT ID FROM bauteilkiste", &[]).await.unwrap().len() }
+        };
+        // an empty place without compartment, with a grid position of its old box
+        let empty = create_entry(&db, &a, var, k1, None, None, None).await.unwrap();
+        update_entry(&db, &a, empty, data! {"lagerposx" => 3}).await.unwrap();
+        // 0 pieces of an empty place: the entry moves into compartment 7
+        let (from, to) = transfer_place(&db, &a, empty, k1, 0.0, Some("7".into()), true).await.unwrap();
+        assert_eq!((from.bauteilkiste_id, to.bauteilkiste_id), (empty, empty));
+        assert_eq!(place(empty).await, (Some(k1), Some("7".into()), 0.0, None));
+        // 0 pieces of a place with stock is refused
+        let full = create_entry(&db, &a, var, k2, Some("1".into()), None, None).await.unwrap();
+        book(&db, &a, &Booking { bauteilkiste_id: Some(full), delta: 5.0, ..Default::default() }).await.unwrap();
+        assert!(transfer_place(&db, &a, full, k1, 0.0, Some("8".into()), true).await.is_err());
+        // the whole stock into a free compartment: the entry moves, no new place
+        let n = count().await;
+        transfer_place(&db, &a, full, k1, 5.0, Some("8".into()), true).await.unwrap();
+        assert_eq!(place(full).await, (Some(k1), Some("8".into()), 5.0, None));
+        assert_eq!(count().await, n);
+        // onto an existing place the stock is booked over as before
+        transfer_place(&db, &a, full, k1, 5.0, Some("7".into()), true).await.unwrap();
+        assert_eq!(place(empty).await.2, 5.0);
+        assert_eq!(place(full).await.2, 0.0);
+        // an empty place onto an existing one is refused (delete it instead)
+        let err = transfer_place(&db, &a, full, k1, 0.0, Some("7".into()), true).await.unwrap_err().to_string();
+        assert!(err.contains("schon einen Lagerplatz"), "{err}");
+        // without the switch the whole stock is booked over into a new place
+        let n = count().await;
+        transfer(&db, &a, empty, k2, 5.0, Some("9".into())).await.unwrap();
+        assert_eq!(count().await, n + 1);
+        assert_eq!(place(empty).await.2, 0.0);
+        // no compartment given and two places in the box: asks for one, no duplicate
+        let other = create_entry(&db, &a, var, k2, Some("2".into()), None, None).await.unwrap();
+        assert!(transfer_place(&db, &a, other, k1, 0.0, None, true).await.is_err());
     }
 
     #[tokio::test]

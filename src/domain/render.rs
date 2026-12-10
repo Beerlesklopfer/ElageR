@@ -308,21 +308,29 @@ pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, code: &s
         let side = (h - 2.0 * pad).min((w - 2.0 * pad) / 2.0);
         let total = n as i64 + 4;
         let mw = (side / total as f64).floor() as i64;
-        // a module below 3 dots does not scan reliably
         if mw < (3.0 * u).round().max(2.0) as i64 {
+            // a module below 3 dots does not scan: no code (e.g. on a narrow tape), the
+            // title keeps the room
             cv.warn = Some("qr");
-        }
-        let mw = mw.max(1);
-        let qs = (total * mw) as f64;
-        let (qx, qy) = (pad.round(), (pad + (h - 2.0 * pad - qs) / 2.0).round());
-        for r in 0..n {
-            for c in 0..n {
-                if mods[r * n + c] {
-                    cv.fill_rect(qx + ((c as i64 + 2) * mw) as f64, qy + ((r as i64 + 2) * mw) as f64, mw as f64, mw as f64);
+        } else {
+            let qs = (total * mw) as f64;
+            let (qx, qy) = (pad.round(), (pad + (h - 2.0 * pad - qs) / 2.0).round());
+            for r in 0..n {
+                for c in 0..n {
+                    if mods[r * n + c] {
+                        cv.fill_rect(qx + ((c as i64 + 2) * mw) as f64, qy + ((r as i64 + 2) * mw) as f64, mw as f64, mw as f64);
+                    }
                 }
             }
+            // thinning would cut the modules down to skeletons: the code is left out
+            // of it (the modules are wide enough to take the printer's spread)
+            let (kx, ky) = (qx.max(0.0), qy.max(0.0));
+            let (kx1, ky1) = ((qx + qs).min(w), (qy + qs).min(h));
+            if kx1 > kx && ky1 > ky {
+                cv.keep = Some(Rect { x: kx as u32, y: ky as u32, w: (kx1 - kx) as u32, h: (ky1 - ky) as u32 });
+            }
+            x = qx + qs + (6.0 * u).round();
         }
-        x = qx + qs + (6.0 * u).round();
     }
     let items = [Item { text: title, weight: Weight::Bold, rel: 1.0 }, Item { text: subtitle, weight: Weight::Regular, rel: 0.5 }];
     centred(cv, &items, x, pad, w - pad - x, h - 2.0 * pad);
@@ -1402,7 +1410,13 @@ mod tests {
         assert!(ink(&r.shown[0]) > ink(&p.shown[0]));
         // too low a label warns
         let low = Geometry { serie: "QL", dots: 70, length: Some(638), dpi: 300 };
-        assert_eq!(render(&job, low, 0).unwrap().warn, Some("qr"));
+        let lr = render(&job, low, 0).unwrap();
+        assert_eq!(lr.warn, Some("qr"));
+        // ... and leaves the code out
+        assert_eq!(ink(&lr.shown[0]), ink(&render(&plain, low, 0).unwrap().shown[0]));
+        // a strong medium thins the text but not the code
+        let thick = render(&job, g, 2).unwrap();
+        assert!(ink(&thick.shown[0]) > ink(&render(&plain, g, 2).unwrap().shown[0]) + 3000);
         assert!(serde_json::from_value::<Job>(serde_json::json!({"art": "kiste", "code": "x".repeat(81)})).unwrap().layout.bounded().is_err());
     }
 
