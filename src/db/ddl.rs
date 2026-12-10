@@ -21,8 +21,9 @@
 //!   ElageR, ob es eingelegt ist
 //! * `elager_fachraster` – (ab v6) Fachraster einer Kiste (1:1): gesperrte,
 //!   verbundene und vorne/hinten geteilte Fächer; ab v7 auch ihre Kistenart
-//! * `elager_kistenart` – (ab v7) Kistenarten (z. B. WORKZONE-Koffer) mit
-//!   Fächern und Innenmaß des Deckels, für die Inhaltsliste in echter Größe
+//! * `elager_kistenart` – (ab v7) Kistenvorlagen (z. B. WORKZONE-Koffer) mit
+//!   Fächern und Innenmaß des Deckels, für die Inhaltsliste in echter Größe;
+//!   ab v10 mit ganzem Raster und Bezugsweg (Lieferant, Bestellnummer, URL, Preis)
 //! * `elager_temp`    – Upgrade-Marker (siehe `db::guard`)
 //!
 //! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
@@ -30,7 +31,9 @@
 //! `bauteilvariante`, der beim Löschen einer Variante (auch durch EleLa) ihre
 //! Zuordnungen entfernt; v4 die Tabellen für den Etikettendruck; v5 die
 //! Druckeinstellung `Kraeftig` am Medium; v6 `elager_fachraster`; v7 `elager_kistenart`; v8 der Zieldrucker
-//! `Drucker_ID` eines gespeicherten Etiketts; v9 die Vorschub-Korrektur `Vorschub` eines Druckers. Eine ältere Datenbank wird beim Start (nicht
+//! `Drucker_ID` eines gespeicherten Etiketts; v9 die Vorschub-Korrektur `Vorschub` eines Druckers; v10 Raster
+//! (`Gesperrt`, `Verbunden`, `Geteilt`) und Bezugsweg (`Lieferant_ID`, `Bestellnr`,
+//! `Url`, `Preis`) der Kistenvorlagen (`elager_kistenart`). Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -41,7 +44,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 9;
+pub const DDL_VERSION: i64 = 10;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -141,7 +144,7 @@ pub async fn install(db: &Db) -> Result<usize> {
     db.reload_schema().await?;
     upgrade(db)
         .await
-        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad, Etikettendruck, Fachraster und Kistenarten) ist fehlgeschlagen")))?;
+        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad, Etikettendruck, Fachraster und Kistenvorlagen) ist fehlgeschlagen")))?;
     Ok(tables.len())
 }
 
@@ -149,7 +152,8 @@ pub async fn install(db: &Db) -> Result<usize> {
 /// `elager_cad` with its triggers; v2 → v3: `path_hash`, cleanup trigger; v3 → v4:
 /// the label tables; v4 → v5: `elager_medium.Kraeftig`; v5 → v6: `elager_fachraster`;
 /// v6 → v7: `elager_kistenart`, `elager_fachraster.Kistenart_ID`; v7 → v8:
-/// `elager_etikett.Drucker_ID`; v8 → v9: `elager_drucker.Vorschub`). Does nothing in read-only mode or without
+/// `elager_etikett.Drucker_ID`; v8 → v9: `elager_drucker.Vorschub`; v9 → v10: grid and
+/// procurement columns of `elager_kistenart`). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -367,7 +371,10 @@ pub fn label_statements(backend: Backend) -> Vec<String> {
 /// `elager_kistenart` (v7): kinds of boxes with their compartments (Spalten ×
 /// Zeilen) and the inner size of the lid in mm (Deckel_Breite × Deckel_Hoehe),
 /// for the contents list printed at real size. Like the label tables without
-/// stamp/audit triggers.
+/// stamp/audit triggers. v10: a kind is a box template: its whole grid
+/// (Gesperrt, Verbunden, Geteilt as in `elager_fachraster`, copied to a box the
+/// template is assigned to) and where to get the box (Lieferant_ID = `adr`,
+/// Bestellnr, Url, Preis).
 pub fn raster_statements(backend: Backend) -> Vec<String> {
     let (id, real, ts) = match backend {
         Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME"),
@@ -375,7 +382,7 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
         Backend::MySql => ("ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", "DOUBLE", "DATETIME(3)"),
     };
     let cs = if backend == Backend::MySql { " DEFAULT CHARSET=utf8mb4" } else { "" };
-    vec![
+    let mut v = vec![
         format!(
             "CREATE TABLE IF NOT EXISTS elager_fachraster ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
              Kiste_ID INTEGER NOT NULL, Kiste_GUID VARCHAR(38), Gesperrt VARCHAR(1000), Verbunden VARCHAR(2000), Geteilt VARCHAR(1000)){cs}"
@@ -393,7 +400,23 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
             "CREATE TABLE IF NOT EXISTS elager_kistenart ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
              Bezeichnung VARCHAR(100) NOT NULL, Spalten INTEGER, Zeilen INTEGER, Deckel_Breite {real}, Deckel_Hoehe {real}, Info VARCHAR(255)){cs}"
         ),
-    ]
+    ];
+    // v10: the template's grid and procurement (fail harmlessly where the column exists)
+    for (col, ty) in [
+        ("Gesperrt", "VARCHAR(1000)"),
+        ("Verbunden", "VARCHAR(2000)"),
+        ("Geteilt", "VARCHAR(1000)"),
+        ("Lieferant_ID", "INTEGER"),
+        ("Bestellnr", "VARCHAR(100)"),
+        ("Url", "VARCHAR(500)"),
+        ("Preis", real),
+    ] {
+        v.push(match backend {
+            Backend::Postgres => format!("ALTER TABLE elager_kistenart ADD COLUMN IF NOT EXISTS {col} {ty}"),
+            _ => format!("{TRY}ALTER TABLE elager_kistenart ADD COLUMN {col} {ty}"),
+        });
+    }
+    v
 }
 
 // ---------------------------------------------------------------------------

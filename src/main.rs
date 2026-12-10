@@ -4,6 +4,7 @@
 //! ElageR – platform-independent electronics inventory, drop-in compatible
 //! with EleLa (MMVisual), with an AI interface (MCP).
 
+mod aichat;
 mod api;
 mod buildinfo;
 mod config;
@@ -12,6 +13,7 @@ mod db;
 mod domain;
 mod files;
 mod gitrepo;
+mod httpc;
 mod instance;
 mod kicadapp;
 mod mcp;

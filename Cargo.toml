@@ -50,6 +50,10 @@ qrcode = { version = "0.14", default-features = false }
 flate2 = "1"
 # Markdown of the knowledge base (wiki), rendered on the server
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+webpki-roots = "1"
 
 # Detaching from the terminal (setsid) for background operation
 [target.'cfg(unix)'.dependencies]
