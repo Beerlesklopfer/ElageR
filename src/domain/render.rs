@@ -257,25 +257,28 @@ struct Item<'a> {
 }
 
 /// Text lines centred in a box, each with its own weight and relative size.
-fn centred(cv: &mut Canvas, items: &[Item], x: f64, y: f64, w: f64, h: f64) {
+/// Returns the sizes drawn (of the non-empty lines).
+fn centred(cv: &mut Canvas, items: &[Item], x: f64, y: f64, w: f64, h: f64) -> Vec<f64> {
     let used: Vec<&Item> = items.iter().filter(|i| !i.text.trim().is_empty()).collect();
     if used.is_empty() {
-        return;
+        return Vec::new();
     }
     let total: f64 = used.iter().map(|i| i.rel).sum();
     // first a size from the height, then shrink each line to the width
     let unit = h * 0.82 / total;
     let mut sizes: Vec<f64> = used.iter().map(|i| fit_size(&[i.text.trim()], i.weight, w, (unit * i.rel * 0.86).floor())).collect();
     // the lines below the first stay smaller than it, in their proportion
-    for k in 1..sizes.len() {
-        sizes[k] = sizes[k].min((sizes[0] * used[k].rel / used[0].rel).floor());
-    }
-    // lines of the first's size (a title broken into lines) share one size
-    let lead = (0..sizes.len()).filter(|&k| used[k].rel == used[0].rel).map(|k| sizes[k]).fold(f64::MAX, f64::min);
+    // the bold lines of the first's size (a title broken into lines) share one
+    // size, before the smaller lines are capped by it
+    let title = |k: usize| used[k].rel == used[0].rel && used[k].weight == Weight::Bold && used[0].weight == Weight::Bold;
+    let lead = (0..sizes.len()).filter(|&k| title(k)).map(|k| sizes[k]).fold(f64::MAX, f64::min);
     for k in 0..sizes.len() {
-        if used[k].rel == used[0].rel {
+        if title(k) {
             sizes[k] = lead;
         }
+    }
+    for k in 1..sizes.len() {
+        sizes[k] = sizes[k].min((sizes[0] * used[k].rel / used[0].rel).floor());
     }
     let heights: Vec<f64> = sizes.iter().map(|s| s * 1.18).collect();
     let mut cy = y + (h - heights.iter().sum::<f64>()) / 2.0;
@@ -283,6 +286,7 @@ fn centred(cv: &mut Canvas, items: &[Item], x: f64, y: f64, w: f64, h: f64) {
         cv.text(i.text.trim(), i.weight, sizes[k], x + w / 2.0, cy + heights[k] / 2.0, Align::Center, Baseline::Middle);
         cy += heights[k];
     }
+    sizes
 }
 
 // ---------------------------------------------------------------------------
@@ -406,17 +410,20 @@ pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, code: &s
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         fit_size(&refs, Weight::Bold, tw, (th * 0.82 / (lines.len() as f64 + sub) * 0.86).floor())
     };
+    let fits = |ls: &[String], px: f64| ls.iter().all(|l| Canvas::measure(l, Weight::Bold, px) <= tw);
     let lines = (1..=3)
         .map(|k| balanced_lines(title, k, Weight::Bold))
-        .fold(None::<(f64, Vec<String>)>, |best, ls| {
+        .fold(None::<(f64, bool, Vec<String>)>, |best, ls| {
             let px = size(&ls);
+            let ok = fits(&ls, px);
             match best {
-                // another line only for clearly larger type
-                Some((b, _)) if px <= b * 1.08 => best,
-                _ => Some((px, ls)),
+                // another line only for clearly larger type, or where the fewer lines
+                // do not fit even at the smallest size
+                Some((b, bok, _)) if (px <= b * 1.08 && bok) || (!ok && bok) => best,
+                _ => Some((px, ok, ls)),
             }
         })
-        .map(|(_, ls)| ls)
+        .map(|(_, _, ls)| ls)
         .unwrap_or_default();
     let mut items: Vec<Item> = lines.iter().map(|l| Item { text: l, weight: Weight::Bold, rel: 1.0 }).collect();
     items.push(Item { text: subtitle, weight: Weight::Regular, rel: 0.5 });
@@ -1488,6 +1495,20 @@ mod tests {
         // more lines than words: one word each
         assert_eq!(balanced_lines("Rot 3", 3, Weight::Bold), ["Rot", "3"]);
         assert_eq!(balanced_lines("", 2, Weight::Bold), [""]);
+    }
+
+    #[test]
+    fn subtitle_stays_below_a_broken_title() {
+        let mut cv = Canvas::new(400, 300);
+        let items = [
+            Item { text: "Kleine", weight: Weight::Bold, rel: 1.0 },
+            Item { text: "Spannungsversorgungsmodule", weight: Weight::Bold, rel: 1.0 },
+            Item { text: "SMD", weight: Weight::Regular, rel: 0.5 },
+        ];
+        let sizes = centred(&mut cv, &items, 0.0, 0.0, 360.0, 292.0);
+        // both title lines share the size of the longer one, the subtitle stays at half of it
+        assert_eq!(sizes[0], sizes[1]);
+        assert!(sizes[2] <= (sizes[1] * 0.5).floor(), "{sizes:?}");
     }
 
     #[test]
