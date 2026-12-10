@@ -71,7 +71,7 @@
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="isolate" onclick={isolate}>
-      <Modal bind:open title={caption || alt || t('photo.title')} width={900}>
+      <Modal bind:open title={caption || alt || t('photo.title')} width={900} name="photo">
         <img class="full" {src} alt={alt || caption} />
       </Modal>
     </div>

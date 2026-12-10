@@ -64,7 +64,7 @@
   }
 </script>
 
-<Modal bind:open title={source?.kind === 'part' ? t('move.title_part') : t('move.title_variant')} width={620}>
+<Modal bind:open title={source?.kind === 'part' ? t('move.title_part') : t('move.title_variant')} width={620} name="part-move">
   {#if source}
     <p class="muted small">{source.kind === 'part' ? t('move.what_part', { name: source.label }) : t('move.what_variant', { name: source.label })}</p>
     {#if error}<p class="err">{error}</p>{/if}

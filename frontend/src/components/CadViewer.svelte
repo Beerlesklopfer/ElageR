@@ -40,7 +40,7 @@
   const thumbUrl = (p) => fileUrl(p).replace('/api/files?', '/api/files/sc/thumb?');
 </script>
 
-<Modal title={name} bind:open width={1000}>
+<Modal title={name} bind:open width={1000} name="cad">
   {#if path}
     {#if isSc}
       <div class="seg" role="tablist">

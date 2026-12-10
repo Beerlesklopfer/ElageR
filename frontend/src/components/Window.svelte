@@ -29,8 +29,10 @@
   }
   function saveSize() {
     if (!sizeKey) return;
-    if (w || h) localStorage.setItem(KEY + sizeKey, JSON.stringify({ w, h }));
-    else localStorage.removeItem(KEY + sizeKey);
+    try {
+      if (w || h) localStorage.setItem(KEY + sizeKey, JSON.stringify({ w, h }));
+      else localStorage.removeItem(KEY + sizeKey);
+    } catch { /* storage full or off: the size just is not remembered */ }
   }
   // edge: e.g. 'e', 'sw'; the opposite edge stays put, with Ctrl both move (centre stays)
   function rsDown(e, edge) {
@@ -45,22 +47,28 @@
     // Ctrl held when grabbing or while dragging
     const sym = e.ctrlKey || rs.ctrl ? 2 : 1;
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    // limits as the CSS (96vw / 96dvh), so the fixed edge does not drift at the limit
     if (/[ew]/.test(rs.edge)) {
       const s = rs.edge.includes('e') ? 1 : -1;
-      const nw = clamp(rs.w + s * sym * (e.clientX - rs.x), 320, innerWidth * 0.98);
-      w = Math.round(nw);
+      const nw = Math.round(clamp(rs.w + s * sym * (e.clientX - rs.x), Math.min(320, rs.w), innerWidth * 0.96));
+      w = nw;
       // centred dialog: shift the centre by half the growth so the other edge stays
-      dx = sym === 2 ? rs.dx : rs.dx + (s * (nw - rs.w)) / 2;
+      const x = sym === 2 ? rs.dx : rs.dx + (s * (nw - rs.w)) / 2;
+      // and the whole window stays on screen
+      const room = Math.max(0, (innerWidth - nw) / 2);
+      dx = clamp(x, -room, room);
     }
     if (/[ns]/.test(rs.edge)) {
       const s = rs.edge.includes('s') ? 1 : -1;
-      const nh = clamp(rs.h + s * sym * (e.clientY - rs.y), 160, innerHeight * 0.96);
-      h = Math.round(nh);
-      dy = sym === 2 ? rs.dy : rs.dy + (s * (nh - rs.h)) / 2;
+      const nh = Math.round(clamp(rs.h + s * sym * (e.clientY - rs.y), Math.min(160, rs.h), innerHeight * 0.96));
+      h = nh;
+      const y = sym === 2 ? rs.dy : rs.dy + (s * (nh - rs.h)) / 2;
+      const room = Math.max(0, (innerHeight - nh) / 2);
+      dy = clamp(y, -room, room);
     }
   }
   function rsUp() { if (rs) { rs = null; saveSize(); } }
-  function rsReset() { w = h = null; saveSize(); }
+  function rsReset() { w = h = null; dx = dy = 0; saveSize(); }
   const EDGES = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
   let dlg = $state();
   let dx = $state(0), dy = $state(0);
@@ -151,10 +159,12 @@
   .win.sized { max-height: 96dvh; }
   /* resize handles along the edges and corners */
   .rs { position: absolute; z-index: 2; touch-action: none; }
-  .rs.n, .rs.s { left: 16px; right: 16px; height: 6px; cursor: ns-resize; }
-  .rs.e, .rs.w { top: 16px; bottom: 16px; width: 6px; cursor: ew-resize; }
+  .rs.n, .rs.s { left: 12px; right: 12px; height: 4px; cursor: ns-resize; }
+  .rs.e, .rs.w { top: 12px; bottom: 12px; width: 4px; cursor: ew-resize; }
   .rs.n { top: 0; } .rs.s { bottom: 0; } .rs.e { right: 0; } .rs.w { left: 0; }
-  .rs.ne, .rs.nw, .rs.se, .rs.sw { width: 16px; height: 16px; z-index: 3; }
+  .rs.ne, .rs.nw, .rs.se, .rs.sw { width: 12px; height: 12px; z-index: 3; }
+  /* the traffic lights and tools of the title bar stay above the corner handles */
+  .lights, .tools { position: relative; z-index: 4; }
   .rs.ne { top: 0; right: 0; cursor: nesw-resize; } .rs.sw { bottom: 0; left: 0; cursor: nesw-resize; }
   .rs.nw { top: 0; left: 0; cursor: nwse-resize; } .rs.se { bottom: 0; right: 0; cursor: nwse-resize; }
   @media (pointer: coarse) { .rs { display: none; } }

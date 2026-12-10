@@ -43,7 +43,7 @@
   }
 </script>
 
-<Modal bind:open title={t(mode === 'dir' ? 'picker.title_dir' : 'picker.title_file')} width={680}>
+<Modal bind:open title={t(mode === 'dir' ? 'picker.title_dir' : 'picker.title_file')} width={680} name="path-picker">
   <!-- no <form> and only type="button": the chooser may sit inside another form (FormDialog) -->
   <div class="row">
     <input type="text" class="mono grow" bind:value={typed} spellcheck="false" aria-label={t('picker.path')}

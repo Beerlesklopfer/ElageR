@@ -58,7 +58,7 @@
   }
 </script>
 
-<Modal bind:open {title} width={420}>
+<Modal bind:open {title} width={420} name="stock">
   <form id="stock-form" class="form" onsubmit={submit}>
     <p class="muted">
       {#if entry}{entry.variante ?? ''} · {entry.kiste ?? t('storage.without_box')} {entry.lagernr ?? ''} · {t('storage.quantity')} <strong>{qty(entry.menge)}</strong>

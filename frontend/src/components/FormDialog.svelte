@@ -21,15 +21,14 @@
     let col = 0;
     let grow = false;
     for (const f of fields) {
-      const wide = f.wide || f.type === 'textarea';
-      const g = f.type === 'textarea' && !grow;
-      if (g) grow = true;
-      if (wide) {
-        if (col) { rows.push('auto'); col = 0; }
+      if (f.wide || f.type === 'textarea') {
+        // a wide field starts a row of its own (the row of a lone narrow field already exists)
+        const g = f.type === 'textarea' && !grow;
+        if (g) grow = true;
         rows.push(g ? 'minmax(auto, 1fr)' : 'auto');
+        col = 0;
       } else {
         if (!col) rows.push('auto');
-        if (g) rows[rows.length - 1] = 'minmax(auto, 1fr)';
         col = (col + 1) % 2;
       }
     }
@@ -105,7 +104,7 @@
   }
 </script>
 
-<Modal bind:open {title} width={560} name={sizeName}>
+<Modal bind:open {title} width={560} name={sizeName} fill>
   <form class="grid" onsubmit={submit} id={formId} style:grid-template-rows={rowsTemplate}>
     {#each fields as f}
       {#if f.type === 'checkbox'}
