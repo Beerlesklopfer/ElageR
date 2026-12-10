@@ -12,7 +12,7 @@
   import { partPopup, closePart } from './lib/partpopup.svelte.js';
   import { untrack } from 'svelte';
   import { remote, startRemote, stopRemote, report } from './lib/remote.svelte.js';
-  import { camera, onCameraChange, resumeCameras, stopCameras } from './lib/camera.svelte.js';
+  import { camera, onCameraChange, resumeCameras, stopCameras, releasePictures } from './lib/camera.svelte.js';
   import CameraDialog from './components/CameraDialog.svelte';
   let cameraOpen = $state(false);
   const camOn = $derived(remote.connected && camera.live.length > 0);
@@ -57,6 +57,8 @@
     // typing a token: connect once it rests, not with every keystroke
     const t = setTimeout(() => untrack(() => {
       stopRemote();
+      // pictures frozen for one user are not for the next one's AI
+      releasePictures();
       // the cameras are shared only with the remote control on
       if (session.remote) { startRemote(); resumeCameras(); } else stopCameras();
     }), 600);

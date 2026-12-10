@@ -363,7 +363,7 @@ impl UiHub {
 }
 
 /// Fields a tab may report (state) or answer with (result).
-const TAB_FIELDS: &[&str] = &["view", "id", "sub", "query", "path", "title", "visible", "focused", "shown", "cameras", "frames"];
+const TAB_FIELDS: &[&str] = &["view", "id", "sub", "query", "path", "title", "visible", "focused", "shown", "cameras", "frames", "held", "taken_at"];
 
 /// What a tab says goes into the AI's context: only known fields with plain
 /// values, texts short and without control characters. A forged tab cannot

@@ -7,7 +7,7 @@ import { route, go, hasUnsaved } from './router.svelte.js';
 import { session } from './session.svelte.js';
 import { toast } from './toast.svelte.js';
 import { t } from './i18n.svelte.js';
-import { cameraNames, takePictures } from './camera.svelte.js';
+import { cameraNames, takePictures, held, heldPictures, releasePictures, isHolding } from './camera.svelte.js';
 
 export const remote = $state({ connected: false, clientId: null, error: '', active: false, camera: false });
 /** the last request to the AI from this tab: {id, state: queued|taken|expired|error, error} */
@@ -58,6 +58,7 @@ function connect() {
     else if (m.type === 'cmd') run(m);
     else if (m.type === 'ask' && (m.state === 'queued' || m.state === 'error' || m.id === askState.id)) {
       Object.assign(askState, { id: m.id ?? askState.id, state: m.state, error: m.error || '' });
+      settled(m.state);
       // the server drops a request after 15 minutes; never stay stuck on "waiting"
       clearTimeout(askTimer);
       if (m.state === 'queued') askTimer = setTimeout(() => setAsk('expired'), 16 * 60 * 1000);
@@ -125,7 +126,11 @@ async function exec(cmd, a, id) {
     }
     case 'snapshot': {
       // the pictures go over HTTP (too large for the WebSocket), then the answer follows
-      const pics = await takePictures(Number.isInteger(a.camera) ? a.camera : null, Number(a.max_width) || 1600);
+      // frozen pictures (Snapshot button, or taken at the question) come first; live: true skips them
+      const index = Number.isInteger(a.camera) ? a.camera : null;
+      const width = Number(a.max_width) || 1600;
+      const frozen = a.live === true ? null : await heldPictures(index, width);
+      const pics = frozen?.pics ?? await takePictures(index, width);
       const headers = { 'Content-Type': 'image/jpeg', 'X-ElageR-User': encodeURIComponent(session.user || '') };
       if (session.token) headers['Authorization'] = `Bearer ${session.token}`;
       const q = new URLSearchParams({ client: String(remote.clientId), cmd: String(id), key: String(a.key ?? '') });
@@ -136,7 +141,8 @@ async function exec(cmd, a, id) {
       }
       remote.camera = true;
       setTimeout(() => (remote.camera = false), 3000);
-      return { frames: pics.length, cameras: pics.map((p) => p.name) };
+      const out = { frames: pics.length, cameras: pics.map((p) => p.name) };
+      return frozen ? { ...out, held: true, taken_at: frozen.at } : out;
     }
     case 'notify':
       if (askState.state === 'taken') setAsk('answered');
@@ -151,6 +157,13 @@ let askTimer;
 function setAsk(state) {
   clearTimeout(askTimer);
   Object.assign(askState, { state, error: '' });
+  settled(state);
+}
+
+/** A question is over: pictures frozen only for it are let go (a Snapshot the user took stays). */
+function settled(state) {
+  // while a new question's pictures are being taken, the old answer must not cancel them
+  if (held.auto && !isHolding() && /^(answered|expired|lost|error)$/.test(state)) releasePictures();
 }
 
 /** Asks the AI (it picks the request up when it next looks, ui_requests). */

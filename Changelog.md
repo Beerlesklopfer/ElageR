@@ -4,6 +4,22 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Kamera: Bild einfrieren für die KI (PR `feat/kamera-snapshot`)
+
+- **Bild der Frage:** „KI fragen“ fotografiert jetzt sofort mit allen eingeschalteten Kameras und friert die Bilder ein. `camera_snapshot` liefert der KI diese Bilder, nicht das Livebild von dem Moment, in dem sie nachsieht (bis zu einer Minute später). Bei kleinen ICs war das IC bis dahin oft schon weggelegt oder gedreht. Mit der Antwort der KI (oder wenn die Frage verfällt oder verloren geht) läuft das Bild wieder live.
+- **Knopf „Snapshot“:** Friert das Bild schon vor der Frage ein. Die Vorschau im Popup zeigt das Standbild mit Kupferrahmen, „Zurück zu live“ gibt es frei. Ein so eingefrorenes Bild bleibt auch nach der Antwort stehen, für weitere Fragen zum selben Bild.
+- Eingefroren wird in voller Kameraauflösung (höchstens 3840 px Breite). Erst beim Abholen wird auf das `max_width` der KI verkleinert.
+- **MCP `camera_snapshot`:** Bei eingefrorenen Bildern meldet die Antwort `held: true` und `taken_at`. `live: true` erzwingt aktuelle Bilder. Der Tab darf die beiden Felder melden (Liste `TAB_FIELDS`). Als `taken_at` kommt nur ein Zeitstempel durch (Ziffern, `T:.Z+-`, höchstens 40 Zeichen), kein Text eines gefälschten Tabs.
+- **Aufdruck hervorheben (für Mikroskope):** Je Kamera ein Schalter, im Browser gemerkt. Die Bilder für die KI werden umgerechnet: Graustufen, Kontrast auf das 1.–99. Perzentil gespreizt, lokale Kontrastanhebung (Unschärfemaske mit großem Radius) und Kantenschärfung (kleiner Radius). Lasergravierte Aufdrucke auf ICs werden so lesbar. Der Kameraname trägt den Zusatz „(SW, Kanten)“. Die Vorschau zeigt den Effekt näherungsweise mit einem SVG-Filter.
+- Nach dem Review:
+  - Jede Frage friert ein eigenes Bild ein. Bisher bekam eine Frage das Bild der vorigen, wenn deren Antwort nicht in diesem Tab ankam, etwa weil die KI nur im Chat antwortete.
+  - Eine automatisch eingefrorene Aufnahme wird spätestens nach 16 Minuten freigegeben.
+  - Ändert sich die Auswahl der Kameras, verfällt das Standbild, denn die KI spricht die Kameras über ihre Nummer an.
+  - Ausschalten der Fernsteuerung bricht eine laufende Aufnahme ab. Ein Wechsel von Benutzer oder Token gibt das Standbild frei.
+  - `taken_at` stammt von den abgeholten Bildern, nicht von einem später gemachten Standbild.
+  - Eine Kamera, die während der Aufnahme ausgeschaltet wird, liefert eine lesbare Meldung statt eines TypeError.
+  - Re-Review: Die Antwort auf eine frühere Frage bricht die Aufnahme einer neuen Frage nicht mehr ab. Ändert sich die Kameraauswahl während der Aufnahme, wird sie verworfen („bitte erneut“).
+
 ### 2026-12-09 – P-touch: Streifen in Lesereihenfolge (PR `fix/pt-streifen-richtung`)
 
 - Auf einem Streifen las sich die Reihenfolge rückwärts (12 … 1), oder die Schrift stand auf dem Kopf. ElageR schickt die Zeilen eines Etiketts von der letzten zur ersten, so kam das Textende zuerst aus dem Drucker. Das Druckbild für PT ist jetzt zusätzlich um 180° gedreht: Der Textanfang kommt zuerst, Etikett 1 steht links von Etikett 2, der Vorlauf links. Auf dem PT-P750W mit drei Fachetiketten geprüft.
