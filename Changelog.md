@@ -12,6 +12,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Sicherheit:** Der Server wandelt das Markdown um (pulldown-cmark). Rohes HTML im Text fällt weg. Links und Bilder bleiben nur mit http, https, mailto oder App-Adressen (`#/…`) Links, alles andere (z. B. `javascript:`) wird zu reinem Text.
 - **API:** `GET /api/knowledge/{id}/html` und `GET /api/knowledge/page?title=…` liefern den Eintrag mit `html` und den aufgelösten `links`, `POST /api/knowledge/preview` wandelt einen Text um, ohne zu speichern. Die bisherigen Routen bleiben.
 - **MCP:** Neues Werkzeug `knowledge_page` (nur lesend): Eintrag nach Id oder Titel mit Markdown, HTML und aufgelösten Links.
+- Nach dem Review: Bilder werden nur noch von ElageR selbst geladen (`/api/photos/…`, `#/…`). Ein Bild von einem anderen Server wird ein Link mit dem Alternativtext, so ruft der Browser beim Lesen und in der Vorschau keine fremden Adressen ab (auch keine Geräte im Intranet). Ein Autolink in der Beschriftung eines Wiki-Links schließt den Link nicht mehr doppelt. `[[ ]]` ohne Ziel bleibt reiner Text.
 
 ### 2026-12-10 – Kistenetikett: Zeilenumbruch und größerer QR-Code (PR `fix/kistenetikett-umbruch`)
 

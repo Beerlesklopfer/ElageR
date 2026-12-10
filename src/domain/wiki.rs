@@ -173,6 +173,14 @@ fn safe_url(link_type: LinkType, url: &str) -> bool {
     ["http://", "https://", "mailto:", "#/"].iter().any(|p| u.starts_with(p))
 }
 
+/// Pictures load in every reader's browser (and the preview on every key): only
+/// ElageR's own (`/api/photos/…`, `#/…`), never another server (tracking, or a GET
+/// against a device in the intranet). "//host" and "/\\host" lead to other servers.
+fn own_image(url: &str) -> bool {
+    let u = url.trim();
+    u.starts_with("#/") || (u.starts_with('/') && !u.starts_with("//") && !u.contains('\\'))
+}
+
 fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -201,7 +209,10 @@ fn link_html(l: &WikiLink) -> String {
 enum Open {
     Keep,
     Drop,
-    Wiki { target: String, pothole: bool, label: String },
+    /// a picture from another server: a link to it, the alt text as link text
+    ImageLink,
+    /// `depth`: links opened inside the label (an autolink), closed before the wiki link
+    Wiki { target: String, pothole: bool, label: String, depth: usize },
 }
 
 /// Renders Markdown to safe HTML with the wiki links resolved by `r`.
@@ -211,10 +222,18 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
     let mut open: Vec<Open> = vec![];
     for ev in Parser::new_ext(md, options()) {
         // text inside a wiki link is its label
-        if let Some(Open::Wiki { label, .. }) = open.last_mut() {
+        if let Some(Open::Wiki { label, depth, .. }) = open.last_mut() {
             match &ev {
                 Event::Text(t) | Event::Code(t) => {
                     label.push_str(t);
+                    continue;
+                }
+                Event::Start(Tag::Link { .. }) | Event::Start(Tag::Image { .. }) => {
+                    *depth += 1;
+                    continue;
+                }
+                Event::End(TagEnd::Link) | Event::End(TagEnd::Image) if *depth > 0 => {
+                    *depth -= 1;
                     continue;
                 }
                 Event::End(TagEnd::Link) => {}
@@ -227,21 +246,38 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
             // EleLa's texts are plain text: a line break stays a line break
             Event::SoftBreak => out.push(Event::HardBreak),
             Event::Start(Tag::Link { link_type: LinkType::WikiLink { has_pothole }, dest_url, .. }) => {
-                open.push(Open::Wiki { target: dest_url.to_string(), pothole: has_pothole, label: String::new() });
+                open.push(Open::Wiki { target: dest_url.to_string(), pothole: has_pothole, label: String::new(), depth: 0 });
             }
-            Event::Start(Tag::Link { link_type, ref dest_url, .. }) | Event::Start(Tag::Image { link_type, ref dest_url, .. }) => {
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+                if own_image(&dest_url) {
+                    open.push(Open::Keep);
+                    out.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
+                } else if safe_url(link_type, &dest_url) {
+                    open.push(Open::ImageLink);
+                    out.push(Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, title, id }));
+                } else {
+                    // the alt text stays as plain text
+                    open.push(Open::Drop);
+                }
+            }
+            Event::Start(Tag::Link { link_type, ref dest_url, .. }) => {
                 if safe_url(link_type, dest_url) {
                     open.push(Open::Keep);
                     out.push(ev);
                 } else {
-                    // the link text (or the alt text of the image) stays as plain text
+                    // the link text stays as plain text
                     open.push(Open::Drop);
                 }
             }
             Event::End(TagEnd::Link) | Event::End(TagEnd::Image) => match open.pop() {
                 Some(Open::Keep) | None => out.push(ev),
                 Some(Open::Drop) => {}
-                Some(Open::Wiki { target, pothole, label }) => {
+                Some(Open::ImageLink) => out.push(Event::End(TagEnd::Link)),
+                // `[[ ]]`: no page to link to, the text stays as written
+                Some(Open::Wiki { target, pothole, label, .. }) if target.trim().is_empty() => {
+                    out.push(Event::Text(CowStr::from(if pothole { label } else { format!("[[{target}]]") })));
+                }
+                Some(Open::Wiki { target, pothole, label, .. }) => {
                     let l = r.resolve(&target, pothole.then_some(label.as_str()));
                     out.push(Event::InlineHtml(CowStr::from(link_html(&l))));
                     links.push(l);
@@ -331,7 +367,36 @@ mod tests {
         assert!(h.contains("href=\"https://example.org/auto\""), "{h}");
         let h = html("[x]( JaVaScRiPt:alert(1)) ![bild](javascript:x) ![foto](https://example.org/f.png) [rel](foo.html)");
         assert!(!h.to_lowercase().contains("javascript") && !h.contains("foo.html"), "{h}");
-        assert!(h.contains("bild") && h.contains("<img src=\"https://example.org/f.png\" alt=\"foto\""), "{h}");
+        assert!(h.contains("bild") && h.contains("<a href=\"https://example.org/f.png\">foto</a>"), "{h}");
+    }
+
+    #[test]
+    fn only_own_images_load() {
+        // no request from the reader's browser to other servers (tracking, GET against intranet devices)
+        let h = html("![neu starten](http://192.168.1.1/cgi?action=reboot) ![[https://example.org/x.png]] ![p](//example.org/a.png) ![q](/\\example.org/b.png)");
+        assert!(!h.contains("<img"), "{h}");
+        assert!(h.contains("<a href=\"http://192.168.1.1/cgi?action=reboot\">neu starten</a>"), "{h}");
+        assert!(h.contains("<a href=\"https://example.org/x.png\">"), "{h}");
+        assert!(!h.contains("//example.org/a.png") && !h.contains("example.org/b.png"), "{h}");
+        // ElageR's own pictures stay pictures
+        let h = html("![Foto](/api/photos/12)");
+        assert!(h.contains("<img src=\"/api/photos/12\" alt=\"Foto\""), "{h}");
+    }
+
+    #[test]
+    fn autolink_in_wiki_label_closes_once() {
+        let r = render("[[foo|<https://x.org>]] danach", &resolver());
+        assert_eq!(r.html.matches("</a>").count(), 1, "{}", r.html);
+        assert!(r.html.contains(">https://x.org</a> danach"), "{}", r.html);
+        assert_eq!(r.links.len(), 1);
+    }
+
+    #[test]
+    fn empty_wiki_link_is_text() {
+        let r = render("leer [[ ]] und [[ |Text]]", &resolver());
+        assert!(!r.html.contains("<a") && !r.html.contains("new="), "{}", r.html);
+        assert!(r.html.contains("[[ ]]") && r.html.contains("Text"), "{}", r.html);
+        assert!(r.links.is_empty());
     }
 
     #[test]
