@@ -13,6 +13,8 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **API:** `GET /api/parts/{id}/datasheets`, `POST /api/datasheets/file?part_id=|variant_id=&name=` (Datei als Body), `POST /api/datasheets/link`, `PUT`/`DELETE /api/datasheets/{id}`, `GET /api/datasheets/{id}/file` (auch mit dem Lese-Schlüssel `?token=`), `POST /api/datasheets/import` mit `dry_run` (nur lokal oder mit Token). Die Bauteil-Details enthalten `datenblaetter` (ohne Dateiinhalt).
 - **MCP:** neues Werkzeug `list_datasheets` (nur lesend, auch für den KI-Chat). `get_part` liefert die Datenblätter mit.
 
+- **Kistenvorlage:** neues Textfeld „Produkttyp“ für die Typbezeichnung des Herstellers (z. B. bei Lockweiler), damit sich genau dieselbe Kiste nachbestellen lässt. Es steht in der Vorlagenliste und im Kistenkopf beim Bezug. Die Spalte `Produkttyp` kommt mit Erweiterung v11.
+
 ### 2026-12-11 – Kistenvorlagen mit Raster und Bezugsweg (PR `feat/kistenvorlage`)
 
 - **Kistenvorlage statt Kistenart:** In den Einstellungen heißt der Reiter jetzt „Kistenvorlagen“. Eine Vorlage hat das ganze Fachraster: Spalten × Zeilen und dazu gesperrte, verbundene und vorne/hinten geteilte Fächer. Das Raster wird im Dialog grafisch bearbeitet, wie im Lager. Ziehen über Fächer verbindet sie, ein Klick wendet das gewählte Werkzeug an (Sperren, Teilen, Zurücksetzen). Dazu kommen wie bisher das Innenmaß des Deckels und neu der Bezugsweg: Lieferant (Adresse, auch neu anlegbar), Bestellnummer, Preis und Bestell-Link.

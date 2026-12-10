@@ -619,6 +619,8 @@ export default {
   'boxkind.shop': "Boutique",
   'boxkind.new_box': "Nouvelle boîte",
   'boxkind.price': "Prix (€)",
+  'boxkind.product_type': "Type de produit",
+  'boxkind.product_type_hint': "Désignation du fabricant",
   'boxkind.url': "Lien de commande",
   'storage.box_kind_hint': "Un modèle avec grille fixe colonnes × rangées et les compartiments bloqués, joints et partagés de la boîte",
   'grid.tool': "Outil",

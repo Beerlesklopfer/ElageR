@@ -619,6 +619,8 @@ export default {
   'boxkind.shop': "Shop",
   'boxkind.new_box': "Neue Kiste",
   'boxkind.price': "Preis (€)",
+  'boxkind.product_type': "Produkttyp",
+  'boxkind.product_type_hint': "Typbezeichnung des Herstellers",
   'boxkind.url': "Bestell-Link",
   'storage.box_kind_hint': "Eine Vorlage mit Raster setzt Spalten × Zeilen und gesperrte, verbundene und geteilte Fächer der Kiste",
   'grid.tool': "Werkzeug",

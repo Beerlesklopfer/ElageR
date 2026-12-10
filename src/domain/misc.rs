@@ -102,7 +102,7 @@ pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
             join.push_str(" LEFT JOIN elager_kistenart a ON a.ID = r.Kistenart_ID");
             // where to get another box like it (template, v10)
             if schema.has_col(super::fachraster::KINDS, "Lieferant_ID") {
-                cols.push_str(", a.Bestellnr AS bezug_bestellnr, a.Url AS bezug_url, a.Preis AS bezug_preis, l.Bezeichnung AS bezug_lieferant");
+                cols.push_str(", a.Bestellnr AS bezug_bestellnr, a.Produkttyp AS bezug_produkttyp, a.Url AS bezug_url, a.Preis AS bezug_preis, l.Bezeichnung AS bezug_lieferant");
                 join.push_str(" LEFT JOIN adr l ON l.ID = a.Lieferant_ID");
             }
         }

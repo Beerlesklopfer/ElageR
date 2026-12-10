@@ -619,6 +619,8 @@ export default {
   'boxkind.shop': "Shop",
   'boxkind.new_box': "New box",
   'boxkind.price': "Price (€)",
+  'boxkind.product_type': "Product type",
+  'boxkind.product_type_hint': "Maker's type designation",
   'boxkind.url': "Order link",
   'storage.box_kind_hint': "A template with a grid sets the box's columns × rows and its blocked, joined and split compartments",
   'grid.tool': "Tool",

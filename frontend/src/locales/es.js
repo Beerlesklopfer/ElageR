@@ -619,6 +619,8 @@ export default {
   'boxkind.shop': "Tienda",
   'boxkind.new_box': "Nueva caja",
   'boxkind.price': "Precio (€)",
+  'boxkind.product_type': "Tipo de producto",
+  'boxkind.product_type_hint': "Designación del fabricante",
   'boxkind.url': "Enlace de pedido",
   'storage.box_kind_hint': "Una plantilla con cuadrícula fija columnas × filas y los compartimentos bloqueados, unidos y divididos de la caja",
   'grid.tool': "Herramienta",

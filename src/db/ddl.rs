@@ -38,7 +38,8 @@
 //! `Drucker_ID` eines gespeicherten Etiketts; v9 die Vorschub-Korrektur `Vorschub` eines Druckers; v10 Raster
 //! (`Gesperrt`, `Verbunden`, `Geteilt`) und Bezugsweg (`Lieferant_ID`, `Bestellnr`,
 //! `Url`, `Preis`) der Kistenvorlagen (`elager_kistenart`); v11 `elager_datenblatt` mit
-//! Aufräum-Triggern an `bauteil` und `bauteilvariante`. Eine ältere Datenbank wird beim Start (nicht
+//! Aufräum-Triggern an `bauteil` und `bauteilvariante`, dazu der `Produkttyp` einer
+//! Kistenvorlage (Typbezeichnung des Herstellers). Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -424,6 +425,8 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
         ("Bestellnr", "VARCHAR(100)"),
         ("Url", "VARCHAR(500)"),
         ("Preis", real),
+        // v11: the maker's type designation, to reorder the very same box
+        ("Produkttyp", "VARCHAR(100)"),
     ] {
         v.push(match backend {
             Backend::Postgres => format!("ALTER TABLE elager_kistenart ADD COLUMN IF NOT EXISTS {col} {ty}"),

@@ -619,6 +619,8 @@ export default {
   'boxkind.shop': "Loja",
   'boxkind.new_box': "Nova caixa",
   'boxkind.price': "Preço (€)",
+  'boxkind.product_type': "Tipo de produto",
+  'boxkind.product_type_hint': "Designação do fabricante",
   'boxkind.url': "Link de encomenda",
   'storage.box_kind_hint': "Um modelo com grelha define colunas × linhas e os compartimentos bloqueados, unidos e divididos da caixa",
   'grid.tool': "Ferramenta",
