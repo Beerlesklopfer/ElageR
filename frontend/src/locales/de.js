@@ -213,6 +213,8 @@ export default {
   'putaway.here': "Liegt hier schon: {n} Stück – die Menge kommt dazu.",
   'putaway.loose': "Hat in dieser Kiste einen Platz ohne Fach ({n} Stück) – er kommt in dieses Fach.",
   'putaway.new': "Neuer Lagerplatz in diesem Fach.",
+  'putaway.bad_qty': "Menge muss eine Zahl ≥ 0 sein (z. B. 12 oder 2,5).",
+  'putaway.kept': "der neue Lagerplatz (Menge 0) ist geblieben",
   'storage.no_drawer': "Ohne passendes Fach (Fachnummer fehlt oder liegt außerhalb): {n} – siehe Tabelle",
   'code.bware.0': "Neu",
   'code.bware.1': "2. Wahl",

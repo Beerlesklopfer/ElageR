@@ -213,6 +213,8 @@ export default {
   'putaway.here': "Already here: {n} pcs – the quantity is added.",
   'putaway.loose': "Has a place in this box without a drawer ({n} pcs) – it moves into this drawer.",
   'putaway.new': "New storage place in this drawer.",
+  'putaway.bad_qty': "Quantity must be a number ≥ 0 (e.g. 12 or 2.5).",
+  'putaway.kept': "the new storage place (quantity 0) was kept",
   'storage.no_drawer': "Without a matching drawer (no or out-of-range compartment): {n} – see table",
   'code.bware.0': "New",
   'code.bware.1': "Second choice",

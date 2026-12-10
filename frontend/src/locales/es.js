@@ -213,6 +213,8 @@ export default {
   'putaway.here': "Ya está aquí: {n} uds – se suma la cantidad.",
   'putaway.loose': "Tiene un lugar sin cajón en esta caja ({n} uds) – pasa a este cajón.",
   'putaway.new': "Nuevo lugar en este cajón.",
+  'putaway.bad_qty': "La cantidad debe ser un número ≥ 0 (p. ej. 12 o 2,5).",
+  'putaway.kept': "el nuevo lugar (cantidad 0) se ha quedado",
   'storage.no_drawer': "Sin cajón correspondiente: {n} – ver la tabla",
   'code.bware.0': "Nuevo",
   'code.bware.1': "2.ª calidad",

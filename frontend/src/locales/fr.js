@@ -213,6 +213,8 @@ export default {
   'putaway.here': "Déjà ici : {n} pcs – la quantité s'ajoute.",
   'putaway.loose': "A un emplacement sans tiroir dans cette boîte ({n} pcs) – il passe dans ce tiroir.",
   'putaway.new': "Nouvel emplacement dans ce tiroir.",
+  'putaway.bad_qty': "La quantité doit être un nombre ≥ 0 (p. ex. 12 ou 2,5).",
+  'putaway.kept': "le nouvel emplacement (quantité 0) est resté",
   'storage.no_drawer': "Sans tiroir correspondant : {n} – voir le tableau",
   'code.bware.0': "Neuf",
   'code.bware.1': "2e choix",
