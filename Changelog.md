@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Fix: Inventur und Einlagern im Bauteilfenster über der Lageransicht (PR `fix/form-ids`)
+
+- Wurde ein Bauteil aus der Lageransicht geöffnet, taten „Inventur“, „Einbuchen“ und „Auslagern“ im Bauteilfenster nichts. Die Lageransicht hat einen eigenen Dialog mit derselben Formular-Kennung, deshalb schickte der Knopf deren unsichtbares Formular ab. Jeder Dialog hat jetzt eine eigene Kennung. Das gilt auch für „Einlagern“ (Lager und KI-Chat), die Kistenvorlage und den Wareneingang.
+
 ### 2026-12-11 – Kistenvorlagen mit Raster und Bezugsweg (PR `feat/kistenvorlage`)
 
 - **Kistenvorlage statt Kistenart:** In den Einstellungen heißt der Reiter jetzt „Kistenvorlagen“. Eine Vorlage hat das ganze Fachraster: Spalten × Zeilen und dazu gesperrte, verbundene und vorne/hinten geteilte Fächer. Das Raster wird im Dialog grafisch bearbeitet, wie im Lager. Ziehen über Fächer verbindet sie, ein Klick wendet das gewählte Werkzeug an (Sperren, Teilen, Zurücksetzen). Dazu kommen wie bisher das Innenmaß des Deckels und neu der Bezugsweg: Lieferant (Adresse, auch neu anlegbar), Bestellnummer, Preis und Bestell-Link.
