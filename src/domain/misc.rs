@@ -156,6 +156,7 @@ pub async fn packages(db: &Db, q: Option<&str>, family: Option<&str>) -> Result<
     Ok(rows)
 }
 
+/// Build only from the constants below: table and column go into SQL text.
 /// A column holding "/"-separated group paths: package families in `gehause.Typ`,
 /// knowledge categories in `wissen.Thema` (EleLa columns, so EleLa keeps working).
 #[derive(Debug, Clone, Copy)]

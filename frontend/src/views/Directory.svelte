@@ -36,7 +36,7 @@
   let family = $state(null);
   let families = $state([]);
   let renameOpen = $state(false);
-  // packages ticked for "assign family" / dragging onto the tree
+  // rows ticked for "assign family/category" / dragging onto the tree
   let picked = $state(new Set());
   let assignOpen = $state(false);
   const grouping = $derived(!!grp);
@@ -45,7 +45,7 @@
   async function assignFamily(fam, ids = [...picked]) {
     try {
       const r = await api.post(grp.set, { ids, family: fam ?? '' });
-      toast(t('packages.family_assigned', { n: r.changed, family: fam || t('packages.no_family') }));
+      toast(tg('family_assigned', { n: r.changed, family: fam || tg('no_family') }));
       picked = new Set();
       await loadFamilies(); load();
     } catch (e) { fail(e); throw e; }
@@ -115,9 +115,14 @@
     const key = (path ?? '').split('/').map((x) => x.trim().toLowerCase()).filter(Boolean).join('/');
     return familyPaths.find((p) => p.toLowerCase() === key) ?? null;
   }
+  let treeSeq = 0;
   async function loadFamilies() {
+    const my = ++treeSeq;
     try {
-      families = await api.get(grp.tree);
+      const f = await api.get(grp.tree);
+      // only the latest request counts: a late tree of the other view is dropped
+      if (my !== treeSeq) return;
+      families = f;
       // a family that vanished (last package moved or deleted) is no filter any more
       if (family) family = treeId(family);
     } catch (e) { fail(e); }
@@ -246,7 +251,7 @@
       const r = await api.post(grp.rename, { from: family, to });
       toast(tg('family_renamed', { n: r.changed }));
       families = await api.get(grp.tree);
-      // removed: show the packages now without family; else the tree's spelling
+      // removed: show the rows now without group; else the tree's spelling
       family = to ? (treeId(to) ?? null) : '';
       load(); // also when the selection stays the same (spelling normalised)
       loadLookups().catch(() => {});
@@ -258,7 +263,7 @@
 {#if grp}
   <aside class="tree scroll" aria-label={tg('families')}>
     <button class="all" class:sel={family === null} onclick={() => (family = null)}>{tg('all')}</button>
-    <TypeTree nodes={families} selected={family} onselect={(id) => (family = id)} ondropnode={dropOn} />
+    {#key kind}<TypeTree nodes={families} selected={family} onselect={(id) => (family = id)} ondropnode={dropOn} />{/key}
     <button class="all" class:sel={family === ''} onclick={() => (family = '')}
       ondragover={(e) => e.preventDefault()} ondrop={(e) => { e.preventDefault(); dropOn('', e); }}>{tg('no_family')}</button>
     <p class="small muted dndhint">{tg('drag_hint')}</p>

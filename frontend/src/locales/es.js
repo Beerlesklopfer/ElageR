@@ -318,7 +318,6 @@ export default {
   'packages.pins': 'Pines',
   'packages.pitch': 'Paso',
   'knowledge.title': 'Conocimiento',
-  'knowledge.topic': 'Tema',
   'knowledge.family': "Categoría",
   'knowledge.family_hint': "«/» separa subcategorías, p. ej. Componentes/Cristales",
   'knowledge.families': "Categorías",

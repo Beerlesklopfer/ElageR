@@ -318,7 +318,6 @@ export default {
   'packages.pins': 'Pins',
   'packages.pitch': 'Raster',
   'knowledge.title': 'Wissen',
-  'knowledge.topic': 'Thema',
   'knowledge.family': "Kategorie",
   'knowledge.family_hint': "„/“ trennt Unterkategorien, z. B. Bauteile/Quarze",
   'knowledge.families': "Kategorien",

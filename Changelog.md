@@ -9,6 +9,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Der Reiter „Wissen“ hat jetzt links einen Kategorienbaum, wie die Familien bei den Gehäusen. Die Kategorie steht im EleLa-Feld `wissen.Thema` als Pfad mit „/“ (z. B. „Bauteile/Quarze & Oszillatoren“), EleLa zeigt sie weiter als Thema an.
 - Wie bei den Gehäusen: filtern nach Kategorie samt Unterkategorien, „Ohne Kategorie“, Einträge ankreuzen und eine Kategorie zuweisen oder auf den Baum ziehen, Kategorie umbenennen oder verschieben. Im Bearbeiten-Dialog schlägt das Feld vorhandene Kategorien vor.
 - API: `GET /api/knowledge?topic=`, `GET /api/knowledge/topics`, `POST /api/knowledge/topic`, `POST /api/knowledge/topics/rename`. Die Logik der Gehäuse-Familien ist dafür auf beliebige Pfad-Spalten verallgemeinert (`Grouping`), Verhalten und Meldungen bei den Gehäusen bleiben gleich.
+- Nach dem Review: Eine verspätete Antwort für den Baum der anderen Ansicht (Gehäuse ↔ Wissen) überschreibt den Baum nicht mehr. Die Meldung nach dem Zuweisen nennt „Einträge“ statt „Gehäuse“. Der Auf- und Zuklapp-Zustand des Baums gilt je Ansicht.
 
 ### 2026-12-10 – Kamera: Bild einfrieren für die KI (PR `feat/kamera-snapshot`)
 

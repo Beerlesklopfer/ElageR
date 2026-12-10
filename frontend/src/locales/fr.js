@@ -318,7 +318,6 @@ export default {
   'packages.pins': 'Broches',
   'packages.pitch': 'Pas',
   'knowledge.title': 'Savoir',
-  'knowledge.topic': 'Sujet',
   'knowledge.family': "Catégorie",
   'knowledge.family_hint': "« / » sépare les sous-catégories, p. ex. Composants/Quartz",
   'knowledge.families': "Catégories",

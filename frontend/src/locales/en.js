@@ -318,7 +318,6 @@ export default {
   'packages.pins': 'Pins',
   'packages.pitch': 'Pitch',
   'knowledge.title': 'Knowledge',
-  'knowledge.topic': 'Topic',
   'knowledge.family': "Category",
   'knowledge.family_hint': "\"/\" separates sub-categories, e.g. Components/Crystals",
   'knowledge.families': "Categories",
