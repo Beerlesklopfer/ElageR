@@ -292,7 +292,7 @@ pub fn qr(text: &str) -> Result<(Vec<bool>, usize)> {
 
 /// Box front label: title (bold) and an optional small line, in a double frame.
 /// With `code` a QR code stands left of the text, as high as the label allows.
-pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, code: &str, frame: bool) -> Result<()> {
+pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, code: &str, frame: bool, spread: u32) -> Result<()> {
     let (w, h) = (cv.w as f64, cv.h as f64);
     let u = dpi as f64 / 300.0;
     let mut pad = 10.0 * u;
@@ -308,7 +308,11 @@ pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, code: &s
         let side = (h - 2.0 * pad).min((w - 2.0 * pad) / 2.0);
         let total = n as i64 + 4;
         let mw = (side / total as f64).floor() as i64;
-        if mw < (3.0 * u).round().max(2.0) as i64 {
+        // the printer thickens dark modules by `spread` dots on each side: they are
+        // drawn narrower by as much, a light module keeps at least 3 dots
+        let s = spread as i64;
+        let narrow = 2 * s;
+        if mw < 3.max((3.0 * u).round() as i64) + narrow {
             // a module below 3 dots does not scan: no code (e.g. on a narrow tape), the
             // title keeps the room
             cv.warn = Some("qr");
@@ -318,12 +322,13 @@ pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, code: &s
             for r in 0..n {
                 for c in 0..n {
                     if mods[r * n + c] {
-                        cv.fill_rect(qx + ((c as i64 + 2) * mw) as f64, qy + ((r as i64 + 2) * mw) as f64, mw as f64, mw as f64);
+                        let (mx, my) = (qx + ((c as i64 + 2) * mw + s) as f64, qy + ((r as i64 + 2) * mw + s) as f64);
+                        cv.fill_rect(mx, my, (mw - narrow) as f64, (mw - narrow) as f64);
                     }
                 }
             }
             // thinning would cut the modules down to skeletons: the code is left out
-            // of it (the modules are wide enough to take the printer's spread)
+            // of it (its modules are already drawn narrower by the spread)
             let (kx, ky) = (qx.max(0.0), qy.max(0.0));
             let (kx1, ky1) = ((qx + qs).min(w), (qy + qs).min(h));
             if kx1 > kx && ky1 > ky {
@@ -1355,7 +1360,7 @@ pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
             let turned = pt || along_text;
             let mut cv = if turned { Canvas::new(along, across) } else { Canvas::new(across, along) };
             match layout {
-                Layout::Kiste { title, subtitle, code } => draw_box(&mut cv, g.dpi, title, subtitle, code, outline)?,
+                Layout::Kiste { title, subtitle, code } => draw_box(&mut cv, g.dpi, title, subtitle, code, outline, spread)?,
                 Layout::Projekt { name, subtitle, version } => draw_project(&mut cv, g.dpi, name, subtitle, version, outline),
                 Layout::Inhalt { title, cols, rows, cells } => draw_contents(&mut cv, g.dpi, title, *cols, *rows, cells, outline),
                 Layout::Kanban { title, rows, note, code } => draw_kanban(&mut cv, g.dpi, title, rows, note, code, outline, spread)?,
@@ -1415,8 +1420,13 @@ mod tests {
         // ... and leaves the code out
         assert_eq!(ink(&lr.shown[0]), ink(&render(&plain, low, 0).unwrap().shown[0]));
         // a strong medium thins the text but not the code
-        let thick = render(&job, g, 2).unwrap();
-        assert!(ink(&thick.shown[0]) > ink(&render(&plain, g, 2).unwrap().shown[0]) + 3000);
+        // a strong medium (spread 2) needs larger modules: none on DK-11204 ...
+        assert_eq!(render(&job, g, 2).unwrap().warn, Some("qr"));
+        // ... but on a larger label the code stays, not thinned
+        let big = Geometry { serie: "QL", dots: 696, length: Some(400), dpi: 300 };
+        let thick = render(&job, big, 2).unwrap();
+        assert!(thick.warn.is_none());
+        assert!(ink(&thick.shown[0]) > ink(&render(&plain, big, 2).unwrap().shown[0]) + 3000);
         assert!(serde_json::from_value::<Job>(serde_json::json!({"art": "kiste", "code": "x".repeat(81)})).unwrap().layout.bounded().is_err());
     }
 
