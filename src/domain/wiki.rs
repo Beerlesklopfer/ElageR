@@ -59,6 +59,16 @@ enum Target {
     Box(i64),
 }
 
+/// The target of a wiki link as the parser gives it. In a table cell the pipe before
+/// the label is written `\|`; the parser leaves the backslash on the target.
+fn wiki_target(dest: &str, pothole: bool) -> &str {
+    if pothole {
+        dest.strip_suffix('\\').unwrap_or(dest)
+    } else {
+        dest
+    }
+}
+
 fn parse_target(t: &str) -> Target {
     let t = t.trim();
     if let Some((k, v)) = t.split_once(':') {
@@ -93,8 +103,8 @@ impl Resolver {
         let mut r = Resolver::default();
         let (mut pages, mut parts, mut boxes) = (false, vec![], vec![]);
         for ev in Parser::new_ext(md, options()) {
-            if let Event::Start(Tag::Link { link_type: LinkType::WikiLink { .. }, dest_url, .. }) = ev {
-                match parse_target(&dest_url) {
+            if let Event::Start(Tag::Link { link_type: LinkType::WikiLink { has_pothole }, dest_url, .. }) = ev {
+                match parse_target(wiki_target(&dest_url, has_pothole)) {
                     Target::Page(_) => pages = true,
                     Target::Part(n) => parts.push(n),
                     Target::Box(n) => boxes.push(n),
@@ -196,12 +206,19 @@ fn esc(s: &str) -> String {
     o
 }
 
-fn link_html(l: &WikiLink) -> String {
+/// `data-target` is the target as written and `data-label` the label, only when one was
+/// given (`[[Ziel|Beschriftung]]`): the visual editor turns the element back into the
+/// same wiki link.
+fn link_html(l: &WikiLink, explicit_label: bool) -> String {
     let label = esc(&l.label);
+    let mut data = format!("data-wiki=\"{}\" data-target=\"{}\"", l.art, esc(&l.target));
+    if explicit_label {
+        data.push_str(&format!(" data-label=\"{label}\""));
+    }
     match (&l.href, l.exists) {
-        (Some(h), true) => format!("<a class=\"wiki\" data-wiki=\"{}\" href=\"{}\">{label}</a>", l.art, esc(h)),
-        (Some(h), false) => format!("<a class=\"wiki missing\" data-wiki=\"{}\" data-new=\"{}\" href=\"{}\">{label}</a>", l.art, esc(&l.target), esc(h)),
-        (None, _) => format!("<span class=\"wiki missing\" data-wiki=\"{}\">{label}</span>", l.art),
+        (Some(h), true) => format!("<a class=\"wiki\" {data} href=\"{}\">{label}</a>", esc(h)),
+        (Some(h), false) => format!("<a class=\"wiki missing\" {data} data-new=\"{}\" href=\"{}\">{label}</a>", esc(&l.target), esc(h)),
+        (None, _) => format!("<span class=\"wiki missing\" {data}>{label}</span>"),
     }
 }
 
@@ -246,7 +263,7 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
             // EleLa's texts are plain text: a line break stays a line break
             Event::SoftBreak => out.push(Event::HardBreak),
             Event::Start(Tag::Link { link_type: LinkType::WikiLink { has_pothole }, dest_url, .. }) => {
-                open.push(Open::Wiki { target: dest_url.to_string(), pothole: has_pothole, label: String::new(), depth: 0 });
+                open.push(Open::Wiki { target: wiki_target(&dest_url, has_pothole).to_string(), pothole: has_pothole, label: String::new(), depth: 0 });
             }
             Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
                 if own_image(&dest_url) {
@@ -278,8 +295,9 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
                     out.push(Event::Text(CowStr::from(if pothole { label } else { format!("[[{target}]]") })));
                 }
                 Some(Open::Wiki { target, pothole, label, .. }) => {
+                    let explicit = pothole && !label.trim().is_empty();
                     let l = r.resolve(&target, pothole.then_some(label.as_str()));
-                    out.push(Event::InlineHtml(CowStr::from(link_html(&l))));
+                    out.push(Event::InlineHtml(CowStr::from(link_html(&l, explicit))));
                     links.push(l);
                 }
             },
@@ -402,7 +420,7 @@ mod tests {
     #[test]
     fn wiki_links_resolved() {
         let r = render("Siehe [[löten]], [[bauteil:548]], [[kiste:5|die Kiste]] und [[Kiste:5]].", &resolver());
-        assert!(r.html.contains("<a class=\"wiki\" data-wiki=\"seite\" href=\"#/knowledge/3\">löten</a>"), "{}", r.html);
+        assert!(r.html.contains("<a class=\"wiki\" data-wiki=\"seite\" data-target=\"löten\" href=\"#/knowledge/3\">löten</a>"), "{}", r.html);
         assert!(r.html.contains("href=\"#/parts/548\">NE555</a>"), "{}", r.html);
         assert!(r.html.contains("href=\"#/storage/5\">die Kiste</a>"), "{}", r.html);
         assert!(r.html.contains("href=\"#/storage/5\">Kiste 5</a>"), "{}", r.html);
@@ -415,10 +433,25 @@ mod tests {
     #[test]
     fn missing_targets_marked() {
         let r = render("[[Neue Seite]] [[bauteil:9]] [[<b>x</b>]]", &resolver());
-        assert!(r.html.contains("class=\"wiki missing\" data-wiki=\"seite\" data-new=\"Neue Seite\" href=\"#/knowledge?new=Neue%20Seite\">Neue Seite</a>"), "{}", r.html);
-        assert!(r.html.contains("<span class=\"wiki missing\" data-wiki=\"bauteil\">bauteil:9</span>"), "{}", r.html);
+        assert!(r.html.contains("class=\"wiki missing\" data-wiki=\"seite\" data-target=\"Neue Seite\" data-new=\"Neue Seite\" href=\"#/knowledge?new=Neue%20Seite\">Neue Seite</a>"), "{}", r.html);
+        assert!(r.html.contains("<span class=\"wiki missing\" data-wiki=\"bauteil\" data-target=\"bauteil:9\">bauteil:9</span>"), "{}", r.html);
         assert!(!r.html.contains("<b>"), "{}", r.html);
         assert!(r.links.iter().all(|l| !l.exists));
+    }
+
+    #[test]
+    fn wiki_links_carry_target_and_label() {
+        // the visual editor rebuilds the wiki link from these attributes
+        let h = html("[[ Löten ]] [[bauteil:548|Timer]] [[kiste:9|a & \"b\"]] [[Neu|]]");
+        assert!(h.contains("data-wiki=\"seite\" data-target=\"Löten\" href=\"#/knowledge/3\">Löten</a>"), "{h}");
+        assert!(h.contains("data-wiki=\"bauteil\" data-target=\"bauteil:548\" data-label=\"Timer\" href=\"#/parts/548\">Timer</a>"), "{h}");
+        assert!(h.contains("<span class=\"wiki missing\" data-wiki=\"kiste\" data-target=\"kiste:9\" data-label=\"a &amp; &quot;b&quot;\">a &amp; &quot;b&quot;</span>"), "{h}");
+        // an empty label is no label: the default text, no data-label
+        assert!(h.contains("data-target=\"Neu\" data-new=\"Neu\""), "{h}");
+        assert_eq!(h.matches("data-label").count(), 2, "{h}");
+        // in a table the editor writes the pipe of a labelled wiki link escaped
+        let h = html("| a |\n|---|\n| [[Löten\\|Lötkolben]] |");
+        assert!(h.contains("<td><a class=\"wiki\" data-wiki=\"seite\" data-target=\"Löten\" data-label=\"Lötkolben\""), "{h}");
     }
 
     #[tokio::test]

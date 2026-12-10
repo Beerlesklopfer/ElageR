@@ -4,6 +4,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Wissen: visueller Editor (PR `feat/wiki-tinymce`)
+
+- **Visuell oder Markdown:** Der Editor eines Wissenseintrags hat einen Umschalter „Visuell“ / „Markdown“. „Visuell“ (Vorgabe) ist ein WYSIWYG-Editor (TinyMCE), „Markdown“ das bisherige Textfeld mit Vorschau. Die Wahl merkt sich der Browser.
+- **Gespeichert wird weiter Markdown:** `wissen.Beschreibung` bleibt lesbares Markdown, nie HTML, so sieht EleLa weiter reinen Text. Beim Öffnen wandelt der Server das Markdown um, jede Änderung wird kurz danach (und beim Verlassen des Editors) wieder zu Markdown: Überschriften mit `#`, Listen mit `-`, Tabellen mit `|`, `~~durchgestrichen~~`, Aufgabenlisten `- [ ]` / `- [x]`, Codeblöcke mit ```` ``` ````, einfache Zeilenumbrüche bleiben Zeilenumbrüche. Öffnen und Speichern ohne Änderung lässt den Text unverändert.
+- **Wiki-Links:** `[[Seite]]`, `[[bauteil:548]]` und `[[Ziel|Beschriftung]]` bleiben beim Hin und Her erhalten. Der Knopf „[[ ]]“ fügt einen Wiki-Link ein (Ziel und Beschriftung in einem Dialog), ein Doppelklick auf einen Wiki-Link bearbeitet ihn. Wird der Text eines Wiki-Links geändert, wird er zur Beschriftung. `[[…]]` lässt sich auch direkt tippen.
+- **Werkzeugleiste:** nur, was Markdown kann: Absatz/Überschrift 1–3/Codeblock, fett, kursiv, durchgestrichen, Code, Aufzählung, nummerierte Liste, Aufgabenliste, Link, Wiki-Link, Tabelle, Rückgängig/Wiederholen. Eingefügter Text verliert Formatierungen, die Markdown nicht kennt. Links bleiben nur mit http, https, mailto oder `#/…`, Bilder nur von ElageR selbst, wie beim Anzeigen.
+- **Selbst gehostet:** TinyMCE (GPL-2.0-or-later, `license_key: 'gpl'`) wird mitgebaut und von ElageR ausgeliefert, ohne Tiny Cloud, CDN oder API-Schlüssel, also auch offline. Der Editor wird erst beim ersten Bearbeiten geladen; die Hauptdatei der Oberfläche wächst dadurch nicht nennenswert. Die Bedienoberfläche von TinyMCE ist englisch, auf Deutsch sind die wichtigsten Texte übersetzt.
+- **Server:** Wiki-Links im HTML tragen `data-target` (das Ziel wie geschrieben) und `data-label` (nur bei angegebener Beschriftung). `[[Ziel\|Beschriftung]]` in einer Tabellenzelle verweist auf „Ziel“ (bisher blieb der Rückstrich am Ziel hängen).
+
 ### 2026-12-10 – Einlagern direkt im Fach (PR `feat/fach-einlagern`)
 
 - Das Fenster eines Fachs (Klick auf die Fachnummer im Kistenraster) hat einen Knopf „Einlagern“, auch wenn das Fach leer ist. Man sucht das Bauteil, wählt die Variante (bei nur einer ist sie vorgewählt) und gibt die Menge ein. Leer oder 0 legt nur den Lagerplatz an. Bei einem geteilten Fach wählt man vorne oder hinten.
