@@ -336,6 +336,11 @@ export default {
   'knowledge.drag_hint': "Glisser des entrées (aussi plusieurs cochées) sur une catégorie pour les attribuer.",
   'knowledge.family_remove_confirm': "Retirer la catégorie « {name} » de toutes ses entrées ? Ses sous-catégories remontent d’un niveau.",
   'knowledge.family_merge_confirm': "Déplacer la catégorie « {name} » ? Des entrées seront fusionnées avec des catégories existantes : {into}. Action irréversible.",
+  'knowledge.text': "Texte (Markdown)",
+  'knowledge.preview': "Aperçu",
+  'knowledge.preview_empty': "L’aperçu s’affiche ici.",
+  'knowledge.syntax_hint': "Markdown : **gras**, *italique*, # titre, - liste, | tableau |. Liens wiki : [[Titre de page]], [[bauteil:548]] (composant), [[kiste:5]] (boîte), [[cible|libellé]].",
+  'knowledge.empty_page': "Cette page n’a pas encore de texte.",
 
   'ai.title': 'Interface IA',
   'ai.intro': 'ElageR parle le Model Context Protocol (MCP). Un assistant IA peut rechercher des composants, vérifier le stock et – si autorisé – enregistrer des mouvements et créer des commandes. Ses modifications sont tracées sous son propre nom d’utilisateur.',

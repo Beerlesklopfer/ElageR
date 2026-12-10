@@ -4,6 +4,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Wissen als Wiki: Markdown, Wiki-Links, Vorschau (PR `feat/wissen-wiki-1`)
+
+- **Lesen:** Ein Klick auf einen Wissenseintrag öffnet ihn als Seite. Der Text (`wissen.Beschreibung`) wird als Markdown dargestellt: Überschriften, Listen, Tabellen, Durchstreichen, Aufgabenlisten, Links. Einfache Zeilenumbrüche bleiben erhalten, so sehen die in EleLa geschriebenen Texte aus wie bisher. EleLa sieht weiter den reinen Text.
+- **Wiki-Links:** `[[Seitentitel]]` verweist auf den Eintrag mit diesem Titel (Groß-/Kleinschreibung egal). `[[bauteil:548]]` öffnet das Bauteil, `[[kiste:5]]` die Kiste, ohne Beschriftung mit deren Namen. `[[Ziel|Beschriftung]]` zeigt die Beschriftung. Ein Link auf eine Seite, die es noch nicht gibt, ist rot; ein Klick legt sie an, in der Kategorie der Seite, von der er kommt. Folgt man einem Link auf eine andere Seite, bleibt sie im selben Fenster, die Titelleiste führt zurück. `#/knowledge/<id>` (auch aus der globalen Suche) öffnet die Seite direkt.
+- **Bearbeiten:** „Bearbeiten“ in der Seite öffnet den Editor: Text links, Vorschau rechts, kurz nach dem Tippen aktualisiert, mit aufgelösten Wiki-Links.
+- **Sicherheit:** Der Server wandelt das Markdown um (pulldown-cmark). Rohes HTML im Text fällt weg. Links und Bilder bleiben nur mit http, https, mailto oder App-Adressen (`#/…`) Links, alles andere (z. B. `javascript:`) wird zu reinem Text.
+- **API:** `GET /api/knowledge/{id}/html` und `GET /api/knowledge/page?title=…` liefern den Eintrag mit `html` und den aufgelösten `links`, `POST /api/knowledge/preview` wandelt einen Text um, ohne zu speichern. Die bisherigen Routen bleiben.
+- **MCP:** Neues Werkzeug `knowledge_page` (nur lesend): Eintrag nach Id oder Titel mit Markdown, HTML und aufgelösten Links.
+
 ### 2026-12-10 – Kistenetikett: Zeilenumbruch und größerer QR-Code (PR `fix/kistenetikett-umbruch`)
 
 - Ein langer Kistenname wird an Wortgrenzen auf bis zu drei Zeilen umbrochen, wenn die Schrift dadurch deutlich größer wird (z. B. „Sortimentskoffer / Spannungsversorgung“). Die Zeilen sind gleich breit verteilt und gleich groß.

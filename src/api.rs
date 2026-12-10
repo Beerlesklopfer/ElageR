@@ -290,6 +290,9 @@ pub fn router(state: Shared) -> Router {
         .route("/knowledge/topics", get(knowledge_topics))
         .route("/knowledge/topics/rename", post(knowledge_topic_rename))
         .route("/knowledge/topic", post(knowledge_topic_set))
+        .route("/knowledge/page", get(knowledge_page_by_title))
+        .route("/knowledge/preview", post(knowledge_preview))
+        .route("/knowledge/{id}/html", get(knowledge_page))
         .route("/printers", get(printers_list))
         .route("/printers/media", get(printers_media))
         .route("/printers/media/import", post(printers_media_import))
@@ -971,6 +974,31 @@ struct KnowledgeQ {
 
 async fn knowledge(State(st): State<Shared>, Query(q): Query<KnowledgeQ>) -> R<Vec<crate::db::Row>> {
     Ok(Json(misc::knowledge(&st.db, q.q.as_deref(), q.topic.as_deref()).await?))
+}
+
+/// A knowledge entry with its Markdown rendered to HTML (wiki links resolved).
+async fn knowledge_page(State(st): State<Shared>, Path(id): Path<i64>) -> R<crate::domain::wiki::WikiPage> {
+    Ok(Json(crate::domain::wiki::page(&st.db, Some(id), None).await?))
+}
+
+#[derive(Deserialize)]
+struct KnowledgeTitleQ {
+    title: String,
+}
+
+async fn knowledge_page_by_title(State(st): State<Shared>, Query(q): Query<KnowledgeTitleQ>) -> R<crate::domain::wiki::WikiPage> {
+    Ok(Json(crate::domain::wiki::page(&st.db, None, Some(&q.title)).await?))
+}
+
+#[derive(Deserialize)]
+struct PreviewB {
+    #[serde(default)]
+    markdown: String,
+}
+
+/// Live preview of the editor: renders without saving anything.
+async fn knowledge_preview(State(st): State<Shared>, Json(b): Json<PreviewB>) -> R<crate::domain::wiki::Rendered> {
+    Ok(Json(crate::domain::wiki::render_markdown(&st.db, &b.markdown).await?))
 }
 
 async fn knowledge_topics(State(st): State<Shared>) -> R<Vec<misc::Family>> {

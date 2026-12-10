@@ -4,6 +4,9 @@
   // Addresses, packages and knowledge: simple searchable lists with a generic editor.
   // Packages (family, gehause.Typ) and knowledge (category, wissen.Thema) are grouped in a
   // tree of "/"-separated paths; EleLa's own columns, so EleLa keeps working.
+  // Knowledge entries are wiki pages: a click reads the page (Markdown rendered by the
+  // server), the editor shows a live preview; #/knowledge/<id> opens a page and
+  // #/knowledge?new=<title> (a link to a page not written yet) creates it.
   import { untrack } from 'svelte';
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
@@ -15,6 +18,7 @@
   import Photo from '../components/Photo.svelte';
   import PhotoManager from '../components/PhotoManager.svelte';
   import TypeTree from '../components/TypeTree.svelte';
+  import KnowledgePage from '../components/KnowledgePage.svelte';
 
   let { kind } = $props();
   let q = $state('');
@@ -175,8 +179,8 @@
       fields: [
         { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
         { key: 'thema', label: t('knowledge.family'), wide: true, suggest: familyPaths, hint: t('knowledge.family_hint') },
-        { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
         { key: 'handbuch', label: t('common.datasheet'), type: 'file', wide: true },
+        { key: 'beschreibung', label: t('knowledge.text'), type: 'markdown' },
       ],
     },
   }[kind]);
@@ -209,6 +213,32 @@
     if (kind === 'addresses') { adrOpen = true; return; }
     values = grp && family ? { [grp.field]: family } : {}; open = true;
   }
+  // knowledge: the reading view of a page (wiki), editing from there
+  let kp = $state(null);
+  let pageOpen = $state(false);
+  function rowClick(r) {
+    if (kind === 'knowledge') kp?.show(r.id);
+    else edit(r);
+  }
+  /** New page with a title from a link to it; in the category of the page linking to it. */
+  function createPage(title) {
+    editId = null;
+    const thema = kp?.current()?.thema || family || '';
+    values = { bezeichnung: title, ...(thema ? { thema } : {}) };
+    open = true;
+  }
+  $effect(() => {
+    if (kind !== 'knowledge') return;
+    const id = route.id;
+    const nw = route.query?.new;
+    if (id && /^\d+$/.test(id)) {
+      untrack(() => kp?.show(Number(id)));
+      replaceHash('#/knowledge');
+    } else if (nw !== undefined) {
+      untrack(() => createPage(nw));
+      replaceHash('#/knowledge');
+    }
+  });
   async function edit(r) {
     if (kind === 'addresses') { editId = r.id; adrOpen = true; return; }
     try { values = await api.get(`/t/${table}/${r.id}`); editId = r.id; open = true; } catch (e) { fail(e); }
@@ -228,11 +258,16 @@
       else await api.post(`/t/${table}`, v);
       toast(t('common.saved')); load(); loadLookups().catch(() => {});
       if (grp) loadFamilies();
+      // the page read (or one linking to a page just created) shows the new state
+      if (kind === 'knowledge') kp?.refresh();
     } catch (e) { fail(e); throw e; }
   }
   async function del() {
     if (!confirm(t('common.confirm_delete', { name: values.bezeichnung }))) return;
-    try { await api.del(`/t/${table}/${editId}`); toast(t('common.deleted')); open = false; load(); if (grp) loadFamilies(); } catch (e) { fail(e); }
+    try {
+      await api.del(`/t/${table}/${editId}`); toast(t('common.deleted')); open = false; load(); if (grp) loadFamilies();
+      if (kind === 'knowledge') { if (kp?.current()?.id === editId) pageOpen = false; else kp?.refresh(); }
+    } catch (e) { fail(e); }
   }
   async function renameFamily(v) {
     const to = (v.to ?? '').split('/').map((x) => x.trim()).filter(Boolean).join('/');
@@ -309,7 +344,7 @@
               </tr>
             {:else}
             {@const r = it.row}
-            <tr class="click" onclick={() => edit(r)} class:blocked={r.gesperrt} class:picked={picked.has(r.id)}
+            <tr class="click" onclick={() => rowClick(r)} class:blocked={r.gesperrt} class:picked={picked.has(r.id)}
               draggable={grouping ? 'true' : undefined} ondragstart={grouping ? (e) => dragRow(e, r) : null}>
               {#if grouping}<td class="pick" onclick={(e) => e.stopPropagation()}><input type="checkbox" checked={picked.has(r.id)}
                 aria-label={r.bezeichnung} onchange={(e) => pick(r.id, e.currentTarget.checked)} /></td>{/if}
@@ -340,7 +375,9 @@
 {#if kind === 'addresses'}
   <AddressDialog bind:open={adrOpen} id={editId} defaults={presets[role] ?? {}} onsaved={adrDone} ondeleted={adrDone} />
 {:else}
-  <FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} extra={kind === 'packages' && editId && open ? pics : null} />
+  <FormDialog bind:open title={editId ? t('common.edit') : t('common.new')} fields={cfg.fields} {values} onsave={save} ondelete={editId ? del : null} extra={kind === 'packages' && editId && open ? pics : null}
+    width={kind === 'knowledge' ? 1000 : 560} />
+  <KnowledgePage bind:this={kp} bind:open={pageOpen} onedit={(p) => edit({ id: p.id })} />
   {#if grp}
     <FormDialog bind:open={assignOpen} title={tg('family_assign', { n: picked.size })} values={{ family: family || '' }} saveLabel={tg('family_assign_do')}
       fields={[{ key: 'family', label: tg('family'), wide: true, suggest: familyPaths, hint: tg('family_assign_hint') }]} onsave={(v) => assignFamily(v.family)} />

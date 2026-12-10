@@ -7,11 +7,13 @@
   import { tick, untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import PathField from './PathField.svelte';
+  import MarkdownField from './MarkdownField.svelte';
   import { storedPath, localPath } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   // `error`: message shown inside the dialog (toasts sit behind the modal backdrop).
   // A text field may carry `max` (column length, e.g. VARCHAR(50)): the input takes no more.
-  let { open = $bindable(false), title, fields, values = {}, onsave, saveLabel, ondelete = null, error = null, extra = null } = $props();
+  // Type `markdown`: a text area with live preview (wiki text of the knowledge base).
+  let { open = $bindable(false), title, fields, values = {}, onsave, saveLabel, ondelete = null, error = null, extra = null, width = 560 } = $props();
   // the window size is remembered per kind of form (same fields = same kind)
   const sizeName = $derived('form:' + fields.map((f) => f.key).join(','));
   // grid rows as the browser places the fields (two columns, wide ones alone); the row of the
@@ -21,9 +23,10 @@
     let col = 0;
     let grow = false;
     for (const f of fields) {
-      if (f.wide || f.type === 'textarea') {
+      const area = f.type === 'textarea' || f.type === 'markdown';
+      if (f.wide || area) {
         // a wide field starts a row of its own (the row of a lone narrow field already exists)
-        const g = f.type === 'textarea' && !grow;
+        const g = area && !grow;
         if (g) grow = true;
         rows.push(g ? 'minmax(auto, 1fr)' : 'auto');
         col = 0;
@@ -104,7 +107,7 @@
   }
 </script>
 
-<Modal bind:open {title} width={560} name={sizeName} fill>
+<Modal bind:open {title} {width} name={sizeName} fill>
   <form class="grid" onsubmit={submit} id={formId} style:grid-template-rows={rowsTemplate}>
     {#each fields as f}
       {#if f.type === 'checkbox'}
@@ -118,6 +121,12 @@
           {#if picks(v[f.key]).some((k) => !f.options.some((o) => o.value === k))}<small class="hint bad">{t('common.unknown')}: {picks(v[f.key]).filter((k) => !f.options.some((o) => o.value === k)).join(', ')}</small>{/if}
           {#if f.hint}<small class="hint">{f.hint}</small>{/if}
         </fieldset>
+      {:else if f.type === 'markdown'}
+        <!-- no <label> around it: a click into the preview would jump into the text -->
+        <div class="field wide growing">
+          <label for={`${formId}-${f.key}`}>{f.label}</label>
+          <MarkdownField id={`${formId}-${f.key}`} bind:value={v[f.key]} maxlength={f.max} />
+        </div>
       {:else if f.type === 'dir' || f.type === 'file'}
         <!-- no <label> around it: the chooser dialog inside would forward clicks to the input -->
         <div class="field" class:wide={f.wide}>
@@ -168,7 +177,7 @@
 <style>
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); align-content: start; }
   /* the text field takes the room of a window made taller */
-  label.growing { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  label.growing, div.growing { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
   textarea.grow { height: 100%; min-height: 5.5em; }
   .wide { grid-column: 1 / -1; }
   .hint { color: var(--ink-3); font-size: 0.8rem; }
