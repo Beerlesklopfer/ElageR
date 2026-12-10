@@ -375,15 +375,15 @@ impl Db {
         let sql = self.prepare_sql(sql);
         let r = match &self.pool {
             Pool::Sqlite(p) => {
-                let q = bind_all_sqlite(sqlx::query(&sql), params);
+                let q = bind_all_sqlite(sqlx::query(&sql), params.iter().cloned());
                 q.fetch_all(p).await.map(|rs| rs.iter().map(decode_sqlite).collect())
             }
             Pool::Pg(p) => {
-                let q = bind_all_pg(sqlx::query(&sql), params);
+                let q = bind_all_pg(sqlx::query(&sql), params.iter().cloned());
                 q.fetch_all(p).await.map(|rs| rs.iter().map(decode_pg).collect())
             }
             Pool::My(p) => {
-                let q = bind_all_my(sqlx::query(&sql), params);
+                let q = bind_all_my(sqlx::query(&sql), params.iter().cloned());
                 q.fetch_all(p).await.map(|rs| rs.iter().map(decode_my).collect())
             }
         };
@@ -770,6 +770,12 @@ impl Tx {
     }
 
     pub async fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
+        self.query_owned(sql, params.to_vec()).await
+    }
+
+    /// [`Tx::query`] taking its parameters: large values (BLOBs) are moved into
+    /// the statement, not copied.
+    pub async fn query_owned(&mut self, sql: &str, params: Vec<Value>) -> Result<Vec<Row>> {
         let sql = prepare_sql(self.backend, sql);
         let r = match self.inner()? {
             TxInner::Sqlite(c) => bind_all_sqlite(sqlx::query(&sql), params)
@@ -801,6 +807,11 @@ impl Tx {
     }
 
     pub async fn execute(&mut self, sql: &str, params: &[Value]) -> Result<ExecResult> {
+        self.execute_owned(sql, params.to_vec()).await
+    }
+
+    /// [`Tx::execute`] taking its parameters (BLOBs are moved, not copied).
+    pub async fn execute_owned(&mut self, sql: &str, params: Vec<Value>) -> Result<ExecResult> {
         let sql = prepare_sql(self.backend, sql);
         let r = match self.inner()? {
             TxInner::Sqlite(c) => bind_all_sqlite(sqlx::query(&sql), params)
@@ -853,10 +864,10 @@ impl Tx {
 
 fn bind_all_sqlite<'q>(
     mut q: Query<'q, Sqlite, SqliteArguments<'q>>,
-    params: &[Value],
+    params: impl IntoIterator<Item = Value>,
 ) -> Query<'q, Sqlite, SqliteArguments<'q>> {
     for p in params {
-        q = match p.clone() {
+        q = match p {
             Value::Null | Value::NullOf(_) => q.bind(None::<String>),
             Value::Bool(b) => q.bind(b as i64),
             Value::Int(i) => q.bind(i),
@@ -872,10 +883,10 @@ fn bind_all_sqlite<'q>(
     q
 }
 
-fn bind_all_pg<'q>(mut q: Query<'q, Postgres, PgArguments>, params: &[Value]) -> Query<'q, Postgres, PgArguments> {
+fn bind_all_pg<'q>(mut q: Query<'q, Postgres, PgArguments>, params: impl IntoIterator<Item = Value>) -> Query<'q, Postgres, PgArguments> {
     use schema::ColKind;
     for p in params {
-        q = match p.clone() {
+        q = match p {
             Value::Null => q.bind(None::<String>),
             // Typed NULL: int8/float8/date/timestamp are assignment-compatible with
             // EleLa's integer/numeric/date columns, text is not.
@@ -901,9 +912,9 @@ fn bind_all_pg<'q>(mut q: Query<'q, Postgres, PgArguments>, params: &[Value]) ->
     q
 }
 
-fn bind_all_my<'q>(mut q: Query<'q, MySql, MySqlArguments>, params: &[Value]) -> Query<'q, MySql, MySqlArguments> {
+fn bind_all_my<'q>(mut q: Query<'q, MySql, MySqlArguments>, params: impl IntoIterator<Item = Value>) -> Query<'q, MySql, MySqlArguments> {
     for p in params {
-        q = match p.clone() {
+        q = match p {
             Value::Null | Value::NullOf(_) => q.bind(None::<String>),
             Value::Bool(b) => q.bind(b as i64),
             Value::Int(i) => q.bind(i),

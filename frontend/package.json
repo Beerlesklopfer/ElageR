@@ -20,6 +20,8 @@
     "occt-import-js": "^0.0.23",
     "pcb-stackup": "^4.2.8",
     "process": "^0.11.10",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "tinymce": "^8.11.1",
+    "turndown": "^7.2.5"
   }
 }

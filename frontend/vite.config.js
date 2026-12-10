@@ -21,7 +21,8 @@ export default defineConfig({
       '/mcp': 'http://127.0.0.1:8484',
     },
   },
-  build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 800 },
+  // the lazy chunk of the visual wiki editor (TinyMCE, ~1.5 MB) is loaded only when editing
+  build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 1600 },
   // the STEP worker (occt.worker.js) is an ES module worker
   worker: { format: 'es' },
 });

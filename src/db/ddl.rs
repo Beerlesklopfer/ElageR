@@ -21,8 +21,13 @@
 //!   ElageR, ob es eingelegt ist
 //! * `elager_fachraster` – (ab v6) Fachraster einer Kiste (1:1): gesperrte,
 //!   verbundene und vorne/hinten geteilte Fächer; ab v7 auch ihre Kistenart
-//! * `elager_kistenart` – (ab v7) Kistenarten (z. B. WORKZONE-Koffer) mit
-//!   Fächern und Innenmaß des Deckels, für die Inhaltsliste in echter Größe
+//! * `elager_kistenart` – (ab v7) Kistenvorlagen (z. B. WORKZONE-Koffer) mit
+//!   Fächern und Innenmaß des Deckels, für die Inhaltsliste in echter Größe;
+//!   ab v10 mit ganzem Raster und Bezugsweg (Lieferant, Bestellnummer, URL, Preis)
+//! * `elager_datenblatt` – (ab v11) Datenblätter eines Bauteils (gelten für alle
+//!   Varianten) oder einer Variante: hochgeladene Datei in der Datenbank oder
+//!   Verweis (URL, Pfad); Trigger an `bauteil`/`bauteilvariante` entfernen sie mit
+//!   ihrem Besitzer
 //! * `elager_temp`    – Upgrade-Marker (siehe `db::guard`)
 //!
 //! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
@@ -30,7 +35,11 @@
 //! `bauteilvariante`, der beim Löschen einer Variante (auch durch EleLa) ihre
 //! Zuordnungen entfernt; v4 die Tabellen für den Etikettendruck; v5 die
 //! Druckeinstellung `Kraeftig` am Medium; v6 `elager_fachraster`; v7 `elager_kistenart`; v8 der Zieldrucker
-//! `Drucker_ID` eines gespeicherten Etiketts; v9 die Vorschub-Korrektur `Vorschub` eines Druckers. Eine ältere Datenbank wird beim Start (nicht
+//! `Drucker_ID` eines gespeicherten Etiketts; v9 die Vorschub-Korrektur `Vorschub` eines Druckers; v10 Raster
+//! (`Gesperrt`, `Verbunden`, `Geteilt`) und Bezugsweg (`Lieferant_ID`, `Bestellnr`,
+//! `Url`, `Preis`) der Kistenvorlagen (`elager_kistenart`); v11 `elager_datenblatt` mit
+//! Aufräum-Triggern an `bauteil` und `bauteilvariante`, dazu der `Produkttyp` einer
+//! Kistenvorlage (Typbezeichnung des Herstellers). Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -41,7 +50,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 9;
+pub const DDL_VERSION: i64 = 11;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -85,6 +94,9 @@ pub fn uninstall_statements(backend: Backend, tables: &[String], purge: bool) ->
             for s in ["ai", "au", "ad", "cleanup"] {
                 v.push(format!("DROP TRIGGER IF EXISTS elager_cad_{s}"));
             }
+            for s in DATASHEET_TRIGGERS {
+                v.push(format!("DROP TRIGGER IF EXISTS {s}"));
+            }
         }
         Backend::Postgres => {
             for t in tables {
@@ -98,6 +110,10 @@ pub fn uninstall_statements(backend: Backend, tables: &[String], purge: bool) ->
             v.push("DROP FUNCTION IF EXISTS elager_cad_stamp() CASCADE".into());
             v.push("DROP FUNCTION IF EXISTS elager_cad_audit_fn() CASCADE".into());
             v.push("DROP FUNCTION IF EXISTS elager_cad_cleanup() CASCADE".into());
+            // CASCADE also drops the datasheet cleanup triggers on bauteil/bauteilvariante
+            for f in DATASHEET_TRIGGERS {
+                v.push(format!("DROP FUNCTION IF EXISTS {f}() CASCADE"));
+            }
         }
         Backend::MySql => {
             for t in tables {
@@ -109,9 +125,12 @@ pub fn uninstall_statements(backend: Backend, tables: &[String], purge: bool) ->
             for s in ["bi", "bu", "ai", "au", "ad", "cleanup"] {
                 v.push(format!("DROP TRIGGER IF EXISTS elager_cad_{s}"));
             }
+            for s in DATASHEET_TRIGGERS {
+                v.push(format!("DROP TRIGGER IF EXISTS {s}"));
+            }
         }
     }
-    // elager_cad, the label tables and elager_fachraster hold user data and stay, also with purge.
+    // elager_cad, the label tables, elager_fachraster and elager_datenblatt hold user data and stay, also with purge.
     if purge {
         v.push("DROP TABLE IF EXISTS elager_audit".into());
         v.push("DROP TABLE IF EXISTS elager_session".into());
@@ -141,7 +160,7 @@ pub async fn install(db: &Db) -> Result<usize> {
     db.reload_schema().await?;
     upgrade(db)
         .await
-        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad, Etikettendruck, Fachraster und Kistenarten) ist fehlgeschlagen")))?;
+        .map_err(|e| e.context(format!("Erweiterung v1 installiert, das Upgrade auf v{DDL_VERSION} (Tabellen elager_cad, Etikettendruck, Fachraster, Kistenvorlagen und Datenblätter) ist fehlgeschlagen")))?;
     Ok(tables.len())
 }
 
@@ -149,7 +168,9 @@ pub async fn install(db: &Db) -> Result<usize> {
 /// `elager_cad` with its triggers; v2 → v3: `path_hash`, cleanup trigger; v3 → v4:
 /// the label tables; v4 → v5: `elager_medium.Kraeftig`; v5 → v6: `elager_fachraster`;
 /// v6 → v7: `elager_kistenart`, `elager_fachraster.Kistenart_ID`; v7 → v8:
-/// `elager_etikett.Drucker_ID`; v8 → v9: `elager_drucker.Vorschub`). Does nothing in read-only mode or without
+/// `elager_etikett.Drucker_ID`; v8 → v9: `elager_drucker.Vorschub`; v9 → v10: grid and
+/// procurement columns of `elager_kistenart`; v10 → v11: `elager_datenblatt` with its
+/// cleanup triggers). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -191,6 +212,7 @@ pub fn upgrade_statements(backend: Backend) -> Vec<String> {
     let mut v = cad_statements(backend);
     v.extend(label_statements(backend));
     v.extend(raster_statements(backend));
+    v.extend(datasheet_statements(backend));
     v.push(meta_upsert(backend, DDL_VERSION));
     v
 }
@@ -367,7 +389,10 @@ pub fn label_statements(backend: Backend) -> Vec<String> {
 /// `elager_kistenart` (v7): kinds of boxes with their compartments (Spalten ×
 /// Zeilen) and the inner size of the lid in mm (Deckel_Breite × Deckel_Hoehe),
 /// for the contents list printed at real size. Like the label tables without
-/// stamp/audit triggers.
+/// stamp/audit triggers. v10: a kind is a box template: its whole grid
+/// (Gesperrt, Verbunden, Geteilt as in `elager_fachraster`, copied to a box the
+/// template is assigned to) and where to get the box (Lieferant_ID = `adr`,
+/// Bestellnr, Url, Preis).
 pub fn raster_statements(backend: Backend) -> Vec<String> {
     let (id, real, ts) = match backend {
         Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME"),
@@ -375,7 +400,7 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
         Backend::MySql => ("ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", "DOUBLE", "DATETIME(3)"),
     };
     let cs = if backend == Backend::MySql { " DEFAULT CHARSET=utf8mb4" } else { "" };
-    vec![
+    let mut v = vec![
         format!(
             "CREATE TABLE IF NOT EXISTS elager_fachraster ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
              Kiste_ID INTEGER NOT NULL, Kiste_GUID VARCHAR(38), Gesperrt VARCHAR(1000), Verbunden VARCHAR(2000), Geteilt VARCHAR(1000)){cs}"
@@ -393,7 +418,107 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
             "CREATE TABLE IF NOT EXISTS elager_kistenart ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
              Bezeichnung VARCHAR(100) NOT NULL, Spalten INTEGER, Zeilen INTEGER, Deckel_Breite {real}, Deckel_Hoehe {real}, Info VARCHAR(255)){cs}"
         ),
-    ]
+    ];
+    // v10: the template's grid and procurement (fail harmlessly where the column exists)
+    for (col, ty) in [
+        ("Gesperrt", "VARCHAR(1000)"),
+        ("Verbunden", "VARCHAR(2000)"),
+        ("Geteilt", "VARCHAR(1000)"),
+        ("Lieferant_ID", "INTEGER"),
+        ("Bestellnr", "VARCHAR(100)"),
+        ("Url", "VARCHAR(500)"),
+        ("Preis", real),
+        // v11: the maker's type designation, to reorder the very same box
+        ("Produkttyp", "VARCHAR(100)"),
+    ] {
+        v.push(match backend {
+            Backend::Postgres => format!("ALTER TABLE elager_kistenart ADD COLUMN IF NOT EXISTS {col} {ty}"),
+            _ => format!("{TRY}ALTER TABLE elager_kistenart ADD COLUMN {col} {ty}"),
+        });
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// elager_datenblatt (v11): datasheets of a part or a variant
+// ---------------------------------------------------------------------------
+
+/// Cleanup triggers of `elager_datenblatt` on EleLa's tables (on PostgreSQL each
+/// with a trigger function of the same name, removed with it).
+const DATASHEET_TRIGGERS: [&str; 2] = ["elager_datenblatt_bt_cleanup", "elager_datenblatt_bv_cleanup"];
+
+/// `elager_datenblatt`: datasheets, 1:n. An entry belongs either to a part
+/// (Bauteil_ID, Bauteil_GUID = the part's IDGUID; valid for all its variants) or
+/// to one variant (Variante_ID, Variante_GUID), never both: the GUIDs keep an
+/// entry left behind by an owner deleted elsewhere away from a new row with the
+/// same ID. It is either a file stored in the database (Daten with Dateiname,
+/// Mime, Groesse in bytes and Sha256 as hex) or a reference (Url: http(s) URL or
+/// a path as EleLa stores it), never both; Bezeichnung and Info describe it.
+/// Owner and kind are checked by `domain::datasheets`. Like the label tables
+/// without stamp/audit triggers. Two AFTER DELETE triggers on `bauteil` and
+/// `bauteilvariante` remove the datasheets with their owner, also when EleLa
+/// deletes it.
+pub fn datasheet_statements(backend: Backend) -> Vec<String> {
+    let (id, real, ts, big, blob) = match backend {
+        Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME", "INTEGER", "BLOB"),
+        Backend::Postgres => ("ID BIGSERIAL PRIMARY KEY", "DOUBLE PRECISION", "TIMESTAMP(3)", "BIGINT", "BYTEA"),
+        Backend::MySql => ("ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", "DOUBLE", "DATETIME(3)", "BIGINT", "LONGBLOB"),
+    };
+    let cs = if backend == Backend::MySql { " DEFAULT CHARSET=utf8mb4" } else { "" };
+    let mut v = vec![format!(
+        "CREATE TABLE IF NOT EXISTS elager_datenblatt ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
+         Bauteil_ID INTEGER, Bauteil_GUID VARCHAR(38), Variante_ID INTEGER, Variante_GUID VARCHAR(38), \
+         Bezeichnung VARCHAR(255), Dateiname VARCHAR(255), Mime VARCHAR(100), Groesse {big}, Sha256 VARCHAR(64), \
+         Daten {blob}, Url VARCHAR(1000), Info VARCHAR(255)){cs}"
+    )];
+    for (ix, col) in [("elager_datenblatt_bt_ix", "Bauteil_ID"), ("elager_datenblatt_bv_ix", "Variante_ID")] {
+        v.push(match backend {
+            Backend::MySql => format!("{TRY}CREATE INDEX {ix} ON elager_datenblatt ({col})"),
+            _ => format!("CREATE INDEX IF NOT EXISTS {ix} ON elager_datenblatt ({col})"),
+        });
+    }
+    let [bt, bv] = DATASHEET_TRIGGERS;
+    match backend {
+        Backend::Sqlite => v.extend([
+            format!("DROP TRIGGER IF EXISTS {bt}"),
+            format!("CREATE TRIGGER {bt} AFTER DELETE ON bauteil BEGIN DELETE FROM elager_datenblatt WHERE Bauteil_ID = OLD.ID; END"),
+            format!("DROP TRIGGER IF EXISTS {bv}"),
+            format!("CREATE TRIGGER {bv} AFTER DELETE ON bauteilvariante BEGIN DELETE FROM elager_datenblatt WHERE Variante_ID = OLD.ID; END"),
+        ]),
+        // One function per table. The triggers are created only where missing: a
+        // DROP/CREATE on every upgrade would take a SHARE ROW EXCLUSIVE lock on
+        // EleLa's tables each time (CREATE TRIGGER needs it once; the upgrade runs
+        // under ElageR's DDL lock, see `Db::locked_ddl`).
+        Backend::Postgres => {
+            for (trig, table, col) in [(bt, "bauteil", "bauteil_id"), (bv, "bauteilvariante", "variante_id")] {
+                v.push(format!(
+                    r#"CREATE OR REPLACE FUNCTION {trig}() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  DELETE FROM elager_datenblatt WHERE {col} = OLD.id;
+  RETURN NULL;
+END
+$f$"#
+                ));
+                v.push(format!(
+                    r#"DO $d$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = '{trig}' AND tgrelid = '{table}'::regclass) THEN
+    CREATE TRIGGER {trig} AFTER DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION {trig}();
+  END IF;
+END
+$d$"#
+                ));
+            }
+        }
+        // further AFTER DELETE triggers next to the audit one: MySQL 5.7.2+ / MariaDB 10.2.3+
+        Backend::MySql => v.extend([
+            format!("DROP TRIGGER IF EXISTS {bt}"),
+            format!("CREATE TRIGGER {bt} AFTER DELETE ON bauteil FOR EACH ROW DELETE FROM elager_datenblatt WHERE Bauteil_ID = OLD.ID"),
+            format!("DROP TRIGGER IF EXISTS {bv}"),
+            format!("CREATE TRIGGER {bv} AFTER DELETE ON bauteilvariante FOR EACH ROW DELETE FROM elager_datenblatt WHERE Variante_ID = OLD.ID"),
+        ]),
+    }
+    v
 }
 
 // ---------------------------------------------------------------------------

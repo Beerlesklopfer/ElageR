@@ -67,17 +67,23 @@ pub async fn overview(db: &Db) -> Result<Overview> {
     })
 }
 
-/// Kinds of boxes with their compartments and lid size, and how many boxes are
-/// of each kind. Empty without extension v7.
+/// Box templates with their grid, lid size and procurement (v10: supplier name
+/// as `lieferant`), and how many boxes use each. Empty without extension v7.
 pub async fn box_kinds(db: &Db) -> Result<Vec<Row>> {
     let schema = db.schema().await.clone();
     if !schema.has_table(super::fachraster::KINDS) || !schema.has_col(super::fachraster::TABLE, "Kistenart_ID") {
         return Ok(Vec::new());
     }
+    let (col, join) = match schema.has_col(super::fachraster::KINDS, "Lieferant_ID") {
+        true => (", l.Bezeichnung AS lieferant", " LEFT JOIN adr l ON l.ID = a.Lieferant_ID"),
+        false => ("", ""),
+    };
     db.query(
         // only rows of boxes that still exist (and are the same box, IDGUID)
-        "SELECT a.*, (SELECT COUNT(*) FROM elager_fachraster r JOIN kiste x ON x.ID = r.Kiste_ID AND (r.Kiste_GUID IS NULL OR r.Kiste_GUID = x.IDGUID) \
-         WHERE r.Kistenart_ID = a.ID) AS kisten FROM elager_kistenart a ORDER BY a.Bezeichnung",
+        &format!(
+            "SELECT a.*{col}, (SELECT COUNT(*) FROM elager_fachraster r JOIN kiste x ON x.ID = r.Kiste_ID AND (r.Kiste_GUID IS NULL OR r.Kiste_GUID = x.IDGUID) \
+             WHERE r.Kistenart_ID = a.ID) AS kisten FROM elager_kistenart a{join} ORDER BY a.Bezeichnung"
+        ),
         &[],
     )
     .await
@@ -94,6 +100,11 @@ pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
         if schema.has_col(super::fachraster::TABLE, "Kistenart_ID") && schema.has_table(super::fachraster::KINDS) {
             cols.push_str(", r.Kistenart_ID AS kistenart_id, a.Bezeichnung AS kistenart, a.Deckel_Breite AS deckel_breite, a.Deckel_Hoehe AS deckel_hoehe");
             join.push_str(" LEFT JOIN elager_kistenart a ON a.ID = r.Kistenart_ID");
+            // where to get another box like it (template, v10)
+            if schema.has_col(super::fachraster::KINDS, "Lieferant_ID") {
+                cols.push_str(", a.Bestellnr AS bezug_bestellnr, a.Produkttyp AS bezug_produkttyp, a.Url AS bezug_url, a.Preis AS bezug_preis, l.Bezeichnung AS bezug_lieferant");
+                join.push_str(" LEFT JOIN adr l ON l.ID = a.Lieferant_ID");
+            }
         }
     }
     db.query(
@@ -390,40 +401,10 @@ pub async fn generic_get(db: &Db, table: &str, id: i64) -> Result<Row> {
 }
 
 pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, mut data: Data) -> Result<i64> {
-    let required = check_generic(table)?;
-    if table == "adr" {
-        // Logins and bank details stay EleLa's business: never set or cleared from here.
-        data.retain(|k, _| !SECRET_COLUMNS.contains(&k.as_str()));
-    }
-    // Names are stored trimmed ("Reichelt " and "Reichelt" are the same entry).
-    if let Some(v) = data.get_mut(required) {
-        if let Some(s) = v.to_text() {
-            *v = Value::Text(s.trim().to_string());
-        }
-        if v.to_text().unwrap_or_default().is_empty() {
-            return Err(invalid("Bezeichnung darf nicht leer sein"));
-        }
-    } else if id.is_none() {
-        return Err(invalid("Bezeichnung fehlt"));
-    }
+    let required = prepare_generic(table, id, &mut data)?;
     let mut tx = db.begin(&actor.user).await?;
-    if let Some(col) = data.iter().find_map(|(k, v)| too_long(&tx.schema, table, k, v)) {
-        return Err(invalid(format!("Feld {}: höchstens {} Zeichen", col.0, col.1)));
-    }
-    check_unique_name(&mut tx, table, required, id, &data).await?;
-    check_parent(&mut tx, table, id, &mut data).await?;
-    if table == "elager_drucker" {
-        super::printers::check_usage(&mut tx, id, &mut data).await?;
-        super::printers::check_feed(&mut data)?;
-    }
     let saved = async {
-        let id = match id {
-            Some(id) => {
-                crud::update(&mut tx, table, id, &data).await?;
-                id
-            }
-            None => crud::insert(&mut tx, table, &data).await?,
-        };
+        let id = generic_save_tx(&mut tx, table, id, &mut data).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -440,6 +421,55 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
             }
         }
         false => e,
+    })
+}
+
+/// Checks before a generic save that need no database: the table may be
+/// edited here, secret address columns are dropped, the name is trimmed and
+/// not empty (present for a new row). Returns the name column.
+pub fn prepare_generic(table: &str, id: Option<i64>, data: &mut Data) -> Result<&'static str> {
+    let required = check_generic(table)?;
+    if table == "adr" {
+        // Logins and bank details stay EleLa's business: never set or cleared from here.
+        data.retain(|k, _| !SECRET_COLUMNS.contains(&k.as_str()));
+    }
+    // Names are stored trimmed ("Reichelt " and "Reichelt" are the same entry).
+    if let Some(v) = data.get_mut(required) {
+        if let Some(s) = v.to_text() {
+            *v = Value::Text(s.trim().to_string());
+        }
+        if v.to_text().unwrap_or_default().is_empty() {
+            return Err(invalid("Bezeichnung darf nicht leer sein"));
+        }
+    } else if id.is_none() {
+        return Err(invalid("Bezeichnung fehlt"));
+    }
+    Ok(required)
+}
+
+/// The checks and the write of [`generic_save`] inside a transaction the caller
+/// commits (`fachraster::save` stores a box with its template in one go), after
+/// [`prepare_generic`].
+pub async fn generic_save_tx(tx: &mut crate::db::Tx, table: &str, id: Option<i64>, data: &mut Data) -> Result<i64> {
+    let required = check_generic(table)?;
+    if let Some(col) = data.iter().find_map(|(k, v)| too_long(&tx.schema, table, k, v)) {
+        return Err(invalid(format!("Feld {}: höchstens {} Zeichen", col.0, col.1)));
+    }
+    check_unique_name(tx, table, required, id, data).await?;
+    check_parent(tx, table, id, data).await?;
+    if table == super::fachraster::KINDS {
+        super::fachraster::check_template(tx, id, data).await?;
+    }
+    if table == "elager_drucker" {
+        super::printers::check_usage(tx, id, data).await?;
+        super::printers::check_feed(data)?;
+    }
+    Ok(match id {
+        Some(id) => {
+            crud::update(tx, table, id, data).await?;
+            id
+        }
+        None => crud::insert(tx, table, data).await?,
     })
 }
 
@@ -593,6 +623,7 @@ fn references(table: &str) -> &'static [Ref] {
             ("projekteinzel", "Adr_ID", "", "Einzelgerät", "Einzelgeräte"),
             ("projekteinzel", "AdrK_ID", "", "Einzelgerät (Kontakt)", "Einzelgeräte (Kontakt)"),
             ("foto", "ID_ID", "LOWER(Tabelle) = 'adr'", "Foto", "Fotos"),
+            ("elager_kistenart", "Lieferant_ID", "", "Kistenvorlage (als Lieferant)", "Kistenvorlagen (als Lieferant)"),
         ],
         "tree_typ" => &[
             ("bauteil", "tree_typ_ID", "", "Bauteil", "Bauteile"),

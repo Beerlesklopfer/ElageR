@@ -26,6 +26,27 @@ pub const MAX_SIDE: u32 = 100;
 /// Columns × rows of a box, from the bare "C x R" in `Groesse` (as
 /// `frontend/src/lib/boxsize.js`: no decimals, no third dimension, no unit).
 pub fn grid_of(groesse: &str) -> Option<(u32, u32)> {
+    grid_match(groesse).map(|(_, _, cols, rows)| (cols, rows))
+}
+
+/// `groesse` with its grid set to `cols` × `rows`: the "C x R" found by
+/// [`grid_of`] replaced, else put in front ("4x3 Fächer, 230x420 mm").
+pub fn with_grid(groesse: &str, cols: u32, rows: u32) -> String {
+    let grid = format!("{cols}x{rows}");
+    match grid_match(groesse) {
+        Some((a, b, ..)) => {
+            let c: Vec<char> = groesse.chars().collect();
+            format!("{}{grid}{}", c[..a].iter().collect::<String>(), c[b..].iter().collect::<String>())
+        }
+        None if groesse.trim().is_empty() => grid,
+        // a text starting with the measures gets a comma, as boxsize.js writes it
+        None if groesse.trim_start().starts_with(|c: char| c.is_ascii_digit()) => format!("{grid}, {}", groesse.trim()),
+        None => format!("{grid} {}", groesse.trim()),
+    }
+}
+
+/// Char range and values of the grid "C x R" in `groesse` (see [`grid_of`]).
+fn grid_match(groesse: &str) -> Option<(usize, usize, u32, u32)> {
     let c: Vec<char> = groesse.chars().collect();
     let is_x = |ch: char| matches!(ch, 'x' | 'X' | '×' | '*');
     let digits = |mut i: usize| {
@@ -77,7 +98,7 @@ pub fn grid_of(groesse: &str) -> Option<(u32, u32)> {
         let cols: u32 = c[a0..a1].iter().collect::<String>().parse().ok()?;
         let rows: u32 = c[b0..b1].iter().collect::<String>().parse().ok()?;
         // the browser draws up to 20 × 40; larger numbers are no compartment grid
-        return (cols > 0 && rows > 0 && cols <= MAX_SIDE && rows <= MAX_SIDE).then_some((cols, rows));
+        return (cols > 0 && rows > 0 && cols <= MAX_SIDE && rows <= MAX_SIDE).then_some((a0, b1, cols, rows));
     }
     None
 }
@@ -293,6 +314,10 @@ pub async fn check_place(tx: &mut Tx, kiste_id: i64, lagernr: Option<&str>) -> R
 /// Input of [`save`]: the texts as stored ("44-46", "3-4 11-13", "15 16"); an
 /// empty text clears that part, a missing one keeps it as stored. The box's
 /// kind (`elager_kistenart`, extension v7): missing keeps it, null clears it.
+/// A template with a grid is copied to the box when it changes, or again with
+/// `apply_template`. `kiste`: fields of the box itself (as for `/t/kiste`),
+/// saved in the same transaction, so a refused template leaves them unsaved
+/// and the other way round.
 #[derive(Debug, Default, Deserialize)]
 pub struct LayoutInput {
     pub gesperrt: Option<String>,
@@ -300,6 +325,10 @@ pub struct LayoutInput {
     pub geteilt: Option<String>,
     #[serde(default, deserialize_with = "present")]
     pub kistenart_id: Option<Option<i64>>,
+    #[serde(default)]
+    pub apply_template: bool,
+    #[serde(default)]
+    pub kiste: Option<serde_json::Value>,
 }
 
 /// A field given (also as null) is `Some`, a missing one `None`.
@@ -320,19 +349,113 @@ async fn kind_of(tx: &mut Tx, input: &LayoutInput, stored: Option<&Row>) -> Resu
     };
     if input.kistenart_id.is_some_and(|k| k.is_some_and(|k| k > 0)) {
         if !tx.schema.has_col(TABLE, "Kistenart_ID") || !tx.schema.has_table(KINDS) {
-            return Err(invalid("Kistenarten gibt es erst mit der ElageR-Erweiterung v7 (Server neu starten)"));
+            return Err(invalid("Kistenvorlagen gibt es erst mit der ElageR-Erweiterung v7 (Server neu starten)"));
         }
         let k = kind.unwrap_or(0);
         // share-locked: the kind cannot be deleted under the reference
         if crud::lock_ref(tx, KINDS, k).await?.is_none() {
-            return Err(not_found(format!("Kistenart #{k} nicht gefunden")));
+            return Err(not_found(format!("Kistenvorlage #{k} nicht gefunden")));
         }
     }
     Ok(kind)
 }
 
-/// Kinds of boxes (extension v7): compartments and inner size of the lid.
+/// Box templates (extension v7, "Kistenart"): compartments and inner size of
+/// the lid; from v10 also the whole grid and where to get the box.
 pub const KINDS: &str = "elager_kistenart";
+
+/// A template assigned in [`save`] that brings a grid along.
+struct TemplateGrid {
+    cols: u32,
+    rows: u32,
+    row: Row,
+}
+
+/// The template named in `input` if it has a grid (Spalten × Zeilen).
+/// Only when the template changes (`stored`: the box's current one) or
+/// `apply_template` asks for it again. Share-locked: it cannot change under the copy.
+async fn template_grid(tx: &mut Tx, input: &LayoutInput, stored: Option<i64>) -> Result<Option<TemplateGrid>> {
+    let Some(Some(k)) = input.kistenart_id else { return Ok(None) };
+    if k <= 0 || !tx.schema.has_table(KINDS) || (stored == Some(k) && !input.apply_template) {
+        return Ok(None);
+    }
+    let Some(row) = crud::lock_ref(tx, KINDS, k).await? else { return Ok(None) };
+    let side = |c: &str| row.int(c).filter(|n| *n > 0 && *n <= MAX_SIDE as i64).map(|n| n as u32);
+    Ok(match (side("spalten"), side("zeilen")) {
+        (Some(cols), Some(rows)) => Some(TemplateGrid { cols, rows, row }),
+        _ => None,
+    })
+}
+
+/// Checks a template before it is saved (generic table editor): Spalten and
+/// Zeilen 1–[`MAX_SIDE`], a layout only with a grid and fitting it (stored
+/// canonical), the supplier an existing address, the price not negative.
+/// Parts not given are taken as stored.
+pub async fn check_template(tx: &mut Tx, id: Option<i64>, data: &mut crud::Data) -> Result<()> {
+    let stored = match id {
+        Some(i) => crud::get_tx(tx, KINDS, i).await?,
+        None => None,
+    };
+    let num = |k: &str, data: &crud::Data| -> Result<Option<i64>> {
+        match data.get(k) {
+            Some(Value::Null | Value::NullOf(_)) => Ok(None),
+            Some(v) => super::parts::whole(v).map(Some).ok_or_else(|| invalid(format!("{k}: eine ganze Zahl angeben"))),
+            None => Ok(stored.as_ref().and_then(|r| r.int(k))),
+        }
+    };
+    let (cols, rows) = (num("spalten", data)?, num("zeilen", data)?);
+    for (k, n) in [("spalten", cols), ("zeilen", rows)] {
+        if let Some(n) = n {
+            if n < 1 || n > MAX_SIDE as i64 {
+                return Err(invalid(format!("{}: 1 bis {MAX_SIDE}", if k == "spalten" { "Spalten" } else { "Zeilen" })));
+            }
+            data.insert(k.into(), Value::Int(n));
+        }
+    }
+    let text = |k: &str, data: &crud::Data| match data.get(k) {
+        Some(v) => v.to_text(),
+        None => stored.as_ref().and_then(|r| r.text(k)),
+    };
+    let layout_given = ["gesperrt", "verbunden", "geteilt"].iter().any(|k| data.contains_key(*k));
+    if layout_given || data.contains_key("spalten") || data.contains_key("zeilen") {
+        let l = Layout::parse(text("gesperrt", data).as_deref(), text("verbunden", data).as_deref(), text("geteilt", data).as_deref())?;
+        if !l.is_empty() {
+            let (Some(c), Some(r)) = (cols, rows) else {
+                return Err(invalid("Ein Raster mit gesperrten, verbundenen oder geteilten Fächern braucht Spalten und Zeilen"));
+            };
+            l.check(c as u32, r as u32)?;
+        }
+        if layout_given {
+            let t = |s: String| if s.is_empty() { Value::Null } else { Value::Text(s) };
+            data.insert("gesperrt".into(), t(l.gesperrt_text()));
+            data.insert("verbunden".into(), t(l.verbunden_text()));
+            data.insert("geteilt".into(), t(l.geteilt_text()));
+        }
+    }
+    match data.get("lieferant_id") {
+        None | Some(Value::Null | Value::NullOf(_)) => {}
+        Some(v) => {
+            let a = super::parts::whole(v).ok_or_else(|| invalid("Lieferant: eine Adressnummer angeben"))?;
+            // unchanged: kept even if the address is gone meanwhile (EleLa has no FK)
+            let same = stored.as_ref().and_then(|r| r.int("lieferant_id")) == Some(a);
+            if same {
+                data.shift_remove("lieferant_id");
+            } else if a <= 0 {
+                data.insert("lieferant_id".into(), tx.schema.coerce(KINDS, "lieferant_id", Value::Null));
+            } else if crud::lock_ref(tx, "adr", a).await?.is_none() {
+                return Err(not_found(format!("Adresse #{a} nicht gefunden")));
+            } else {
+                data.insert("lieferant_id".into(), Value::Int(a));
+            }
+        }
+    }
+    if let Some(p) = data.get("preis").and_then(Value::as_f64) {
+        if p < 0.0 || !p.is_finite() {
+            return Err(invalid("Preis darf nicht negativ sein"));
+        }
+    }
+    Ok(())
+}
 
 /// Sets the blocked, joined and split compartments of box `kiste_id` (the
 /// parts given replace the stored ones; all empty removes the row). The box must have a grid in Groesse; no
@@ -341,26 +464,98 @@ pub async fn save(db: &Db, actor: &Actor, kiste_id: i64, input: &LayoutInput) ->
     if !db.schema().await.has_table(TABLE) {
         return Err(invalid(format!("Die Tabelle {TABLE} fehlt (ElageR-Erweiterung v6 nicht installiert)")));
     }
+    let mut box_data = match &input.kiste {
+        Some(v) => {
+            let mut d = crud::data_from_json(v)?;
+            super::misc::prepare_generic("kiste", Some(kiste_id), &mut d)?;
+            Some(d)
+        }
+        None => None,
+    };
     let mut tx = db.begin(&actor.user).await?;
     // exclusive: no storage place is created in the box while its layout changes
-    let k = crud::lock_row(&mut tx, "kiste", kiste_id).await?.ok_or_else(|| not_found(format!("Kiste #{kiste_id} nicht gefunden")))?;
+    let mut k = crud::lock_row(&mut tx, "kiste", kiste_id).await?.ok_or_else(|| not_found(format!("Kiste #{kiste_id} nicht gefunden")))?;
+    // the grid before this save: the box fields given may already carry the template's
+    let before = k.text("groesse");
+    if let Some(d) = box_data.as_mut() {
+        super::misc::generic_save_tx(&mut tx, "kiste", Some(kiste_id), d).await?;
+        k = crud::get_tx(&mut tx, "kiste", kiste_id).await?.ok_or_else(|| not_found(format!("Kiste #{kiste_id} nicht gefunden")))?;
+    }
     let guid = k.text("idguid");
     let rows = crud::lock_where(&mut tx, TABLE, "Kiste_ID = ?", &[Value::Int(kiste_id)]).await?;
     // parts not given stay as stored
     let stored = own(&rows, &guid);
-    let part = |given: &Option<String>, col: &str| given.clone().or_else(|| stored.and_then(|r| r.text(col)));
+    // a template with a grid newly assigned: the box takes its grid and layout
+    // (the parts given still win)
+    let stored_kind = stored.and_then(|r| r.int("kistenart_id"));
+    let tpl = template_grid(&mut tx, input, stored_kind).await?;
+    let groesse = match &tpl {
+        Some(t) => Some(with_grid(&k.text("groesse").unwrap_or_default(), t.cols, t.rows)),
+        None => k.text("groesse"),
+    };
+    let part = |given: &Option<String>, col: &str| match &tpl {
+        Some(t) => given.clone().or_else(|| Some(t.row.text(col).unwrap_or_default())),
+        None => given.clone().or_else(|| stored.and_then(|r| r.text(col))),
+    };
     let l = Layout::parse(
         part(&input.gesperrt, "gesperrt").as_deref(),
         part(&input.verbunden, "verbunden").as_deref(),
         part(&input.geteilt, "geteilt").as_deref(),
     )?;
-    if !l.is_empty() {
-        let Some((cols, nrows)) = k.text("groesse").as_deref().and_then(grid_of) else {
+    if let Some(t) = &tpl {
+        // no storage place may be left outside the template's grid
+        let places = tx
+            .query(
+                "SELECT k.Lagernr, b.Bezeichnung AS bauteil FROM bauteilkiste k LEFT JOIN bauteil b ON b.ID = k.Bauteil_ID WHERE k.Kiste_ID = ?",
+                &[Value::Int(kiste_id)],
+            )
+            .await?;
+        // other columns renumber the compartments: numbered places would end up
+        // somewhere else in the box
+        let old_cols = before.as_deref().and_then(grid_of).map(|(c, _)| c);
+        if old_cols.is_some_and(|c| c != t.cols) {
+            if let Some(p) = places.iter().find(|p| p.text("lagernr").is_some_and(|f| fach_nr(&f).is_some())) {
+                let what = p.text("bauteil").unwrap_or_else(|| "ein Lagerplatz".into());
+                return Err(conflict(format!(
+                    "Die Vorlage hat {} statt {} Spalten, die Fachnummern lägen dann an anderer Stelle (z. B. {what} in Fach {}): zuerst umlagern",
+                    t.cols,
+                    old_cols.unwrap_or(0),
+                    p.text("lagernr").unwrap_or_default().trim()
+                )));
+            }
+        }
+        for p in &places {
+            let Some(f) = p.text("lagernr") else { continue };
+            if fach_nr(&f).is_some_and(|(nr, _)| nr > t.cols * t.rows) {
+                let what = p.text("bauteil").unwrap_or_else(|| "ein Lagerplatz".into());
+                return Err(conflict(format!(
+                    "Fach {} gibt es in der Vorlage ({} × {} Fächer) nicht, liegt dort aber schon: {what}",
+                    f.trim(),
+                    t.cols,
+                    t.rows
+                )));
+            }
+        }
+        if groesse != k.text("groesse") {
+            let g = groesse.clone().unwrap_or_default();
+            if let Some((_, max)) = super::misc::too_long(&tx.schema, "kiste", "groesse", &Value::Text(g.clone())) {
+                return Err(invalid(format!("Größe mit dem Raster der Vorlage zu lang ({} Zeichen, höchstens {max})", g.chars().count())));
+            }
+            let mut d = crud::Data::new();
+            d.insert("groesse".into(), Value::Text(g));
+            crud::update(&mut tx, "kiste", kiste_id, &d).await?;
+        }
+    }
+    // with a template copied also an empty layout is checked (a place "15v" in
+    // a compartment no longer split)
+    if !l.is_empty() || tpl.is_some() {
+        let Some((cols, nrows)) = groesse.as_deref().and_then(grid_of) else {
             return Err(invalid("Die Kiste hat kein Fachraster: zuerst in der Größe Spalten × Reihen angeben, z. B. „8x6“"));
         };
         if let Err(e) = l.check(cols, nrows) {
             // the hint only when the parts given alone would fit: then the stored rest is the cause
-            let kept = [&input.gesperrt, &input.verbunden, &input.geteilt].iter().any(|p| p.is_none())
+            let kept = tpl.is_none()
+                && [&input.gesperrt, &input.verbunden, &input.geteilt].iter().any(|p| p.is_none())
                 && stored.is_some()
                 && Layout::parse(input.gesperrt.as_deref(), input.verbunden.as_deref(), input.geteilt.as_deref()).is_ok_and(|g| g.check(cols, nrows).is_ok());
             return Err(if kept { invalid(format!("{e} (gespeichertes Raster passt nicht mehr zur Größe: den Teil neu angeben oder mit leerem Text löschen)")) } else { e });
@@ -440,6 +635,129 @@ mod tests {
         assert_eq!(grid_of("8x6 Möbelgriff"), None);
         assert_eq!(grid_of("8x6 m_"), Some((8, 6)));
         assert_eq!(grid_of("70000x70000"), None);
+    }
+
+    #[test]
+    fn grid_set_in_size_text() {
+        assert_eq!(with_grid("", 4, 3), "4x3");
+        assert_eq!(with_grid("Fächer", 4, 3), "4x3 Fächer");
+        assert_eq!(with_grid("8x6 Fächer, 300x525 mm", 4, 3), "4x3 Fächer, 300x525 mm");
+        assert_eq!(with_grid("300x525 mm", 4, 3), "4x3, 300x525 mm");
+        assert_eq!(grid_of(&with_grid("300x525 mm", 4, 3)), Some((4, 3)));
+        assert_eq!(with_grid("Fächer 2 × 4 grün", 5, 10), "Fächer 5x10 grün");
+    }
+
+    /// A template carries its grid and procurement, checked on save; assigned
+    /// to a box it sets the box's grid and layout, refused over stock.
+    #[tokio::test]
+    async fn template_grid_copied_to_box() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("test");
+        let save_t = |id: Option<i64>, v: serde_json::Value| {
+            let (db, actor) = (db.clone(), actor.clone());
+            async move { super::super::misc::generic_save(&db, &actor, KINDS, id, crud::data_from_json(&v).unwrap()).await }
+        };
+        let adr = super::super::misc::generic_save(&db, &actor, "adr", None, crud::data_from_json(&serde_json::json!({"bezeichnung": "Reichelt"})).unwrap()).await.unwrap();
+        let tpl = save_t(
+            None,
+            serde_json::json!({"bezeichnung": "Grüne Kiste", "spalten": 4, "zeilen": 3, "gesperrt": "2", "verbunden": "3-4 5-6 7-8 9-12", "geteilt": "1",
+                "lieferant_id": adr, "produkttyp": "ProfiBox 4x3", "bestellnr": "SK 4x3", "url": "https://example.org/sk", "preis": 4.5}),
+        )
+        .await
+        .unwrap();
+        let row = crud::get(&db, KINDS, tpl).await.unwrap().unwrap();
+        assert_eq!((row.text("verbunden").as_deref(), row.int("lieferant_id")), (Some("3-4 5-6 7-8 9-12"), Some(adr)));
+        assert_eq!(row.text("produkttyp").as_deref(), Some("ProfiBox 4x3"));
+        // checked: a layout that does not fit, none without a grid, an unknown supplier, a negative price
+        for (v, msg) in [
+            (serde_json::json!({"gesperrt": "13"}), "gibt es nicht"),
+            (serde_json::json!({"spalten": null}), "Spalten und Zeilen"),
+            (serde_json::json!({"zeilen": 0}), "Zeilen"),
+            (serde_json::json!({"lieferant_id": 9999}), "9999"),
+            (serde_json::json!({"preis": -1}), "negativ"),
+        ] {
+            let e = save_t(Some(tpl), v.clone()).await.unwrap_err().to_string();
+            assert!(e.contains(msg), "{v}: {e}");
+        }
+        // the supplier cannot be deleted while a template names it
+        let e = super::super::misc::generic_delete(&db, &actor, "adr", adr).await.unwrap_err().to_string();
+        assert!(e.contains("Kistenvorlage"), "{e}");
+        let kinds = super::super::misc::box_kinds(&db).await.unwrap();
+        assert_eq!(kinds[0].text("lieferant").as_deref(), Some("Reichelt"));
+
+        // a new box from the template: grid into Groesse, layout copied
+        let k = super::super::misc::generic_save(&db, &actor, "kiste", None, crud::data_from_json(&serde_json::json!({"bezeichnung": "D-Sub", "groesse": "Fächer, 230x420 mm"})).unwrap()).await.unwrap();
+        let l = save(&db, &actor, k, &LayoutInput { kistenart_id: Some(Some(tpl)), ..Default::default() }).await.unwrap();
+        assert_eq!((l.gesperrt_text().as_str(), l.verbunden_text().as_str(), l.geteilt_text().as_str()), ("2", "3-4 5-6 7-8 9-12", "1"));
+        let kiste = crud::get(&db, "kiste", k).await.unwrap().unwrap();
+        assert_eq!(kiste.text("groesse").as_deref(), Some("4x3 Fächer, 230x420 mm"));
+        let bx = super::super::misc::boxes(&db).await.unwrap();
+        let r = bx.iter().find(|r| r.int("id") == Some(k)).unwrap();
+        assert_eq!((r.text("bezug_lieferant").as_deref(), r.text("bezug_bestellnr").as_deref()), (Some("Reichelt"), Some("SK 4x3")));
+
+        // a box with stock where the template has none: refused, nothing changes
+        let k2 = super::super::misc::generic_save(&db, &actor, "kiste", None, crud::data_from_json(&serde_json::json!({"bezeichnung": "Alt", "groesse": "4x6"})).unwrap()).await.unwrap();
+        let mut tx = db.begin("test").await.unwrap();
+        let typ = crud::insert(&mut tx, "tree_typ", &crate::data! {"bezeichnung" => "Stecker"}).await.unwrap();
+        let b = crud::insert(&mut tx, "bauteil", &crate::data! {"bezeichnung" => "D-Sub 9", "tree_typ_id" => typ}).await.unwrap();
+        let v = crud::insert(&mut tx, "bauteilvariante", &crate::data! {"bauteil_id" => b, "smd" => 0, "status" => 0}).await.unwrap();
+        crud::insert(&mut tx, "bauteilkiste", &crate::data! {"kiste_id" => k2, "bauteil_id" => b, "bauteilvariante_id" => v, "lagernr" => "20"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let e = save(&db, &actor, k2, &LayoutInput { kistenart_id: Some(Some(tpl)), ..Default::default() }).await.unwrap_err().to_string();
+        assert!(e.contains("Fach 20"), "{e}");
+        assert_eq!(crud::get(&db, "kiste", k2).await.unwrap().unwrap().text("groesse").as_deref(), Some("4x6"));
+        // stock in a compartment the template blocks: refused as well
+        let mut tx = db.begin("test").await.unwrap();
+        tx.execute("UPDATE bauteilkiste SET Lagernr = '02' WHERE Kiste_ID = ?", &[Value::Int(k2)]).await.unwrap();
+        tx.commit().await.unwrap();
+        let e = save(&db, &actor, k2, &LayoutInput { kistenart_id: Some(Some(tpl)), ..Default::default() }).await.unwrap_err().to_string();
+        assert!(e.contains("gesperrt"), "{e}");
+        assert_eq!(crud::get(&db, "kiste", k2).await.unwrap().unwrap().text("groesse").as_deref(), Some("4x6"));
+        // parts given win over the template's
+        let mut tx = db.begin("test").await.unwrap();
+        tx.execute("DELETE FROM bauteilkiste WHERE Kiste_ID = ?", &[Value::Int(k2)]).await.unwrap();
+        tx.commit().await.unwrap();
+        let l = save(&db, &actor, k2, &LayoutInput { kistenart_id: Some(Some(tpl)), gesperrt: Some(String::new()), ..Default::default() }).await.unwrap();
+        assert_eq!((l.gesperrt_text().as_str(), l.geteilt_text().as_str()), ("", "1"));
+
+        // the box's own template again changes nothing (an own change stays) …
+        save(&db, &actor, k, &LayoutInput { verbunden: Some("3-4".into()), ..Default::default() }).await.unwrap();
+        let l = save(&db, &actor, k, &LayoutInput { kistenart_id: Some(Some(tpl)), gesperrt: Some("2".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(l.verbunden_text(), "3-4");
+        // … unless asked to apply it again
+        let l = save(&db, &actor, k, &LayoutInput { kistenart_id: Some(Some(tpl)), apply_template: true, ..Default::default() }).await.unwrap();
+        assert_eq!(l.verbunden_text(), "3-4 5-6 7-8 9-12");
+
+        // box fields and template in one transaction: a refused name keeps the template off
+        let k3 = super::super::misc::generic_save(&db, &actor, "kiste", None, crud::data_from_json(&serde_json::json!({"bezeichnung": "Neu", "groesse": "Fächer"})).unwrap()).await.unwrap();
+        let input = LayoutInput { kistenart_id: Some(Some(tpl)), kiste: Some(serde_json::json!({"bezeichnung": "D-Sub"})), ..Default::default() };
+        let e = save(&db, &actor, k3, &input).await.unwrap_err().to_string();
+        assert!(e.contains("existiert bereits"), "{e}");
+        assert_eq!(crud::get(&db, "kiste", k3).await.unwrap().unwrap().text("groesse").as_deref(), Some("Fächer"));
+        let input = LayoutInput { kistenart_id: Some(Some(tpl)), kiste: Some(serde_json::json!({"bezeichnung": "D-Sub 2", "lagerort": "Regal"})), ..Default::default() };
+        save(&db, &actor, k3, &input).await.unwrap();
+        let r = crud::get(&db, "kiste", k3).await.unwrap().unwrap();
+        assert_eq!((r.text("bezeichnung").as_deref(), r.text("groesse").as_deref()), (Some("D-Sub 2"), Some("4x3 Fächer")));
+
+        // other columns with numbered stock: refused (the numbers would move)
+        let k4 = super::super::misc::generic_save(&db, &actor, "kiste", None, crud::data_from_json(&serde_json::json!({"bezeichnung": "Breit", "groesse": "6x2"})).unwrap()).await.unwrap();
+        let mut tx = db.begin("test").await.unwrap();
+        crud::insert(&mut tx, "bauteilkiste", &crate::data! {"kiste_id" => k4, "bauteil_id" => b, "bauteilvariante_id" => v, "lagernr" => "07"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let e = save(&db, &actor, k4, &LayoutInput { kistenart_id: Some(Some(tpl)), ..Default::default() }).await.unwrap_err().to_string();
+        assert!(e.contains("Spalten"), "{e}");
+        // also when the box fields already bring the template's grid (as the browser sends them)
+        let input = LayoutInput { kistenart_id: Some(Some(tpl)), kiste: Some(serde_json::json!({"groesse": "4x3"})), ..Default::default() };
+        let e = save(&db, &actor, k4, &input).await.unwrap_err().to_string();
+        assert!(e.contains("Spalten"), "{e}");
+        // a half place in a template compartment that is not split: refused
+        let plain = save_t(None, serde_json::json!({"bezeichnung": "Schlicht", "spalten": 6, "zeilen": 2})).await.unwrap();
+        let mut tx = db.begin("test").await.unwrap();
+        tx.execute("UPDATE bauteilkiste SET Lagernr = '07v' WHERE Kiste_ID = ?", &[Value::Int(k4)]).await.unwrap();
+        tx.commit().await.unwrap();
+        let e = save(&db, &actor, k4, &LayoutInput { kistenart_id: Some(Some(plain)), ..Default::default() }).await.unwrap_err().to_string();
+        assert!(e.contains("nicht vorne/hinten geteilt"), "{e}");
     }
 
     #[test]
