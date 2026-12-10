@@ -69,6 +69,8 @@
   $effect(() => { loadBoxes(); if (!lookups.boxes.length) loadLookups().catch(() => {}); });
   $effect(() => { sel; loadContents(); });
   const refresh = () => { loadBoxes(); loadContents(); };
+  // stock changed elsewhere (e.g. put away from the AI chat of the camera window)
+  $effect(() => { const on = () => refresh(); window.addEventListener('elager:stock', on); return () => window.removeEventListener('elager:stock', on); });
 
   const shown = $derived(
     filter.trim()

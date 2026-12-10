@@ -4,6 +4,7 @@
   // Camera popup (header button): which cameras of this workstation the AI may look through.
   import { untrack } from 'svelte';
   import Modal from './Modal.svelte';
+  import AiChat from './AiChat.svelte';
   import { t } from '../lib/i18n.svelte.js';
   import { session, saveSession } from '../lib/session.svelte.js';
   import { camera, askPermission, refreshDevices, toggleCamera, cameraStream, held, holdPictures, releasePictures, setEnhance } from '../lib/camera.svelte.js';
@@ -55,7 +56,7 @@
   </filter>
 </svg>
 
-<Modal bind:open title={t('camera.title')} width={560} passive>
+<Modal bind:open title={t('camera.title')} width={640} passive>
 {#if open}
   {#if !camera.supported}<span class="hint">{t('camera.unsupported')}</span>
   {:else if !camera.secure}<span class="hint">{t('camera.insecure')}</span>
@@ -97,6 +98,7 @@
       <span class="hint" class:copper={askState.state === 'taken'} role="status">{askHint}</span>
     {/if}
   {/if}
+  <AiChat />
 {/if}
 </Modal>
 

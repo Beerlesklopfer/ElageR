@@ -630,6 +630,29 @@ impl Session {
     }
 }
 
+/// Tools for ElageR's own AI chat, as OpenAI function definitions (read-only ones only).
+pub fn chat_tools(names: &[&str]) -> Vec<J> {
+    tools()
+        .into_iter()
+        .filter(|t| t.read_only && names.contains(&t.name))
+        .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": (t.schema)()}}))
+        .collect()
+}
+
+/// Runs a read-only tool for ElageR's own AI chat (refuses any other).
+pub async fn call_readonly(st: &Shared, name: &str, args: &J) -> Result<J> {
+    let sess = Session { readonly: true, ai_user: None, user: None };
+    if !tools().iter().any(|t| t.name == name && t.read_only) {
+        return Err(anyhow!("Werkzeug {name} ist nicht nur lesend"));
+    }
+    let mut v = call_tool(st, &sess, name, args).await?;
+    // pictures (label previews) are not passed on
+    if let Some(o) = v.as_object_mut() {
+        o.remove(IMAGES);
+    }
+    Ok(v)
+}
+
 async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> {
     let tool = tools().into_iter().find(|t| t.name == name).ok_or_else(|| anyhow!("Unbekanntes Werkzeug: {name}"))?;
     if !tool.read_only && sess.readonly(st) {

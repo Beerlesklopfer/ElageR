@@ -27,7 +27,7 @@ const MAX_HANDSHAKES: usize = 256;
 /// client holding connections open cannot lock the others out.
 const MAX_HANDSHAKES_PER_IP: usize = 8;
 
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
