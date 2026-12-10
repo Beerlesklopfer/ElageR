@@ -85,8 +85,11 @@
   // it lies across, 25 mm long. Follows the medium until a length is saved.
   let boxAuto = $state(false);
   const boxLength = () => (geo && !geo.length && (geo.dots * 25.4) / geo.dpi >= 55 ? 25 : 55);
+  // keyed on the tape's width and die-cut length: a status query gives a new area
+  // object for the same medium and must not reset a length typed meanwhile
+  const geoKey = $derived(geo ? `${geo.dots}/${geo.length ?? ''}/${geo.dpi}` : '');
   $effect(() => {
-    if (boxAuto && geo) untrack(() => (lengthMm = boxLength()));
+    if (boxAuto && geoKey) untrack(() => (lengthMm = boxLength()));
   });
 
   // fresh state each time the window opens
@@ -128,6 +131,8 @@
         fh = label?.hoehe ?? 12;
         outline = label?.umriss != null ? !!label.umriss : true;
       } else {
+        // a box label saved with the former default 25 mm follows the medium too
+        if (kind === 'kiste' && label?.hoehe === 25) label = { ...label, hoehe: null };
         lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 30 : kind === 'kiste' ? boxLength() : 25);
         boxAuto = kind === 'kiste' && label?.hoehe == null;
         // on a sheet: the lid of the box's kind, else the server's defaults (the
@@ -314,7 +319,7 @@
           drucker_id: keptPrinter(),
           medium_id: mediumId,
           umriss: outline,
-          ...(fach ? { breite: mmIn(fw, null), hoehe: mmIn(fh, null) } : { hoehe: geo.length ? null : Math.round(mm(along, geo.dpi)) }),
+          ...(fach ? { breite: mmIn(fw, null), hoehe: mmIn(fh, null) } : { hoehe: geo.length || (boxAuto && kind === 'kiste') ? null : Math.round(mm(along, geo.dpi)) }),
         });
       }
       toast(r.meldung);
@@ -405,7 +410,7 @@
         </div>
         {#if kind === 'inhalt'}<p class="muted small">{v.lid ? t('print.lid_of_kind') : t('print.lid_none')}</p>{/if}
       {:else if geo && !geo.length}
-        <label>{t('print.length')}<input type="number" min="13" max="300" step="1" bind:value={lengthMm} /></label>
+        <label>{t('print.length')}<input type="number" min="13" max="300" step="1" bind:value={lengthMm} oninput={() => (boxAuto = false)} /></label>
       {/if}
       {#if geo && !fach && !pt && !sheet}
         <label>{t('print.orientation')}
