@@ -18,11 +18,12 @@ import 'tinymce/skins/ui/oxide/skin.js';
 import 'tinymce/skins/ui/oxide/skin.shadowdom.js';
 import 'tinymce/skins/ui/oxide/content.js';
 import 'tinymce/skins/content/default/content.js';
-import { htmlToMarkdown, ownImage, safeUrl } from './wikiMarkdown.js';
+import { hasBlankRuns, htmlToMarkdown, LITERAL, ownImage, safeUrl } from './wikiMarkdown.js';
 
-export { htmlToMarkdown };
+export { hasBlankRuns, htmlToMarkdown };
 
-// A few German texts of TinyMCE's own UI (the language packs are a separate download).
+// A few German texts of TinyMCE's own UI (the language packs are a separate download;
+// in the other languages of ElageR TinyMCE's own texts stay English).
 const DE = {
   Undo: 'Rückgängig',
   Redo: 'Wiederholen',
@@ -61,7 +62,7 @@ tinymce.addI18n('de', DE);
 // Exactly what the Markdown of the server can hold (plus the attributes of wiki links).
 const WIKI_ATTRS = 'class|data-wiki|data-target|data-label|data-new|data-shown';
 const VALID_ELEMENTS = [
-  'p', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong/b', 'em/i', 's', 'del', 'strike', 'code', 'pre[class]', 'blockquote', 'hr',
+  'p', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong/b', 'em/i', 's', 'del', 'strike', 'code[class]', 'pre[class]', 'blockquote', 'hr',
   'ul', 'ol[start]', 'li', 'input[type|checked]',
   `a[href|title|${WIKI_ATTRS}]`, `span[${WIKI_ATTRS}]`,
   'table', 'thead', 'tbody', 'tr', 'th[style|align]', 'td[style|align]',
@@ -83,10 +84,18 @@ const CONTENT_STYLE = `
   img { max-width: 100%; }
 `;
 
-/** Prepares the server's HTML for the editor: remembers the text shown for every wiki link. */
+/**
+ * Prepares the server's HTML for the editor: remembers the text shown for every wiki
+ * link, and marks "[[" that is text (`\\[[…]]`, `[[ ]]`: the server made no link of it)
+ * so that it is written back as text, not as a wiki link.
+ */
 export function prepareHtml(html) {
   const doc = new DOMParser().parseFromString(`<!DOCTYPE html><html><body>${html ?? ''}</body></html>`, 'text/html');
   for (const el of doc.body.querySelectorAll('[data-wiki][data-target]')) el.setAttribute('data-shown', el.textContent);
+  const walker = doc.createTreeWalker(doc.body, 4 /* NodeFilter.SHOW_TEXT */);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.nodeValue.includes('[[') && !n.parentNode?.closest?.('pre, code, [data-wiki]')) n.nodeValue = n.nodeValue.replaceAll('[[', `[${LITERAL}[`);
+  }
   // task list boxes can be ticked in the editor
   for (const el of doc.body.querySelectorAll('input[type=checkbox]')) el.removeAttribute('disabled');
   return doc.body.innerHTML;
@@ -152,6 +161,7 @@ function toggleTasks(editor) {
 export async function createEditor(target, opts) {
   const { t } = opts;
   const lang = opts.lang === 'de' ? 'de' : undefined;
+  let self = null;
   const [editor] = await tinymce.init({
     target,
     license_key: 'gpl',
@@ -195,9 +205,14 @@ export async function createEditor(target, opts) {
     paste_webkit_styles: 'none',
     paste_remove_styles_if_webkit: true,
     paste_postprocess: (_editor, args) => cleanPasted(args.node),
+    // an address the server does not show as a link stays in the Markdown, but say so
+    link_attributes_postprocess: (attrs) => {
+      if (attrs.href && !safeUrl(attrs.href)) self?.notificationManager.open({ text: t('knowledge.ed_link_unsafe'), type: 'warning', timeout: 10000 });
+    },
     content_css: 'default',
     content_style: CONTENT_STYLE,
     setup: (ed) => {
+      self = ed;
       ed.ui.registry.addToggleButton('inlinecode', {
         icon: 'sourcecode',
         tooltip: t('knowledge.ed_code'),

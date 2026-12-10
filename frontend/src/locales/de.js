@@ -365,6 +365,13 @@ export default {
   'knowledge.ed_wiki_label': "Beschriftung (leer = Titel bzw. Name)",
   'knowledge.ed_wiki_hint': "Eine Seite, die es noch nicht gibt, wird rot verlinkt; ein Klick legt sie später an.",
   'knowledge.ed_insert': "Einfügen",
+  'knowledge.ed_link_unsafe': "Diese Adresse zeigt ElageR nicht als Link (nur http://, https://, mailto: und #/…). Sie bleibt im Markdown erhalten, beim Lesen ist sie aber nur Text.",
+  'knowledge.visual_refused': "Dieser Text bleibt im Markdown-Modus, der visuelle Editor würde ihn verändern: {reason}",
+  'knowledge.refused_link': "Er enthält Links, die ElageR nicht als Link zeigt (z. B. file:, Netzwerkpfade, relative Adressen).",
+  'knowledge.refused_image': "Er enthält Bilder, die ElageR nicht als Bild zeigt (fremde Server, relative Adressen).",
+  'knowledge.refused_refdef': "Er enthält Link-Definitionen oder Fußnoten ([x]: …).",
+  'knowledge.refused_blank': "Er enthält mehrere Leerzeilen hintereinander.",
+  'knowledge.refused_changed': "Abstände, Tabulatoren, Zeichen oder Codeblöcke kämen anders zurück.",
   'knowledge.empty_page': "Diese Seite hat noch keinen Text.",
 
   'ai.title': 'KI-Schnittstelle',

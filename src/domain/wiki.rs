@@ -4,13 +4,15 @@
 //! Knowledge base as a small wiki: the Markdown in `wissen.Beschreibung` is
 //! rendered to HTML on the server (EleLa keeps seeing the plain text).
 //!
-//! Safe by construction: raw HTML of the source is dropped, links and images
-//! only keep http, https, mailto and in-app addresses (`#/…`), anything else
-//! is shown as plain text. Wiki links point into the app:
+//! Safe by construction: raw HTML of the source is shown as text (escaped, so
+//! nothing of it is lost and nothing of it runs), links and images only keep
+//! http, https, mailto and in-app addresses (`#/…`), anything else is shown as
+//! plain text. Wiki links point into the app:
 //! `[[Title]]` → knowledge entry with that title (case-insensitive; a missing
 //! one is marked and offers to create it), `[[bauteil:548]]` → part,
 //! `[[kiste:5]]` → box, `[[…|Label]]` keeps its label. Single line breaks
-//! stay line breaks, as in the plain texts written in EleLa.
+//! stay line breaks, as in the plain texts written in EleLa, and so do runs of
+//! spaces and the indentation of a line (as no-break spaces).
 
 use super::not_found;
 use crate::db::{Db, Row, RowExt, Value};
@@ -42,6 +44,11 @@ pub struct WikiLink {
 pub struct Rendered {
     pub html: String,
     pub links: Vec<WikiLink>,
+    /// What of the source the HTML does not hold, so an editor working on the HTML
+    /// would lose it: `link` (a link to an address that is not shown as a link),
+    /// `image` (a picture not shown as a picture), `refdef` (a link definition
+    /// `[x]: …` or footnote `[^1]: …`). The visual editor refuses such a text.
+    pub lossy: Vec<&'static str>,
 }
 
 /// A knowledge entry with its text rendered.
@@ -232,16 +239,106 @@ enum Open {
     Wiki { target: String, pothole: bool, label: String, depth: usize },
 }
 
+/// Start of the source line that holds byte `at`.
+fn line_start(md: &str, at: usize) -> usize {
+    md[..at].rfind('\n').map_or(0, |i| i + 1)
+}
+
+/// Column where the text of the list item starting at byte `start` begins
+/// ("- x" → 2, "10. x" → 4, relative to the start of its line).
+fn item_column(md: &str, start: usize) -> usize {
+    let rest = &md[start..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let marker = if digits > 0 { digits + 1 } else { 1 };
+    let after = rest.get(marker..).unwrap_or("");
+    let spaces = after.bytes().take_while(|b| *b == b' ').count();
+    // no text on the marker's line, or 5+ spaces (indented code): the text starts one after the marker
+    let spaces = if spaces == 0 || spaces > 4 || after[spaces..].starts_with(['\n', '\r']) || after.len() == spaces { 1 } else { spaces };
+    (start - line_start(md, start)) + marker + spaces
+}
+
+/// Whitespace as it is shown: spaces become no-break spaces (HTML would collapse
+/// them), tabs stay (and make a visual editor refuse the text).
+fn shown_ws(ws: &str) -> String {
+    ws.chars().map(|c| if c == ' ' { '\u{a0}' } else { c }).collect()
+}
+
+/// Runs of spaces in text keep their width (EleLa's plain texts align columns with
+/// them): the first stays a space, the others become no-break spaces.
+fn keep_spaces(t: &str) -> Option<String> {
+    if !t.contains("  ") {
+        return None;
+    }
+    let mut o = String::with_capacity(t.len() + 8);
+    let mut prev = false;
+    for c in t.chars() {
+        o.push(if c == ' ' && prev { '\u{a0}' } else { c });
+        prev = c == ' ';
+    }
+    Some(o)
+}
+
+/// The blocks around an event, as far as whitespace is concerned.
+#[derive(PartialEq)]
+enum Block {
+    Para,
+    /// a list item, with the column of its text
+    Item(usize),
+    Quote,
+    Code,
+    Other,
+}
+
 /// Renders Markdown to safe HTML with the wiki links resolved by `r`.
 pub fn render(md: &str, r: &Resolver) -> Rendered {
     let mut out: Vec<Event> = vec![];
     let mut links = vec![];
+    let mut lossy: Vec<&'static str> = vec![];
     let mut open: Vec<Open> = vec![];
-    for ev in Parser::new_ext(md, options()) {
+    let mut blocks: Vec<Block> = vec![];
+    // line whose indentation has been looked at
+    let mut indented: Option<usize> = None;
+    // lines of a raw HTML block written so far
+    let mut html_lines = 0usize;
+    let parser = Parser::new_ext(md, options());
+    // definitions produce no events: the HTML has nothing of them
+    if parser.reference_definitions().iter().next().is_some() {
+        lossy.push("refdef");
+    }
+    for (ev, range) in parser.into_offset_iter() {
+        let in_label = matches!(open.last(), Some(Open::Wiki { .. }));
+        // the indentation of a line of text (stripped by the parser) stays visible
+        let inline = matches!(blocks.last(), Some(Block::Para | Block::Item(_))) && !blocks.contains(&Block::Quote);
+        let starts_text = matches!(ev, Event::Text(_) | Event::Code(_) | Event::InlineHtml(_) | Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. }));
+        if inline && !in_label && starts_text {
+            let ls = line_start(md, range.start);
+            if indented != Some(ls) {
+                indented = Some(ls);
+                let pre = &md[ls..range.start];
+                if !pre.is_empty() && pre.bytes().all(|b| b == b' ' || b == b'\t') {
+                    let col = blocks.iter().rev().find_map(|b| if let Block::Item(c) = b { Some(*c) } else { None }).unwrap_or(0);
+                    let ws = if pre.contains('\t') { pre.to_string() } else { " ".repeat(pre.len().saturating_sub(col)) };
+                    if !ws.is_empty() {
+                        out.push(Event::Text(CowStr::from(shown_ws(&ws))));
+                    }
+                }
+            }
+        }
+        match &ev {
+            Event::Start(Tag::Paragraph) => blocks.push(Block::Para),
+            Event::Start(Tag::Item) => blocks.push(Block::Item(item_column(md, range.start))),
+            Event::Start(Tag::BlockQuote(_)) => blocks.push(Block::Quote),
+            Event::Start(Tag::CodeBlock(_)) => blocks.push(Block::Code),
+            Event::Start(Tag::Heading { .. } | Tag::List(_) | Tag::Table(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_) | Tag::DefinitionList) => blocks.push(Block::Other),
+            Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::BlockQuote(_) | TagEnd::CodeBlock | TagEnd::Heading(_) | TagEnd::List(_) | TagEnd::Table | TagEnd::HtmlBlock | TagEnd::FootnoteDefinition | TagEnd::DefinitionList) => {
+                blocks.pop();
+            }
+            _ => {}
+        }
         // text inside a wiki link is its label
         if let Some(Open::Wiki { label, depth, .. }) = open.last_mut() {
             match &ev {
-                Event::Text(t) | Event::Code(t) => {
+                Event::Text(t) | Event::Code(t) | Event::InlineHtml(t) => {
                     label.push_str(t);
                     continue;
                 }
@@ -258,8 +355,27 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
             }
         }
         match ev {
-            // raw HTML of the source never reaches the page
-            Event::Html(_) | Event::InlineHtml(_) => {}
+            // raw HTML of the source is shown as text: nothing of it runs, nothing is lost
+            Event::InlineHtml(t) => out.push(Event::Text(CowStr::from(keep_spaces(&t).unwrap_or_else(|| t.to_string())))),
+            // a raw HTML block: a paragraph of its lines
+            Event::Start(Tag::HtmlBlock) => {
+                html_lines = 0;
+                out.push(Event::Start(Tag::Paragraph));
+            }
+            Event::End(TagEnd::HtmlBlock) => out.push(Event::End(TagEnd::Paragraph)),
+            Event::Html(t) => {
+                for line in t.split_inclusive('\n') {
+                    let line = line.trim_end_matches(['\n', '\r']);
+                    if html_lines > 0 {
+                        out.push(Event::HardBreak);
+                    }
+                    html_lines += 1;
+                    let body = line.trim_start_matches([' ', '\t']);
+                    let lead = shown_ws(&line[..line.len() - body.len()]);
+                    out.push(Event::Text(CowStr::from(lead + &keep_spaces(body).unwrap_or_else(|| body.to_string()))));
+                }
+            }
+            Event::Text(t) if blocks.last() != Some(&Block::Code) => out.push(Event::Text(keep_spaces(&t).map_or(t, CowStr::from))),
             // EleLa's texts are plain text: a line break stays a line break
             Event::SoftBreak => out.push(Event::HardBreak),
             Event::Start(Tag::Link { link_type: LinkType::WikiLink { has_pothole }, dest_url, .. }) => {
@@ -271,10 +387,12 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
                     out.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
                 } else if safe_url(link_type, &dest_url) {
                     open.push(Open::ImageLink);
+                    lossy.push("image");
                     out.push(Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, title, id }));
                 } else {
                     // the alt text stays as plain text
                     open.push(Open::Drop);
+                    lossy.push("image");
                 }
             }
             Event::Start(Tag::Link { link_type, ref dest_url, .. }) => {
@@ -284,6 +402,7 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
                 } else {
                     // the link text stays as plain text
                     open.push(Open::Drop);
+                    lossy.push("link");
                 }
             }
             Event::End(TagEnd::Link) | Event::End(TagEnd::Image) => match open.pop() {
@@ -306,7 +425,9 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
     }
     let mut html = String::with_capacity(md.len() * 3 / 2);
     html::push_html(&mut html, out.into_iter());
-    Rendered { html, links }
+    lossy.sort_unstable();
+    lossy.dedup();
+    Rendered { html, links, lossy }
 }
 
 /// Renders Markdown, resolving its wiki links against the database.
@@ -335,7 +456,7 @@ pub async fn page(db: &Db, id: Option<i64>, title: Option<&str>) -> Result<WikiP
         .await?
         .ok_or_else(|| not_found(format!("Wissenseintrag #{id} nicht gefunden")))?;
     let md = row.text("beschreibung").unwrap_or_default();
-    let Rendered { html, links } = render_markdown(db, &md).await?;
+    let Rendered { html, links, .. } = render_markdown(db, &md).await?;
     Ok(WikiPage { row, html, links })
 }
 
@@ -366,12 +487,64 @@ mod tests {
     }
 
     #[test]
-    fn raw_html_dropped() {
+    fn raw_html_shown_as_text() {
         let h = html("vor <script>alert(1)</script> nach\n\n<div onclick=\"x()\">block</div>\n\n<img src=x onerror=alert(1)>");
-        assert!(!h.contains("<script") && !h.contains("<div") && !h.contains("<img") && !h.contains("onerror"), "{h}");
-        assert!(h.contains("vor") && h.contains("nach"), "{h}");
+        assert!(!h.contains("<script") && !h.contains("<div") && !h.contains("<img"), "{h}");
+        assert!(h.contains("vor &lt;script&gt;alert(1)&lt;/script&gt; nach"), "{h}");
+        assert!(h.contains("<p>&lt;div onclick=\"x()\"&gt;block&lt;/div&gt;</p>"), "{h}");
         // text that looks like HTML in code stays visible, escaped
         assert!(html("`<b>`").contains("<code>&lt;b&gt;</code>"));
+        // nothing of the source is lost (the visual editor edits this HTML)
+        let h = html("<Achtung>\nNicht über 5V\nsonst kaputt\n\nDanach");
+        assert!(h.contains("<p>&lt;Achtung&gt;<br />\nNicht über 5V<br />\nsonst kaputt</p>"), "{h}");
+        assert!(h.contains("<p>Danach</p>"), "{h}");
+        let h = html("Pin <VCC> an 5V, <b>fett</b> <!-- Notiz -->");
+        assert!(h.contains("Pin &lt;VCC&gt; an 5V, &lt;b&gt;fett&lt;/b&gt; &lt;!-- Notiz --&gt;"), "{h}");
+        let h = html("<details>\n<summary>Mehr</summary>\n\nInhalt\n\n</details>");
+        assert!(h.contains("&lt;details&gt;<br />\n&lt;summary&gt;Mehr&lt;/summary&gt;") && h.contains("&lt;/details&gt;"), "{h}");
+        // the same page as the Markdown the visual editor writes for it (`<` escaped)
+        assert_eq!(html("<Achtung>\nNicht über 5V\nsonst kaputt\n\nDanach"), html("\\<Achtung>\nNicht über 5V\nsonst kaputt\n\nDanach"));
+        assert_eq!(html("Pin <VCC> an 5V, <b>fett</b>"), html("Pin \\<VCC> an 5V, \\<b>fett\\</b>"));
+        assert!(render("<b>x</b>", &resolver()).lossy.is_empty());
+    }
+
+    #[test]
+    fn plain_text_whitespace_kept() {
+        const NB: char = '\u{a0}';
+        // runs of spaces keep their width
+        assert!(html("R1    10k").contains(&format!("R1 {NB}{NB}{NB}10k")), "{}", html("R1    10k"));
+        assert!(html("R1 10k").contains("R1 10k"));
+        // indentation of a line, also the first
+        let h = html("Zeile\n    eingerückt\n  zwei");
+        assert!(h.contains(&format!("Zeile<br />\n{NB}{NB}{NB}{NB}eingerückt<br />\n{NB}{NB}zwei")), "{h}");
+        assert!(html("  Hinweis").contains(&format!("<p>{NB}{NB}Hinweis</p>")), "{}", html("  Hinweis"));
+        assert!(html("  *betont* x").contains(&format!("<p>{NB}{NB}<em>betont</em> x</p>")));
+        // in a list only what goes beyond the item's text column
+        let h = html("- a\n  b\n    c\n\n10. d\n      e");
+        assert!(h.contains("a<br />\nb<br />\n"), "{h}");
+        assert!(h.contains(&format!("<br />\n{NB}{NB}c")), "{h}");
+        assert!(h.contains(&format!("d<br />\n{NB}{NB}e")), "{h}");
+        // the same page as the Markdown the visual editor writes (no-break spaces as spaces)
+        assert_eq!(html("- a\n    c"), html("- a\n  \u{a0}\u{a0}c").replace(NB, " ").replace("  c", &format!("{NB}{NB}c")));
+        // code keeps its text as it is; tabs stay tabs
+        assert!(html("```\na    b\n\n\n  c\n```").contains("a    b\n\n\n  c"));
+        assert!(html("`a  b`").contains("<code>a  b</code>"));
+        assert!(html("a\tb\n\tc").contains("a\tb<br />\n\tc"), "{}", html("a\tb\n\tc"));
+        // headings and table cells
+        assert!(html("# A  B").contains(&format!("<h1>A {NB}B</h1>")));
+    }
+
+    #[test]
+    fn lossy_sources_reported() {
+        let lossy = |md: &str| render(md, &resolver()).lossy;
+        assert!(lossy("Text **fett** [ok](https://example.org) ![f](/api/photos/1) [[Löten]] <b>x</b>").is_empty());
+        assert_eq!(lossy("[Datenblatt](file://srv/x.pdf)"), vec!["link"]);
+        assert_eq!(lossy("[y](foo.html) [z](\\\\srv\\share)"), vec!["link"]);
+        assert_eq!(lossy("![a](foo.png)"), vec!["image"]);
+        assert_eq!(lossy("![a](https://example.org/a.png)"), vec!["image"]);
+        assert!(lossy("Text[^1]\n\n[^1]: Fußnote").contains(&"refdef"));
+        assert_eq!(lossy("[^1]: Fußnote"), vec!["refdef"]);
+        assert_eq!(lossy("[x][1]\n\n[1]: https://example.org\n\n[a](file:x)"), vec!["link", "refdef"]);
     }
 
     #[test]
@@ -474,3 +647,4 @@ mod tests {
         assert!(page(&db, None, None).await.is_err());
     }
 }
+

@@ -365,6 +365,13 @@ export default {
   'knowledge.ed_wiki_label': "Etiqueta (vacía = título o nombre)",
   'knowledge.ed_wiki_hint': "Una página que aún no existe se enlaza en rojo; un clic la crea después.",
   'knowledge.ed_insert': "Insertar",
+  'knowledge.ed_link_unsafe': "ElageR no muestra esta dirección como enlace (solo http://, https://, mailto: y #/…). Se conserva en el Markdown, pero se lee como texto.",
+  'knowledge.visual_refused': "Este texto se queda en modo Markdown, el editor visual lo cambiaría: {reason}",
+  'knowledge.refused_link': "Contiene enlaces que ElageR no muestra como enlaces (p. ej. file:, rutas de red, direcciones relativas).",
+  'knowledge.refused_image': "Contiene imágenes que ElageR no muestra como imágenes (otros servidores, direcciones relativas).",
+  'knowledge.refused_refdef': "Contiene definiciones de enlaces o notas al pie ([x]: …).",
+  'knowledge.refused_blank': "Contiene varias líneas en blanco seguidas.",
+  'knowledge.refused_changed': "Espacios, tabuladores, caracteres o bloques de código volverían distintos.",
   'knowledge.empty_page': "Esta página aún no tiene texto.",
 
   'ai.title': 'Interfaz IA',

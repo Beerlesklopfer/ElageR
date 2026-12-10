@@ -7,6 +7,14 @@
 // server renders (src/domain/wiki.rs): GFM tables, `~~`, task lists, wiki links
 // `[[target]]` / `[[target|label]]`, single line breaks as breaks, links only to
 // http(s), mailto and in-app addresses, pictures only from ElageR itself.
+//
+// Whitespace: the server shows runs of spaces and the indentation of a line as
+// no-break spaces (EleLa's plain texts align with them); here they become spaces
+// again. Code blocks are written exactly as they are (no clean-up inside fences).
+//
+// Not every text survives the trip Markdown → HTML → Markdown: the visual editor
+// checks that on loading (see WikiEditor.svelte) and leaves such a text to the
+// Markdown field.
 import TurndownService from 'turndown';
 
 /** Same rule as `safe_url` on the server. */
@@ -21,6 +29,11 @@ export function ownImage(url) {
 
 // marks a text node that begins a line (only there "# ", "- ", "1. " … mean something)
 const LINE_START = '\uE000';
+// stands for the text of a code block until the clean-up of the Markdown is done
+const CODE = '\uE002';
+// between the brackets of "[[" that is text, not a wiki link (see prepareHtml in wikiEditor.js)
+export const LITERAL = '\u200b';
+const NBSP = '\u00a0';
 const BLOCKS = new Set(['P', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TD', 'TH', 'BLOCKQUOTE', 'DIV', 'BODY', 'UL', 'OL', 'TABLE', 'TR', 'PRE', 'HR']);
 
 /** Prefixes LINE_START to every text node that begins a line of the Markdown. */
@@ -30,7 +43,8 @@ function markLineStarts(root) {
   const texts = [];
   for (let n = walker.nextNode(); n; n = walker.nextNode()) texts.push(n);
   for (const n of texts) {
-    if (!n.nodeValue.trim() || n.parentNode?.closest?.('pre, code, [data-wiki]')) continue;
+    // no-break spaces are text here (indentation shown by the server)
+    if (!/[^ \t\r\n]/.test(n.nodeValue) || n.parentNode?.closest?.('pre, code, [data-wiki]')) continue;
     // walk back to the previous text, <br> or block boundary
     let start = true;
     let cur = n;
@@ -44,7 +58,7 @@ function markLineStarts(root) {
       cur = cur.parentNode;
       if (!cur || BLOCKS.has(cur.nodeName)) break;
     }
-    if (start) n.nodeValue = LINE_START + n.nodeValue.replace(/^\s+/, '');
+    if (start) n.nodeValue = LINE_START + n.nodeValue.replace(/^[ \t\r\n]+/, '');
   }
 }
 
@@ -66,7 +80,9 @@ export function escapeText(s) {
     out += escapeInline(s.slice(last, m.index), atLineStart && last === 0) + m[0];
     last = m.index + m[0].length;
   }
-  return out + escapeInline(s.slice(last), atLineStart && last === 0);
+  out += escapeInline(s.slice(last), atLineStart && last === 0);
+  // "[[" that was text stays text; a bracket left alone by an edit loses its marker
+  return out.replace(/\\?\[\u200b\[/g, '\\[[').replace(/\u200b(?=\[)|(?<=\[)\u200b/g, '');
 }
 
 function escapeInline(s, atStart) {
@@ -105,7 +121,8 @@ export function wikiSource(target, text, explicit) {
   target = (target ?? '').replace(/[<>[\]|\n]/g, '').trim();
   text = (text ?? '').replace(/\s+/g, ' ').replace(/[<>]/g, '').replace(/\]\]/g, '] ]').trim();
   if (!target) return text;
-  return explicit && text && text !== target ? `[[${target}|${text}]]` : `[[${target}]]`;
+  // a label stays even when it equals the target: "[[x|x]]" is not changed to "[[x]]"
+  return explicit && text ? `[[${target}|${text}]]` : `[[${target}]]`;
 }
 
 /** Text of a <pre>: <br> are line breaks. */
@@ -123,6 +140,18 @@ function alignOf(cell) {
   const a = (cell.getAttribute('style') ?? '').match(/text-align:\s*(left|center|right)/i)?.[1]?.toLowerCase() ?? cell.getAttribute('align');
   return a === 'center' ? ':---:' : a === 'right' ? '---:' : a === 'left' ? ':---' : '---';
 }
+
+/** A link or picture address for `(…)`: spaces and <> encoded, parentheses escaped (same address). */
+export function mdUrl(url) {
+  return url.replace(/[ <>]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`).replace(/[()]/g, '\\$&');
+}
+
+function mdTitle(title) {
+  return title ? ` "${title.replace(/["\\]/g, '\\$&')}"` : '';
+}
+
+// text of the code blocks of the current conversion, put back after the clean-up
+let codes = [];
 
 function rowsOf(table) {
   return Array.from(table.rows ?? table.querySelectorAll('tr'));
@@ -198,7 +227,10 @@ export function createTurndown() {
       const text = preText(code ?? node);
       const runs = text.match(/`{3,}/g) ?? [];
       const fence = '`'.repeat(Math.max(3, ...runs.map((r) => r.length + 1)));
-      return `\n\n${fence}${lang}\n${text}\n${fence}\n\n`;
+      // the text itself is put in after the clean-up of the Markdown (it must stay as it is)
+      codes.push(text);
+      const body = text ? `${CODE}${codes.length - 1}${CODE}\n` : '';
+      return `\n\n${fence}${lang}\n${body}${fence}\n\n`;
     },
   });
 
@@ -234,11 +266,14 @@ export function createTurndown() {
     filter: (node) => node.nodeName === 'A' && node.getAttribute('href') !== null,
     replacement: (content, node) => {
       const href = node.getAttribute('href').trim();
-      if (!safeUrl(href) || !content.trim()) return content;
-      const url = href.replace(/[ ()<>]/g, (c) => encodeURIComponent(c));
-      if (/^(https?|mailto):/i.test(href) && node.textContent.trim() === href) return `<${url}>`;
-      const title = node.getAttribute('title');
-      return `[${content}](${url}${title ? ` "${title.replace(/"/g, '\\"')}"` : ''})`;
+      if (!content.trim()) return content;
+      // the address shown as the text: an autolink (only where one can hold it)
+      const text = node.textContent.replace(/[\uE000\u200b]/g, '').trim();
+      if (/^(https?|mailto):[^\s<>]*$/i.test(href) && text === href) return `<${href}>`;
+      if (/^mailto:[^\s<>@]+@[^\s<>@]+$/i.test(href) && `mailto:${text}`.toLowerCase() === href.toLowerCase()) return `<${text}>`;
+      // an address the server does not show as a link (e.g. relative, file:) is kept as
+      // written: it is not lost, and the visual editor warns when it is entered
+      return `[${content}](${mdUrl(href)}${mdTitle(node.getAttribute('title'))})`;
     },
   });
 
@@ -247,8 +282,8 @@ export function createTurndown() {
     replacement: (_content, node) => {
       const src = (node.getAttribute('src') ?? '').trim();
       const alt = escapeText((node.getAttribute('alt') ?? '').replace(/\s+/g, ' ')).replace(/\]/g, '\\]');
-      const url = src.replace(/[ ()<>]/g, (c) => encodeURIComponent(c));
-      if (src && ownImage(src)) return `![${alt}](${url})`;
+      const url = mdUrl(src);
+      if (src && ownImage(src)) return `![${alt}](${url}${mdTitle(node.getAttribute('title'))})`;
       // a picture from another server becomes a link, as the server shows it
       if (src && safeUrl(src)) return `[${alt || url}](${url})`;
       return alt;
@@ -268,6 +303,57 @@ export function createTurndown() {
   return td;
 }
 
+/**
+ * No-break spaces (runs of spaces, indentation) become spaces again. Only at the
+ * start of a paragraph more than three would make it a code block: those stay
+ * no-break spaces (they look the same in EleLa).
+ */
+function nbspToSpaces(md) {
+  if (!md.includes(NBSP)) return md;
+  const lines = md.split('\n');
+  return lines
+    .map((line, i) => {
+      if (!line.includes(NBSP)) return line;
+      let lead = line.match(/^[ \u00a0]*/)[0];
+      const rest = line.slice(lead.length).replaceAll(NBSP, ' ');
+      const paraStart = i === 0 || !lines[i - 1].replaceAll(NBSP, ' ').trim();
+      const regular = lead.match(/^ */)[0].length;
+      if (!paraStart || lead.length <= regular + 3) lead = ' '.repeat(lead.length);
+      return lead + rest;
+    })
+    .join('\n');
+}
+
+/** Puts the text of the code blocks back, each line with the prefix of its block (list indent, "> "). */
+function restoreCode(md) {
+  return md.replace(new RegExp(`^(.*?)${CODE}(\\d+)${CODE}$`, 'gm'), (_m, pre, n) =>
+    codes[Number(n)]
+      .split('\n')
+      .map((l, i) => (i === 0 || l ? pre + l : pre.trimEnd()))
+      .join('\n'),
+  );
+}
+
+/**
+ * Two or more blank lines in a row outside code blocks: Markdown (and so the visual
+ * editor) keeps only one, EleLa's plain text shows them all.
+ */
+export function hasBlankRuns(md) {
+  let fence = null;
+  let blank = 0;
+  for (const line of (md ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+    const f = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (fence) {
+      if (f && f[0] === fence[0] && f.length >= fence.length) fence = null;
+      continue;
+    }
+    if (f) { fence = f; blank = 0; continue; }
+    if (line.trim()) blank = 0;
+    else if (++blank >= 2) return true;
+  }
+  return false;
+}
+
 let shared;
 /** Markdown of the editor's HTML. */
 export function htmlToMarkdown(html) {
@@ -278,11 +364,16 @@ export function htmlToMarkdown(html) {
     markLineStarts(body);
     input = body;
   }
-  return shared
-    .turndown(input)
-    .replaceAll(LINE_START, '')
-    .replace(/\u00a0/g, ' ')
-    .replace(/[ \t]+$/gm, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  codes = [];
+  try {
+    const md = nbspToSpaces(shared.turndown(input).replaceAll(LINE_START, ''))
+      .replace(/[ \t]+$/gm, '')
+      .replace(/\n{3,}/g, '\n\n')
+      // leading blank lines go, the indentation of the first line stays
+      .replace(/^\n+/, '')
+      .trimEnd();
+    return restoreCode(md);
+  } finally {
+    codes = [];
+  }
 }

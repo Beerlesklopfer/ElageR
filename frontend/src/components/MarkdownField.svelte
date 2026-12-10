@@ -13,12 +13,21 @@
   let { value = $bindable(), id = undefined, maxlength = undefined } = $props();
 
   const MODE_KEY = 'elager.wiki.editor';
-  let mode = $state(localStorage.getItem(MODE_KEY) === 'markdown' ? 'markdown' : 'visual');
+  const storedMode = () => (localStorage.getItem(MODE_KEY) === 'markdown' ? 'markdown' : 'visual');
+  let mode = $state(storedMode());
   let failed = $state('');
+  // why the visual editor left this text to the Markdown field (it would change it)
+  let refused = $state('');
   let visual = $state();
-  // the editor module, imported once on first use (keeps TinyMCE out of the main bundle)
+  // the editor module, imported once on first use (keeps TinyMCE out of the main bundle);
+  // a failed import is not kept: the next try loads again
   let editorModule = null;
-  const loadEditor = () => (editorModule ??= import('./WikiEditor.svelte'));
+  const loadEditor = () =>
+    (editorModule ??= import('./WikiEditor.svelte').catch((e) => {
+      editorModule = null;
+      editorFailed(e?.message ?? String(e));
+      throw e;
+    }));
 
   // the editor only starts while its window is open: the form dialog keeps its fields
   // in the page when closed, TinyMCE would load for every visit of the knowledge view
@@ -26,7 +35,15 @@
   function whenShown(node) {
     const dlg = node.closest('dialog');
     if (!dlg) { shown = true; return; }
-    const update = () => (shown = dlg.open);
+    const update = () => {
+      // opened again (another entry): the chosen mode again, no notice of the last text
+      if (dlg.open && !shown) {
+        mode = storedMode();
+        refused = '';
+        failed = '';
+      }
+      shown = dlg.open;
+    };
     update();
     const obs = new MutationObserver(update);
     obs.observe(dlg, { attributes: true, attributeFilter: ['open'] });
@@ -38,10 +55,16 @@
     visual?.flush?.();
     mode = m;
     failed = '';
+    refused = '';
     try { localStorage.setItem(MODE_KEY, m); } catch { /* private mode: not remembered */ }
   }
   function editorFailed(msg) {
     failed = msg;
+    mode = 'markdown';
+  }
+  // not remembered: only this text stays in the Markdown field
+  function editorRefused(reasons) {
+    refused = reasons.map((r) => t(`knowledge.refused_${r}`)).join(' ');
     mode = 'markdown';
   }
 
@@ -86,7 +109,7 @@
     {#if shown}{#await loadEditor()}
       <p class="muted small">{t('common.loading')}</p>
     {:then m}
-      <m.default bind:this={visual} bind:value {id} onfail={editorFailed} />
+      <m.default bind:this={visual} bind:value {id} onfail={editorFailed} onrefuse={editorRefused} />
     {:catch e}
       <p class="bad small">{t('knowledge.editor_failed', { error: e.message })}</p>
     {/await}{/if}
@@ -103,6 +126,7 @@
   </div>
 {/if}
 {#if failed}<small class="bad">{t('knowledge.editor_failed', { error: failed })}</small>{/if}
+{#if refused}<small class="note">{t('knowledge.visual_refused', { reason: refused })}</small>{/if}
 {#if tooLong}<small class="bad">{t('knowledge.too_long', { n: (value ?? '').length, max: maxlength })}</small>{/if}
 <small class="hint">{mode === 'visual' ? t('knowledge.visual_hint') : t('knowledge.syntax_hint')}</small>
 </div>
@@ -122,5 +146,6 @@
   .preview { overflow: auto; min-height: 14em; border: 1px solid var(--line); border-radius: var(--r-s); padding: var(--s2) var(--s3); background: #fff; color: var(--ink); }
   .hint { color: var(--ink-3); font-size: 0.8rem; }
   .bad { color: var(--red); }
+  .note { color: var(--ink-2); font-size: 0.8rem; }
   @media (max-width: 700px) { .md { grid-template-columns: 1fr; } }
 </style>

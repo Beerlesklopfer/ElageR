@@ -365,6 +365,13 @@ export default {
   'knowledge.ed_wiki_label': "Libellé (vide = titre ou nom)",
   'knowledge.ed_wiki_hint': "Une page qui n’existe pas encore est liée en rouge ; un clic la crée plus tard.",
   'knowledge.ed_insert': "Insérer",
+  'knowledge.ed_link_unsafe': "ElageR n’affiche pas cette adresse comme lien (seulement http://, https://, mailto: et #/…). Elle reste dans le Markdown, mais s’affiche comme simple texte.",
+  'knowledge.visual_refused': "Ce texte reste en mode Markdown, l’éditeur visuel le modifierait : {reason}",
+  'knowledge.refused_link': "Il contient des liens qu’ElageR n’affiche pas comme liens (p. ex. file:, chemins réseau, adresses relatives).",
+  'knowledge.refused_image': "Il contient des images qu’ElageR n’affiche pas comme images (autres serveurs, adresses relatives).",
+  'knowledge.refused_refdef': "Il contient des définitions de liens ou des notes de bas de page ([x]: …).",
+  'knowledge.refused_blank': "Il contient plusieurs lignes vides à la suite.",
+  'knowledge.refused_changed': "Espaces, tabulations, caractères ou blocs de code reviendraient différemment.",
   'knowledge.empty_page': "Cette page n’a pas encore de texte.",
 
   'ai.title': 'Interface IA',

@@ -9,10 +9,11 @@
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { session } from '../lib/session.svelte.js';
-  import { createEditor, htmlToMarkdown, prepareHtml } from '../lib/wikiEditor.js';
+  import { createEditor, hasBlankRuns, htmlToMarkdown, prepareHtml } from '../lib/wikiEditor.js';
 
   // onfail(message): the editor could not start (MarkdownField falls back to the text field)
-  let { value = $bindable(), id = undefined, onfail = null } = $props();
+  // onrefuse(reasons): the editor would change this text (see `refusal`), it stays Markdown
+  let { value = $bindable(), id = undefined, onfail = null, onrefuse = null } = $props();
   let host;
   let editor = null;
   let ready = $state(false);
@@ -20,15 +21,36 @@
   let original = '';
   let emitted = '';
   let timer;
+  // number of the latest load: an older one finishing late is dropped
+  let seq = 0;
 
-  async function renderHtml(md) {
-    return (await api.post('/knowledge/preview', { markdown: md ?? '' })).html;
+  async function preview(md) {
+    return api.post('/knowledge/preview', { markdown: md ?? '' });
   }
   /** HTML of one wiki link, resolved by the server (red if the page does not exist). */
   async function wikiLink(target, label) {
-    const html = await renderHtml(label ? `[[${target}|${label}]]` : `[[${target}]]`);
+    const { html } = await preview(label ? `[[${target}|${label}]]` : `[[${target}]]`);
     const doc = new DOMParser().parseFromString(html, 'text/html');
     return doc.querySelector('[data-wiki][data-target]')?.outerHTML ?? null;
+  }
+
+  /**
+   * Why the editor would change the text `md` (null: it would not). The first change
+   * in the editor writes the whole text anew from its HTML, so that must give the same
+   * text back: what the server's HTML does not hold at all (`r.lossy`: links and
+   * pictures not shown as such, link definitions, footnotes), several blank lines in a
+   * row (Markdown keeps one), and else a round trip of the unchanged text — the Markdown
+   * the editor would write must render to exactly the same page (catches tabs, odd
+   * spacing, entities, code blocks …). Different spelling of the same thing ("*" or
+   * "-" lists, table layout, escapes) is fine.
+   */
+  async function refusal(md, r) {
+    if (r.lossy?.length) return r.lossy;
+    if (hasBlankRuns(md)) return ['blank'];
+    const back = htmlToMarkdown(editor.getContent());
+    if (back === md) return null;
+    const again = await preview(back);
+    return again.html === r.html ? null : ['changed'];
   }
 
   function convert() {
@@ -42,7 +64,7 @@
       value = md;
     }
   }
-  /** Hands out the Markdown of a change not converted yet (before switching the mode). */
+  /** Hands out the Markdown of a change not converted yet (before switching the mode or saving). */
   export function flush() {
     if (timer) convert();
   }
@@ -51,23 +73,34 @@
     timer = setTimeout(convert, 250);
   }
 
+  /** Loads the Markdown `md` into the editor; nothing can be typed until it is checked. */
   async function load(md) {
-    original = emitted = md ?? '';
-    const html = await renderHtml(original);
-    if (!editor) return;
+    const my = ++seq;
     ready = false;
-    editor.setContent(prepareHtml(html));
+    const text = md ?? '';
+    editor.mode.set('readonly');
+    const r = await preview(text);
+    if (my !== seq || !editor) return;
+    original = emitted = text;
+    editor.setContent(prepareHtml(r.html));
     editor.undoManager.clear();
     // the loaded text is the first undo level: the first change can be undone (and is seen)
     editor.undoManager.add();
     editor.setDirty(false);
+    const why = await refusal(text, r);
+    if (my !== seq || !editor) return;
+    if (why) {
+      onrefuse?.(why);
+      return;
+    }
+    editor.mode.set('design');
     ready = true;
   }
 
   // value changed from outside (not by this editor): load it
   $effect(() => {
     const md = value ?? '';
-    if (ready && md !== emitted) load(md);
+    if (ready && md !== emitted) load(md).catch((e) => onfail?.(e?.message ?? String(e)));
   });
 
   onMount(() => {
@@ -89,15 +122,16 @@
       }
     };
     dlg?.addEventListener('cancel', cancel, true);
+    // saving the form takes a change typed just now (FormDialog's submit comes after this)
+    const form = host.closest('form');
+    const submit = () => flush();
+    form?.addEventListener('submit', submit, true);
     (async () => {
       try {
-        original = emitted = value ?? '';
-        const html = await renderHtml(original);
-        if (gone) return;
-        const ed = await createEditor(ta, { html, t, lang: session.lang, wikiLink, onchange: schedule, onblur: convert });
+        const ed = await createEditor(ta, { html: '', t, lang: session.lang, wikiLink, onchange: schedule, onblur: convert });
         if (gone) { ed.remove(); return; }
         editor = ed;
-        ready = true;
+        await load(value);
       } catch (e) {
         if (!gone) onfail?.(e?.message ?? String(e));
       }
@@ -105,6 +139,7 @@
     return () => {
       gone = true;
       dlg?.removeEventListener('cancel', cancel, true);
+      form?.removeEventListener('submit', submit, true);
       // a change typed just before closing or switching still counts
       if (timer) convert();
       editor?.remove();

@@ -365,6 +365,13 @@ export default {
   'knowledge.ed_wiki_label': "Label (empty = title or name)",
   'knowledge.ed_wiki_hint': "A page that does not exist yet is linked in red; a click creates it later.",
   'knowledge.ed_insert': "Insert",
+  'knowledge.ed_link_unsafe': "ElageR does not show this address as a link (only http://, https://, mailto: and #/…). It is kept in the Markdown, but reads as plain text.",
+  'knowledge.visual_refused': "This text stays in Markdown mode, the visual editor would change it: {reason}",
+  'knowledge.refused_link': "It contains links ElageR does not show as links (e.g. file:, network paths, relative addresses).",
+  'knowledge.refused_image': "It contains pictures ElageR does not show as pictures (other servers, relative addresses).",
+  'knowledge.refused_refdef': "It contains link definitions or footnotes ([x]: …).",
+  'knowledge.refused_blank': "It contains several blank lines in a row.",
+  'knowledge.refused_changed': "Spacing, tabs, characters or code blocks would come back differently.",
   'knowledge.empty_page': "This page has no text yet.",
 
   'ai.title': 'AI interface',
