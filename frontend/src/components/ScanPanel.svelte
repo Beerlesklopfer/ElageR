@@ -41,8 +41,19 @@
     }
   });
 
-  // reading waits while a booking dialog is open over the result
-  $effect(() => { scan.paused = putOpen || countOpen; });
+  // continuous reading waits while the user is at the result: a booking dialog over it,
+  // the mouse on it, or the focus in a field (box/compartment choice) or moved there by
+  // keyboard; a button just clicked keeps no hold once the mouse has left
+  let hoverIn = $state(false);
+  let focusIn = $state(false);
+  function focusin(e) { focusIn = !!e.target.matches?.('select, input, textarea, :focus-visible'); }
+  function focusout(e) { if (!e.currentTarget.contains(e.relatedTarget)) focusIn = false; }
+  $effect(() => {
+    scan.paused = putOpen || countOpen || hoverIn || focusIn;
+    return () => { scan.paused = false; };
+  });
+  // the result went away (cleared): no hold from it
+  $effect(() => { if (!scan.hits.length) { hoverIn = false; focusIn = false; } });
 
   const label = (h) => (h.meaning.kind === 'label' ? h.meaning : null);
   const needsBoxes = $derived(scan.hits.some((h) => h.candidates.some((c) => !c.places.length)));
@@ -97,7 +108,9 @@
 </script>
 
 {#if scan.hits.length}
-  <section class="scanres" class:flash aria-live="polite" aria-label={t('scan.result')}>
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions (hover and focus only pause continuous reading) -->
+  <section class="scanres" class:flash aria-live="polite" aria-label={t('scan.result')}
+    onpointerenter={(e) => { if (e.pointerType !== 'touch') hoverIn = true; }} onpointerleave={() => (hoverIn = false)} onfocusin={focusin} onfocusout={focusout}>
     {#each scan.hits.slice(0, 4) as h, hi (hi + h.text)}
       <div class="hit">
         <div class="code"><span class="chip">{h.format}</span> <span class="sum">{summary(h)}</span></div>
@@ -115,7 +128,7 @@
                 <button type="button" class="link" onclick={() => openPart(c.part_id)}><strong>{c.part}</strong></button>
                 <span class="muted small">{variantText(c)}</span>
                 <span class="stock"><span class="mono">{qty(c.menge)}</span> {t('assign.pcs')}</span>
-                {#if h.meaning.kind !== 'variant'}<span class="chip">{c.matched}</span>{/if}
+                {#if h.meaning.kind !== 'variant'}<span class="chip">{t(`scan.matched_${c.matched}`)}</span>{/if}
               </div>
               {#each c.places as p (p.id)}
                 <div class="place">
@@ -145,6 +158,7 @@
                 <dl>
                   {#if label(h).mpn}<dt>{t('scan.mpn')}</dt><dd class="mono">{label(h).mpn}</dd>{/if}
                   {#if label(h).supplier_pn}<dt>{t('scan.order_no')}</dt><dd class="mono">{label(h).supplier_pn}</dd>{/if}
+                  {#if label(h).customer_pn}<dt>{t('scan.customer_pn')}</dt><dd class="mono">{label(h).customer_pn}</dd>{/if}
                   {#if label(h).manufacturer}<dt>{t('scan.manufacturer')}</dt><dd>{label(h).manufacturer}</dd>{/if}
                   {#if label(h).quantity != null}<dt>{t('common.quantity')}</dt><dd class="mono">{qty(label(h).quantity)}</dd>{/if}
                 </dl>

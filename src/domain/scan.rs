@@ -7,21 +7,28 @@
 
 use super::parts::variant_rows;
 use super::scancode::{interpret, Label, Meaning};
-use super::{invalid, like};
+use super::invalid;
 use crate::db::{Db, RowExt, Value};
 use anyhow::Result;
 use rxing::{BarcodeFormat, DecodeHints};
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 /// Largest picture accepted (bytes of the request body).
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Largest picture side accepted; bigger pictures are refused before decoding.
 const MAX_SIDE: u32 = 8192;
-/// Longest side the decoder works on (larger frames are scaled down first).
-const WORK_SIDE: u32 = 2400;
+/// Most pixels a picture may have (4096 × 4096, i.e. 16 MB grey); a picture of a few
+/// kilobytes could otherwise claim gigabytes when decoded.
+const MAX_PIXELS: u64 = 4096 * 4096;
+/// Longest side the decoder works on (larger frames are scaled down first). The camera
+/// window sends frames of this size.
+pub const WORK_SIDE: u32 = 2400;
 /// Candidates per code at most.
 const MAX_CANDIDATES: usize = 12;
+/// Codes per picture at most (each is looked up in the database).
+const MAX_CODES: usize = 10;
 
 /// An 8-bit grey picture.
 #[derive(Debug, Clone)]
@@ -47,8 +54,9 @@ impl Gray {
         Gray { w, h, px }
     }
 
-    /// Contrast stretched to the 1st/99th percentile (dim microscope or overview frames).
-    fn stretched(&self) -> Gray {
+    /// Contrast stretched to the 1st/99th percentile (dim microscope or overview frames);
+    /// None when the contrast is too low to stretch.
+    fn stretched(&self) -> Option<Gray> {
         let mut hist = [0usize; 256];
         for &p in &self.px {
             hist[p as usize] += 1;
@@ -65,11 +73,11 @@ impl Gray {
             hi -= 1;
         }
         if hi <= lo + 8 {
-            return self.clone();
+            return None;
         }
         let scale = 255.0 / (hi - lo) as f32;
         let px = self.px.iter().map(|&p| ((p as f32 - lo as f32) * scale).clamp(0.0, 255.0) as u8).collect();
-        Gray { w: self.w, h: self.h, px }
+        Some(Gray { w: self.w, h: self.h, px })
     }
 }
 
@@ -88,37 +96,52 @@ pub fn load_image(bytes: &[u8]) -> Result<Gray> {
 }
 
 fn check_size(w: u32, h: u32) -> Result<()> {
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
-        return Err(invalid(format!("Bildgröße {w} × {h} nicht unterstützt (höchstens {MAX_SIDE} Pixel je Seite)")));
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PIXELS {
+        return Err(invalid(format!(
+            "Bildgröße {w} × {h} nicht unterstützt (höchstens {MAX_SIDE} Pixel je Seite und 4096 × 4096 Pixel insgesamt)"
+        )));
     }
     Ok(())
 }
 
+/// Reads a PNG row by row straight into grey: no buffer of the whole colour picture.
 fn png_gray(bytes: &[u8]) -> Result<Gray> {
+    let unreadable = |e: png::DecodingError| invalid(format!("PNG nicht lesbar: {e}"));
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = dec.read_info().map_err(|e| invalid(format!("PNG nicht lesbar: {e}")))?;
+    // the decoder's own buffers (chunks, rows); the grey picture is counted by MAX_PIXELS
+    dec.set_limits(png::Limits { bytes: 8 * 1024 * 1024 });
+    let mut reader = dec.read_info().map_err(unreadable)?;
     let (w, h) = (reader.info().width, reader.info().height);
     check_size(w, h)?;
-    let mut buf = vec![0; reader.output_buffer_size().ok_or_else(|| invalid("PNG zu groß"))?];
-    let info = reader.next_frame(&mut buf).map_err(|e| invalid(format!("PNG nicht lesbar: {e}")))?;
-    let channels = info.color_type.samples();
-    let line = info.line_size;
-    let mut px = Vec::with_capacity((w * h) as usize);
-    for y in 0..h as usize {
-        let row = &buf[y * line..y * line + w as usize * channels];
-        for p in row.chunks_exact(channels) {
+    if reader.info().interlaced {
+        return Err(invalid("PNG mit Zeilensprung (interlaced) wird nicht unterstützt"));
+    }
+    let channels = reader.output_color_type().0.samples();
+    let mut px = Vec::with_capacity(w as usize * h as usize);
+    while let Some(row) = reader.next_row().map_err(unreadable)? {
+        let data = row.data();
+        if data.len() < w as usize * channels {
+            return Err(invalid("PNG unvollständig"));
+        }
+        for p in data[..w as usize * channels].chunks_exact(channels) {
             px.push(match channels {
                 1 | 2 => p[0],
                 _ => ((p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000) as u8,
             });
         }
     }
+    if px.len() != w as usize * h as usize {
+        return Err(invalid("PNG unvollständig"));
+    }
     Ok(Gray { w, h, px })
 }
 
 fn pgm_gray(bytes: &[u8]) -> Result<Gray> {
     // header: "P5" whitespace width whitespace height whitespace maxval one whitespace, comments with #
+    if !bytes.get(2).is_some_and(u8::is_ascii_whitespace) {
+        return Err(invalid("PGM-Kopf nicht lesbar"));
+    }
     let mut fields = Vec::new();
     let mut i = 2;
     while fields.len() < 3 {
@@ -149,7 +172,7 @@ fn pgm_gray(bytes: &[u8]) -> Result<Gray> {
         return Err(invalid("PGM mit mehr als 8 Bit nicht unterstützt"));
     }
     let data = &bytes[i + 1..];
-    let n = (w * h) as usize;
+    let n = w as usize * h as usize;
     if data.len() < n {
         return Err(invalid("PGM unvollständig"));
     }
@@ -192,6 +215,9 @@ fn detect(g: &Gray) -> Vec<Code> {
         let c = Code { format: r.getBarcodeFormat().to_string(), text: r.getText().to_string() };
         if !c.text.is_empty() && !out.contains(&c) {
             out.push(c);
+            if out.len() >= MAX_CODES {
+                break;
+            }
         }
     }
     out
@@ -200,13 +226,15 @@ fn detect(g: &Gray) -> Vec<Code> {
 /// All codes of the picture. Tries the picture as it is (scaled to a workable size), then
 /// with stretched contrast, then halved (a close-up code too big for the finder patterns).
 pub fn decode(g: &Gray) -> Vec<Code> {
-    let mut g = g.clone();
+    let mut g = Cow::Borrowed(g);
     while g.w.max(g.h) > WORK_SIDE {
-        g = g.half();
+        g = Cow::Owned(g.half());
     }
     let mut codes = detect(&g);
     if codes.is_empty() {
-        codes = detect(&g.stretched());
+        if let Some(s) = g.stretched() {
+            codes = detect(&s);
+        }
     }
     if codes.is_empty() && g.w.min(g.h) >= 400 {
         codes = detect(&g.half());
@@ -242,8 +270,9 @@ pub struct Candidate {
     /// Stock of the variant over all places.
     pub menge: f64,
     pub places: Vec<Place>,
-    /// How it was found: Kanban-Karte, Herstellernummer, Bestellnummer, Barcode, Name.
-    pub matched: String,
+    /// How it was found, a key the window translates: `kanban`, `mpn`, `mpn_squeezed`,
+    /// `mpn_prefix`, `mpn_similar`, `order_no`, `barcode`, `name`, `name_part`.
+    pub matched: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -264,9 +293,15 @@ pub struct ScanHit {
     pub candidates: Vec<Candidate>,
 }
 
-/// Decodes the picture `bytes` and looks every code up (read only).
-pub async fn scan(db: &Db, bytes: Vec<u8>) -> Result<Vec<ScanHit>> {
-    let codes = tokio::task::spawn_blocking(move || -> Result<Vec<Code>> { Ok(decode(&load_image(&bytes)?)) }).await??;
+/// Decodes the picture `bytes` and looks every code up (read only). `permit` limits the
+/// pictures decoded at the same time; it is held by the decoding thread, so a client that
+/// gives up does not free it while the CPU is still busy. The lookup runs without it.
+pub async fn scan(db: &Db, bytes: axum::body::Bytes, permit: tokio::sync::OwnedSemaphorePermit) -> Result<Vec<ScanHit>> {
+    let codes = tokio::task::spawn_blocking(move || -> Result<Vec<Code>> {
+        let _permit = permit;
+        Ok(decode(&load_image(&bytes)?))
+    })
+    .await??;
     let mut out = Vec::new();
     for c in codes {
         out.push(resolve(db, c).await?);
@@ -280,7 +315,7 @@ pub async fn resolve(db: &Db, c: Code) -> Result<ScanHit> {
     let mut hit = ScanHit { format: c.format, text: c.text, meaning: meaning.clone(), box_: None, candidates: vec![] };
     let mut found = Found::default();
     match &meaning {
-        Meaning::Variant { id } => found.add(db, "v.ID = ?", vec![Value::Int(*id)], "Kanban-Karte").await?,
+        Meaning::Variant { id } => found.add(db, "v.ID = ?", vec![Value::Int(*id)], "kanban").await?,
         Meaning::Box { id } => {
             if let Some(r) = db.query_one("SELECT ID, Bezeichnung, Lagerort FROM kiste WHERE ID = ?", &[Value::Int(*id)]).await? {
                 hit.box_ =
@@ -340,7 +375,7 @@ impl Found {
             "v.ID IN (SELECT a.BauteilVariante_ID FROM bauteiladr a WHERE LOWER(TRIM(a.BestellNr)) = ?) \
              OR v.Bauteil_ID IN (SELECT a.Bauteil_ID FROM bauteiladr a WHERE a.BauteilVariante_ID IS NULL AND LOWER(TRIM(a.BestellNr)) = ?)",
             vec![Value::Text(key.clone()), Value::Text(key)],
-            "Bestellnummer",
+            "order_no",
         )
         .await
     }
@@ -355,7 +390,7 @@ impl Found {
             db,
             "LOWER(TRIM(v.ArtikelNr)) = ? OR LOWER(TRIM(v.ArtikelNr2)) = ?",
             vec![Value::Text(key.clone()), Value::Text(key.clone())],
-            "Herstellernummer",
+            "mpn",
         )
         .await?;
         let squeezed: String = key.chars().filter(|c| !matches!(c, '-' | ' ' | '/' | '.')).collect();
@@ -365,13 +400,14 @@ impl Found {
                 db,
                 &format!("{} = ? OR {} = ?", norm("v.ArtikelNr"), norm("v.ArtikelNr2")),
                 vec![Value::Text(squeezed.clone()), Value::Text(squeezed)],
-                "Herstellernummer",
+                "mpn_squeezed",
             )
             .await?;
         }
         if self.is_empty() && key.len() >= 5 {
             let prefix = Value::Text(format!("{}%", escape_like(&key)));
-            self.add(db, "LOWER(v.ArtikelNr) LIKE ? OR LOWER(v.ArtikelNr2) LIKE ?", vec![prefix.clone(), prefix], "Herstellernummer (Anfang)").await?;
+            let e = like_escape(db);
+            self.add(db, &format!("LOWER(v.ArtikelNr) LIKE ? {e} OR LOWER(v.ArtikelNr2) LIKE ? {e}"), vec![prefix.clone(), prefix], "mpn_prefix").await?;
         }
         // the label's number is longer than the stored one (packaging or revision suffix)
         let chars: Vec<char> = key.chars().collect();
@@ -385,7 +421,7 @@ impl Found {
                 db,
                 "LOWER(TRIM(v.ArtikelNr)) = ? OR LOWER(TRIM(v.ArtikelNr2)) = ?",
                 vec![Value::Text(short.clone()), Value::Text(short)],
-                "Herstellernummer (ähnlich)",
+                "mpn_similar",
             )
             .await?;
         }
@@ -397,10 +433,13 @@ impl Found {
         if key.chars().count() < 3 {
             return Ok(());
         }
-        self.add(db, "LOWER(TRIM(b.Bezeichnung)) = ? OR LOWER(TRIM(v.Bezeichnung)) = ?", vec![Value::Text(key.clone()), Value::Text(key.clone())], "Name")
+        self.add(db, "LOWER(TRIM(b.Bezeichnung)) = ? OR LOWER(TRIM(v.Bezeichnung)) = ?", vec![Value::Text(key.clone()), Value::Text(key.clone())], "name")
             .await?;
         if self.is_empty() && key.chars().count() >= 4 {
-            self.add(db, "LOWER(b.Bezeichnung) LIKE ? OR LOWER(v.Bezeichnung) LIKE ?", vec![like(&key), like(&key)], "Name (Teil)").await?;
+            // the scanned text is matched literally: no wildcards from it
+            let part = Value::Text(format!("%{}%", escape_like(&key)));
+            let e = like_escape(db);
+            self.add(db, &format!("LOWER(b.Bezeichnung) LIKE ? {e} OR LOWER(v.Bezeichnung) LIKE ? {e}"), vec![part.clone(), part], "name_part").await?;
         }
         Ok(())
     }
@@ -409,7 +448,7 @@ impl Found {
         if code.is_empty() {
             return Ok(());
         }
-        self.add(db, "v.Barcode = ? OR v.EAN = ?", vec![Value::Text(code.into()), Value::Text(code.into())], "Barcode").await
+        self.add(db, "v.Barcode = ? OR v.EAN = ?", vec![Value::Text(code.into()), Value::Text(code.into())], "barcode").await
     }
 
     async fn into_candidates(self, db: &Db) -> Result<Vec<Candidate>> {
@@ -451,15 +490,33 @@ impl Found {
                         menge: p.float("menge").unwrap_or(0.0),
                     })
                     .collect(),
-                matched: why.to_string(),
+                matched: why,
             });
         }
         Ok(out)
     }
 }
 
+/// `s` as a literal LIKE pattern: `\`, `%` and `_` escaped with `\` (see [`like_escape`]).
 fn escape_like(s: &str) -> String {
-    s.replace(['%', '_'], "")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The ESCAPE clause for [`escape_like`]: MySQL reads a backslash in a string literal as
+/// an escape itself, so it needs two.
+fn like_escape(db: &Db) -> &'static str {
+    if db.backend == crate::db::Backend::MySql {
+        "ESCAPE '\\\\'"
+    } else {
+        "ESCAPE '\\'"
+    }
 }
 
 async fn label_candidates(db: &Db, l: &Label, found: &mut Found) -> Result<()> {
@@ -584,6 +641,32 @@ mod tests {
         assert!(load_image(b"P5\n2 1\n65535\n\0\0\0\0").is_err());
         let g = load_image(b"P5 2 1 15 \x00\x0f").unwrap();
         assert_eq!(g.px, vec![0, 255]);
+        // the magic number needs whitespace after it
+        assert!(load_image(b"P52 1 255\n\x00\x0f").is_err());
+        // each side allowed, but too many pixels in all: refused before anything is allocated
+        assert!(load_image(b"P5\n8000 8000\n255\n").unwrap_err().to_string().contains("insgesamt"));
+        // a tiny PNG claiming 8000 × 8000 pixels is refused from its header
+        let mut png_head = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_head, 8000, 8000);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().unwrap();
+            // the start of the picture data: the header has been read when it comes
+            wr.write_chunk(png::chunk::IDAT, &[0x78, 0x9c]).unwrap();
+            std::mem::forget(wr);
+        }
+        assert!(load_image(&png_head).unwrap_err().to_string().contains("insgesamt"));
+        // a PNG cut short after its header
+        let mut short = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut short, 100, 100);
+            enc.set_color(png::ColorType::Grayscale);
+            let mut wr = enc.write_header().unwrap();
+            wr.write_chunk(png::chunk::IDAT, &[0x78, 0x9c]).unwrap();
+            std::mem::forget(wr);
+        }
+        assert!(load_image(&short).is_err());
         // an empty picture has no codes
         assert!(decode(&Gray { w: 64, h: 64, px: vec![255; 64 * 64] }).is_empty());
     }
@@ -615,7 +698,7 @@ mod tests {
         let r = resolve(&db, Code { format: "code 128".into(), text: format!("EL-V{v}") }).await.unwrap();
         assert_eq!(r.candidates.len(), 1);
         let c = &r.candidates[0];
-        assert_eq!((c.part.as_str(), c.matched.as_str(), c.menge), ("74HC00", "Kanban-Karte", 12.0));
+        assert_eq!((c.part.as_str(), c.matched, c.menge), ("74HC00", "kanban", 12.0));
         assert_eq!((c.places[0].kiste.as_deref(), c.places[0].lagernr.as_deref()), (Some("Kiste 22"), Some("07")));
 
         let r = resolve(&db, Code { format: "qrcode".into(), text: format!("EL-K{k}") }).await.unwrap();
@@ -626,18 +709,23 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(&r.meaning, Meaning::Label(l) if l.quantity == Some(25.0)));
-        assert_eq!(r.candidates.iter().map(|c| (c.variant_id, c.matched.as_str())).collect::<Vec<_>>(), vec![(v, "Herstellernummer (ähnlich)")]);
+        assert_eq!(r.candidates.iter().map(|c| (c.variant_id, c.matched)).collect::<Vec<_>>(), vec![(v, "mpn_similar")]);
         let r = resolve(&db, Code { format: "datamatrix".into(), text: "[)>\u{1e}06\u{1d}1Psn74-hc00n\u{1d}Q5\u{1e}\u{04}".into() }).await.unwrap();
-        assert_eq!(r.candidates.iter().map(|c| (c.variant_id, c.matched.as_str())).collect::<Vec<_>>(), vec![(v, "Herstellernummer")]);
+        assert_eq!(r.candidates.iter().map(|c| (c.variant_id, c.matched)).collect::<Vec<_>>(), vec![(v, "mpn_squeezed")]);
         // order number of the part (no variant) stands for its variants
         let r = resolve(&db, Code { format: "datamatrix".into(), text: "[)>\u{1e}06\u{1d}P296-ne555-ND\u{1d}1PXYZ\u{1d}Q5\u{1e}\u{04}".into() }).await.unwrap();
-        assert_eq!(r.candidates.iter().map(|c| (c.variant_id, c.matched.as_str())).collect::<Vec<_>>(), vec![(v2, "Bestellnummer")]);
+        assert_eq!(r.candidates.iter().map(|c| (c.variant_id, c.matched)).collect::<Vec<_>>(), vec![(v2, "order_no")]);
         // EAN of a bag, then a part name
         let r = resolve(&db, Code { format: "ean 13".into(), text: "4016138112238".into() }).await.unwrap();
         assert_eq!(r.candidates[0].variant_id, v2);
         assert!(r.candidates[0].places.is_empty());
         let r = resolve(&db, Code { format: "code 128".into(), text: "ne555".into() }).await.unwrap();
-        assert_eq!(r.candidates.iter().map(|c| (c.variant_id, c.matched.as_str())).collect::<Vec<_>>(), vec![(v2, "Name")]);
+        assert_eq!(r.candidates.iter().map(|c| (c.variant_id, c.matched)).collect::<Vec<_>>(), vec![(v2, "name")]);
+        // LIKE wildcards in the scanned text match only themselves
+        assert!(resolve(&db, Code { format: "code 128".into(), text: "%%%%%".into() }).await.unwrap().candidates.is_empty());
+        assert!(resolve(&db, Code { format: "code 128".into(), text: "____".into() }).await.unwrap().candidates.is_empty());
+        assert!(resolve(&db, Code { format: "code 128".into(), text: "74H_".into() }).await.unwrap().candidates.is_empty());
+        assert_eq!(escape_like("a%b_c\\d"), "a\\%b\\_c\\\\d");
         // nothing known: no candidates, the label still read
         let r = resolve(&db, Code { format: "qrcode".into(), text: "{pc:C99999,pm:UNKNOWN-PART,qty:10}".into() }).await.unwrap();
         assert!(r.candidates.is_empty());

@@ -10,6 +10,7 @@
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
+  import Modal from '../components/Modal.svelte';
   import Photo from '../components/Photo.svelte';
   import PhotoManager from '../components/PhotoManager.svelte';
   import StockDialog from '../components/StockDialog.svelte';
@@ -321,6 +322,19 @@
   }
   function windowKey(ev) { if (ev.key === 'Escape') { if (menu) closeMenu(); drag = null; } }
   function stock(mode, e) { stockMode = mode; stockEntry = { ...e, kiste: box?.bezeichnung }; stockOpen = true; }
+  // An empty storage place (no stock, nothing reserved) can be removed; the server also
+  // refuses while an open order line will be stored there. Journal rows stay.
+  const removable = (e) => Math.abs(e.menge ?? 0) < 1e-9 && Math.abs(e.mengeres ?? 0) < 1e-9;
+  let removeEntry = $state(null);
+  let removeOpen = $state(false);
+  let removing = $state(false);
+  const placeName = (e) => [box?.bezeichnung ?? t('storage.without_box'), e.lagernr ? `${t('storage.compartment')} ${e.lagernr}` : '', [e.bauteil, e.variante].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+  function askRemove(e) { removeEntry = e; removeOpen = true; }
+  async function removePlace() {
+    if (!removeEntry || removing) return;
+    removing = true;
+    try { await api.del(`/stock/${removeEntry.id}`); toast(t('common.deleted')); removeOpen = false; refresh(); } catch (e) { fail(e); } finally { removing = false; }
+  }
   const low = (e) => e.mengemin > 0 && e.mengemin >= (e.menge ?? 0);
 </script>
 
@@ -433,6 +447,7 @@
                   <button class="btn small" onclick={() => stock('out', e)} title={t('storage.book_out')}>−</button>
                   <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
                   <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
+                  {#if removable(e)}<button class="btn small quiet danger" onclick={() => askRemove(e)} title={t('storage.remove_place_hint')}>{t('storage.remove_place')}</button>{/if}
                 </td>
               </tr>
             {/each}
@@ -483,6 +498,7 @@
                 <button class="btn small" onclick={() => stock('out', e)} title={t('storage.book_out')}>−</button>
                 <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
                 <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
+                {#if removable(e)}<button class="btn small quiet danger" onclick={() => askRemove(e)} title={t('storage.remove_place_hint')}>{t('storage.remove_place')}</button>{/if}
               </td>
             </tr>
           {/each}
@@ -497,6 +513,13 @@
 {#if sel > 0}<LabelPrint bind:open={printOpen} kind={printKind} owner={{ tabelle: 'kiste', id: sel }} defaults={printDefaults} />{/if}
 {#if drawer}<PutAway bind:open={putOpen} box={box} places={drawer.halves ? drawer.halves.map((x) => x.nr) : [drawer.nr]} ondone={refresh} />{/if}
 <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} ondone={refresh} />
+<Modal bind:open={removeOpen} title={t('storage.remove_place_title')} width={440} name="remove-place">
+  {#if removeEntry}<p>{t('storage.remove_place_q', { name: placeName(removeEntry) })}</p>{/if}
+  {#snippet actions()}
+    <button class="btn" type="button" onclick={() => (removeOpen = false)}>{t('common.cancel')}</button>
+    <button class="btn danger" type="button" onclick={removePlace} disabled={removing}>{t('storage.remove_place')}</button>
+  {/snippet}
+</Modal>
 
 <style>
   .drawerbar { display: flex; justify-content: flex-end; gap: var(--s2); margin-bottom: var(--s2); }

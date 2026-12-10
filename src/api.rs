@@ -916,12 +916,13 @@ async fn boxes(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
 /// Codes in a camera frame (PNG or PGM as body) with what they are in the inventory.
 /// At most two pictures are decoded at the same time (CPU); the rest wait.
 async fn scan(State(st): State<Shared>, body: axum::body::Bytes) -> R<Vec<domain::scan::ScanHit>> {
-    static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    // shared, so the decoding thread can own its permit beyond this request
+    static GATE: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
     if body.is_empty() {
         return Err(DomainError::Invalid("Kein Bild geschickt".into()).into());
     }
-    let _permit = GATE.acquire().await.map_err(anyhow::Error::from)?;
-    Ok(Json(domain::scan::scan(&st.db, body.to_vec()).await?))
+    let permit = GATE.clone().acquire_owned().await.map_err(anyhow::Error::from)?;
+    Ok(Json(domain::scan::scan(&st.db, body, permit).await?))
 }
 
 #[derive(Deserialize)]
@@ -1758,6 +1759,101 @@ mod scan_tests {
             .await
             .unwrap_or_else(|e| panic!("{}", e.message()));
         assert_eq!(hits[0].box_.as_ref().map(|b| b.id), Some(k));
+    }
+}
+
+#[cfg(test)]
+mod stock_place_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// One HTTP/1.1 request over a fresh connection; returns status and body.
+    async fn http(addr: std::net::SocketAddr, method: &str, path: &str, headers: &[(&str, &str)]) -> (u16, J) {
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: 0\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str("\r\n");
+        tcp.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        tcp.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status = text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        (status, serde_json::from_str(body).unwrap_or(J::Null))
+    }
+
+    /// DELETE /api/stock/{id} over the real router: token and origin like every write
+    /// route; refused with stock, a reservation or an open order line; journal rows stay.
+    #[tokio::test]
+    async fn delete_empty_storage_place() {
+        use crate::data;
+        use crate::db::{crud, RowExt};
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("tester");
+        let mut tx = db.begin("t").await.unwrap();
+        let p = crud::insert(&mut tx, "bauteil", &data! {"tree_typ_id" => 0, "bezeichnung" => "BC547"}).await.unwrap();
+        let v = crud::insert(&mut tx, "bauteilvariante", &data! {"bauteil_id" => p, "bezeichnung" => "TO-92"}).await.unwrap();
+        let k = crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Kiste 5"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let place = stock::create_entry(&db, &a, v, k, Some("03".into()), None, None).await.unwrap();
+        stock::book(&db, &a, &stock::Booking { bauteilkiste_id: Some(place), delta: 5.0, ..Default::default() }).await.unwrap();
+
+        let st: Shared = Arc::new(AppState {
+            db: db.clone(),
+            loopback_only: true,
+            ini_path: None,
+            files: Default::default(),
+            default_user: "tester".into(),
+            ai_user: "KI-Test".into(),
+            ai_readonly: false,
+            token: Some("geheim".into()),
+            read_token: "x".into(),
+            elager_ini: std::path::PathBuf::from("/nonexistent/ElageR.ini"),
+            settings_locked: None,
+            ui: Default::default(),
+        });
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(tcp, router(st)).await });
+        let path = format!("/api/stock/{place}");
+        let auth = ("Authorization", "Bearer geheim");
+
+        // without token, or from a foreign page: refused before anything happens
+        assert_eq!(http(addr, "DELETE", &path, &[]).await.0, 401);
+        assert_eq!(http(addr, "DELETE", &path, &[auth, ("Origin", "http://evil.example")]).await.0, 403);
+        // stock left: refused
+        let (code, b) = http(addr, "DELETE", &path, &[auth]).await;
+        assert_eq!(code, 409, "{b}");
+        assert!(b["error"].as_str().unwrap().contains("noch 5 Stück"), "{b}");
+        stock::book(&db, &a, &stock::Booking { bauteilkiste_id: Some(place), delta: -5.0, ..Default::default() }).await.unwrap();
+        // reserved: refused
+        let mut tx = db.begin("t").await.unwrap();
+        crud::update(&mut tx, "bauteilkiste", place, &data! {"mengeres" => 2.0}).await.unwrap();
+        tx.commit().await.unwrap();
+        let (code, b) = http(addr, "DELETE", &path, &[auth]).await;
+        assert!(code == 409 && b["error"].as_str().unwrap().contains("reserviert"), "{code} {b}");
+        let mut tx = db.begin("t").await.unwrap();
+        crud::update(&mut tx, "bauteilkiste", place, &data! {"mengeres" => 0.0}).await.unwrap();
+        // an open order line that will be stored there: refused
+        let o = crud::insert(&mut tx, "bestellen", &data! {"bauteil_id" => p, "bauteilvariante_id" => v, "bauteilkiste_id" => place, "status" => 1}).await.unwrap();
+        tx.commit().await.unwrap();
+        let (code, b) = http(addr, "DELETE", &path, &[auth]).await;
+        assert!(code == 409 && b["error"].as_str().unwrap().contains("offenen Bestellposition"), "{code} {b}");
+        let mut tx = db.begin("t").await.unwrap();
+        crud::delete(&mut tx, "bestellen", o).await.unwrap();
+        tx.commit().await.unwrap();
+        // empty: deleted, the journal rows stay
+        let (code, b) = http(addr, "DELETE", &path, &[auth]).await;
+        assert_eq!(code, 200, "{b}");
+        assert!(b["deleted"].as_str().unwrap().contains("Fach 03"), "{b}");
+        assert!(crud::get(&db, "bauteilkiste", place).await.unwrap().is_none());
+        let n = db.query("SELECT COUNT(*) AS n FROM bauteilbewegung", &[]).await.unwrap();
+        assert_eq!(n[0].int("n"), Some(2));
+        // gone: not found
+        assert_eq!(http(addr, "DELETE", &path, &[auth]).await.0, 404);
     }
 }
 

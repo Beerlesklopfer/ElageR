@@ -5,9 +5,11 @@
 // read all barcodes and 2D codes in it (POST /api/scan) and keeps the latest result.
 // Continuous mode looks about every 700 ms, only when the frame changed and with one
 // request in flight; a new read beeps and flashes once (the same code again only after
-// a few seconds).
+// a few seconds). While reading on its own it keeps the result steady: it waits while the
+// user is at the result, a bare unknown code does not push away parts already found, and
+// a 1D barcode counts only when two frames in a row read the same.
 import { api } from './api.js';
-import { currentId, grabGray } from './camera.svelte.js';
+import { currentId, grabGray, roleOf } from './camera.svelte.js';
 import { t } from './i18n.svelte.js';
 
 const EVERY_MS = 700;
@@ -15,11 +17,16 @@ const EVERY_MS = 700;
 const REPEAT_MS = 4000;
 /** mean difference of the 16×12 thumbnails (0…255) below which the frame is the same */
 const SAME_FRAME = 3;
+/** frame size sent: the overview camera, the microscope (as large as the server reads, WORK_SIDE) */
+const SEND_SIDE = 1920;
+const SEND_SIDE_MICROSCOPE = 2400;
+/** 2D symbologies; every other format is a 1D barcode, which noise fakes more easily */
+const TWO_D = new Set(['qrcode', 'datamatrix', 'pdf417', 'aztec', 'maxicode']);
 
 export const scan = $state({
   /** continuous reading on (remembered while the camera window is closed) */
   on: false,
-  /** a dialog over the result is open (booking): continuous reading waits */
+  /** the user is at the result (a booking dialog, mouse or focus on it): continuous reading waits */
   paused: false,
   busy: false,
   /** latest read: [{format, text, meaning, box, candidates}] (stays until the next read with codes) */
@@ -39,6 +46,8 @@ let sameTries = 0;
 let lastKey = '';
 let lastAt = 0;
 let audio = null;
+/** 1D codes of the previous read (format + text): one counts when read twice in a row */
+let lastOneD = new Set();
 
 function beep() {
   try {
@@ -71,17 +80,26 @@ export async function readNow(force = true) {
   if (scan.busy) return false;
   const id = currentId();
   if (!id) { scan.error = t('scan.no_camera'); return false; }
-  const f = grabGray(id, 1920);
+  const f = grabGray(id, roleOf(id) === 'microscope' ? SEND_SIDE_MICROSCOPE : SEND_SIDE);
   if (!f) return false;
   if (changed(f.sig, lastSig)) sameTries = 0;
   else if (!force && ++sameTries > 1) return false;
   lastSig = f.sig;
   scan.busy = true;
   try {
-    const hits = await api.upload('/scan', pgm(f));
+    let hits = await api.upload('/scan', pgm(f));
     scan.error = '';
+    // a 1D code read alone may be texture: on its own, reading waits for a second frame
+    const oneD = (h) => !TWO_D.has(h.format);
+    const idOf = (h) => `${h.format}\n${h.text}`;
+    const seen = lastOneD;
+    lastOneD = new Set(hits.filter(oneD).map(idOf));
+    if (!force) hits = hits.filter((h) => !oneD(h) || seen.has(idOf(h)));
     scan.empty = !hits.length;
     if (!hits.length) return false;
+    // an unknown plain code (no label, no part) does not push away parts already shown
+    const bare = (h) => h.meaning.kind === 'plain' && !h.candidates.length;
+    if (!force && hits.every(bare) && scan.hits.some((h) => h.candidates.length)) return false;
     const key = hits.map((h) => h.text).sort().join('\n');
     const now = Date.now();
     const fresh = key !== lastKey || now - lastAt > REPEAT_MS;
@@ -125,6 +143,7 @@ export function run(on) {
   clearInterval(timer);
   timer = null;
   lastSig = null;
+  lastOneD = new Set();
   if (on) timer = setInterval(() => { if (!scan.busy && !scan.paused && !document.hidden) readNow(false); }, EVERY_MS);
 }
 

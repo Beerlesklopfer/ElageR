@@ -7,9 +7,11 @@
 //! - ISO/IEC 15434 (DigiKey, Mouser and others, Data Matrix or PDF417):
 //!   `[)>` RS `06` GS field GS field … RS EOT, every field a data identifier
 //!   (ANSI MH10.8.2) followed by its value: `P` customer part number (DigiKey: its own
-//!   number), `1P` manufacturer part number, `30P` DigiKey part number, `Q` quantity,
-//!   `K` purchase order, `1K` sales order, `1T` lot, `9D`/`10D` date code, `4L` country
-//!   of origin, `1V` manufacturer.
+//!   number unless the customer set one), `1P` manufacturer part number, `30P` DigiKey
+//!   part number, `Q` quantity, `K` purchase order, `1K` sales order, `1T` lot,
+//!   `9D`/`10D` date code, `4L` country of origin, `1V` manufacturer. Only DigiKey is
+//!   named as the supplier (`30P`, its `Z` fields or a number ending in `-ND`); the other
+//!   distributors' labels look alike and stay unnamed.
 //! - LCSC (QR): `{pbn:…,on:SO…,pc:C17414,pm:0805W8F1001T5E,qty:100,…}`.
 //! - TME (QR): `QTY:100 PN:… MFR:… MPN:… PO:…` separated by spaces.
 //! - anything else (EAN of a Reichelt bag, an article number) stays plain text.
@@ -25,6 +27,9 @@ pub struct Label {
     pub mpn: Option<String>,
     /// The supplier's own part number (order number, e.g. `296-1234-1-ND`, `C17414`).
     pub supplier_pn: Option<String>,
+    /// ISO 15434 `P` that is not certainly the supplier's number: the customer's own part
+    /// number. Shown, not looked up as an order number.
+    pub customer_pn: Option<String>,
     pub quantity: Option<f64>,
     pub manufacturer: Option<String>,
     /// Sales order or purchase order.
@@ -36,7 +41,7 @@ pub struct Label {
 
 impl Label {
     fn is_empty(&self) -> bool {
-        self.mpn.is_none() && self.supplier_pn.is_none() && self.quantity.is_none()
+        self.mpn.is_none() && self.supplier_pn.is_none() && self.customer_pn.is_none() && self.quantity.is_none()
     }
 }
 
@@ -78,15 +83,16 @@ fn some(s: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// A quantity as printed: "100", "1,000" (thousands), "2.5" or "2,5".
+/// Largest quantity believed from a label.
+const MAX_QUANTITY: f64 = 1e7;
+
+/// A quantity as printed: whole pieces, digits only, at most [`MAX_QUANTITY`].
 fn quantity(s: &str) -> Option<f64> {
     let s = clean(s);
-    let t = if s.matches(',').count() == 1 && !s.contains('.') && s.split(',').nth(1).is_some_and(|d| d.len() != 3) {
-        s.replace(',', ".")
-    } else {
-        s.replace(',', "")
-    };
-    t.parse::<f64>().ok().filter(|q| q.is_finite() && *q >= 0.0)
+    if s.is_empty() || s.len() > 8 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<f64>().ok().filter(|q| *q <= MAX_QUANTITY)
 }
 
 /// Splits a field into its data identifier (up to three digits and a letter) and value.
@@ -99,8 +105,8 @@ fn data_identifier(field: &str) -> Option<(&str, &str)> {
     letter.is_ascii_uppercase().then(|| field.split_at(digits + 1))
 }
 
-/// ISO/IEC 15434 with format 06 (data identifiers); also without the envelope when the
-/// fields are separated by GS.
+/// ISO/IEC 15434 with format 06 (data identifiers); also without the envelope when at
+/// least three fields are separated by GS (a single GS is too weak a sign).
 fn iso15434(text: &str) -> Option<Label> {
     let envelope = text.trim_start().strip_prefix("[)>");
     let body = match envelope {
@@ -109,12 +115,11 @@ fn iso15434(text: &str) -> Option<Label> {
             // format 06; other formats (e.g. 05 = GS1) are not read here
             rest.strip_prefix("06")?
         }
-        None if text.contains(GS) => text,
+        None if text.matches(GS).count() >= 2 => text,
         None => return None,
     };
     let mut l = Label::default();
     let mut digikey = false;
-    let mut mouser = false;
     let mut known = 0;
     for field in body.split([GS, RS, EOT]) {
         let field = field.trim_matches(|c: char| c.is_control() || c == ' ');
@@ -125,7 +130,7 @@ fn iso15434(text: &str) -> Option<Label> {
             }
         };
         match di {
-            "P" => set(&mut l.supplier_pn),
+            "P" => set(&mut l.customer_pn),
             "1P" => set(&mut l.mpn),
             "30P" => {
                 // DigiKey's own part number wins over the customer part number
@@ -140,29 +145,27 @@ fn iso15434(text: &str) -> Option<Label> {
             "1T" => set(&mut l.lot),
             "9D" | "10D" => set(&mut l.date_code),
             "4L" => set(&mut l.country),
-            "1V" => {
-                set(&mut l.manufacturer);
-                mouser = true;
-            }
+            "1V" => set(&mut l.manufacturer),
             "11Z" | "12Z" | "13Z" | "20Z" => digikey = true,
-            "14K" => mouser = true,
             _ => continue,
         }
         known += 1;
     }
-    if known == 0 || l.is_empty() {
+    if known == 0 || (envelope.is_none() && known < 2) || l.is_empty() {
         return None;
     }
-    if l.supplier_pn.as_deref().is_some_and(|p| p.ends_with("-ND")) {
+    // a P ending in -ND is DigiKey's own number (no customer number set): an order number
+    if l.supplier_pn.is_none() && l.customer_pn.as_deref().is_some_and(|p| p.to_ascii_uppercase().ends_with("-ND")) {
+        l.supplier_pn = l.customer_pn.take();
+    }
+    if l.supplier_pn.as_deref().is_some_and(|p| p.to_ascii_uppercase().ends_with("-ND")) {
         digikey = true;
     }
-    l.supplier = if digikey {
-        Some("DigiKey".into())
-    } else if mouser {
-        Some("Mouser".into())
-    } else {
-        None
-    };
+    // DigiKey repeats its number in P when the customer set none
+    if l.customer_pn.is_some() && l.customer_pn == l.supplier_pn {
+        l.customer_pn = None;
+    }
+    l.supplier = digikey.then(|| "DigiKey".into());
     Some(l)
 }
 
@@ -191,22 +194,38 @@ fn lcsc(text: &str) -> Option<Label> {
     (known && !l.is_empty()).then_some(l)
 }
 
-/// TME: `QTY:100 PN:… MFR:… MPN:… PO:…` (the link after it is ignored).
+/// TME: `QTY:100 PN:… MFR:… MPN:… PO:…` (the link after it is ignored). The manufacturer
+/// may have spaces (`MFR:Texas Instruments`): words up to the next field belong to it.
 fn tme(text: &str) -> Option<Label> {
     let mut l = Label { supplier: Some("TME".into()), ..Default::default() };
     let mut known = 0;
+    let mut mfr: Option<String> = None;
+    let mut in_mfr = false;
     for tok in text.split_whitespace() {
-        let Some((k, v)) = tok.split_once(':') else { continue };
+        let field = tok.split_once(':').filter(|(k, _)| matches!(*k, "QTY" | "PN" | "MPN" | "MFR" | "PO"));
+        let Some((k, v)) = field else {
+            if tok.starts_with("http://") || tok.starts_with("https://") {
+                break;
+            }
+            if in_mfr {
+                if let Some(m) = &mut mfr {
+                    m.push(' ');
+                    m.push_str(tok);
+                }
+            }
+            continue;
+        };
+        in_mfr = k == "MFR";
         match k {
             "QTY" => l.quantity = quantity(v),
             "PN" => l.supplier_pn = some(v),
             "MPN" => l.mpn = some(v),
-            "MFR" => l.manufacturer = some(v),
-            "PO" => l.order = some(v),
-            _ => continue,
+            "MFR" => mfr = Some(v.to_string()),
+            _ => l.order = some(v),
         }
         known += 1;
     }
+    l.manufacturer = mfr.as_deref().and_then(some);
     (known >= 2 && !l.is_empty()).then_some(l)
 }
 
@@ -249,15 +268,17 @@ mod tests {
         let s = "[)>\u{1e}06\u{1d}PMEIN-R1\u{1d}1PRC0805FR-0710KL\u{1d}30P311-10.0KCRCT-ND\u{1d}Q100\u{1e}\u{04}";
         let l = label(s);
         assert_eq!(l.supplier_pn.as_deref(), Some("311-10.0KCRCT-ND"));
+        assert_eq!(l.customer_pn.as_deref(), Some("MEIN-R1"));
         assert_eq!(l.mpn.as_deref(), Some("RC0805FR-0710KL"));
         assert_eq!(l.quantity, Some(100.0));
     }
 
     #[test]
     fn mouser_data_matrix() {
+        // Mouser-like label: read, but not named (1V is only the manufacturer)
         let s = "[)>\u{1e}06\u{1d}K4711\u{1d}14K001\u{1d}1PLM358DR\u{1d}Q10\u{1d}11K123456789\u{1d}4LCN\u{1d}1VTexas Instruments\u{1e}\u{04}";
         let l = label(s);
-        assert_eq!(l.supplier.as_deref(), Some("Mouser"));
+        assert_eq!(l.supplier, None);
         assert_eq!(l.mpn.as_deref(), Some("LM358DR"));
         assert_eq!(l.supplier_pn, None);
         assert_eq!(l.quantity, Some(10.0));
@@ -269,8 +290,19 @@ mod tests {
     fn fields_without_envelope() {
         // a scanner or printer that lost the header: GS-separated fields still read
         let l = label("P595-LM358DR\u{1d}1PLM358DR\u{1d}Q5");
-        assert_eq!((l.supplier_pn.as_deref(), l.mpn.as_deref(), l.quantity), (Some("595-LM358DR"), Some("LM358DR"), Some(5.0)));
-        assert_eq!(l.supplier, None);
+        assert_eq!((l.customer_pn.as_deref(), l.mpn.as_deref(), l.quantity), (Some("595-LM358DR"), Some("LM358DR"), Some(5.0)));
+        // P without 30P is the customer's number, not an order number to look up
+        assert_eq!((l.supplier_pn, l.supplier), (None, None));
+        // a single GS is no label
+        assert!(matches!(interpret("1PLM358DR\u{1d}Q5"), Meaning::Plain { .. }));
+        assert!(matches!(interpret("ABC\u{1d}Q5\u{1d}XYZ"), Meaning::Plain { .. }));
+    }
+
+    #[test]
+    fn digikey_number_in_p() {
+        // no customer number: DigiKey's own number stands in P
+        let l = label("[)>\u{1e}06\u{1d}P296-1395-5-ND\u{1d}1PSN74HC00N\u{1d}Q25\u{1e}\u{04}");
+        assert_eq!((l.supplier_pn.as_deref(), l.customer_pn.as_deref(), l.supplier.as_deref()), (Some("296-1395-5-ND"), None, Some("DigiKey")));
     }
 
     #[test]
@@ -304,6 +336,10 @@ mod tests {
         assert_eq!(l.mpn.as_deref(), Some("0805S8F1002T5E"));
         assert_eq!(l.quantity, Some(50.0));
         assert_eq!(l.manufacturer.as_deref(), Some("ROYALOHM"));
+        // a manufacturer with spaces keeps them
+        let l = label("QTY:10 PN:LM358DT MFR:Texas Instruments MPN:LM358DT PO:1/2 https://www.tme.eu/x");
+        assert_eq!(l.manufacturer.as_deref(), Some("Texas Instruments"));
+        assert_eq!((l.mpn.as_deref(), l.order.as_deref()), (Some("LM358DT"), Some("1/2")));
     }
 
     #[test]
@@ -317,11 +353,15 @@ mod tests {
 
     #[test]
     fn quantities() {
-        assert_eq!(quantity("1,000"), Some(1000.0));
-        assert_eq!(quantity("2,5"), Some(2.5));
-        assert_eq!(quantity("2.5"), Some(2.5));
         assert_eq!(quantity(" 25 "), Some(25.0));
+        assert_eq!(quantity("10000000"), Some(1e7));
+        assert_eq!(quantity("10000001"), None);
+        assert_eq!(quantity("1e9"), None);
+        assert_eq!(quantity("1,000"), None);
+        assert_eq!(quantity("2.5"), None);
+        assert_eq!(quantity("inf"), None);
         assert_eq!(quantity("-1"), None);
+        assert_eq!(quantity(""), None);
         assert_eq!(quantity("abc"), None);
     }
 

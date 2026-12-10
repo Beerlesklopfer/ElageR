@@ -135,7 +135,7 @@
       <div class="scanbar">
         <label class="check"><input type="checkbox" checked={scan.on} onchange={(e) => setContinuous(e.currentTarget.checked)} /> {t('scan.continuous')}</label>
         <button type="button" class="btn small" disabled={scan.busy} onclick={() => readNow(true)} title={t('scan.now_key')}>{t('scan.now')}</button>
-        <span class="hint" role="status">{scan.error || (scan.busy ? t('scan.reading') : scan.empty ? t('scan.empty') : t('scan.hint'))}</span>
+        <span class="hint" role="status">{scan.error || (scan.busy ? t('scan.reading') : scan.on && scan.paused ? t('scan.paused') : scan.empty ? t('scan.empty') : t('scan.hint'))}</span>
       </div>
       <ScanPanel onleave={() => (open = false)} />
     {/if}
