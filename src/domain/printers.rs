@@ -1643,6 +1643,7 @@ async fn render_blocking(job: super::render::Job, serie: String, dots: u32, leng
 pub(crate) fn warning_text(w: &str) -> String {
     match w {
         "barcode" => "Die Karte ist für Text und Barcode zu klein: Barcode ohne ausreichende Ruhezone oder Zeilen weggelassen – längeres oder breiteres Medium wählen".into(),
+        "qr" => "Das Etikett ist für den QR-Code zu niedrig: Code weggelassen – höheres Medium wählen (z. B. DK-11204, 17 mm)".into(),
         super::sheet::SHRUNK => "Größer als das Papier: auf die ganze Seite (quer) verkleinert, mit Umriss".into(),
         w => w.into(),
     }

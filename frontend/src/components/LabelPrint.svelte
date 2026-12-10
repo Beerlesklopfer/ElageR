@@ -79,7 +79,7 @@
   // a series (several drawers) may lie across the tape; a reprint of one drawer comes normal
   const series = $derived(cells.length > 1);
   // default: a Kanban card lies with its long side level, the others across
-  const alongText = $derived(orient ? orient === 'laengs' : kind === 'kanban' && along > across);
+  const alongText = $derived(orient ? orient === 'laengs' : (kind === 'kanban' || kind === 'kiste') && along > across);
 
   // fresh state each time the window opens
   $effect(() => {
@@ -254,7 +254,7 @@
         if (n !== pseq) return;
         shown = r.seiten.map((p) => ({ w: p.width, h: p.height, png: p.png }));
         cellAt = r.at ?? [];
-        warning = r.warnung ? t('kanban.too_small') : null;
+        warning = r.warnung ? t(kind === 'kiste' ? 'print.qr_too_small' : 'kanban.too_small') : null;
         previewError = null;
       } catch (e) {
         if (n !== pseq) return;

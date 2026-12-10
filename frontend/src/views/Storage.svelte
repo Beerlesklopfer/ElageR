@@ -47,7 +47,8 @@
         }
       : printKind === 'fach' && sorter
         ? { cells: fachCells(sorter.cells), selected: printDrawers }
-        : { title: box?.bezeichnung ?? '', subtitle: '' },
+        // the QR code EL-K<box> opens the box when scanned (global search)
+        : { title: box?.bezeichnung ?? '', subtitle: '', code: sel > 0 ? `EL-K${sel}` : '' },
   );
   function printLabel(kind, drawers = null) { printKind = kind; printDrawers = drawers; printOpen = true; }
   let boxError = $state(null);

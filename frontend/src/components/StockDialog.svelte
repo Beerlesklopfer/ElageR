@@ -18,7 +18,8 @@
 
   $effect(() => {
     if (open) {
-      amount = mode === 'count' ? (entry?.menge ?? 0) : '';
+      // a move takes the whole place by default (also an empty one, which has nothing to book)
+      amount = mode === 'count' || (mode === 'move' && entry) ? (entry?.menge ?? 0) : '';
       reason = '';
       boxId = entry?.kiste_id ?? null;
       compartment = '';
@@ -33,14 +34,19 @@
   async function submit(e) {
     e.preventDefault();
     const n = Number(String(amount).replace(',', '.'));
-    if (!isFinite(n) || (mode !== 'count' && n <= 0)) return;
+    // moving the whole place (stock 0 included) moves the entry itself when the variant has
+    // no place at the target yet (decided by the server like any move)
+    const whole = mode === 'move' && entry && n === Number(entry.menge ?? 0);
+    if (!isFinite(n) || n < 0 || (n === 0 && mode !== 'count' && !whole)) return;
     busy = true;
     try {
       let r;
       if (mode === 'count') {
         r = (await api.post('/stock/count', { bauteilkiste_id: entry.id, quantity: n, reason: reason || null })).booking;
       } else if (mode === 'move') {
-        r = (await api.post('/stock/transfer', { from_bauteilkiste_id: entry.id, to_kiste_id: Number(boxId), quantity: n, to_lagernr: compartment || null })).from;
+        r = await api.post('/stock/transfer', { from_bauteilkiste_id: entry.id, to_kiste_id: Number(boxId), quantity: n, to_lagernr: compartment.trim() || null, whole_place: whole });
+        // the entry itself moved (no booking)
+        if (r.from.bewegung_id === 0) { toast(t('common.saved')); r = null; } else r = r.from;
       } else {
         r = await api.post('/stock/book', {
           bauteilkiste_id: entry?.id ?? null,

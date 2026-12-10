@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Lager: Umlagern ohne Fach und Bestand, Kistenetikett mit QR-Code (PR `feat/kiste-qr-umlagern`)
+
+- **Umlagern:** Der Dialog schlägt jetzt die ganze Menge vor. Wird alles umgelagert und hat die Variante am Ziel noch keinen Platz, zieht der Lagereintrag selbst um: Kiste und Fach ändern sich, die Rasterposition der alten Kiste wird gelöscht, der Bestand geht ohne Buchung mit. So lassen sich auch Einträge ohne Fachnummer und Einträge mit Bestand 0 einsortieren. Bisher brauchte Umlagern eine Menge über 0. Hat die Variante am Ziel schon einen Platz, wird wie bisher auf ihn umgebucht, ohne Fach gilt die bisherige Regel (einziger Platz, sonst Rückfrage nach dem Fach). Ein leerer Eintrag auf einen belegten Platz wird abgewiesen (löschen statt umlagern). API: `POST /api/stock/transfer` mit `whole_place: true`; ohne den Schalter (auch MCP `transfer_stock`) bleibt alles wie bisher.
+- **Kistenetikett:** Das Etikett trägt einen QR-Code `EL-K<Kiste>`. Gescannt in die Suche öffnet er die Kiste. Ein Etikett, das länger als breit ist (z. B. DK-11204, 17 × 54 mm), wird wie die Kanban-Karte längs beschriftet. Ist das Etikett für den QR-Code zu niedrig (Punkte unter 3 Druckpunkten, z. B. auf schmalen PT-Bändern), bleibt der Code weg und die Vorschau warnt. Der Code wird beim Ausdünnen für kräftige Medien ausgespart. Gilt für Druckdialog und MCP `print_box_label`.
+- Nach dem Review: Umzug des ganzen Eintrags über die Server-Umlagerung statt über das Bearbeiten des Eintrags (keine doppelten Plätze, Rasterposition zurückgesetzt), QR-Code vom Ausdünnen ausgenommen und auf zu schmalen Etiketten weggelassen. Auf kräftigen Medien werden die dunklen Punkte um den Zuwachs des Druckers schmaler gezeichnet; auf DK-11204 passt der Code daher nur ohne „kräftig“. Der Umzug eines ganzen Eintrags schreibt keine Lagerbewegung (es ändert sich kein Bestand), frühere Buchungen des Eintrags zeigen im Journal die neue Kiste.
+
 ### 2026-12-10 – Varianten: Bild im Bearbeiten-Dialog
 
 - Der Dialog „Variante bearbeiten“ zeigt jetzt die Bilder der Variante. Dort lassen sich Bilder hinzufügen, als Hauptbild setzen und löschen, wie schon bei den Gehäusen. Eine neue Variante bekommt ihr Bild nach dem Anlegen über „Bearbeiten“.
