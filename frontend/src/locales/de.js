@@ -246,7 +246,6 @@ export default {
   'orders.received': 'Erhalten',
   'orders.order_no': 'Bestellnr.',
   'orders.lines': 'Positionen',
-  'orders.toggle': 'Aufklappen',
   'orders.no_order_no': 'ohne Bestellnr.',
   'orders.mixed': 'gemischt',
   'orders.total': 'Summe',

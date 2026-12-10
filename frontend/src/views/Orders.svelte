@@ -22,8 +22,11 @@
   let recvBox = $state(null);
   let timer;
 
+  // the filter the rows were loaded with (q itself changes before the reload)
+  let shownQ = $state('');
   async function load() {
-    try { rows = await api.get(`/orders${qs({ archiv: archive, q })}`); } catch (e) { fail(e); }
+    const f = q;
+    try { rows = await api.get(`/orders${qs({ archiv: archive, q: f })}`); shownQ = f; } catch (e) { fail(e); }
   }
   $effect(() => { archive; load(); });
   $effect(() => { if (!lookups.boxes.length) loadLookups().catch(() => {}); });
@@ -39,13 +42,15 @@
   };
 
   // One row per order: supplier and order number (Auftrag); lines without a number
-  // form one open order per supplier. Newest first, by the latest order date.
+  // form one open order per supplier. Orders without a date (not ordered yet, the
+  // ones to act on) first, then the newest status date first.
+  const groupKey = (o) => `${sup(o).name || '—'}\u0000${String(o.auftrag ?? '').trim()}`;
   const orders = $derived.by(() => {
     const m = new Map();
     for (const o of rows) {
       const name = sup(o).name || '—';
       const nr = String(o.auftrag ?? '').trim();
-      const k = `${name}\u0000${nr}`;
+      const k = groupKey(o);
       if (!m.has(k)) m.set(k, { key: k, name, nr, list: [] });
       m.get(k).list.push(o);
     }
@@ -55,13 +60,14 @@
         const states = [...new Set(g.list.map((o) => o.status ?? 0))];
         return { ...g, sum: g.list.reduce((s, o) => s + (total(o) ?? 0), 0), first: dates[0] ?? null, last: dates.at(-1) ?? null, status: states.length === 1 ? states[0] : null };
       })
-      .sort((a, b) => String(b.last ?? '').localeCompare(String(a.last ?? '')) || a.name.localeCompare(b.name) || a.nr.localeCompare(b.nr));
+      .sort((a, b) => (a.last ? 1 : 0) - (b.last ? 1 : 0) || String(b.last ?? '').localeCompare(String(a.last ?? '')) || a.name.localeCompare(b.name) || a.nr.localeCompare(b.nr));
   });
   const sumAll = $derived(orders.reduce((s, g) => s + g.sum, 0));
-  // expanded orders; while filtering every hit is shown expanded
+  // expanded orders; while filtering every hit is shown expanded (and can't be folded)
   let expanded = $state({});
-  const isOpen = (g) => !!q.trim() || !!expanded[g.key];
-  const toggle = (g) => (expanded = { ...expanded, [g.key]: !expanded[g.key] });
+  const filtering = $derived(!!shownQ.trim());
+  const isOpen = (g) => filtering || !!expanded[g.key];
+  const toggle = (g) => { if (!filtering) expanded = { ...expanded, [g.key]: !expanded[g.key] }; };
 
   const statusOpts = Array.from({ length: 7 }, (_, i) => ({ value: i, label: codeText('bestell_status', i) }));
   const canReceive = (o) => o.bauteilvariante_id && [0, 1, 2, 5].includes(o.status);
@@ -88,7 +94,13 @@
     { key: 'bemerkung', label: t('common.note'), type: 'textarea' },
   ]);
   async function saveEdit(v) {
-    try { await api.put(`/orders/${editValues.id}`, v); toast(t('common.saved')); load(); } catch (e) { fail(e); throw e; }
+    try {
+      await api.put(`/orders/${editValues.id}`, v);
+      // a line moved to another order (number or supplier changed) stays in sight
+      const was = groupKey(editValues), now = groupKey({ ...editValues, ...v });
+      if (now !== was && expanded[was]) expanded = { ...expanded, [now]: true };
+      toast(t('common.saved')); load();
+    } catch (e) { fail(e); throw e; }
   }
 
   function openReceive(o) {
@@ -134,11 +146,12 @@
         </tr></thead>
         <tbody>
           {#each orders as g (g.key)}
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (the row's button folds it by keyboard) -->
             <tr class="order" class:open={isOpen(g)} onclick={() => toggle(g)}>
-              <td class="tw"><button class="twisty" aria-expanded={isOpen(g)} aria-label={t('orders.toggle')} onclick={(e) => { e.stopPropagation(); toggle(g); }}>▸</button></td>
+              <td class="tw"><button class="twisty" aria-expanded={isOpen(g)} aria-label={`${g.name} ${g.nr || t('orders.no_order_no')}`} disabled={filtering} onclick={(e) => { e.stopPropagation(); toggle(g); }}>▸</button></td>
               <td><strong>{g.name}</strong></td>
               <td class="mono">{g.nr || t('orders.no_order_no')}</td>
-              <td class="mono">{g.first ? date(g.first) : ''}{#if g.last && g.last !== g.first} – {date(g.last)}{/if}</td>
+              <td class="mono">{g.first ? date(g.first) : ''}{#if g.last && date(g.last) !== date(g.first)} – {date(g.last)}{/if}</td>
               <td class="num mono">{g.list.length}</td>
               <td>{#if g.status !== null}<span class="pill {statusClass(g.status)}">{codeText('bestell_status', g.status)}</span>{:else}<span class="muted">{t('orders.mixed')}</span>{/if}</td>
               <td class="num mono strong">{money(g.sum)}</td>

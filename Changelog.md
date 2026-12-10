@@ -7,6 +7,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 ### 2026-12-10 – Bestellungen als Liste (PR `feat/bestellungen-liste`)
 
 - Die Bestellungen erscheinen als Liste: eine Zeile je Bestellung (Lieferant und Bestellnummer, z. B. „I-189846“) mit Datum, Zahl der Positionen, Status und Summe, die neueste oben. Positionen ohne Bestellnummer bilden je Lieferant eine Zeile „ohne Bestellnr.“. Ein Klick klappt die Positionen darunter auf, mit Wareneingang, Bearbeiten, Archivieren und Löschen wie bisher. Beim Filtern sind alle Treffer aufgeklappt.
+- Nach dem Review: Bestellungen ohne Datum (noch nicht bestellt) stehen oben, danach die mit dem jüngsten Statusdatum. Eine Position, die beim Bearbeiten eine andere Bestellnummer oder einen anderen Lieferanten bekommt, bleibt aufgeklappt sichtbar. Beim Filtern lässt sich nichts zuklappen, und das Aufklappen wartet auf die gefilterte Liste.
 
 ### 2026-12-10 – Kistenetikett: 55 mm lang auf Endlosband (PR `fix/kistenetikett-endlos`)
 

@@ -246,7 +246,6 @@ export default {
   'orders.received': 'Reçu',
   'orders.order_no': 'Réf. commande',
   'orders.lines': 'Lignes',
-  'orders.toggle': 'Déplier',
   'orders.no_order_no': 'sans n° de commande',
   'orders.mixed': 'mixte',
   'orders.total': 'Total',
