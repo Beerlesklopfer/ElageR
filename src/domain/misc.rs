@@ -152,21 +152,40 @@ pub async fn packages(db: &Db, q: Option<&str>, family: Option<&str>) -> Result<
     }
     sql.push_str(" ORDER BY g.Bezeichnung");
     let mut rows = db.query(&sql, &p).await?;
-    // Families are matched in Rust: segments are trimmed and compared with
-    // Unicode case folding (SQLite's LOWER only folds ASCII).
-    if let Some(f) = family {
-        let f = family_path(f);
-        if f.is_empty() {
-            // "" = packages without a family
-            rows.retain(|r| family_path(&r.text("typ").unwrap_or_default()).is_empty());
-        } else {
-            rows.retain(|r| in_family(&r.text("typ").unwrap_or_default(), &f));
-        }
-    }
+    filter_group(&mut rows, "typ", family);
     Ok(rows)
 }
 
-/// A package family (node of the tree built from `gehause.Typ`).
+/// Build only from the constants below: table and column go into SQL text.
+/// A column holding "/"-separated group paths: package families in `gehause.Typ`,
+/// knowledge categories in `wissen.Thema` (EleLa columns, so EleLa keeps working).
+#[derive(Debug, Clone, Copy)]
+pub struct Grouping {
+    pub table: &'static str,
+    pub col: &'static str,
+    /// the rows, plural, for messages ("Gehäuse")
+    pub rows: &'static str,
+    /// one group, for messages ("Familie")
+    pub group: &'static str,
+}
+
+pub const PACKAGE_FAMILIES: Grouping = Grouping { table: "gehause", col: "typ", rows: "Gehäuse", group: "Familie" };
+pub const KNOWLEDGE_TOPICS: Grouping = Grouping { table: "wissen", col: "thema", rows: "Wissenseinträge", group: "Kategorie" };
+
+/// Keeps the rows of group `group` (sub-groups included); "" = rows without a group.
+/// Matched in Rust: segments are trimmed and compared with Unicode case folding
+/// (SQLite's LOWER only folds ASCII).
+fn filter_group(rows: &mut Vec<Row>, col: &str, group: Option<&str>) {
+    let Some(f) = group else { return };
+    let f = family_path(f);
+    if f.is_empty() {
+        rows.retain(|r| family_path(&r.text(col).unwrap_or_default()).is_empty());
+    } else {
+        rows.retain(|r| in_family(&r.text(col).unwrap_or_default(), &f));
+    }
+}
+
+/// A package family or knowledge category (node of the tree built from a [`Grouping`] column).
 #[derive(Debug, Serialize)]
 pub struct Family {
     /// Full path, e.g. "IC/DIP" (also the id in the GUI's tree).
@@ -182,10 +201,16 @@ pub struct Family {
 /// Family tree of the packages. Spelling of the first occurrence wins
 /// ("ic/dip" and "IC/DIP" are one family).
 pub async fn package_families(db: &Db) -> Result<Vec<Family>> {
-    let rows = db.query("SELECT Typ, COUNT(*) AS n FROM gehause GROUP BY Typ ORDER BY Typ", &[]).await?;
+    group_tree(db, PACKAGE_FAMILIES).await
+}
+
+/// The tree of the groups in column `g` (see [`package_families`]).
+pub async fn group_tree(db: &Db, g: Grouping) -> Result<Vec<Family>> {
+    let (t, c) = (g.table, g.col);
+    let rows = db.query(&format!("SELECT {c}, COUNT(*) AS n FROM {t} GROUP BY {c} ORDER BY {c}"), &[]).await?;
     let mut root: Vec<Family> = Vec::new();
     for r in rows {
-        let path = family_path(&r.text("typ").unwrap_or_default());
+        let path = family_path(&r.text(c).unwrap_or_default());
         let n = r.int("n").unwrap_or(0);
         let mut level = &mut root;
         let mut id = String::new();
@@ -220,32 +245,38 @@ pub async fn package_families(db: &Db) -> Result<Vec<Family>> {
 /// Puts packages `ids` into family `family` (path like "Bedrahtet/DIP"; ""
 /// = without family). Creates the family if new. Returns the number changed.
 pub async fn set_package_family(db: &Db, actor: &Actor, ids: &[i64], family: &str) -> Result<i64> {
+    set_group(db, actor, PACKAGE_FAMILIES, ids, family).await
+}
+
+/// Puts rows `ids` into group `group` of column `g` (see [`set_package_family`]).
+pub async fn set_group(db: &Db, actor: &Actor, g: Grouping, ids: &[i64], group: &str) -> Result<i64> {
+    let (t, c) = (g.table, g.col);
     if ids.is_empty() {
-        return Err(invalid("Keine Gehäuse ausgewählt"));
+        return Err(invalid(format!("Keine {} ausgewählt", g.rows)));
     }
-    let path = family_path(family).join("/");
+    let path = family_path(group).join("/");
     let mut tx = db.begin(&actor.user).await?;
-    let v = if path.is_empty() { tx.schema.coerce("gehause", "typ", Value::Null) } else { Value::Text(path.clone()) };
-    if let Some((_, max)) = too_long(&tx.schema, "gehause", "typ", &v) {
-        return Err(invalid(format!("Familie '{path}' ist länger als {max} Zeichen")));
+    let v = if path.is_empty() { tx.schema.coerce(t, c, Value::Null) } else { Value::Text(path.clone()) };
+    if let Some((_, max)) = too_long(&tx.schema, t, c, &v) {
+        return Err(invalid(format!("{} '{path}' ist länger als {max} Zeichen", g.group)));
     }
     let mut ids = ids.to_vec();
     ids.sort_unstable();
     ids.dedup();
-    let rows = crud::lock_ids(&mut tx, "gehause", &ids).await?;
-    // all or nothing: a missing package stops the whole assignment
+    let rows = crud::lock_ids(&mut tx, t, &ids).await?;
+    // all or nothing: a missing row stops the whole assignment
     if rows.len() < ids.len() {
-        return Err(not_found(format!("{} der {} Gehäuse gibt es nicht", ids.len() - rows.len(), ids.len())));
+        return Err(not_found(format!("{} der {} {} gibt es nicht", ids.len() - rows.len(), ids.len(), g.rows)));
     }
     let mut n = 0;
     for r in rows {
         let id = r.int("id").unwrap_or(0);
         // unchanged rows keep their change date
-        let cur = r.text("typ").unwrap_or_default();
+        let cur = r.text(c).unwrap_or_default();
         if cur == path || (path.is_empty() && cur.trim().is_empty()) {
             continue;
         }
-        crud::update(&mut tx, "gehause", id, &crate::data! {"typ" => v.clone()}).await?;
+        crud::update(&mut tx, t, id, &crate::data! {c => v.clone()}).await?;
         n += 1;
     }
     tx.commit().await?;
@@ -256,20 +287,26 @@ pub async fn set_package_family(db: &Db, actor: &Actor, ids: &[i64], family: &st
 /// gets `to` instead of that prefix ("DIP" → "IC/DIP" moves DIP under IC;
 /// "" as `to` takes the family away). Returns the number of changed packages.
 pub async fn rename_package_family(db: &Db, actor: &Actor, from: &str, to: &str) -> Result<i64> {
+    rename_group(db, actor, PACKAGE_FAMILIES, from, to).await
+}
+
+/// Renames or moves a group of column `g` (see [`rename_package_family`]).
+pub async fn rename_group(db: &Db, actor: &Actor, g: Grouping, from: &str, to: &str) -> Result<i64> {
+    let (t, c) = (g.table, g.col);
     let from_p = family_path(from);
     let to_p = family_path(to);
     if from_p.is_empty() {
-        return Err(invalid("Familie fehlt"));
+        return Err(invalid(format!("{} fehlt", g.group)));
     }
     if to_p.len() > from_p.len() && in_family(&to_p.join("/"), &from_p) {
-        return Err(invalid("Eine Familie kann nicht unter sich selbst liegen"));
+        return Err(invalid(format!("Eine {} kann nicht unter sich selbst liegen", g.group)));
     }
     let mut tx = db.begin(&actor.user).await?;
-    // locked: a package edited at the same time is not overwritten (PostgreSQL/MySQL)
-    let rows = crud::lock_where(&mut tx, "gehause", "1 = 1", &[]).await?;
+    // locked: a row edited at the same time is not overwritten (PostgreSQL/MySQL)
+    let rows = crud::lock_where(&mut tx, t, "1 = 1", &[]).await?;
     let (mut found, mut n) = (false, 0);
     for r in rows {
-        let typ = r.text("typ").unwrap_or_default();
+        let typ = r.text(c).unwrap_or_default();
         if !in_family(&typ, &from_p) {
             continue;
         }
@@ -281,16 +318,17 @@ pub async fn rename_package_family(db: &Db, actor: &Actor, from: &str, to: &str)
         if joined == typ || (joined.is_empty() && typ.trim().is_empty()) {
             continue;
         }
-        let v = if new.is_empty() { tx.schema.coerce("gehause", "typ", Value::Null) } else { Value::Text(joined.clone()) };
-        if let Some((_, max)) = too_long(&tx.schema, "gehause", "typ", &v) {
-            return Err(invalid(format!("Typ '{joined}' wäre länger als {max} Zeichen")));
+        let v = if new.is_empty() { tx.schema.coerce(t, c, Value::Null) } else { Value::Text(joined.clone()) };
+        if let Some((_, max)) = too_long(&tx.schema, t, c, &v) {
+            let what = if c == "typ" { "Typ" } else { g.group };
+            return Err(invalid(format!("{what} '{joined}' wäre länger als {max} Zeichen")));
         }
         let id = r.int("id").unwrap_or(0);
-        crud::update(&mut tx, "gehause", id, &crate::data! {"typ" => v}).await?;
+        crud::update(&mut tx, t, id, &crate::data! {c => v}).await?;
         n += 1;
     }
     if !found {
-        return Err(not_found(format!("Familie '{}' gibt es nicht", from_p.join("/"))));
+        return Err(not_found(format!("{} '{}' gibt es nicht", g.group, from_p.join("/"))));
     }
     tx.commit().await?;
     Ok(n)
@@ -321,7 +359,8 @@ pub async fn addresses(db: &Db, q: Option<&str>, role: Option<&str>) -> Result<V
     .await
 }
 
-pub async fn knowledge(db: &Db, q: Option<&str>) -> Result<Vec<Row>> {
+/// Knowledge entries; `topic`: category path (sub-categories included), "" = without category.
+pub async fn knowledge(db: &Db, q: Option<&str>, topic: Option<&str>) -> Result<Vec<Row>> {
     let mut sql = "SELECT ID, Bezeichnung, Thema, Beschreibung, Status, Handbuch, AendDatum FROM wissen".to_string();
     let mut p = vec![];
     if let Some(q) = q.filter(|q| !q.trim().is_empty()) {
@@ -329,7 +368,9 @@ pub async fn knowledge(db: &Db, q: Option<&str>) -> Result<Vec<Row>> {
         p = vec![super::like(q), super::like(q), super::like(q)];
     }
     sql.push_str(" ORDER BY Thema, Bezeichnung");
-    db.query(&sql, &p).await
+    let mut rows = db.query(&sql, &p).await?;
+    filter_group(&mut rows, "thema", topic);
+    Ok(rows)
 }
 
 fn check_generic(table: &str) -> Result<&'static str> {
@@ -974,5 +1015,36 @@ mod adr_tests {
         assert_eq!(crud::get(&db, "gehause", 1).await.unwrap().unwrap().text("aenddatum"), before);
         assert_eq!(rename_package_family(&db, &actor, "Diode", "").await.unwrap(), 1);
         assert_eq!(n(packages(&db, None, Some("")).await.unwrap()), 2);
+    }
+
+    #[tokio::test]
+    async fn knowledge_topics_tree_filter_rename() {
+        let (_dir, db, actor) = setup().await;
+        for (name, thema) in [("Quarz oder Oszillator", Some("Bauteile/Quarze")), ("Löten", Some("Werkstatt")), ("ESD", Some("bauteile")), ("Notiz", None)] {
+            let mut d = data! {"bezeichnung" => name};
+            if let Some(t) = thema {
+                d.insert("thema".into(), Value::Text(t.into()));
+            }
+            generic_save(&db, &actor, "wissen", None, d).await.unwrap();
+        }
+        let tree = group_tree(&db, KNOWLEDGE_TOPICS).await.unwrap();
+        assert_eq!(tree.iter().map(|f| (f.id.as_str(), f.anzahl_gesamt)).collect::<Vec<_>>(), vec![("Bauteile", 2), ("Werkstatt", 1)]);
+        assert_eq!(tree[0].children[0].id, "Bauteile/Quarze");
+        let n = |r: Vec<Row>| r.len();
+        assert_eq!(n(knowledge(&db, None, None).await.unwrap()), 4);
+        assert_eq!(n(knowledge(&db, None, Some("Bauteile")).await.unwrap()), 2);
+        assert_eq!(n(knowledge(&db, None, Some("")).await.unwrap()), 1);
+        assert_eq!(n(knowledge(&db, Some("quarz"), Some("Bauteile")).await.unwrap()), 1);
+        // the package families are not touched
+        assert!(package_families(&db).await.unwrap().is_empty());
+        let notiz = knowledge(&db, Some("Notiz"), None).await.unwrap()[0].int("id").unwrap();
+        assert_eq!(set_group(&db, &actor, KNOWLEDGE_TOPICS, &[notiz], " Werkstatt / Notizen ").await.unwrap(), 1);
+        assert_eq!(n(knowledge(&db, None, Some("Werkstatt")).await.unwrap()), 2);
+        assert_eq!(rename_group(&db, &actor, KNOWLEDGE_TOPICS, "Werkstatt", "Labor").await.unwrap(), 2);
+        assert_eq!(crud::get(&db, "wissen", notiz).await.unwrap().unwrap().text("thema").as_deref(), Some("Labor/Notizen"));
+        let e = rename_group(&db, &actor, KNOWLEDGE_TOPICS, "Gibtsnicht", "X").await.unwrap_err();
+        assert_eq!(e.to_string(), "Kategorie 'Gibtsnicht' gibt es nicht");
+        let e = set_group(&db, &actor, KNOWLEDGE_TOPICS, &[], "X").await.unwrap_err();
+        assert_eq!(e.to_string(), "Keine Wissenseinträge ausgewählt");
     }
 }

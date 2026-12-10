@@ -287,6 +287,9 @@ pub fn router(state: Shared) -> Router {
         .route("/packages/family", post(package_family_set))
         .route("/addresses", get(addresses))
         .route("/knowledge", get(knowledge))
+        .route("/knowledge/topics", get(knowledge_topics))
+        .route("/knowledge/topics/rename", post(knowledge_topic_rename))
+        .route("/knowledge/topic", post(knowledge_topic_set))
         .route("/printers", get(printers_list))
         .route("/printers/media", get(printers_media))
         .route("/printers/media/import", post(printers_media_import))
@@ -956,8 +959,29 @@ async fn addresses(State(st): State<Shared>, Query(q): Query<AdrQ>) -> R<Vec<cra
     Ok(Json(misc::addresses(&st.db, q.q.as_deref(), q.role.as_deref()).await?))
 }
 
-async fn knowledge(State(st): State<Shared>, Query(q): Query<SearchQ>) -> R<Vec<crate::db::Row>> {
-    Ok(Json(misc::knowledge(&st.db, q.q.as_deref()).await?))
+#[derive(Deserialize)]
+struct KnowledgeQ {
+    q: Option<String>,
+    /// Category path ("Bauteile/Quarze", sub-categories included); "" = without category.
+    topic: Option<String>,
+}
+
+async fn knowledge(State(st): State<Shared>, Query(q): Query<KnowledgeQ>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(misc::knowledge(&st.db, q.q.as_deref(), q.topic.as_deref()).await?))
+}
+
+async fn knowledge_topics(State(st): State<Shared>) -> R<Vec<misc::Family>> {
+    Ok(Json(misc::group_tree(&st.db, misc::KNOWLEDGE_TOPICS).await?))
+}
+
+async fn knowledge_topic_set(State(st): State<Shared>, User(a): User, Json(b): Json<FamilySetB>) -> R<J> {
+    let n = misc::set_group(&st.db, &a, misc::KNOWLEDGE_TOPICS, &b.ids, &b.family).await?;
+    Ok(Json(json!({"changed": n})))
+}
+
+async fn knowledge_topic_rename(State(st): State<Shared>, User(a): User, Json(b): Json<FamilyRenameB>) -> R<J> {
+    let n = misc::rename_group(&st.db, &a, misc::KNOWLEDGE_TOPICS, &b.from, &b.to).await?;
+    Ok(Json(json!({"changed": n})))
 }
 
 async fn generic_get(State(st): State<Shared>, Path((t, id)): Path<(String, i64)>) -> R<crate::db::Row> {
