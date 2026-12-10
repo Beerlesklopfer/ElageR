@@ -289,6 +289,14 @@
   function editEntry(e) { entryId = e.id; entryValues = { ...e }; entryOpen = true; }
   async function saveEntry(v) { try { await api.put(`/stock/${entryId}`, v); toast(t('common.saved')); refresh(); } catch (e) { fail(e); throw e; } }
 
+  // Stock count of a variant: its one place directly; with several the storage
+  // tab, where each place has its own count; with none it is booked in first
+  function countVariant(v) {
+    const places = d.lager.filter((e) => e.bauteilvariante_id === v.id);
+    if (places.length === 1) stock('count', places[0]);
+    else if (places.length > 1) { tab = 'storage'; toast(t('variant.count_pick')); }
+    else stock('in', null, v);
+  }
   function stock(mode, entry = null, variant = null) {
     stockMode = mode; stockEntry = entry; stockVariant = variant; stockOpen = true;
   }
@@ -374,8 +382,9 @@
                   <td class="num mono">{qty(v.menge)}{#if v.menge_min > 0}<div class="muted small">min {qty(v.menge_min)}</div>{/if}</td>
                   <td class="num mono">{qty(v.menge_verfuegbar)}</td>
                   <td class="num rowbtns">
-                    <button class="btn small" onclick={() => stock('in', null, v)}>{t('storage.book_in')}</button>
-                    <button class="btn small" onclick={() => orderVariant(v)}>{t('variant.order')}</button>
+                    <button class="btn small quiet" onclick={() => stock('in', null, v)}>{t('storage.book_in')}</button>
+                    <button class="btn small quiet" onclick={() => countVariant(v)} title={t('variant.count_hint')}>{t('storage.count')}</button>
+                    <button class="btn small quiet" onclick={() => orderVariant(v)}>{t('variant.order')}</button>
                     <button class="btn small quiet" onclick={() => kanbanCard(v)}>{t('kanban.print')}</button>
                     <button class="btn small quiet" aria-expanded={!!cadOpen[v.id]} onclick={() => (cadOpen[v.id] = !cadOpen[v.id])}>{cadOpen[v.id] ? '▾' : '▸'} {t('cad.toggle')}</button>
                     <button class="btn small quiet" onclick={() => editVariant(v)}>{t('common.edit')}</button>

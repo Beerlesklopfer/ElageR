@@ -4,6 +4,22 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Kistenvorlagen mit Raster und Bezugsweg (PR `feat/kistenvorlage`)
+
+- **Kistenvorlage statt Kistenart:** In den Einstellungen heißt der Reiter jetzt „Kistenvorlagen“. Eine Vorlage hat das ganze Fachraster: Spalten × Zeilen und dazu gesperrte, verbundene und vorne/hinten geteilte Fächer. Das Raster wird im Dialog grafisch bearbeitet, wie im Lager. Ziehen über Fächer verbindet sie, ein Klick wendet das gewählte Werkzeug an (Sperren, Teilen, Zurücksetzen). Dazu kommen wie bisher das Innenmaß des Deckels und neu der Bezugsweg: Lieferant (Adresse, auch neu anlegbar), Bestellnummer, Preis und Bestell-Link.
+- **Kiste aus Vorlage:** Bekommt eine Kiste eine Vorlage mit Raster, übernimmt sie Spalten × Zeilen (in der Größe) und die gesperrten, verbundenen und geteilten Fächer. Liegt ein Lagerplatz in einem Fach, das es dann nicht mehr gibt oder das gesperrt bzw. verdeckt wäre, wird abgelehnt und nichts geändert. „Neue Kiste“ in der Vorlagenliste öffnet das Formular „Neue Kiste“ mit dieser Vorlage. Der Kistenkopf im Lager zeigt die Vorlage und den Bezugsweg mit Link.
+- **Variantenzeile:** Alle Knöpfe sehen gleich aus (wie „Kanban-Karte“). Neu ist „Inventur“: Bei einem Lagerplatz öffnet es dessen Inventur. Bei mehreren wechselt es zum Reiter „Lager“, wo jeder Platz seine eigene Inventur hat. Ohne Lagerplatz öffnet es „Einbuchen“.
+- **Datenbank:** ElageR-Erweiterung v10, rein additiv. `elager_kistenart` bekommt `Gesperrt`, `Verbunden`, `Geteilt`, `Lieferant_ID`, `Bestellnr`, `Url` und `Preis`. Der Server prüft eine Vorlage beim Speichern: Raster passt zu Spalten × Zeilen, der Lieferant existiert, der Preis ist nicht negativ. Eine Adresse, die eine Vorlage als Lieferant nennt, lässt sich nicht löschen.
+- **MCP:** `list_box_kinds` liefert Raster und Bezugsweg. `set_box_grid` mit `box_kind_id` übernimmt das Raster der Vorlage, ausdrücklich angegebene Teile haben Vorrang.
+- Nach dem Review:
+  - Der Vorlagen-Dialog speichert das Raster so, wie der Editor es zeigt. Nach dem Verkleinern fällt weg, was nicht mehr passt, und ohne Spalten und Zeilen wird das Raster geleert. Vorher scheiterte das Speichern dann.
+  - Kistenfelder und eine neue Vorlage werden in einem Schritt gespeichert. Scheitert einer davon, bleibt die Kiste unverändert.
+  - Dieselbe Vorlage noch einmal zuzuweisen ändert nichts mehr am Raster der Kiste. Neu übernehmen geht mit `apply_template` (MCP).
+  - Hat die Vorlage eine andere Spaltenzahl und die Kiste Bestand mit Fachnummern, wird abgelehnt, weil die Nummern sonst an anderer Stelle lägen. Bestand vorne/hinten in einem Fach, das die Vorlage nicht teilt, wird ebenfalls abgelehnt.
+  - Auf Touch-Geräten scrollt der Raster-Editor, statt zu verbinden.
+  - Ein inzwischen gelöschter Lieferant blockiert das Speichern der Vorlage nicht mehr.
+  - Die Vorlage wird beim Übernehmen gesperrt gelesen. `set_box_grid` meldet die neue Größe.
+
 ### 2026-12-10 – KI-Chat im Kamera-Fenster mit lokaler KI (PR `feat/ki-chat-1`)
 
 - **Chat:** Im Kamera-Fenster gibt es einen KI-Chat. ElageR fragt die KI selbst, ohne Umweg über einen externen Agenten. Die Kamerabilder (mit „Aufdruck hervorheben“, ein gehaltener Snapshot zuerst) gehen mit der Frage mit, abschaltbar. Der Verlauf bleibt im Tab, bis „Neues Gespräch“ ihn leert. Welche Werkzeuge die KI benutzt hat, lässt sich aufklappen.
