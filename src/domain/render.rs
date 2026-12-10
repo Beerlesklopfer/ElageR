@@ -1377,10 +1377,19 @@ pub fn default_length(layout: &Layout) -> f64 {
     match layout {
         Layout::Inhalt { rows, title, .. } => 12.0 * *rows as f64 + if title.trim().is_empty() { 0.0 } else { 6.0 },
         Layout::Projekt { .. } | Layout::Kanban { .. } => 30.0,
-        // like a DK-11204 label: on a narrow tape it is drawn along it, on a wide
-        // one across
+        // like a DK-11204 label: on a narrow tape it is drawn along it (on a wide
+        // one see `default_length_across`)
         Layout::Kiste { .. } => 55.0,
         _ => 25.0,
+    }
+}
+
+/// Default length (mm) on a tape (or sheet) `across` mm wide: a box label is
+/// 55 mm long; where that fits across (62 mm tape) it lies across, 25 mm long.
+pub fn default_length_across(layout: &Layout, across: f64) -> f64 {
+    match layout {
+        Layout::Kiste { .. } if across >= 55.0 => 25.0,
+        l => default_length(l),
     }
 }
 
@@ -1430,7 +1439,7 @@ pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
     let across = g.dots;
     // the length asked for is the finished label: on PT the printer adds its feed
     // margin before and after the print, so the drawing is that much shorter
-    let along = g.length.unwrap_or_else(|| pt_print_len(pt, dots(job.laenge.unwrap_or_else(|| default_length(&job.layout)).clamp(13.0, 300.0), g.dpi)));
+    let along = g.length.unwrap_or_else(|| pt_print_len(pt, dots(job.laenge.unwrap_or_else(|| default_length_across(&job.layout, mm(across as f64, g.dpi))).clamp(13.0, 300.0), g.dpi)));
     let outline = job.umriss.unwrap_or(!matches!(job.layout, Layout::Projekt { .. }));
     let (canvases, at, turn_card) = match &job.layout {
         Layout::Fach { cells, fw, fh, turn } => {
@@ -1512,6 +1521,19 @@ mod tests {
         // both title lines share the size of the longer one, the subtitle stays at half of it
         assert_eq!(sizes[0], sizes[1]);
         assert!(sizes[2] <= (sizes[1] * 0.5).floor(), "{sizes:?}");
+    }
+
+    #[test]
+    fn box_label_length_follows_the_tape() {
+        let job: Job = serde_json::from_value(serde_json::json!({"art": "kiste", "title": "Sortimentskoffer Spannungsversorgung", "code": "EL-K9"})).unwrap();
+        assert_eq!(default_length_across(&job.layout, 59.0), 25.0);
+        assert_eq!(default_length_across(&job.layout, 26.0), 55.0);
+        // 62 mm endless: across, 25 mm long; 29 mm endless: along, 55 mm long
+        let wide = render(&job, Geometry { serie: "QL", dots: 696, length: None, dpi: 300 }, 0).unwrap();
+        assert_eq!((wide.shown[0].w, wide.shown[0].h), (696, dots(25.0, 300)));
+        let narrow = render(&job, Geometry { serie: "QL", dots: 306, length: None, dpi: 300 }, 0).unwrap();
+        assert_eq!((narrow.shown[0].w, narrow.shown[0].h), (306, dots(55.0, 300)));
+        assert!(narrow.warn.is_none());
     }
 
     #[test]

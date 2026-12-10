@@ -81,6 +81,14 @@
   // default: a Kanban card lies with its long side level, the others across
   const alongText = $derived(orient ? orient === 'laengs' : (kind === 'kanban' || kind === 'kiste') && along > across);
 
+  // a box label is 55 mm long: along a narrow tape; where that fits across (62 mm)
+  // it lies across, 25 mm long. Follows the medium until a length is saved.
+  let boxAuto = $state(false);
+  const boxLength = () => (geo && !geo.length && (geo.dots * 25.4) / geo.dpi >= 55 ? 25 : 55);
+  $effect(() => {
+    if (boxAuto && geo) untrack(() => (lengthMm = boxLength()));
+  });
+
   // fresh state each time the window opens
   $effect(() => {
     if (!open) return;
@@ -120,7 +128,8 @@
         fh = label?.hoehe ?? 12;
         outline = label?.umriss != null ? !!label.umriss : true;
       } else {
-        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 30 : kind === 'kiste' ? 55 : 25);
+        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 30 : kind === 'kiste' ? boxLength() : 25);
+        boxAuto = kind === 'kiste' && label?.hoehe == null;
         // on a sheet: the lid of the box's kind, else the server's defaults (the
         // saved length belongs to the label printer)
         sheetW = defaults.lid?.[0] ?? (kind === 'inhalt' ? 100 : 62);
