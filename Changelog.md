@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Kamera: Bild einfrieren für die KI (PR `feat/kamera-snapshot`)
+
+- **Bild der Frage:** „KI fragen“ fotografiert jetzt sofort mit allen eingeschalteten Kameras und friert die Bilder ein. `camera_snapshot` liefert der KI diese Bilder, nicht das Livebild von dem Moment, in dem sie nachsieht (bis zu einer Minute später). Bei kleinen ICs war das IC bis dahin oft schon weggelegt oder gedreht. Mit der Antwort der KI (oder wenn die Frage verfällt oder verloren geht) läuft das Bild wieder live.
+- **Knopf „Snapshot“:** Friert das Bild schon vor der Frage ein. Die Vorschau im Popup zeigt das Standbild mit Kupferrahmen, „Zurück zu live“ gibt es frei. Ein so eingefrorenes Bild bleibt auch nach der Antwort stehen, für weitere Fragen zum selben Bild.
+- Eingefroren wird in voller Kameraauflösung (höchstens 3840 px Breite). Erst beim Abholen wird auf das `max_width` der KI verkleinert.
+- **MCP `camera_snapshot`:** Bei eingefrorenen Bildern meldet die Antwort `held: true` und `taken_at`. `live: true` erzwingt aktuelle Bilder. Der Tab darf die beiden Felder melden (Liste `TAB_FIELDS`).
+
 ### 2026-12-09 – P-touch: Streifen in Lesereihenfolge (PR `fix/pt-streifen-richtung`)
 
 - Auf einem Streifen las sich die Reihenfolge rückwärts (12 … 1), oder die Schrift stand auf dem Kopf. ElageR schickt die Zeilen eines Etiketts von der letzten zur ersten, so kam das Textende zuerst aus dem Drucker. Das Druckbild für PT ist jetzt zusätzlich um 180° gedreht: Der Textanfang kommt zuerst, Etikett 1 steht links von Etikett 2, der Vorlauf links. Auf dem PT-P750W mit drei Fachetiketten geprüft.

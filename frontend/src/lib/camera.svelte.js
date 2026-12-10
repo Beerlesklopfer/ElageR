@@ -163,6 +163,7 @@ export async function resumeCameras() {
 
 export function stopCameras() {
   enabled = false;
+  releasePictures();
   wanted.clear();
   for (const id of [...streams.keys()]) close(id);
   sync();
@@ -178,7 +179,7 @@ function errorText(e) {
 
 /**
  * Takes one JPEG per running camera (or only camera `index`), at most
- * `maxWidth` pixels wide. Returns [{name, blob}].
+ * `maxWidth` pixels wide. Returns [{id, name, blob}].
  */
 export async function takePictures(index, maxWidth = 1600) {
   const ids = index == null ? camera.live : [camera.live[index]].filter(Boolean);
@@ -203,7 +204,57 @@ export async function takePictures(index, maxWidth = 1600) {
       width *= 0.7;
     }
     if (blob.size > MAX_BYTES) throw new Error('Bild zu groß');
-    out.push({ name: names[camera.live.indexOf(id)], blob });
+    out.push({ id, name: names[camera.live.indexOf(id)], blob });
   }
   return out;
+}
+
+/**
+ * Pictures frozen for the AI (button Snapshot, or automatically when asking): camera_snapshot
+ * returns these instead of live ones until they are let go. {at, auto, pics: [{id, name, url}]};
+ * the blobs stay outside the state.
+ */
+export const held = $state({ at: '', auto: false, pics: [] });
+let heldBlobs = [];
+let holding = null;
+
+/** Freezes one picture per running camera; `auto`: taken for a question, let go with its answer. */
+export function holdPictures(auto = false) {
+  if (!holding) {
+    holding = takePictures(null, 3840)
+      .then((pics) => {
+        releasePictures();
+        heldBlobs = pics;
+        Object.assign(held, { at: new Date().toISOString(), auto, pics: pics.map((p) => ({ id: p.id, name: p.name, url: URL.createObjectURL(p.blob) })) });
+      })
+      .finally(() => { holding = null; });
+  }
+  return holding;
+}
+
+/** Lets the frozen pictures go: camera_snapshot looks live again. */
+export function releasePictures() {
+  for (const p of held.pics) URL.revokeObjectURL(p.url);
+  heldBlobs = [];
+  Object.assign(held, { at: '', auto: false, pics: [] });
+}
+
+/** The frozen pictures (or only number `index`), at most `maxWidth` wide; null if none are held. */
+export async function heldPictures(index, maxWidth = 1600) {
+  if (!heldBlobs.length) return null;
+  const pics = index == null ? heldBlobs : [heldBlobs[index]].filter(Boolean);
+  if (!pics.length) throw new Error(`Kein eingefrorenes Bild Nr. ${index}`);
+  return Promise.all(pics.map(async (p) => ({ ...p, blob: await shrink(p.blob, maxWidth) })));
+}
+
+async function shrink(blob, maxWidth) {
+  const img = await createImageBitmap(blob);
+  try {
+    if (img.width <= maxWidth) return blob;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(maxWidth);
+    canvas.height = Math.round((img.height * maxWidth) / img.width);
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return (await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.85))) || blob;
+  } finally { img.close(); }
 }
