@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Varianten: Bild im Bearbeiten-Dialog
+
+- Der Dialog „Variante bearbeiten“ zeigt jetzt die Bilder der Variante. Dort lassen sich Bilder hinzufügen, als Hauptbild setzen und löschen, wie schon bei den Gehäusen. Eine neue Variante bekommt ihr Bild nach dem Anlegen über „Bearbeiten“.
+
 ### 2026-12-10 – Fenster: Größe ändern und merken (PR `feat/fenster-groesse`)
 
 - Alle Fenster und Dialoge lassen sich an den vier Kanten und Ecken größer und kleiner ziehen, wie unter macOS. Die gegenüberliegende Kante bleibt stehen. Mit **Strg** wächst das Fenster symmetrisch zur Mitte. Ein Doppelklick auf einen Rand stellt die Standardgröße wieder her.

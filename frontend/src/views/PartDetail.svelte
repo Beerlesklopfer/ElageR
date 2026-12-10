@@ -515,7 +515,8 @@
   </article>
 
   {#if kanbanFor}<LabelPrint bind:open={kanbanOpen} kind="kanban" owner={{ tabelle: 'bauteilvariante', id: kanbanFor }} defaults={kanbanDefaults} />{/if}
-  <FormDialog bind:open={varOpen} title={varId ? t('common.edit') : t('part.new_variant')} fields={variantFields} values={varValues} onsave={saveVariant} />
+  <FormDialog bind:open={varOpen} title={varId ? t('common.edit') : t('part.new_variant')} fields={variantFields} values={varValues} onsave={saveVariant} extra={varId && varOpen ? varPics : null} />
+  {#snippet varPics()}<PhotoManager kind="variant" id={varId} label={t('photos.title')} onchange={refresh} />{/snippet}
   <FormDialog bind:open={supOpen} title={supId ? t('common.edit') : t('supplier.new')} fields={supplierFields} values={supValues} onsave={saveSupplier} />
   <FormDialog bind:open={placeOpen} title={t('storage.new_place')} fields={placeFields} values={placeValues} onsave={savePlace} error={placeError} />
   <FormDialog bind:open={entryOpen} title={t('storage.entry_settings')} fields={entryFields} values={entryValues} onsave={saveEntry} />
