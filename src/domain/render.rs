@@ -270,6 +270,13 @@ fn centred(cv: &mut Canvas, items: &[Item], x: f64, y: f64, w: f64, h: f64) {
     for k in 1..sizes.len() {
         sizes[k] = sizes[k].min((sizes[0] * used[k].rel / used[0].rel).floor());
     }
+    // lines of the first's size (a title broken into lines) share one size
+    let lead = (0..sizes.len()).filter(|&k| used[k].rel == used[0].rel).map(|k| sizes[k]).fold(f64::MAX, f64::min);
+    for k in 0..sizes.len() {
+        if used[k].rel == used[0].rel {
+            sizes[k] = lead;
+        }
+    }
     let heights: Vec<f64> = sizes.iter().map(|s| s * 1.18).collect();
     let mut cy = y + (h - heights.iter().sum::<f64>()) / 2.0;
     for (k, i) in used.iter().enumerate() {
@@ -290,55 +297,130 @@ pub fn qr(text: &str) -> Result<(Vec<bool>, usize)> {
     Ok((c.to_colors().into_iter().map(|m| m == qrcode::Color::Dark).collect(), n))
 }
 
-/// Box front label: title (bold) and an optional small line, in a double frame.
-/// With `code` a QR code stands left of the text, as high as the label allows.
+/// `text` broken at spaces into `k` lines whose widest one is as narrow as possible.
+fn balanced_lines(text: &str, k: usize, weight: Weight) -> Vec<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if k <= 1 || words.len() <= 1 {
+        return vec![words.join(" ")];
+    }
+    let k = k.min(words.len());
+    // widest line (at 100 px) for every way to cut the words into k lines; few
+    // words on a label, so trying them all is cheap (capped against long texts)
+    let width = |a: usize, b: usize| Canvas::measure(&words[a..b].join(" "), weight, 100.0);
+    let mut best: Option<(f64, Vec<usize>)> = None;
+    let mut cuts = vec![0usize; k - 1];
+    fn walk(i: usize, from: usize, n: usize, cuts: &mut Vec<usize>, f: &mut dyn FnMut(&[usize])) {
+        if i == cuts.len() {
+            f(cuts);
+            return;
+        }
+        for c in from..n - (cuts.len() - i) + 1 {
+            cuts[i] = c;
+            walk(i + 1, c + 1, n, cuts, f);
+        }
+    }
+    if words.len() <= 24 {
+        walk(0, 1, words.len(), &mut cuts, &mut |cs: &[usize]| {
+            let mut edges = vec![0];
+            edges.extend_from_slice(cs);
+            edges.push(words.len());
+            let wmax = edges.windows(2).map(|e| width(e[0], e[1])).fold(0.0, f64::max);
+            if best.as_ref().is_none_or(|(b, _)| wmax < *b) {
+                best = Some((wmax, cs.to_vec()));
+            }
+        });
+    }
+    let Some((_, cs)) = best else { return vec![words.join(" ")] };
+    let mut edges = vec![0];
+    edges.extend_from_slice(&cs);
+    edges.push(words.len());
+    edges.windows(2).map(|e| words[e[0]..e[1]].join(" ")).collect()
+}
+
+/// Box front label: title (bold, broken into up to three lines where that makes
+/// it larger) and an optional small line, in a double frame. With `code` a QR
+/// code stands before the text, as high as the label allows, in a single frame.
 pub fn draw_box(cv: &mut Canvas, dpi: u32, title: &str, subtitle: &str, code: &str, frame: bool, spread: u32) -> Result<()> {
     let (w, h) = (cv.w as f64, cv.h as f64);
     let u = dpi as f64 / 300.0;
+    // the QR code reaches up to the frame: its quiet zone is the white inside it
+    let edge = if frame { 13.0 * u } else { 10.0 * u };
+    // the printer thickens dark modules by `spread` dots on each side: they are
+    // drawn narrower by as much, a light module keeps at least 3 dots
+    let s = spread as i64;
+    let narrow = 2 * s;
+    let qr_code = match code {
+        "" => None,
+        c => {
+            let (mods, n) = qr(c)?;
+            // square with a quiet zone of 2 modules, at most half the width
+            let side = (h - 2.0 * edge).min((w - 2.0 * edge) / 2.0);
+            let total = n as i64 + 4;
+            let mw = (side / total as f64).floor() as i64;
+            if mw < 3.max((3.0 * u).round() as i64) + narrow {
+                // a module below 3 dots does not scan: no code (e.g. on a narrow
+                // tape), the title keeps the room
+                cv.warn = Some("qr");
+                None
+            } else {
+                Some((mods, n, total, mw))
+            }
+        }
+    };
     let mut pad = 10.0 * u;
     if frame {
         cv.stroke_rect(7.0 * u, 7.0 * u, w - 14.0 * u, h - 14.0 * u, 6.0 * u);
-        cv.stroke_rect(20.0 * u, 20.0 * u, w - 40.0 * u, h - 40.0 * u, 2.5 * u);
-        pad = 34.0 * u;
-    }
-    let mut x = pad;
-    if !code.is_empty() {
-        let (mods, n) = qr(code)?;
-        // the code with a quiet zone of 2 modules, square, at most half the width
-        let side = (h - 2.0 * pad).min((w - 2.0 * pad) / 2.0);
-        let total = n as i64 + 4;
-        let mw = (side / total as f64).floor() as i64;
-        // the printer thickens dark modules by `spread` dots on each side: they are
-        // drawn narrower by as much, a light module keeps at least 3 dots
-        let s = spread as i64;
-        let narrow = 2 * s;
-        if mw < 3.max((3.0 * u).round() as i64) + narrow {
-            // a module below 3 dots does not scan: no code (e.g. on a narrow tape), the
-            // title keeps the room
-            cv.warn = Some("qr");
+        if qr_code.is_none() {
+            cv.stroke_rect(20.0 * u, 20.0 * u, w - 40.0 * u, h - 40.0 * u, 2.5 * u);
+            pad = 34.0 * u;
         } else {
-            let qs = (total * mw) as f64;
-            let (qx, qy) = (pad.round(), (pad + (h - 2.0 * pad - qs) / 2.0).round());
-            for r in 0..n {
-                for c in 0..n {
-                    if mods[r * n + c] {
-                        let (mx, my) = (qx + ((c as i64 + 2) * mw + s) as f64, qy + ((r as i64 + 2) * mw + s) as f64);
-                        cv.fill_rect(mx, my, (mw - narrow) as f64, (mw - narrow) as f64);
-                    }
-                }
-            }
-            // thinning would cut the modules down to skeletons: the code is left out
-            // of it (its modules are already drawn narrower by the spread)
-            let (kx, ky) = (qx.max(0.0), qy.max(0.0));
-            let (kx1, ky1) = ((qx + qs).min(w), (qy + qs).min(h));
-            if kx1 > kx && ky1 > ky {
-                cv.keep = Some(Rect { x: kx as u32, y: ky as u32, w: (kx1 - kx) as u32, h: (ky1 - ky) as u32 });
-            }
-            x = qx + qs + (6.0 * u).round();
+            pad = 24.0 * u;
         }
     }
-    let items = [Item { text: title, weight: Weight::Bold, rel: 1.0 }, Item { text: subtitle, weight: Weight::Regular, rel: 0.5 }];
-    centred(cv, &items, x, pad, w - pad - x, h - 2.0 * pad);
+    let mut x = pad;
+    if let Some((mods, n, total, mw)) = qr_code {
+        let qs = (total * mw) as f64;
+        let (qx, qy) = (edge.round(), (edge + (h - 2.0 * edge - qs) / 2.0).round());
+        for r in 0..n {
+            for c in 0..n {
+                if mods[r * n + c] {
+                    let (mx, my) = (qx + ((c as i64 + 2) * mw + s) as f64, qy + ((r as i64 + 2) * mw + s) as f64);
+                    cv.fill_rect(mx, my, (mw - narrow) as f64, (mw - narrow) as f64);
+                }
+            }
+        }
+        // thinning would cut the modules down to skeletons: the code is left out
+        // of it (its modules are already drawn narrower by the spread)
+        let (kx, ky) = (qx.max(0.0), qy.max(0.0));
+        let (kx1, ky1) = ((qx + qs).min(w), (qy + qs).min(h));
+        if kx1 > kx && ky1 > ky {
+            cv.keep = Some(Rect { x: kx as u32, y: ky as u32, w: (kx1 - kx) as u32, h: (ky1 - ky) as u32 });
+        }
+        // the code's own quiet zone (2 modules) already separates it from the text
+        x = qx + qs;
+    }
+    let (tw, th) = (w - pad - x, h - 2.0 * pad);
+    // the number of title lines that gives the largest type
+    let sub = if subtitle.trim().is_empty() { 0.0 } else { 0.5 };
+    let size = |lines: &[String]| {
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        fit_size(&refs, Weight::Bold, tw, (th * 0.82 / (lines.len() as f64 + sub) * 0.86).floor())
+    };
+    let lines = (1..=3)
+        .map(|k| balanced_lines(title, k, Weight::Bold))
+        .fold(None::<(f64, Vec<String>)>, |best, ls| {
+            let px = size(&ls);
+            match best {
+                // another line only for clearly larger type
+                Some((b, _)) if px <= b * 1.08 => best,
+                _ => Some((px, ls)),
+            }
+        })
+        .map(|(_, ls)| ls)
+        .unwrap_or_default();
+    let mut items: Vec<Item> = lines.iter().map(|l| Item { text: l, weight: Weight::Bold, rel: 1.0 }).collect();
+    items.push(Item { text: subtitle, weight: Weight::Regular, rel: 0.5 });
+    centred(cv, &items, x, pad, tw, th);
     Ok(())
 }
 
@@ -1399,6 +1481,16 @@ mod tests {
     }
 
     #[test]
+    fn title_breaks_into_balanced_lines() {
+        assert_eq!(balanced_lines("Sortimentskoffer Spannungsversorgung", 2, Weight::Bold), ["Sortimentskoffer", "Spannungsversorgung"]);
+        assert_eq!(balanced_lines("Kiste 22", 1, Weight::Bold), ["Kiste 22"]);
+        assert_eq!(balanced_lines("Allit Sorter 5 Quarze", 2, Weight::Bold).len(), 2);
+        // more lines than words: one word each
+        assert_eq!(balanced_lines("Rot 3", 3, Weight::Bold), ["Rot", "3"]);
+        assert_eq!(balanced_lines("", 2, Weight::Bold), [""]);
+    }
+
+    #[test]
     fn box_label_with_qr() {
         let (mods, n) = qr("EL-K22").unwrap();
         assert_eq!(n, 21);
@@ -1420,8 +1512,9 @@ mod tests {
         // ... and leaves the code out
         assert_eq!(ink(&lr.shown[0]), ink(&render(&plain, low, 0).unwrap().shown[0]));
         // a strong medium thins the text but not the code
-        // a strong medium (spread 2) needs larger modules: none on DK-11204 ...
-        assert_eq!(render(&job, g, 2).unwrap().warn, Some("qr"));
+        // a strong medium (spread 2) needs larger modules: DK-11204 still holds them
+        // (7 dots, the code reaches up to the single frame) ...
+        assert!(render(&job, g, 2).unwrap().warn.is_none());
         // ... but on a larger label the code stays, not thinned
         let big = Geometry { serie: "QL", dots: 696, length: Some(400), dpi: 300 };
         let thick = render(&job, big, 2).unwrap();
@@ -1629,6 +1722,7 @@ mod tests {
                 "note": "Gemeinsame Kathode, 20 mA, Vf 2,1 V", "laenge": 40}), ql, 2),
             ("kiste", serde_json::json!({"art": "kiste", "title": "Kiste 20", "subtitle": "WORKZONE Displays", "laenge": 30}), ql, 0),
             ("kiste_qr", serde_json::json!({"art": "kiste", "title": "Kiste 22", "subtitle": "SMD aktiv", "code": "EL-K22"}), Geometry { serie: "QL", dots: 201, length: Some(638), dpi: 300 }, 0),
+            ("kiste_lang", serde_json::json!({"art": "kiste", "title": "Sortimentskoffer Spannungsversorgung", "code": "EL-K9", "ausrichtung": "laengs"}), Geometry { serie: "QL", dots: 201, length: Some(638), dpi: 300 }, 0),
             ("inhalt", serde_json::json!({"art": "inhalt", "title": "Kiste 20", "cols": 4, "rows": 3,
                 "cells": [{"nr":1,"text":"LED-Halter 5 mm","col":1,"row":1},{"nr":2,"text":"","col":2,"row":1},{"nr":3,"text":"LCD 20x4 EDT","col":3,"row":1,"w":2},
                           {"nr":5,"text":"PCF8574","col":1,"row":2},{"nr":6,"col":2,"row":2,"blocked":true},{"nr":7,"text":"Displays grün","col":3,"row":2,"w":2,"h":2},
