@@ -37,18 +37,20 @@
   /**
    * Why the editor would change the text `md` (null: it would not). The first change
    * in the editor writes the whole text anew from its HTML, so that must give the same
-   * text back: what the server's HTML does not hold at all (`r.lossy`: links and
-   * pictures not shown as such, link definitions, footnotes), several blank lines in a
-   * row (Markdown keeps one), and else a round trip of the unchanged text — the Markdown
-   * the editor would write must render to exactly the same page (catches tabs, odd
-   * spacing, entities, code blocks …). Different spelling of the same thing ("*" or
-   * "-" lists, table layout, escapes) is fine.
+   * text back. Fine without further checks when the Markdown the editor writes for the
+   * unchanged text is exactly `md` (e.g. a text it wrote itself). Otherwise refused:
+   * what the server's HTML does not hold (`r.lossy`: links and pictures not shown as
+   * such, link definitions, footnotes, backslash escapes such as `\\PDC`, indentation
+   * in a quote), several blank lines in a row (Markdown keeps one), and any text whose
+   * Markdown from the editor renders to a different page (catches tabs, odd spacing,
+   * entities, code …). Different spelling of the same thing ("*" or "-" lists, table
+   * layout, escapes the editor adds) is fine.
    */
   async function refusal(md, r) {
-    if (r.lossy?.length) return r.lossy;
-    if (hasBlankRuns(md)) return ['blank'];
     const back = htmlToMarkdown(editor.getContent());
     if (back === md) return null;
+    if (r.lossy?.length) return r.lossy;
+    if (hasBlankRuns(md)) return ['blank'];
     const again = await preview(back);
     return again.html === r.html ? null : ['changed'];
   }

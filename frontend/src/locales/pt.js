@@ -383,6 +383,8 @@ export default {
   'knowledge.refused_refdef': "Contém definições de links ou notas de rodapé ([x]: …).",
   'knowledge.refused_blank': "Contém várias linhas em branco seguidas.",
   'knowledge.refused_changed': "Espaços, tabulações, caracteres ou blocos de código voltariam diferentes.",
+  'knowledge.refused_escape': "Contém barras invertidas que o Markdown lê como escapes (p. ex. \\\\PDC\\…, \\ no fim de uma linha); perder-se-iam.",
+  'knowledge.refused_indent': "Contém recuos dentro de uma citação.",
   'knowledge.empty_page': "Esta página ainda não tem texto.",
 
   'ai.title': 'Interface IA',

@@ -383,6 +383,8 @@ export default {
   'knowledge.refused_refdef': "Il contient des définitions de liens ou des notes de bas de page ([x]: …).",
   'knowledge.refused_blank': "Il contient plusieurs lignes vides à la suite.",
   'knowledge.refused_changed': "Espaces, tabulations, caractères ou blocs de code reviendraient différemment.",
+  'knowledge.refused_escape': "Il contient des barres obliques inverses que Markdown lit comme échappements (p. ex. \\\\PDC\\…, \\ en fin de ligne) ; elles seraient perdues.",
+  'knowledge.refused_indent': "Il contient des retraits dans une citation.",
   'knowledge.empty_page': "Cette page n’a pas encore de texte.",
 
   'ai.title': 'Interface IA',

@@ -34,6 +34,8 @@ const CODE = '\uE002';
 // between the brackets of "[[" that is text, not a wiki link (see prepareHtml in wikiEditor.js)
 export const LITERAL = '\u200b';
 const NBSP = '\u00a0';
+// stands for the box of a task list item until the item is written (the box goes in front)
+const TASK = '\uE003';
 const BLOCKS = new Set(['P', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TD', 'TH', 'BLOCKQUOTE', 'DIV', 'BODY', 'UL', 'OL', 'TABLE', 'TR', 'PRE', 'HR']);
 
 /** Prefixes LINE_START to every text node that begins a line of the Markdown. */
@@ -169,6 +171,8 @@ export function createTurndown() {
     linkStyle: 'inlined',
     // the server renders single line breaks as breaks (EleLa's plain texts)
     br: '',
+    // spaces in inline code stay as they are
+    preformattedCode: true,
   });
   td.escape = escapeText;
   td.remove(['script', 'style', 'iframe', 'object', 'embed', 'noscript', 'template', 'head']);
@@ -196,7 +200,14 @@ export function createTurndown() {
         const start = Number(parent.getAttribute('start')) || 1;
         prefix = `${start + Array.prototype.indexOf.call(parent.children, node)}. `;
       }
-      content = content
+      // the task box goes in front, even when text was typed before it
+      let task = '';
+      content = content.replace(/^\n+/, '').replace(new RegExp(`${TASK}([x ])[ \\t]*`), (_m, c, at) => {
+        task = `[${c}] `;
+        return at === 0 || /\s$/.test(content.slice(0, at)) ? '' : ' ';
+      });
+      content = content.replace(/^[ \t]+/, task ? '' : '$&');
+      content = (task + content)
         .replace(/^\n+/, '')
         .replace(/\n+$/, '\n')
         // task list: "[x] text" with exactly one space
@@ -214,7 +225,7 @@ export function createTurndown() {
       let box = node.parentNode;
       if (box?.nodeName === 'P' && box.parentNode?.nodeName === 'LI' && box.parentNode.firstElementChild === box) box = box.parentNode;
       if (box?.nodeName !== 'LI') return '';
-      return node.hasAttribute('checked') || node.checked ? '[x] ' : '[ ] ';
+      return node.hasAttribute('checked') || node.checked ? `${TASK}x` : `${TASK} `;
     },
   });
 
@@ -222,10 +233,17 @@ export function createTurndown() {
   td.addRule('codeBlock', {
     filter: 'pre',
     replacement: (_content, node) => {
-      const code = node.firstElementChild?.nodeName === 'CODE' && node.children.length === 1 ? node.firstElementChild : null;
+      // <pre><code>…</code></pre>; text typed at the end of a block can land behind the <code>
+      const code = node.querySelector('code');
+      const onlyCode = code && code.parentNode === node && Array.from(node.childNodes).every((n) => n === code || (n.nodeType === 3 && !n.nodeValue.trim()));
       const lang = (((code ?? node).getAttribute('class') ?? '').match(/language-([\w+#.-]+)/) ?? [])[1] ?? '';
-      const text = preText(code ?? node);
+      const text = preText(onlyCode ? code : node);
       const runs = text.match(/`{3,}/g) ?? [];
+      // an indented code block (marked by the server) is written indented again
+      if (/(^|\s)indented(\s|$)/.test(node.getAttribute('class') ?? '') && text.trim() && !lang) {
+        codes.push(text.split('\n').map((l) => (l ? `    ${l}` : l)).join('\n'));
+        return `\n\n${CODE}${codes.length - 1}${CODE}\n\n`;
+      }
       const fence = '`'.repeat(Math.max(3, ...runs.map((r) => r.length + 1)));
       // the text itself is put in after the clean-up of the Markdown (it must stay as it is)
       codes.push(text);
@@ -341,6 +359,7 @@ function restoreCode(md) {
 export function hasBlankRuns(md) {
   let fence = null;
   let blank = 0;
+  let text = false;
   for (const line of (md ?? '').replace(/\r\n?/g, '\n').split('\n')) {
     const f = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
     if (fence) {
@@ -348,8 +367,12 @@ export function hasBlankRuns(md) {
       continue;
     }
     if (f) { fence = f; blank = 0; continue; }
-    if (line.trim()) blank = 0;
-    else if (++blank >= 2) return true;
+    // blank lines at the start or the end of the text do not count (nobody sees them)
+    if (line.trim()) {
+      if (text && blank >= 2) return true;
+      text = true;
+      blank = 0;
+    } else blank++;
   }
   return false;
 }

@@ -64,7 +64,8 @@ const WIKI_ATTRS = 'class|data-wiki|data-target|data-label|data-new|data-shown';
 const VALID_ELEMENTS = [
   'p', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong/b', 'em/i', 's', 'del', 'strike', 'code[class]', 'pre[class]', 'blockquote', 'hr',
   'ul', 'ol[start]', 'li', 'input[type|checked]',
-  `a[href|title|${WIKI_ATTRS}]`, `span[${WIKI_ATTRS}]`,
+  // contenteditable: a wiki link is one piece in the editor, changed only by its dialog
+  `a[href|title|contenteditable|${WIKI_ATTRS}]`, `span[contenteditable|${WIKI_ATTRS}]`,
   'table', 'thead', 'tbody', 'tr', 'th[style|align]', 'td[style|align]',
   'img[src|alt|title]',
 ].join(',');
@@ -91,7 +92,11 @@ const CONTENT_STYLE = `
  */
 export function prepareHtml(html) {
   const doc = new DOMParser().parseFromString(`<!DOCTYPE html><html><body>${html ?? ''}</body></html>`, 'text/html');
-  for (const el of doc.body.querySelectorAll('[data-wiki][data-target]')) el.setAttribute('data-shown', el.textContent);
+  for (const el of doc.body.querySelectorAll('[data-wiki][data-target]')) {
+    el.setAttribute('data-shown', el.textContent);
+    // one piece: typing never lands inside it (at the end of a line it would grow the label)
+    el.setAttribute('contenteditable', 'false');
+  }
   const walker = doc.createTreeWalker(doc.body, 4 /* NodeFilter.SHOW_TEXT */);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     if (n.nodeValue.includes('[[') && !n.parentNode?.closest?.('pre, code, [data-wiki]')) n.nodeValue = n.nodeValue.replaceAll('[[', `[${LITERAL}[`);
@@ -109,6 +114,7 @@ function cleanPasted(node) {
       const keep = ['href', 'src', 'alt', 'title', 'start', 'type', 'checked'].includes(a.name) || (wiki && WIKI_ATTRS.split('|').includes(a.name));
       if (!keep) el.removeAttribute(a.name);
     }
+    if (wiki) el.setAttribute('contenteditable', 'false');
     if (el.nodeName === 'IMG' && !ownImage(el.getAttribute('src'))) {
       const src = el.getAttribute('src') ?? '';
       if (safeUrl(src)) {
@@ -133,6 +139,32 @@ function selectedItems(editor) {
   return [...items];
 }
 const taskBox = (li) => (li.firstChild?.nodeName === 'INPUT' ? li.firstChild : null);
+
+/** The box of a task list item and the element that holds it (the item, or its first paragraph). */
+function taskHolder(li) {
+  const first = li.firstElementChild;
+  const before = first ? Array.from(li.childNodes).slice(0, Array.prototype.indexOf.call(li.childNodes, first)) : [];
+  const holder = first?.nodeName === 'P' && before.every((n) => n.nodeType === 3 && !n.nodeValue.trim()) ? first : li;
+  const box = holder.firstChild?.nodeName === 'INPUT' ? holder.firstChild : null;
+  return box ? { holder, box } : null;
+}
+
+/** A caret in front of a task box (Home, a click left of it) moves behind it: text typed there would end up before the box. */
+function caretBehindBox(editor) {
+  const rng = editor.selection.getRng();
+  if (!rng?.collapsed || rng.startOffset !== 0) return;
+  const li = editor.dom.getParent(rng.startContainer, 'li');
+  const t = li && taskHolder(li);
+  if (!t || (rng.startContainer !== t.holder && rng.startContainer !== li)) return;
+  const r = editor.dom.createRng();
+  // behind the box and the space after it
+  const next = t.box.nextSibling;
+  const ws = next?.nodeType === 3 ? next.nodeValue.match(/^[ \t\n\u00a0]*/)[0].length : 0;
+  if (ws && ws < next.nodeValue.length) r.setStart(next, ws);
+  else r.setStartAfter(t.box);
+  r.collapse(true);
+  editor.selection.setRng(r);
+}
 
 /** Turns the selected lines into a task list, or back into a plain list. */
 function toggleTasks(editor) {
@@ -237,6 +269,11 @@ export async function createEditor(target, opts) {
         tooltip: t('knowledge.ed_wikilink'),
         onAction: () => openWikiDialog(ed, opts),
       });
+      ed.on('NodeChange', () => caretBehindBox(ed));
+      ed.on('keydown', (e) => {
+        if (e.key.length === 1 || e.key === 'Enter') caretBehindBox(ed);
+      });
+      ed.on('beforeinput', () => caretBehindBox(ed));
       // a click on a task box ticks it (the boxes are not form fields here)
       ed.on('click', (e) => {
         const box = e.target;

@@ -383,6 +383,8 @@ export default {
   'knowledge.refused_refdef': "It contains link definitions or footnotes ([x]: …).",
   'knowledge.refused_blank': "It contains several blank lines in a row.",
   'knowledge.refused_changed': "Spacing, tabs, characters or code blocks would come back differently.",
+  'knowledge.refused_escape': "It contains backslashes Markdown reads as escapes (e.g. \\\\PDC\\…, \\ at the end of a line); they would be lost.",
+  'knowledge.refused_indent': "It contains indentation inside a quote.",
   'knowledge.empty_page': "This page has no text yet.",
 
   'ai.title': 'AI interface',

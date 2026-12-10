@@ -18,7 +18,7 @@ use super::not_found;
 use crate::db::{Db, Row, RowExt, Value};
 use anyhow::Result;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
-use pulldown_cmark::{html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -285,7 +285,8 @@ enum Block {
     /// a list item, with the column of its text
     Item(usize),
     Quote,
-    Code,
+    /// a code block; true: indented (not fenced)
+    Code(bool),
     Other,
 }
 
@@ -298,6 +299,8 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
     let mut blocks: Vec<Block> = vec![];
     // line whose indentation has been looked at
     let mut indented: Option<usize> = None;
+    // line of a quote whose indentation has been looked at
+    let mut quoted: Option<usize> = None;
     // lines of a raw HTML block written so far
     let mut html_lines = 0usize;
     let parser = Parser::new_ext(md, options());
@@ -328,12 +331,38 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
             Event::Start(Tag::Paragraph) => blocks.push(Block::Para),
             Event::Start(Tag::Item) => blocks.push(Block::Item(item_column(md, range.start))),
             Event::Start(Tag::BlockQuote(_)) => blocks.push(Block::Quote),
-            Event::Start(Tag::CodeBlock(_)) => blocks.push(Block::Code),
+            Event::Start(Tag::CodeBlock(kind)) => blocks.push(Block::Code(matches!(kind, CodeBlockKind::Indented))),
             Event::Start(Tag::Heading { .. } | Tag::List(_) | Tag::Table(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_) | Tag::DefinitionList) => blocks.push(Block::Other),
-            Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::BlockQuote(_) | TagEnd::CodeBlock | TagEnd::Heading(_) | TagEnd::List(_) | TagEnd::Table | TagEnd::HtmlBlock | TagEnd::FootnoteDefinition | TagEnd::DefinitionList) => {
+            Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::BlockQuote(_) | TagEnd::Heading(_) | TagEnd::List(_) | TagEnd::Table | TagEnd::HtmlBlock | TagEnd::FootnoteDefinition | TagEnd::DefinitionList) => {
                 blocks.pop();
             }
             _ => {}
+        }
+        let in_code = matches!(blocks.last(), Some(Block::Code(_)));
+        match &ev {
+            // a backslash escape (`\\PDC`, `a\.b`, `\` at the end of a line): the page shows the
+            // text without it, an editor working on the page would drop it for good
+            // (the parser leaves the escaping backslash out of the text's range)
+            Event::Text(_) if !in_code && range.start > 0 && md.as_bytes()[range.start - 1] == b'\\' => lossy.push("escape"),
+            Event::HardBreak if md[range.clone()].starts_with('\\') => lossy.push("escape"),
+            _ => {}
+        }
+        // indentation inside a quote is not shown (the page has nothing of it)
+        if starts_text && !in_label && blocks.contains(&Block::Quote) {
+            let ls = line_start(md, range.start);
+            if quoted != Some(ls) {
+                quoted = Some(ls);
+                let pre = &md[ls..range.start];
+                if pre.bytes().all(|b| b == b' ' || b == b'\t' || b == b'>') {
+                    let extra = match pre.rfind('>') {
+                        Some(i) => pre.len() - i - 1 > 1 || pre[i..].contains('\t'),
+                        None => !pre.is_empty(),
+                    };
+                    if extra {
+                        lossy.push("indent");
+                    }
+                }
+            }
         }
         // text inside a wiki link is its label
         if let Some(Open::Wiki { label, depth, .. }) = open.last_mut() {
@@ -375,7 +404,13 @@ pub fn render(md: &str, r: &Resolver) -> Rendered {
                     out.push(Event::Text(CowStr::from(lead + &keep_spaces(body).unwrap_or_else(|| body.to_string()))));
                 }
             }
-            Event::Text(t) if blocks.last() != Some(&Block::Code) => out.push(Event::Text(keep_spaces(&t).map_or(t, CowStr::from))),
+            // an indented code block stays recognisable as one (the visual editor writes it indented again)
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => out.push(Event::Html(CowStr::from("<pre class=\"indented\"><code>"))),
+            Event::End(TagEnd::CodeBlock) => match blocks.pop() {
+                Some(Block::Code(true)) => out.push(Event::Html(CowStr::from("</code></pre>\n"))),
+                _ => out.push(ev),
+            },
+            Event::Text(t) if !in_code => out.push(Event::Text(keep_spaces(&t).map_or(t, CowStr::from))),
             // EleLa's texts are plain text: a line break stays a line break
             Event::SoftBreak => out.push(Event::HardBreak),
             Event::Start(Tag::Link { link_type: LinkType::WikiLink { has_pothole }, dest_url, .. }) => {
@@ -535,6 +570,35 @@ mod tests {
     }
 
     #[test]
+    fn backslash_escapes_reported() {
+        let lossy = |md: &str| render(md, &resolver()).lossy;
+        // UNC paths and Windows paths as EleLa's plain texts have them
+        assert_eq!(lossy("Datenblatt: \\\\PDC\\Users\\x.pdf"), vec!["escape"]);
+        assert_eq!(lossy("\\\\srv\\share\\ordner"), vec!["escape"]);
+        assert_eq!(lossy("Ordner C:\\EleLa\\\nweiter"), vec!["escape"]);
+        assert_eq!(lossy("Regex a\\.b und 50\\% und \\(x\\)"), vec!["escape"]);
+        // a backslash that stays a backslash is fine, so is one in code
+        assert!(lossy("C:\\EleLa\\Daten und am Ende C:\\EleLa\\").is_empty());
+        assert!(lossy("`\\\\PDC\\x` und\n\n```\n\\\\srv\\a\n```\n\n    \\\\srv\\b").is_empty());
+    }
+
+    #[test]
+    fn quote_indentation_reported() {
+        let lossy = |md: &str| render(md, &resolver()).lossy;
+        assert!(lossy("> Zitat\n> zwei\n>\n> drei").is_empty());
+        assert_eq!(lossy("> Zitat\n>    eingerückt"), vec!["indent"]);
+        assert_eq!(lossy("> Zitat\n    faul eingerückt"), vec!["indent"]);
+    }
+
+    #[test]
+    fn indented_code_marked() {
+        let h = html("Text\n\n    code  a\n      b\n\nweiter\n\n```\nfenced\n```");
+        assert!(h.contains("<pre class=\"indented\"><code>code  a\n  b\n</code></pre>"), "{h}");
+        assert!(h.contains("<pre><code>fenced\n</code></pre>"), "{h}");
+        assert!(html("    &<x>").contains("<pre class=\"indented\"><code>&amp;&lt;x&gt;"));
+    }
+
+    #[test]
     fn lossy_sources_reported() {
         let lossy = |md: &str| render(md, &resolver()).lossy;
         assert!(lossy("Text **fett** [ok](https://example.org) ![f](/api/photos/1) [[Löten]] <b>x</b>").is_empty());
@@ -647,4 +711,5 @@ mod tests {
         assert!(page(&db, None, None).await.is_err());
     }
 }
+
 

@@ -383,6 +383,8 @@ export default {
   'knowledge.refused_refdef': "Er enthält Link-Definitionen oder Fußnoten ([x]: …).",
   'knowledge.refused_blank': "Er enthält mehrere Leerzeilen hintereinander.",
   'knowledge.refused_changed': "Abstände, Tabulatoren, Zeichen oder Codeblöcke kämen anders zurück.",
+  'knowledge.refused_escape': "Er enthält Rückstriche, die Markdown als Maskierung liest (z. B. \\\\PDC\\…, \\ am Zeilenende); sie gingen verloren.",
+  'knowledge.refused_indent': "Er enthält Einrückungen in einem Zitat.",
   'knowledge.empty_page': "Diese Seite hat noch keinen Text.",
 
   'ai.title': 'KI-Schnittstelle',
