@@ -9,6 +9,11 @@
   import { toast, fail } from '../lib/toast.svelte.js';
 
   let { open = $bindable(false), mode = 'in', entry = null, variant = null, boxes = [], ondone } = $props();
+
+  // several instances can be on one page (storage view and part window): the button must name its own form
+
+  const uid = $props.id();
+  const formId = `stock-form-${uid}`;
   let amount = $state('');
   let reason = $state('');
   let boxId = $state(null);
@@ -65,7 +70,7 @@
 </script>
 
 <Modal bind:open {title} width={420} name="stock">
-  <form id="stock-form" class="form" onsubmit={submit}>
+  <form id={formId} class="form" onsubmit={submit}>
     <p class="muted">
       {#if entry}{entry.variante ?? ''} · {entry.kiste ?? t('storage.without_box')} {entry.lagernr ?? ''} · {t('storage.quantity')} <strong>{qty(entry.menge)}</strong>
       {:else if variant}{variant.bezeichnung ?? ''}{/if}
@@ -89,7 +94,7 @@
   </form>
   {#snippet actions()}
     <button class="btn" type="button" onclick={() => (open = false)}>{t('common.cancel')}</button>
-    <button class="btn primary" type="submit" form="stock-form" disabled={busy}>{title}</button>
+    <button class="btn primary" type="submit" form={formId} disabled={busy}>{title}</button>
   {/snippet}
 </Modal>
 
