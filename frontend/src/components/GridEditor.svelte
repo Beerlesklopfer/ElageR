@@ -9,6 +9,7 @@
   import { drawers, fitLayout, growRect, members, joinOf } from '../lib/fachraster.js';
 
   let { cols, rows, layout = $bindable() } = $props();
+  const uid = $props.id();
   let tool = $state('block');
   let drag = $state(null); // { from, to }
   let note = $state('');
@@ -22,7 +23,8 @@
   const copy = () => { const l = fitLayout(layout, cols, rows); return { gesperrt: new Set(l.gesperrt), verbunden: [...l.verbunden], geteilt: new Set(l.geteilt) }; };
 
   function down(ev, c) {
-    if (ev.button !== 0) return;
+    // touch keeps the pointer on the first compartment: no joining by swiping, scrolling stays
+    if (ev.button !== 0 || ev.pointerType === 'touch') return;
     drag = { from: c.n, to: c.n };
   }
   function over(ev, c) {
@@ -78,7 +80,7 @@
   <div class="tools" role="radiogroup" aria-label={t('grid.tool')}>
     <span class="small muted">{t('grid.tool')}:</span>
     {#each [['block', t('grid.block')], ['split', t('grid.split')], ['clear', t('grid.clear')]] as [k, l] (k)}
-      <label class="tool" class:on={tool === k}><input type="radio" name="grid-tool" value={k} bind:group={tool} /> {l}</label>
+      <label class="tool" class:on={tool === k}><input type="radio" name={`grid-tool-${uid}`} value={k} bind:group={tool} /> {l}</label>
     {/each}
   </div>
   <div class="tray" style:--cols={cols}>
@@ -106,7 +108,7 @@
   .tray {
     display: grid; grid-template-columns: repeat(var(--cols), minmax(36px, 1fr)); grid-auto-rows: minmax(40px, auto); gap: 4px;
     padding: 8px; background: #2a3532; border-radius: var(--r-m); box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
-    user-select: none; touch-action: none; max-height: 50vh; overflow: auto;
+    user-select: none; max-height: 50vh; overflow: auto;
   }
   .drawer {
     display: grid; align-content: space-between; gap: 2px; padding: 4px; border: 0; border-radius: 3px; text-align: left;

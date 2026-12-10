@@ -204,14 +204,15 @@
     for (const k of keys) delete v[k];
     if ((v.groesse ?? '').length > 100) { boxError = t('storage.size_long'); throw new Error(boxError); }
     boxError = null;
-    // the kind only when it changed; on an existing box before the box itself,
-    // so a refused kind leaves nothing half saved
+    // the template only when it changed; on an existing box together with the
+    // box's fields in one request, so nothing is left half saved
     let saved = false;
     try {
       let id = editId;
       if (editId) {
-        if (kindChanged) await api.put(`/boxes/${id}/raster`, { kistenart_id: kindId });
-        if (Object.keys(v).length) await api.put(`/t/kiste/${editId}`, v);
+        // a new template together with the box's fields: one transaction on the server
+        if (kindChanged) await api.put(`/boxes/${id}/raster`, { kistenart_id: kindId, ...(Object.keys(v).length ? { kiste: v } : {}) });
+        else if (Object.keys(v).length) await api.put(`/t/kiste/${editId}`, v);
       } else {
         const r = await api.post('/t/kiste', v); id = r.id; saved = true; go('storage', r.id);
         if (kindChanged) await api.put(`/boxes/${id}/raster`, { kistenart_id: kindId });

@@ -11,7 +11,7 @@
   import { go } from '../lib/router.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import { createAddress } from '../lib/addressDialog.svelte.js';
-  import { parseLayout, layoutTexts } from '../lib/fachraster.js';
+  import { parseLayout, layoutTexts, fitLayout } from '../lib/fachraster.js';
   import { boxFromTemplate } from '../lib/boxtemplate.svelte.js';
   import Modal from './Modal.svelte';
   import GridEditor from './GridEditor.svelte';
@@ -37,10 +37,14 @@
   function edit(k) {
     editId = k.id;
     v = Object.fromEntries(KEYS.map((x) => [x, k[x] ?? null]));
+    // a supplier address deleted meanwhile (EleLa has no foreign keys): shown as none
+    if (!k.lieferant) v.lieferant_id = null;
     layout = parseLayout(k);
     error = null; open = true;
   }
   const n = (x) => (x === '' || x === undefined || x === null ? null : Number(x));
+  const data0 = () => ({ cols: n(v.spalten), rows: n(v.zeilen) });
+  const gridOk = ({ cols, rows }) => cols > 0 && rows > 0 && cols <= 100 && rows <= 100;
   async function save(e) {
     e?.preventDefault();
     busy = true;
@@ -50,7 +54,8 @@
       deckel_breite: n(v.deckel_breite), deckel_hoehe: n(v.deckel_hoehe),
       lieferant_id: n(v.lieferant_id), bestellnr: v.bestellnr || null, url: (v.url ?? '').trim() || null, preis: n(v.preis),
       info: v.info || null,
-      ...layoutTexts(layout),
+      // what the editor shows: cut to the grid, nothing without one
+      ...layoutTexts(gridOk(data0()) ? fitLayout(layout, Number(v.spalten), Number(v.zeilen)) : parseLayout(null)),
     };
     try {
       if (editId) await api.put(`/t/elager_kistenart/${editId}`, data);

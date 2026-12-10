@@ -401,43 +401,10 @@ pub async fn generic_get(db: &Db, table: &str, id: i64) -> Result<Row> {
 }
 
 pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, mut data: Data) -> Result<i64> {
-    let required = check_generic(table)?;
-    if table == "adr" {
-        // Logins and bank details stay EleLa's business: never set or cleared from here.
-        data.retain(|k, _| !SECRET_COLUMNS.contains(&k.as_str()));
-    }
-    // Names are stored trimmed ("Reichelt " and "Reichelt" are the same entry).
-    if let Some(v) = data.get_mut(required) {
-        if let Some(s) = v.to_text() {
-            *v = Value::Text(s.trim().to_string());
-        }
-        if v.to_text().unwrap_or_default().is_empty() {
-            return Err(invalid("Bezeichnung darf nicht leer sein"));
-        }
-    } else if id.is_none() {
-        return Err(invalid("Bezeichnung fehlt"));
-    }
+    let required = prepare_generic(table, id, &mut data)?;
     let mut tx = db.begin(&actor.user).await?;
-    if let Some(col) = data.iter().find_map(|(k, v)| too_long(&tx.schema, table, k, v)) {
-        return Err(invalid(format!("Feld {}: höchstens {} Zeichen", col.0, col.1)));
-    }
-    check_unique_name(&mut tx, table, required, id, &data).await?;
-    check_parent(&mut tx, table, id, &mut data).await?;
-    if table == super::fachraster::KINDS {
-        super::fachraster::check_template(&mut tx, id, &mut data).await?;
-    }
-    if table == "elager_drucker" {
-        super::printers::check_usage(&mut tx, id, &mut data).await?;
-        super::printers::check_feed(&mut data)?;
-    }
     let saved = async {
-        let id = match id {
-            Some(id) => {
-                crud::update(&mut tx, table, id, &data).await?;
-                id
-            }
-            None => crud::insert(&mut tx, table, &data).await?,
-        };
+        let id = generic_save_tx(&mut tx, table, id, &mut data).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -454,6 +421,55 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
             }
         }
         false => e,
+    })
+}
+
+/// Checks before a generic save that need no database: the table may be
+/// edited here, secret address columns are dropped, the name is trimmed and
+/// not empty (present for a new row). Returns the name column.
+pub fn prepare_generic(table: &str, id: Option<i64>, data: &mut Data) -> Result<&'static str> {
+    let required = check_generic(table)?;
+    if table == "adr" {
+        // Logins and bank details stay EleLa's business: never set or cleared from here.
+        data.retain(|k, _| !SECRET_COLUMNS.contains(&k.as_str()));
+    }
+    // Names are stored trimmed ("Reichelt " and "Reichelt" are the same entry).
+    if let Some(v) = data.get_mut(required) {
+        if let Some(s) = v.to_text() {
+            *v = Value::Text(s.trim().to_string());
+        }
+        if v.to_text().unwrap_or_default().is_empty() {
+            return Err(invalid("Bezeichnung darf nicht leer sein"));
+        }
+    } else if id.is_none() {
+        return Err(invalid("Bezeichnung fehlt"));
+    }
+    Ok(required)
+}
+
+/// The checks and the write of [`generic_save`] inside a transaction the caller
+/// commits (`fachraster::save` stores a box with its template in one go), after
+/// [`prepare_generic`].
+pub async fn generic_save_tx(tx: &mut crate::db::Tx, table: &str, id: Option<i64>, data: &mut Data) -> Result<i64> {
+    let required = check_generic(table)?;
+    if let Some(col) = data.iter().find_map(|(k, v)| too_long(&tx.schema, table, k, v)) {
+        return Err(invalid(format!("Feld {}: höchstens {} Zeichen", col.0, col.1)));
+    }
+    check_unique_name(tx, table, required, id, data).await?;
+    check_parent(tx, table, id, data).await?;
+    if table == super::fachraster::KINDS {
+        super::fachraster::check_template(tx, id, data).await?;
+    }
+    if table == "elager_drucker" {
+        super::printers::check_usage(tx, id, data).await?;
+        super::printers::check_feed(data)?;
+    }
+    Ok(match id {
+        Some(id) => {
+            crud::update(tx, table, id, data).await?;
+            id
+        }
+        None => crud::insert(tx, table, data).await?,
     })
 }
 
