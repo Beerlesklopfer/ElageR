@@ -35,6 +35,7 @@ export default {
   'common.close': 'Fechar',
   'common.path': "Caminho",
   'common.zoom': "Ecrã inteiro",
+  'common.resize_hint': "Arrastar para redimensionar; com Ctrl simétrico em relação ao centro; duplo clique: tamanho predefinido",
   'common.saved': 'Guardado',
   'common.deleted': 'Eliminado',
   'common.loading': 'A carregar …',
