@@ -1,6 +1,9 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
+  // the button must name its own form, even with several instances on one page
+  const uid = $props.id();
+  const formId = `boxkind-form-${uid}`;
   // Box templates (table elager_kistenart, e.g. a WORKZONE case, an Allit
   // drawer cabinet): the whole compartment grid, the inner size of the lid and
   // where to get another one. A box given a template takes its grid; its
@@ -109,7 +112,7 @@
 </section>
 
 <Modal bind:open title={editId ? t('boxkind.edit') : t('boxkind.new')} width={720} name="boxkind" fill>
-  <form id="boxkind-form" class="form" onsubmit={save}>
+  <form id={formId} class="form" onsubmit={save}>
     <label class="field wide">{t('common.name')}<input type="text" bind:value={v.bezeichnung} required maxlength="100" /></label>
     <fieldset class="wide">
       <legend>{t('boxkind.grid')}</legend>
@@ -151,7 +154,7 @@
   {#snippet actions()}
     {#if editId}<button class="btn quiet danger" type="button" style="margin-right: auto" onclick={del}>{t('common.delete')}</button>{/if}
     <button class="btn" type="button" onclick={() => (open = false)}>{t('common.cancel')}</button>
-    <button class="btn primary" type="submit" form="boxkind-form" disabled={busy}>{t('common.save')}</button>
+    <button class="btn primary" type="submit" form={formId} disabled={busy}>{t('common.save')}</button>
   {/snippet}
 </Modal>
 
