@@ -1818,11 +1818,17 @@ struct DatasheetFileQ {
 }
 
 /// Upload of a datasheet into the database: the raw file as request body.
-async fn datasheet_add_file(State(st): State<Shared>, User(a): User, Query(q): Query<DatasheetFileQ>, body: axum::body::Bytes) -> R<J> {
+async fn datasheet_add_file(State(st): State<Shared>, User(a): User, Query(q): Query<DatasheetFileQ>, body: axum::body::Body) -> R<J> {
     let owner = domain::datasheets::Owner::from_ids(q.part_id, q.variant_id)?;
-    // each upload may hold up to 64 MB in memory
+    datasheets_ready(&st, true).await?;
+    // each upload may hold up to 64 MB in memory: the slot is taken before the body is read
     let _slot = UPLOADS.acquire().await.map_err(anyhow::Error::from)?;
-    let id = domain::datasheets::add_file(&st.db, &a, owner, &q.name, body.to_vec(), q.bezeichnung).await?;
+    let max = domain::datasheets::MAX_BYTES;
+    let bytes = axum::body::to_bytes(body, max + 1).await.map_err(|_| {
+        DomainError::Invalid(format!("Die Datei ist zu groß (höchstens {} MB) oder die Übertragung brach ab", max >> 20))
+    })?;
+    // no copy while the buffer is not shared
+    let id = domain::datasheets::add_file(&st.db, &a, owner, &q.name, Vec::from(bytes), q.bezeichnung).await?;
     Ok(Json(serde_json::to_value(domain::datasheets::get(&st.db, id).await?)?))
 }
 
@@ -1860,35 +1866,84 @@ async fn datasheet_delete(State(st): State<Shared>, User(a): User, Path(id): Pat
 /// The stored file: shown in the browser only for PDF, common pictures and plain
 /// text, else as download; sandboxed and never sniffed.
 async fn datasheet_file(State(st): State<Shared>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    datasheets_ready(&st, false).await?;
+    // each download holds its file in memory until it is sent
+    let slot = DOWNLOADS.acquire().await.map_err(anyhow::Error::from)?;
     let f = domain::datasheets::get_file(&st.db, id).await?;
-    let (ctype, disp) = domain::datasheets::delivery(&f.mime, &f.name);
-    Ok((
-        [
-            (header::CONTENT_TYPE, ctype),
-            (header::CONTENT_DISPOSITION, disp),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-            (header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
-            (header::CACHE_CONTROL, "private, max-age=60".to_string()),
-            (header::REFERRER_POLICY, "no-referrer".to_string()),
-        ],
-        f.bytes,
-    )
-        .into_response())
+    let d = domain::datasheets::delivery(&f.mime, &f.name);
+    let len = f.bytes.len();
+    let mut headers = HeaderMap::new();
+    for (k, v) in [
+        (header::CONTENT_TYPE, d.content_type),
+        (header::CONTENT_DISPOSITION, d.disposition),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        (header::CACHE_CONTROL, "private, max-age=60".to_string()),
+        (header::REFERRER_POLICY, "no-referrer".to_string()),
+        (header::CONTENT_LENGTH, len.to_string()),
+    ] {
+        headers.insert(k, v.parse().map_err(anyhow::Error::from)?);
+    }
+    if d.sandbox {
+        headers.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static("sandbox"));
+    }
+    // streamed from the buffer; the slot is released once the body is done
+    let reader = HeldReader { inner: std::io::Cursor::new(f.bytes), _slot: slot };
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(reader, 256 * 1024));
+    Ok((headers, body).into_response())
+}
+
+/// Downloads of stored datasheets at the same time (each holds its file in memory).
+static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+/// A reader that keeps a semaphore slot until it is dropped (end of the response body).
+struct HeldReader {
+    inner: std::io::Cursor<Vec<u8>>,
+    _slot: tokio::sync::SemaphorePermit<'static>,
+}
+
+impl tokio::io::AsyncRead for HeldReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+/// The datasheet table is there (extension v11) and, for a write, the database is writable.
+async fn datasheets_ready(st: &AppState, write: bool) -> Result<(), ApiError> {
+    if !domain::datasheets::available(&*st.db.schema().await) {
+        return Err(DomainError::Conflict(format!(
+            "Datenblätter brauchen die ElageR-Erweiterung v{} (Tabelle {})",
+            domain::datasheets::MIN_DDL_VERSION,
+            domain::datasheets::TABLE
+        ))
+        .into());
+    }
+    if write && st.db.readonly {
+        return Err(DomainError::Conflict("Datenbank ist schreibgeschützt geöffnet – es wird nichts gespeichert".into()).into());
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
 struct DatasheetImportB {
-    #[serde(default)]
+    /// default: only check, write nothing
+    #[serde(default = "yes")]
     dry_run: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Copies the files named by EleLa's `Handbuch` fields into the database (the
 /// fields stay unchanged). Reads files on the server: only locally or with a token.
 async fn datasheets_import(State(st): State<Shared>, User(a): User, Json(b): Json<DatasheetImportB>) -> R<J> {
     server_tools_allowed(&st)?;
-    if st.db.readonly {
-        return Err(DomainError::Conflict("Datenbank ist schreibgeschützt geöffnet – es wird nichts eingelagert".into()).into());
-    }
+    // a dry run only reads: allowed on a read-only database too
+    datasheets_ready(&st, !b.dry_run).await?;
     let _slot = UPLOADS.acquire().await.map_err(anyhow::Error::from)?;
     Ok(Json(serde_json::to_value(domain::datasheets::import_handbuch(&st.db, &a, &st.files, b.dry_run).await?)?))
 }

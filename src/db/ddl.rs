@@ -110,7 +110,10 @@ pub fn uninstall_statements(backend: Backend, tables: &[String], purge: bool) ->
             v.push("DROP FUNCTION IF EXISTS elager_cad_stamp() CASCADE".into());
             v.push("DROP FUNCTION IF EXISTS elager_cad_audit_fn() CASCADE".into());
             v.push("DROP FUNCTION IF EXISTS elager_cad_cleanup() CASCADE".into());
-            v.push("DROP FUNCTION IF EXISTS elager_datenblatt_cleanup() CASCADE".into());
+            // CASCADE also drops the datasheet cleanup triggers on bauteil/bauteilvariante
+            for f in DATASHEET_TRIGGERS {
+                v.push(format!("DROP FUNCTION IF EXISTS {f}() CASCADE"));
+            }
         }
         Backend::MySql => {
             for t in tables {
@@ -440,8 +443,8 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
 // elager_datenblatt (v11): datasheets of a part or a variant
 // ---------------------------------------------------------------------------
 
-/// Cleanup triggers of `elager_datenblatt` on EleLa's tables (SQLite, MySQL; on
-/// PostgreSQL the same names, removed with their function).
+/// Cleanup triggers of `elager_datenblatt` on EleLa's tables (on PostgreSQL each
+/// with a trigger function of the same name, removed with it).
 const DATASHEET_TRIGGERS: [&str; 2] = ["elager_datenblatt_bt_cleanup", "elager_datenblatt_bv_cleanup"];
 
 /// `elager_datenblatt`: datasheets, 1:n. An entry belongs either to a part
@@ -482,23 +485,31 @@ pub fn datasheet_statements(backend: Backend) -> Vec<String> {
             format!("DROP TRIGGER IF EXISTS {bv}"),
             format!("CREATE TRIGGER {bv} AFTER DELETE ON bauteilvariante BEGIN DELETE FROM elager_datenblatt WHERE Variante_ID = OLD.ID; END"),
         ]),
-        Backend::Postgres => v.extend([
-            r#"CREATE OR REPLACE FUNCTION elager_datenblatt_cleanup() RETURNS trigger LANGUAGE plpgsql AS $f$
+        // One function per table. The triggers are created only where missing: a
+        // DROP/CREATE on every upgrade would take a SHARE ROW EXCLUSIVE lock on
+        // EleLa's tables each time (CREATE TRIGGER needs it once; the upgrade runs
+        // under ElageR's DDL lock, see `Db::locked_ddl`).
+        Backend::Postgres => {
+            for (trig, table, col) in [(bt, "bauteil", "bauteil_id"), (bv, "bauteilvariante", "variante_id")] {
+                v.push(format!(
+                    r#"CREATE OR REPLACE FUNCTION {trig}() RETURNS trigger LANGUAGE plpgsql AS $f$
 BEGIN
-  IF TG_TABLE_NAME = 'bauteil' THEN
-    DELETE FROM elager_datenblatt WHERE bauteil_id = OLD.id;
-  ELSE
-    DELETE FROM elager_datenblatt WHERE variante_id = OLD.id;
-  END IF;
+  DELETE FROM elager_datenblatt WHERE {col} = OLD.id;
   RETURN NULL;
 END
 $f$"#
-                .to_string(),
-            format!("DROP TRIGGER IF EXISTS {bt} ON bauteil"),
-            format!("CREATE TRIGGER {bt} AFTER DELETE ON bauteil FOR EACH ROW EXECUTE FUNCTION elager_datenblatt_cleanup()"),
-            format!("DROP TRIGGER IF EXISTS {bv} ON bauteilvariante"),
-            format!("CREATE TRIGGER {bv} AFTER DELETE ON bauteilvariante FOR EACH ROW EXECUTE FUNCTION elager_datenblatt_cleanup()"),
-        ]),
+                ));
+                v.push(format!(
+                    r#"DO $d$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = '{trig}' AND tgrelid = '{table}'::regclass) THEN
+    CREATE TRIGGER {trig} AFTER DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION {trig}();
+  END IF;
+END
+$d$"#
+                ));
+            }
+        }
         // further AFTER DELETE triggers next to the audit one: MySQL 5.7.2+ / MariaDB 10.2.3+
         Backend::MySql => v.extend([
             format!("DROP TRIGGER IF EXISTS {bt}"),

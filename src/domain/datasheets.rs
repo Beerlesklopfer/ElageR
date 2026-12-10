@@ -96,8 +96,11 @@ impl Owner {
     }
 }
 
+/// Extension version that brings the table and its cleanup triggers.
+pub const MIN_DDL_VERSION: i64 = 11;
+
 fn require(schema: &crate::db::Schema) -> Result<()> {
-    if !schema.has_table(TABLE) {
+    if !available(schema) {
         return Err(conflict(format!("Die Tabelle {TABLE} fehlt (ElageR-Erweiterung v11 nicht installiert)")));
     }
     Ok(())
@@ -105,7 +108,7 @@ fn require(schema: &crate::db::Schema) -> Result<()> {
 
 /// Whether the datasheet table exists (extension v11).
 pub fn available(schema: &crate::db::Schema) -> bool {
-    schema.has_table(TABLE)
+    schema.elager_ddl_version.is_some_and(|v| v >= MIN_DDL_VERSION) && schema.has_table(TABLE)
 }
 
 /// MIME type from the content (magic bytes) and, for container and text
@@ -145,17 +148,27 @@ pub fn detect_mime(b: &[u8], name: &str) -> &'static str {
     }
 }
 
+/// How a stored file is served.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Delivery {
+    pub content_type: String,
+    pub disposition: String,
+    /// `Content-Security-Policy: sandbox`: for everything but PDF, whose
+    /// built-in viewer (Chrome) does not open in a sandboxed document
+    pub sandbox: bool,
+}
+
 /// Content-Type and Content-Disposition for serving a stored file: shown in
 /// the browser only for PDF, PNG/JPEG/GIF/WebP and plain text, everything else
 /// as download (`application/octet-stream`). The file name is RFC 5987 encoded.
-pub fn delivery(mime: &str, name: &str) -> (String, String) {
+pub fn delivery(mime: &str, name: &str) -> Delivery {
     let enc = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC).to_string();
     let (ctype, disp) = match mime {
         "application/pdf" | "image/png" | "image/jpeg" | "image/gif" | "image/webp" => (mime.to_string(), "inline"),
         "text/plain" => ("text/plain; charset=utf-8".to_string(), "inline"),
         _ => ("application/octet-stream".to_string(), "attachment"),
     };
-    (ctype, format!("{disp}; filename*=UTF-8''{enc}"))
+    Delivery { sandbox: ctype != "application/pdf", content_type: ctype, disposition: format!("{disp}; filename*=UTF-8''{enc}") }
 }
 
 /// SHA-256 of `b` as lower-case hex.
@@ -276,13 +289,14 @@ pub struct FileData {
 /// The file of entry `id`. A reference has no file (error naming it).
 pub async fn get_file(db: &Db, id: i64) -> Result<FileData> {
     require(&*db.schema().await)?;
-    let r = db
+    let mut r = db
         .query_one(&format!("SELECT d.Daten, d.Mime, d.Dateiname, d.Url FROM {TABLE} d WHERE d.ID = ? AND {LIVE}"), &[Value::Int(id)])
         .await?
         .ok_or_else(|| not_found(format!("Datenblatt #{id} nicht gefunden")))?;
-    match r.get("daten") {
+    // taken out of the row, not copied: the file may be large
+    match r.shift_remove("daten") {
         Some(Value::Blob(b)) => Ok(FileData {
-            bytes: b.clone(),
+            bytes: b,
             mime: r.text("mime").unwrap_or_else(|| "application/octet-stream".into()),
             name: r.text("dateiname").unwrap_or_else(|| format!("datenblatt-{id}")),
         }),
@@ -290,12 +304,13 @@ pub async fn get_file(db: &Db, id: i64) -> Result<FileData> {
     }
 }
 
-/// Opens a transaction with the owner share-locked (it cannot be deleted
-/// meanwhile); returns its IDGUID.
+/// Opens a transaction with the owner locked for update: it cannot be deleted
+/// meanwhile, and two additions to the same owner run one after the other, so
+/// the duplicate check that follows cannot be raced. Returns its IDGUID.
 async fn begin_owner(db: &Db, actor: &Actor, owner: Owner) -> Result<(Tx, Option<String>)> {
     require(&*db.schema().await)?;
     let mut tx = db.begin(&actor.user).await?;
-    let row = crud::lock_ref(&mut tx, owner.table(), owner.id())
+    let row = crud::lock_row(&mut tx, owner.table(), owner.id())
         .await?
         .ok_or_else(|| not_found(format!("{} #{} nicht gefunden", owner.label(), owner.id())))?;
     Ok((tx, row.text("idguid")))
@@ -362,7 +377,8 @@ async fn insert_file(
     d.insert("sha256".into(), Value::Text(sha));
     check_lengths(tx, &d)?;
     d.insert("daten".into(), Value::Blob(bytes));
-    crud::insert(tx, TABLE, &d).await
+    // moved into the statement, not copied
+    crud::insert_owned(tx, TABLE, d).await
 }
 
 /// Adds a reference (http(s) URL or path) as datasheet of `owner`. The same
@@ -393,7 +409,9 @@ async fn insert_link(tx: &mut Tx, owner: Owner, guid: Option<String>, url: &str,
 /// Locks entry `id` (its owner must still exist).
 async fn lock_live(tx: &mut Tx, id: i64) -> Result<()> {
     let live = tx.query_one(&format!("SELECT d.ID FROM {TABLE} d WHERE d.ID = ? AND {LIVE}"), &[Value::Int(id)]).await?;
-    if live.is_none() || crud::lock_row(tx, TABLE, id).await?.is_none() {
+    // the ID only: the row may hold a large file
+    let lock = tx.for_update();
+    if live.is_none() || tx.query_one(&format!("SELECT ID FROM {TABLE} WHERE ID = ?{lock}"), &[Value::Int(id)]).await?.is_none() {
         return Err(not_found(format!("Datenblatt #{id} nicht gefunden")));
     }
     Ok(())
@@ -487,18 +505,19 @@ pub struct ImportReport {
     pub probleme: Vec<ImportItem>,
 }
 
-/// Local file of a `Handbuch` path, readable and not too large: (path, size),
-/// or the reason why not.
+/// Local file of a `Handbuch` path, a regular, non-empty file not too large:
+/// (path, size), or the reason why not. Local paths are named only inside the
+/// document roots (the rest of the server's file system stays unseen).
 fn locate(fa: &FileAccess, raw: &str, ph: &Placeholders) -> std::result::Result<(PathBuf, u64), String> {
     let Some(p) = fa.translate(raw, ph) else {
         return Err("Pfad nicht auflösbar (Platzhalter ohne Wert in EleLa oder keine Pfad-Zuordnung)".into());
     };
     let Ok(c) = std::fs::canonicalize(&p) else {
-        return Err(format!("Datei nicht gefunden: {}", p.display()));
+        return Err("Datei nicht gefunden (Pfad und Pfad-Zuordnungen prüfen)".into());
     };
     if !fa.allowed(&c) {
         return Err(if fa.enabled() {
-            format!("Nicht freigegeben (außerhalb der Dokumentordner): {}", c.display())
+            "Nicht freigegeben (außerhalb der Dokumentordner)".into()
         } else {
             "Dateizugriff nicht eingerichtet (kein Dokument- oder Handbuch-Ordner)".into()
         });
@@ -506,6 +525,13 @@ fn locate(fa: &FileAccess, raw: &str, ph: &Placeholders) -> std::result::Result<
     let m = std::fs::metadata(&c).map_err(|e| format!("Nicht lesbar: {e}"))?;
     if m.is_dir() {
         return Err(format!("Ist ein Ordner, keine Datei: {}", c.display()));
+    }
+    // no FIFO, socket or device: reading one could block or never end
+    if !m.is_file() {
+        return Err(format!("Keine gewöhnliche Datei: {}", c.display()));
+    }
+    if m.len() == 0 {
+        return Err(format!("Datei ist leer: {}", c.display()));
     }
     if m.len() > MAX_BYTES as u64 {
         return Err(format!("Zu groß ({} MB, höchstens {} MB): {}", m.len() >> 20, MAX_BYTES >> 20, c.display()));
@@ -620,7 +646,15 @@ async fn import_one(db: &Db, actor: &Actor, fa: &FileAccess, ph: &Placeholders, 
         return Ok(Step::Added);
     }
     let p2 = path.clone();
-    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&p2)).await?.map_err(|e| invalid(format!("Nicht lesbar: {e}")))?;
+    // never more than the cap, even if the file grew since it was checked
+    let bytes = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut b = Vec::new();
+        std::fs::File::open(&p2)?.take(MAX_BYTES as u64 + 1).read_to_end(&mut b)?;
+        Ok(b)
+    })
+    .await?
+    .map_err(|e| invalid(format!("Nicht lesbar: {e}")))?;
     if bytes.len() > MAX_BYTES {
         return Err(invalid(format!("Zu groß ({} MB, höchstens {} MB)", bytes.len() >> 20, MAX_BYTES >> 20)));
     }
@@ -675,20 +709,24 @@ mod tests {
         assert_eq!(detect_mime(b"<html>", "x.html"), "application/octet-stream");
         assert_eq!(detect_mime(b"a\0b", "x.txt"), "application/octet-stream");
 
-        let (c, d) = delivery("application/pdf", "NE555 Datenblatt.pdf");
-        assert_eq!(c, "application/pdf");
-        assert_eq!(d, "inline; filename*=UTF-8''NE555%20Datenblatt%2Epdf");
-        assert_eq!(delivery("text/plain", "a.txt").0, "text/plain; charset=utf-8");
+        let d = delivery("application/pdf", "NE555 Datenblatt.pdf");
+        assert_eq!(d.content_type, "application/pdf");
+        assert_eq!(d.disposition, "inline; filename*=UTF-8''NE555%20Datenblatt%2Epdf");
+        assert!(!d.sandbox, "the PDF viewer does not run in a sandboxed document");
+        let txt = delivery("text/plain", "a.txt");
+        assert_eq!(txt.content_type, "text/plain; charset=utf-8");
+        assert!(txt.sandbox);
         for m in ["image/png", "image/jpeg", "image/gif", "image/webp"] {
-            assert!(delivery(m, "x").1.starts_with("inline;"), "{m}");
+            let d = delivery(m, "x");
+            assert!(d.disposition.starts_with("inline;") && d.sandbox, "{m}");
         }
         for m in ["text/html", "image/svg+xml", "application/zip", "application/octet-stream", "text/csv", "application/msword"] {
-            let (c, d) = delivery(m, "x");
-            assert_eq!(c, "application/octet-stream", "{m}");
-            assert!(d.starts_with("attachment;"), "{m}");
+            let d = delivery(m, "x");
+            assert_eq!(d.content_type, "application/octet-stream", "{m}");
+            assert!(d.disposition.starts_with("attachment;") && d.sandbox, "{m}");
         }
         // quotes, separators and umlauts cannot break out of the header
-        assert_eq!(delivery("application/pdf", "a\"b;ä.pdf").1, "inline; filename*=UTF-8''a%22b%3B%C3%A4%2Epdf");
+        assert_eq!(delivery("application/pdf", "a\"b;ä.pdf").disposition, "inline; filename*=UTF-8''a%22b%3B%C3%A4%2Epdf");
     }
 
     #[test]
@@ -873,5 +911,25 @@ mod tests {
         let rep = import_handbuch(&db, &actor, &fa, false).await.unwrap();
         assert_eq!(rep.dateien, 0);
         assert!(rep.probleme[0].meldung.as_deref().unwrap().contains("Nicht freigegeben"), "{rep:?}");
+        // the path outside the roots is not named
+        assert!(!rep.probleme[0].meldung.as_deref().unwrap().contains("geheim"), "{rep:?}");
+        // an empty file and a FIFO are reported, not read
+        std::fs::write(docs.join("ICs").join("leer.pdf"), b"").unwrap();
+        let mut tx = db.begin("test").await.unwrap();
+        crud::update(&mut tx, "bauteilvariante", v2, &crate::data! {"handbuch" => r"($H)\ICs\leer.pdf"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let rep = import_handbuch(&db, &actor, &fa, true).await.unwrap();
+        assert!(rep.probleme[0].meldung.as_deref().unwrap().contains("leer"), "{rep:?}");
+        #[cfg(unix)]
+        {
+            let fifo = docs.join("ICs").join("fifo.pdf");
+            let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            let mut tx = db.begin("test").await.unwrap();
+            crud::update(&mut tx, "bauteilvariante", v2, &crate::data! {"handbuch" => r"($H)\ICs\fifo.pdf"}).await.unwrap();
+            tx.commit().await.unwrap();
+            let rep = import_handbuch(&db, &actor, &fa, false).await.unwrap();
+            assert!(rep.probleme[0].meldung.as_deref().unwrap().contains("Keine gewöhnliche Datei"), "{rep:?}");
+        }
     }
 }

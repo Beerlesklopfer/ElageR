@@ -98,7 +98,7 @@
         {#if app.info.build?.build_time}<dt>{t('settings.build_time')}</dt><dd class="mono">{app.info.build.build_time}</dd>{/if}
       </dl>
     </section>
-    {#if app.info.elager_ddl_version >= 11 && !app.info.readonly}
+    {#if app.info.elager_ddl_version >= 11}
       <DatasheetImport />
     {/if}
     {#if app.info.elager_ddl_version}

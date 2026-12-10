@@ -6,6 +6,7 @@
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
+  import { app } from '../lib/app.svelte.js';
 
   let report = $state(null);
   let busy = $state(false);
@@ -29,7 +30,7 @@
   <p class="hint">{t('datasheets.import_hint')}</p>
   <div class="row btns">
     <button class="btn" onclick={() => run(true)} disabled={busy}>{busy ? t('common.loading') : t('datasheets.import_check')}</button>
-    {#if report?.dry_run && report.dateien + report.links > 0}
+    {#if report?.dry_run && report.dateien + report.links > 0 && !app.info?.readonly}
       <button class="btn primary" onclick={() => run(false)} disabled={busy}>{t('datasheets.import_run')}</button>
     {/if}
   </div>

@@ -12,6 +12,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Datenbank:** ElageR-Erweiterung v11, rein additiv. Neue Tabelle `elager_datenblatt` (Bauteil bzw. Variante mit ID und GUID, Bezeichnung, Dateiname, MIME-Typ, Größe, SHA-256, Daten als BLOB/BYTEA/LONGBLOB oder Url, Info). Trigger an `bauteil` und `bauteilvariante` entfernen die Datenblätter mit ihrem Besitzer, auch wenn EleLa löscht. Beim Zusammenführen von Bauteilen wandern die Datenblätter des Bauteils mit.
 - **API:** `GET /api/parts/{id}/datasheets`, `POST /api/datasheets/file?part_id=|variant_id=&name=` (Datei als Body), `POST /api/datasheets/link`, `PUT`/`DELETE /api/datasheets/{id}`, `GET /api/datasheets/{id}/file` (auch mit dem Lese-Schlüssel `?token=`), `POST /api/datasheets/import` mit `dry_run` (nur lokal oder mit Token). Die Bauteil-Details enthalten `datenblaetter` (ohne Dateiinhalt).
 - **MCP:** neues Werkzeug `list_datasheets` (nur lesend, auch für den KI-Chat). `get_part` liefert die Datenblätter mit.
+- Nach dem Review:
+  - Hochladen braucht weniger Speicher. Der Platz in der Warteschlange (höchstens zwei Uploads gleichzeitig) wird belegt, bevor die Datei gelesen wird. Die Datei wird nicht mehr mehrfach kopiert, auch nicht beim Schreiben in die Datenbank.
+  - Herunterladen braucht weniger Speicher: Die Datei wird ohne Kopie gelesen und gestreamt, höchstens vier Downloads gleichzeitig. Ändern und Löschen lesen den Dateiinhalt nicht mehr mit.
+  - Lädt man dieselbe Datei zweimal gleichzeitig zum selben Bauteil hoch, entsteht kein Doppel mehr: Der Besitzer wird beim Hinzufügen gesperrt.
+  - PDFs werden ohne `Content-Security-Policy: sandbox` ausgeliefert, damit der PDF-Betrachter des Browsers (Chrome) sie öffnet. Alle anderen Dateien bleiben in der Sandbox.
+  - Das Einlagern prüft ohne Angabe nur (`dry_run` ist Standard). Prüfen geht auch bei schreibgeschützter Datenbank, Einlagern nicht. Leere Dateien, FIFOs und Geräte werden gemeldet statt gelesen, und es wird nie mehr als die Obergrenze gelesen. Pfade außerhalb der Dokumentordner nennt die Meldung nicht mehr.
+  - Die Datenblatt-Endpunkte verlangen die Erweiterung v11. PostgreSQL: Jede Tabelle hat ihre eigene Trigger-Funktion, und die Trigger werden nur angelegt, wo sie fehlen (kein erneutes Sperren der EleLa-Tabellen bei jedem Upgrade).
 
 - **Kistenvorlage:** neues Textfeld „Produkttyp“ für die Typbezeichnung des Herstellers (z. B. bei Lockweiler), damit sich genau dieselbe Kiste nachbestellen lässt. Es steht in der Vorlagenliste und im Kistenkopf beim Bezug. Die Spalte `Produkttyp` kommt mit Erweiterung v11.
 
