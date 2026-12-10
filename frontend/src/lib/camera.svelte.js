@@ -243,7 +243,9 @@ export function holdPictures(auto = false) {
     const gen = ++generation;
     holding = takePictures(null, 3840)
       .then((pics) => {
-        if (gen !== generation) throw new Error('Kamera wurde ausgeschaltet');
+        if (gen !== generation) throw new Error('Aufnahme abgebrochen');
+        // the cameras changed while the pictures were taken: their numbers no longer match
+        if (pics.map((p) => p.id).join() !== camera.live.join()) throw new Error('Kameraauswahl hat sich geändert, bitte erneut');
         releasePictures();
         generation = gen;
         heldBlobs = pics;
@@ -255,6 +257,9 @@ export function holdPictures(auto = false) {
   }
   return holding;
 }
+
+/** A hold is being taken right now. */
+export function isHolding() { return !!holding; }
 
 /** Lets the frozen pictures go: camera_snapshot looks live again. */
 export function releasePictures() {

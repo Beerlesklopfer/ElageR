@@ -7,7 +7,7 @@ import { route, go, hasUnsaved } from './router.svelte.js';
 import { session } from './session.svelte.js';
 import { toast } from './toast.svelte.js';
 import { t } from './i18n.svelte.js';
-import { cameraNames, takePictures, held, heldPictures, releasePictures } from './camera.svelte.js';
+import { cameraNames, takePictures, held, heldPictures, releasePictures, isHolding } from './camera.svelte.js';
 
 export const remote = $state({ connected: false, clientId: null, error: '', active: false, camera: false });
 /** the last request to the AI from this tab: {id, state: queued|taken|expired|error, error} */
@@ -162,7 +162,8 @@ function setAsk(state) {
 
 /** A question is over: pictures frozen only for it are let go (a Snapshot the user took stays). */
 function settled(state) {
-  if (held.auto && /^(answered|expired|lost|error)$/.test(state)) releasePictures();
+  // while a new question's pictures are being taken, the old answer must not cancel them
+  if (held.auto && !isHolding() && /^(answered|expired|lost|error)$/.test(state)) releasePictures();
 }
 
 /** Asks the AI (it picks the request up when it next looks, ui_requests). */

@@ -108,8 +108,8 @@
   .ask input { flex: 1; }
   .copper { color: var(--copper-2); }
   .cams video, .cams img { width: 240px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 4px; background: #000; }
-  /* a frozen picture is not live: copper frame */
   .cams video.enhanced { filter: url(#elager-enhance); }
   .cams label.small { font-size: 0.85em; }
+  /* a frozen picture is not live: copper frame */
   .cams img.frozen { outline: 2px solid var(--copper-2); outline-offset: 1px; }
 </style>

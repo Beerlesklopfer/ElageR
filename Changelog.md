@@ -18,6 +18,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - Ausschalten der Fernsteuerung bricht eine laufende Aufnahme ab. Ein Wechsel von Benutzer oder Token gibt das Standbild frei.
   - `taken_at` stammt von den abgeholten Bildern, nicht von einem später gemachten Standbild.
   - Eine Kamera, die während der Aufnahme ausgeschaltet wird, liefert eine lesbare Meldung statt eines TypeError.
+  - Re-Review: Die Antwort auf eine frühere Frage bricht die Aufnahme einer neuen Frage nicht mehr ab. Ändert sich die Kameraauswahl während der Aufnahme, wird sie verworfen („bitte erneut“).
 
 ### 2026-12-09 – P-touch: Streifen in Lesereihenfolge (PR `fix/pt-streifen-richtung`)
 
