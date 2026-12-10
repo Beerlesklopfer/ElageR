@@ -339,6 +339,11 @@ export default {
   'knowledge.drag_hint': "Einträge (auch mehrere angekreuzte) auf eine Kategorie ziehen, um sie zuzuordnen.",
   'knowledge.family_remove_confirm': "Kategorie „{name}“ bei allen ihren Einträgen entfernen? Ihre Unterkategorien rücken eine Ebene nach oben.",
   'knowledge.family_merge_confirm': "Kategorie „{name}“ verschieben? Dabei werden Einträge mit vorhandenen Kategorien zusammengeführt: {into}. Das lässt sich nicht rückgängig machen.",
+  'knowledge.text': "Text (Markdown)",
+  'knowledge.preview': "Vorschau",
+  'knowledge.preview_empty': "Hier erscheint die Vorschau.",
+  'knowledge.syntax_hint': "Markdown: **fett**, *kursiv*, # Überschrift, - Liste, | Tabelle |. Wiki-Links: [[Seitentitel]], [[bauteil:548]] (Bauteil), [[kiste:5]] (Kiste), [[Ziel|Beschriftung]].",
+  'knowledge.empty_page': "Diese Seite hat noch keinen Text.",
 
   'ai.title': 'KI-Schnittstelle',
   'ai.intro': 'ElageR spricht das Model Context Protocol (MCP). Ein KI-Assistent kann Bauteile suchen, Bestand prüfen und – falls erlaubt – Bestand buchen und Bestellungen anlegen. Seine Änderungen werden unter einem eigenen Benutzernamen protokolliert.',

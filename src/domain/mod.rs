@@ -23,6 +23,7 @@ pub mod revisions;
 pub mod search;
 pub mod sheet;
 pub mod stock;
+pub mod wiki;
 
 use crate::db::{Row, Value};
 use serde::Serialize;

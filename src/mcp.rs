@@ -55,6 +55,7 @@ fn tools() -> Vec<Tool> {
     vec![
         Tool { name: "overview", description: "Inventory overview: counts, stock value, items below minimum, open orders, latest movements.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "search", description: "Global search over parts, variants (article no., SMD marking, barcode/EAN), supplier order numbers, boxes, projects, addresses, packages and knowledge base.", schema: || obj(json!({"query": {"type": "string"}, "limit": {"type": "integer", "default": 30}}), &["query"]), read_only: true, destructive: false },
+        Tool { name: "knowledge_page", description: "A knowledge base entry (wissen) by id or title (case-insensitive): name (bezeichnung), category path (thema), the text as Markdown (beschreibung), the text rendered to HTML, and its wiki links resolved: [[Title]] = another entry (exists false: not written yet), [[bauteil:548]] = part, [[kiste:5]] = box, [[target|label]] with a label. Find entries with search.", schema: || obj(json!({"id": {"type": "integer"}, "title": {"type": "string"}}), &[]), read_only: true, destructive: false },
         Tool { name: "list_types", description: "Category tree of parts (tree_typ) with part counts.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "list_parts", description: "List parts with total stock. Filters: type (incl. subtypes), free text, only in stock, only below minimum.", schema: || obj(json!({"type_id": {"type": "integer"}, "query": {"type": "string"}, "in_stock_only": {"type": "boolean"}, "below_minimum": {"type": "boolean"}, "limit": {"type": "integer", "default": 50}, "offset": {"type": "integer"}}), &[]), read_only: true, destructive: false },
         Tool { name: "get_part", description: "Full detail of a part: variants with stock and their CAD files (cad_files: STEP, SolidCraft … linked to the variant, with id, kind, exists), storage places (bauteilkiste entries), supplier offers and prices, recent movements, projects using it, open orders.", schema: || obj(json!({"part_id": {"type": "integer"}}), &["part_id"]), read_only: true, destructive: false },
@@ -639,6 +640,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
     let v = match name {
         "overview" => serde_json::to_value(misc::overview(db).await?)?,
         "search" => serde_json::to_value(search::search(db, &arg_s(a, "query").unwrap_or_default(), arg_i(a, "limit").unwrap_or(30)).await?)?,
+        "knowledge_page" => serde_json::to_value(domain::wiki::page(db, arg_i(a, "id"), arg_s(a, "title").as_deref()).await?)?,
         "list_types" => serde_json::to_value(parts::type_tree(db).await?)?,
         "list_parts" => serde_json::to_value(
             parts::list_parts(
@@ -2003,6 +2005,33 @@ mod tests {
         let r = handle(&st, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await.unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names.contains(&"list_addresses") && !names.contains(&"create_address") && !names.contains(&"update_address"));
+    }
+
+    /// The wiki page of a knowledge entry: Markdown, HTML and resolved links, also read-only.
+    #[tokio::test]
+    async fn knowledge_page_tool() {
+        use crate::data;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let mut tx = db.begin("t").await.unwrap();
+        let k = crate::db::crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Kiste 22"}).await.unwrap();
+        let w = crate::db::crud::insert(&mut tx, "wissen", &data! {"bezeichnung" => "SMD-Box", "thema" => "Lager", "beschreibung" => format!("Liegt in [[kiste:{k}]], siehe [[Löten]].")}).await.unwrap();
+        tx.commit().await.unwrap();
+        let st = state(db, true);
+        let r = handle(&st, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await.unwrap();
+        let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"knowledge_page"), "{names:?}");
+        let (err, v) = call(&st, "knowledge_page", json!({"title": "smd-box"})).await;
+        assert!(!err, "{v}");
+        assert_eq!(v["id"], w);
+        assert!(v["beschreibung"].as_str().unwrap().starts_with("Liegt in [[kiste:"), "{v}");
+        assert!(v["html"].as_str().unwrap().contains(&format!("href=\"#/storage/{k}\">Kiste 22</a>")), "{v}");
+        assert_eq!(v["links"][0]["label"], "Kiste 22");
+        assert_eq!(v["links"][1]["exists"], false);
+        let (err, v) = call(&st, "knowledge_page", json!({"id": w})).await;
+        assert!(!err && v["bezeichnung"] == "SMD-Box", "{v}");
+        let (err, v) = call(&st, "knowledge_page", json!({"title": "Gibtsnicht"})).await;
+        assert!(err && v.as_str().unwrap().contains("nicht gefunden"), "{v}");
     }
 
     /// Packages, part/variant updates and pictures, as the WaterCoolant session needed them.

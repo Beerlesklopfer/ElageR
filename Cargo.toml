@@ -48,6 +48,8 @@ ab_glyph = "0.2"
 png = "0.18"
 qrcode = { version = "0.14", default-features = false }
 flate2 = "1"
+# Markdown of the knowledge base (wiki), rendered on the server
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 # Detaching from the terminal (setsid) for background operation
 [target.'cfg(unix)'.dependencies]

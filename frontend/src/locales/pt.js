@@ -339,6 +339,11 @@ export default {
   'knowledge.drag_hint': "Arraste entradas (também várias marcadas) para uma categoria para as atribuir.",
   'knowledge.family_remove_confirm': "Remover a categoria \"{name}\" de todas as suas entradas? As subcategorias sobem um nível.",
   'knowledge.family_merge_confirm': "Mover a categoria \"{name}\"? Entradas serão fundidas com categorias existentes: {into}. Não é possível desfazer.",
+  'knowledge.text': "Texto (Markdown)",
+  'knowledge.preview': "Pré-visualização",
+  'knowledge.preview_empty': "A pré-visualização aparece aqui.",
+  'knowledge.syntax_hint': "Markdown: **negrito**, *itálico*, # título, - lista, | tabela |. Links wiki: [[Título da página]], [[bauteil:548]] (componente), [[kiste:5]] (caixa), [[destino|rótulo]].",
+  'knowledge.empty_page': "Esta página ainda não tem texto.",
 
   'ai.title': 'Interface IA',
   'ai.intro': 'O ElageR fala o Model Context Protocol (MCP). Um assistente de IA pode pesquisar componentes, verificar o stock e – se permitido – registar movimentos e criar encomendas. As suas alterações são registadas com um nome de utilizador próprio.',

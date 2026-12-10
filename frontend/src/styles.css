@@ -112,6 +112,30 @@ table.data tr.click { cursor: pointer; }
 .grow { flex: 1; min-width: 0; }
 .scroll { overflow: auto; min-height: 0; }
 
+/* Knowledge base: wiki text as the server renders it (reading view and editor preview) */
+.wiki-text { line-height: 1.55; overflow-wrap: anywhere; }
+.wiki-text > :first-child { margin-top: 0; }
+.wiki-text h1, .wiki-text h2, .wiki-text h3 { margin: 1.1em 0 0.4em; line-height: 1.25; }
+.wiki-text h1 { font-size: 1.4rem; }
+.wiki-text h2 { font-size: 1.2rem; }
+.wiki-text h3 { font-size: 1.05rem; }
+.wiki-text p, .wiki-text ul, .wiki-text ol, .wiki-text pre, .wiki-text table, .wiki-text blockquote { margin: 0 0 0.8em; }
+.wiki-text ul, .wiki-text ol { padding-left: 1.5em; }
+.wiki-text li:has(> input[type=checkbox]) { list-style: none; margin-left: -1.3em; }
+.wiki-text code { font-family: var(--mono); font-size: 0.88em; background: var(--bench); padding: 0 3px; border-radius: 3px; }
+.wiki-text pre { background: var(--bench); padding: var(--s2) var(--s3); border-radius: var(--r-s); overflow: auto; }
+.wiki-text pre code { background: none; padding: 0; }
+.wiki-text blockquote { border-left: 3px solid var(--line-2); padding-left: var(--s3); color: var(--ink-2); }
+.wiki-text table { border-collapse: collapse; }
+.wiki-text th, .wiki-text td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; }
+.wiki-text th { background: var(--bench); }
+.wiki-text img { max-width: 100%; }
+.wiki-text a { color: var(--copper-2); }
+.wiki-text a.wiki { text-decoration-style: dotted; }
+/* a page not written yet: red, a click offers to create it */
+.wiki-text .wiki.missing { color: var(--red); text-decoration-style: dashed; }
+.wiki-text span.wiki.missing { text-decoration: line-through; }
+
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }

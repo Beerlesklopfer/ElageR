@@ -339,6 +339,11 @@ export default {
   'knowledge.drag_hint': "Drag entries (also several ticked ones) onto a category to assign them.",
   'knowledge.family_remove_confirm': "Remove category \"{name}\" from all its entries? Its sub-categories move up one level.",
   'knowledge.family_merge_confirm': "Move category \"{name}\"? Entries will be merged into existing categories: {into}. This cannot be undone.",
+  'knowledge.text': "Text (Markdown)",
+  'knowledge.preview': "Preview",
+  'knowledge.preview_empty': "The preview appears here.",
+  'knowledge.syntax_hint': "Markdown: **bold**, *italic*, # heading, - list, | table |. Wiki links: [[Page title]], [[bauteil:548]] (part), [[kiste:5]] (box), [[target|label]].",
+  'knowledge.empty_page': "This page has no text yet.",
 
   'ai.title': 'AI interface',
   'ai.intro': 'ElageR speaks the Model Context Protocol (MCP). An AI assistant can search parts, check stock and – if allowed – book stock and create orders. Its changes are recorded under its own user name.',
