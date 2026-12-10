@@ -120,7 +120,7 @@
         fh = label?.hoehe ?? 12;
         outline = label?.umriss != null ? !!label.umriss : true;
       } else {
-        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 30 : 25);
+        lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 30 : kind === 'kiste' ? 55 : 25);
         // on a sheet: the lid of the box's kind, else the server's defaults (the
         // saved length belongs to the label printer)
         sheetW = defaults.lid?.[0] ?? (kind === 'inhalt' ? 100 : 62);

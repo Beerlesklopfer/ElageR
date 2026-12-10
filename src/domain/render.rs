@@ -1377,6 +1377,9 @@ pub fn default_length(layout: &Layout) -> f64 {
     match layout {
         Layout::Inhalt { rows, title, .. } => 12.0 * *rows as f64 + if title.trim().is_empty() { 0.0 } else { 6.0 },
         Layout::Projekt { .. } | Layout::Kanban { .. } => 30.0,
+        // like a DK-11204 label: on a narrow tape it is drawn along it, on a wide
+        // one across
+        Layout::Kiste { .. } => 55.0,
         _ => 25.0,
     }
 }
@@ -1743,6 +1746,10 @@ mod tests {
                 "note": "Gemeinsame Kathode, 20 mA, Vf 2,1 V", "laenge": 40}), ql, 2),
             ("kiste", serde_json::json!({"art": "kiste", "title": "Kiste 20", "subtitle": "WORKZONE Displays", "laenge": 30}), ql, 0),
             ("kiste_qr", serde_json::json!({"art": "kiste", "title": "Kiste 22", "subtitle": "SMD aktiv", "code": "EL-K22"}), Geometry { serie: "QL", dots: 201, length: Some(638), dpi: 300 }, 0),
+            ("endlos62", serde_json::json!({"art": "kiste", "title": "Sortimentskoffer Spannungsversorgung", "code": "EL-K9"}), ql, 0),
+            ("endlos29", serde_json::json!({"art": "kiste", "title": "Sortimentskoffer Spannungsversorgung", "code": "EL-K9"}), Geometry { serie: "QL", dots: 306, length: None, dpi: 300 }, 0),
+            ("pt12", serde_json::json!({"art": "kiste", "title": "Sortimentskoffer Spannungsversorgung", "code": "EL-K9"}), Geometry { serie: "PT", dots: 70, length: None, dpi: 180 }, 0),
+            ("pt24", serde_json::json!({"art": "kiste", "title": "Sortimentskoffer Spannungsversorgung", "code": "EL-K9"}), Geometry { serie: "PT", dots: 128, length: None, dpi: 180 }, 0),
             ("kiste_lang", serde_json::json!({"art": "kiste", "title": "Sortimentskoffer Spannungsversorgung", "code": "EL-K9", "ausrichtung": "laengs"}), Geometry { serie: "QL", dots: 201, length: Some(638), dpi: 300 }, 0),
             ("inhalt", serde_json::json!({"art": "inhalt", "title": "Kiste 20", "cols": 4, "rows": 3,
                 "cells": [{"nr":1,"text":"LED-Halter 5 mm","col":1,"row":1},{"nr":2,"text":"","col":2,"row":1},{"nr":3,"text":"LCD 20x4 EDT","col":3,"row":1,"w":2},

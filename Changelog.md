@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Kistenetikett: 55 mm lang auf Endlosband (PR `fix/kistenetikett-endlos`)
+
+- Auf Endlosband ist das Kistenetikett standardmäßig 55 mm lang (bisher 25 mm), wie ein DK-11204. Daraus ergibt sich die Ausrichtung: auf schmalen Bändern (z. B. QL 29 mm endlos, PT 12/24 mm) wird es längs beschriftet, auf 62 mm quer. Eine im Druckdialog gemerkte Länge gilt weiter.
+
 ### 2026-12-10 – Kistenetikett: Zeilenumbruch und größerer QR-Code (PR `fix/kistenetikett-umbruch`)
 
 - Ein langer Kistenname wird an Wortgrenzen auf bis zu drei Zeilen umbrochen, wenn die Schrift dadurch deutlich größer wird (z. B. „Sortimentskoffer / Spannungsversorgung“). Die Zeilen sind gleich breit verteilt und gleich groß.
