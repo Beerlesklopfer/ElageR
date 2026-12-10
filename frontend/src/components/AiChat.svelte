@@ -8,13 +8,24 @@
   import { t } from '../lib/i18n.svelte.js';
   import { qty } from '../lib/format.js';
   import { chat, loadEndpoints, resetChat, send } from '../lib/aichat.svelte.js';
-  import { camera, takePictures, heldPictures, held } from '../lib/camera.svelte.js';
+  import { camera, takePictures, heldPictures, held, currentIndex } from '../lib/camera.svelte.js';
   import PutAway from './PutAway.svelte';
 
   let text = $state('');
   let withPics = $state(true);
   let error = $state('');
   let log = $state();
+  let input = $state();
+
+  // a text handed over (code reading: "ask the AI") lands in the input, the user sends it
+  let draftSeen = chat.draftN;
+  $effect(() => {
+    if (chat.draftN !== draftSeen) {
+      draftSeen = chat.draftN;
+      text = chat.draft.slice(0, 1000);
+      tick().then(() => { input?.focus(); input?.scrollIntoView({ block: 'nearest' }); });
+    }
+  });
   let putOpen = $state(false);
   let putBox = $state(null);
   let putPlaces = $state([]);
@@ -40,9 +51,11 @@
     if (withPics && canPics) {
       try {
         // a snapshot held by the user wins over live pictures
-        // (one held automatically for an earlier question to the external AI is not meant)
-        const kept = held.auto ? null : await heldPictures(null, 1280);
-        blobs = (kept?.pics ?? (await takePictures(null, 1280))).map((p) => p.blob);
+        // (one held automatically for an earlier question to the external AI is not meant);
+        // only the camera shown big in the window
+        const i = currentIndex();
+        const kept = held.auto ? null : await heldPictures(i, 1280);
+        blobs = (kept?.pics ?? (await takePictures(i, 1280))).map((p) => p.blob);
       } catch (err) { error = err.message; return; }
     }
     text = '';
@@ -96,7 +109,7 @@
       <p class="muted small">{t('aichat.intro')}</p>
     {/if}
     <form class="ask" onsubmit={submit}>
-      <input type="text" bind:value={text} maxlength="1000" placeholder={t('aichat.placeholder')} aria-label={t('aichat.placeholder')} disabled={chat.busy} />
+      <input type="text" bind:this={input} bind:value={text} maxlength="1000" placeholder={t('aichat.placeholder')} aria-label={t('aichat.placeholder')} disabled={chat.busy} />
       <button type="submit" class="btn primary" disabled={chat.busy || (!text.trim() && !(withPics && canPics))}>{t('aichat.send')}</button>
     </form>
     {#if canPics}<label class="check small"><input type="checkbox" bind:checked={withPics} /> {t('aichat.with_pictures')}</label>{/if}

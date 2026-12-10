@@ -19,6 +19,8 @@
   let belowMin = $state(false);
   let page = $state({ total: 0, rows: [] });
   let newOpen = $state(false);
+  /** name proposed for a new part (#/parts?new=<name>, e.g. from code reading) */
+  let newName = $state('');
   let timer;
 
   const selected = $derived(route.id ? Number(route.id) : null);
@@ -27,6 +29,12 @@
   $effect(() => {
     if (route.query.typ && /^\d+$/.test(route.query.typ)) {
       typ = Number(route.query.typ);
+      replaceHash('#/parts');
+    }
+    // #/parts?new=<name> opens "new part" with the name filled in (nothing is saved yet)
+    if (route.query.new) {
+      newName = String(route.query.new).slice(0, 200);
+      newOpen = true;
       replaceHash('#/parts');
     }
   });
@@ -83,7 +91,7 @@
       <input type="search" class="grow" bind:value={q} oninput={onQ} placeholder={t('common.filter')} aria-label={t('common.filter')} />
       <label class="row small"><input type="checkbox" bind:checked={inStock} />{t('parts.in_stock_only')}</label>
       <label class="row small"><input type="checkbox" bind:checked={belowMin} />{t('parts.below_min_only')}</label>
-      <button class="btn primary" onclick={() => (newOpen = true)}>{t('parts.new')}</button>
+      <button class="btn primary" onclick={() => { newName = ''; newOpen = true; }}>{t('parts.new')}</button>
     </div>
     <div class="scroll">
       {#if page.rows.length}
@@ -115,7 +123,7 @@
 <FormDialog
   bind:open={newOpen}
   title={t('parts.new')}
-  values={{ tree_typ_id: typ }}
+  values={{ tree_typ_id: typ, bezeichnung: newName || undefined }}
   fields={[
     { key: 'bezeichnung', label: t('common.name'), required: true, wide: true },
     { key: 'tree_typ_id', label: t('parts.type'), type: 'select', options: lookups.types, numeric: true, required: true, always: true, wide: true, add: newType, addLabel: t('types.new') },

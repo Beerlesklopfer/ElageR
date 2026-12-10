@@ -5,9 +5,11 @@
   import { untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import AiChat from './AiChat.svelte';
+  import ScanPanel from './ScanPanel.svelte';
   import { t } from '../lib/i18n.svelte.js';
   import { session, saveSession } from '../lib/session.svelte.js';
-  import { camera, askPermission, refreshDevices, toggleCamera, cameraStream, held, holdPictures, releasePictures, setEnhance } from '../lib/camera.svelte.js';
+  import { camera, askPermission, refreshDevices, toggleCamera, cameraStream, held, holdPictures, releasePictures, setEnhance, currentId, showCamera, roleOf, roleDevice, setRole, showRole } from '../lib/camera.svelte.js';
+  import { scan, readNow, setContinuous, run } from '../lib/scan.svelte.js';
   import { remote, askState, askAI } from '../lib/remote.svelte.js';
   let question = $state('');
   let snapError = $state('');
@@ -39,6 +41,30 @@
   let { open = $bindable(false) } = $props();
 
   $effect(() => { if (open) untrack(refreshDevices); });
+  // continuous code reading runs only while the window is open (the choice is kept)
+  $effect(() => {
+    const on = open && scan.on;
+    untrack(() => { run(on); if (!open) scan.paused = false; });
+  });
+  const cur = $derived(currentId());
+  const ROLES = ['overview', 'microscope'];
+  let switching = $state(false);
+  async function role(r) {
+    if (switching) return;
+    switching = true;
+    try { await showRole(r); } finally { switching = false; }
+  }
+  // keys while this window is on top and no field has the focus:
+  // 1 overview, 2 microscope, space reads the codes now
+  function onKey(e) {
+    if (!open || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    const tag = e.target?.tagName;
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || e.target?.isContentEditable || (tag === 'BUTTON' && e.key === ' ')) return;
+    const top = [...document.querySelectorAll('dialog[open]')].pop();
+    if (!top?.querySelector('.camwin')) return;
+    if (e.key === '1' || e.key === '2') { e.preventDefault(); role(ROLES[Number(e.key) - 1]); }
+    else if (e.key === ' ' && camera.live.length) { e.preventDefault(); readNow(true); }
+  }
   // live preview of a running camera
   function preview(node, id) {
     const set = (i) => { node.srcObject = cameraStream(i); };
@@ -56,8 +82,11 @@
   </filter>
 </svg>
 
-<Modal bind:open title={t('camera.title')} width={640} passive>
+<svelte:window onkeydown={onKey} />
+
+<Modal bind:open title={t('camera.title')} width={720} passive name="camera">
 {#if open}
+  <div class="camwin" hidden></div>
   {#if !camera.supported}<span class="hint">{t('camera.unsupported')}</span>
   {:else if !camera.secure}<span class="hint">{t('camera.insecure')}</span>
   {:else if !session.remote}
@@ -67,10 +96,15 @@
     {#if camera.named && camera.devices.length}
       <ul class="cams">
         {#each camera.devices as d (d.id)}
-          <li>
+          <li class:cur={d.id === cur}>
             <label><input type="checkbox" checked={camera.live.includes(d.id)} onchange={async (e) => { const el = e.currentTarget; await toggleCamera(d.id, el.checked); el.checked = camera.live.includes(d.id); }} /> {d.label}</label>
+            <select class="role" value={roleOf(d.id)} aria-label={t('camera.role')} onchange={(e) => setRole(d.id, e.currentTarget.value)}>
+              <option value="">{t('camera.role_none')}</option>
+              <option value="overview">{t('camera.role_overview')}</option>
+              <option value="microscope">{t('camera.role_microscope')}</option>
+            </select>
             {#if frozen(d.id)}<img src={frozen(d.id).url} alt={t('camera.frozen_alt', { name: d.label })} class="frozen" />
-            {:else if camera.live.includes(d.id)}<video use:preview={d.id} class:enhanced={camera.enhance.includes(d.id)} autoplay muted playsinline></video>{/if}
+            {:else if camera.live.includes(d.id)}<button type="button" class="thumb" title={t('camera.show')} aria-label={t('camera.show_named', { name: d.label })} aria-pressed={d.id === cur} onclick={() => showCamera(d.id)}><video use:preview={d.id} class:enhanced={camera.enhance.includes(d.id)} autoplay muted playsinline></video></button>{/if}
             {#if camera.live.includes(d.id)}
               <label class="small" title={t('camera.enhance_hint')}><input type="checkbox" checked={camera.enhance.includes(d.id)} onchange={(e) => setEnhance(d.id, e.currentTarget.checked)} /> {t('camera.enhance')}</label>
             {/if}
@@ -81,6 +115,30 @@
       <span><button type="button" class="btn small" onclick={askPermission}>{t('camera.ask')}</button>{#if camera.named && camera.devices.length === 0} <span class="hint">{t('camera.none')}</span>{/if}</span>
     {/if}
     <span class="hint">{camera.error || t('camera.hint')}</span>
+    {#if camera.named && camera.devices.length}
+      <div class="roles" role="group" aria-label={t('camera.role')}>
+        {#each ROLES as r, i (r)}
+          {@const id = roleDevice(r)}
+          <button type="button" class="btn small" class:primary={id && id === cur} disabled={!id || switching} aria-pressed={!!id && id === cur}
+            title={id ? t('camera.role_key', { key: i + 1 }) : t('camera.role_unset')} onclick={() => role(r)}>
+            <span class="key">{i + 1}</span> {t(`camera.role_${r}`)}
+          </button>
+        {/each}
+      </div>
+    {/if}
+    {#if cur}
+      <div class="stage">
+        {#if frozen(cur)}<img src={frozen(cur).url} alt={t('camera.frozen_alt', { name: '' })} class="frozen" />
+        {:else}<video use:preview={cur} class:enhanced={camera.enhance.includes(cur)} autoplay muted playsinline></video>{/if}
+        {#if scan.busy}<span class="reading" aria-hidden="true"></span>{/if}
+      </div>
+      <div class="scanbar">
+        <label class="check"><input type="checkbox" checked={scan.on} onchange={(e) => setContinuous(e.currentTarget.checked)} /> {t('scan.continuous')}</label>
+        <button type="button" class="btn small" disabled={scan.busy} onclick={() => readNow(true)} title={t('scan.now_key')}>{t('scan.now')}</button>
+        <span class="hint" role="status">{scan.error || (scan.busy ? t('scan.reading') : scan.empty ? t('scan.empty') : t('scan.hint'))}</span>
+      </div>
+      <ScanPanel onleave={() => (open = false)} />
+    {/if}
     {#if camera.live.length}
       <div class="snap">
         {#if held.pics.length && !held.auto}
@@ -109,8 +167,18 @@
   .snap { display: flex; gap: var(--s2); align-items: center; }
   .ask input { flex: 1; }
   .copper { color: var(--copper-2); }
-  .cams video, .cams img { width: 240px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 4px; background: #000; }
-  .cams video.enhanced { filter: url(#elager-enhance); }
+  .cams video, .cams img { width: 160px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 4px; background: #000; display: block; }
+  .cams video.enhanced, .stage video.enhanced { filter: url(#elager-enhance); }
+  .cams li.cur video { outline: 2px solid var(--teal, var(--copper-2)); outline-offset: 1px; }
+  .thumb { padding: 0; border: 0; background: none; cursor: pointer; }
+  .role { font-size: 0.85em; }
+  .roles { display: flex; gap: var(--s2); }
+  .key { font-family: var(--mono); font-size: 0.8em; opacity: 0.7; border: 1px solid currentColor; border-radius: 3px; padding: 0 0.25em; }
+  .stage { position: relative; }
+  .stage video, .stage img { width: 100%; max-height: 52vh; object-fit: contain; border-radius: 4px; background: #000; display: block; }
+  .stage img.frozen { outline: 2px solid var(--copper-2); outline-offset: 1px; }
+  .reading { position: absolute; top: 8px; right: 8px; width: 12px; height: 12px; border-radius: 50%; background: var(--copper-2); }
+  .scanbar { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
   .cams label.small { font-size: 0.85em; }
   /* a frozen picture is not live: copper frame */
   .cams img.frozen { outline: 2px solid var(--copper-2); outline-offset: 1px; }

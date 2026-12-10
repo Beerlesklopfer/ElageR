@@ -277,6 +277,8 @@ pub fn router(state: Shared) -> Router {
         .route("/positions", post(create_position))
         .route("/positions/{id}", put(update_position).delete(delete_position))
         .route("/search", get(do_search))
+        .route("/scan/resolve", post(scan_resolve))
+        .route("/scan", post(scan).layer(axum::extract::DefaultBodyLimit::max(domain::scan::MAX_BYTES)))
         .route("/boxes", get(boxes))
         .route("/boxes/kinds", get(box_kinds))
         .route("/boxes/{id}/contents", get(box_contents))
@@ -909,6 +911,41 @@ async fn box_kinds(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
 
 async fn boxes(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
     Ok(Json(misc::boxes(&st.db).await?))
+}
+
+/// Codes in a camera frame (PNG or PGM as body) with what they are in the inventory.
+/// At most two pictures are decoded at the same time (CPU); the rest wait.
+async fn scan(State(st): State<Shared>, body: axum::body::Bytes) -> R<Vec<domain::scan::ScanHit>> {
+    static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    if body.is_empty() {
+        return Err(DomainError::Invalid("Kein Bild geschickt".into()).into());
+    }
+    let _permit = GATE.acquire().await.map_err(anyhow::Error::from)?;
+    Ok(Json(domain::scan::scan(&st.db, body.to_vec()).await?))
+}
+
+#[derive(Deserialize)]
+struct ScanResolveB {
+    codes: Vec<ScanCodeB>,
+}
+
+#[derive(Deserialize)]
+struct ScanCodeB {
+    #[serde(default)]
+    format: String,
+    text: String,
+}
+
+/// Looks codes read before up again (e.g. after booking, for the new stock and places).
+async fn scan_resolve(State(st): State<Shared>, Json(b): Json<ScanResolveB>) -> R<Vec<domain::scan::ScanHit>> {
+    if b.codes.len() > 10 || b.codes.iter().any(|c| c.text.len() > 4000) {
+        return Err(DomainError::Invalid("Zu viele oder zu lange Codes".into()).into());
+    }
+    let mut out = Vec::new();
+    for c in b.codes {
+        out.push(domain::scan::resolve(&st.db, domain::scan::Code { format: c.format, text: c.text }).await?);
+    }
+    Ok(Json(out))
 }
 
 async fn ai_endpoints(State(st): State<Shared>) -> R<Vec<crate::aichat::Endpoint>> {
@@ -1667,6 +1704,61 @@ struct AuditQ {
 
 async fn audit(State(st): State<Shared>, Query(q): Query<AuditQ>) -> R<Vec<crate::db::Row>> {
     Ok(Json(misc::audit(&st.db, q.table.as_deref(), q.row_id, q.limit.unwrap_or(200)).await?))
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    /// POST /api/scan: a QR code `EL-K<box>` as PGM comes back read and resolved to its box.
+    #[tokio::test]
+    async fn scan_reads_box_code() {
+        use crate::data;
+        use rxing::Writer;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let mut tx = db.begin("t").await.unwrap();
+        let k = crate::db::crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Kiste 22"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let st: Shared = Arc::new(AppState {
+            db,
+            loopback_only: true,
+            ini_path: None,
+            files: Default::default(),
+            default_user: "tester".into(),
+            ai_user: "KI-Test".into(),
+            ai_readonly: false,
+            token: None,
+            read_token: "x".into(),
+            elager_ini: std::path::PathBuf::from("/nonexistent/ElageR.ini"),
+            settings_locked: None,
+            ui: Default::default(),
+        });
+        let m = rxing::MultiFormatWriter.encode(&format!("EL-K{k}"), &rxing::BarcodeFormat::QR_CODE, 240, 240).unwrap();
+        let (w, h) = (m.getWidth() + 40, m.getHeight() + 40);
+        let mut body = format!("P5\n{w} {h}\n255\n").into_bytes();
+        for y in 0..h {
+            for x in 0..w {
+                let dark = x >= 20 && y >= 20 && x < w - 20 && y < h - 20 && m.get(x - 20, y - 20);
+                body.push(if dark { 0 } else { 255 });
+            }
+        }
+        let Json(hits) = scan(State(st.clone()), axum::body::Bytes::from(body)).await.unwrap_or_else(|e| panic!("{}", e.message()));
+        let v = serde_json::to_value(&hits).unwrap();
+        assert_eq!(v[0]["format"], "qrcode", "{v}");
+        assert_eq!(v[0]["meaning"], json!({"kind": "box", "id": k}));
+        assert_eq!(v[0]["box"]["bezeichnung"], "Kiste 22");
+        // no picture, a JPEG: refused with a message
+        let e = scan(State(st.clone()), axum::body::Bytes::new()).await.err().unwrap();
+        assert_eq!(e.into_response().status(), StatusCode::BAD_REQUEST);
+        let e = scan(State(st.clone()), axum::body::Bytes::from_static(&[0xff, 0xd8, 0xff])).await.err().unwrap();
+        assert!(e.message().contains("JPEG"));
+        // looking a code up again without a picture
+        let Json(hits) = scan_resolve(State(st), Json(ScanResolveB { codes: vec![ScanCodeB { format: "qrcode".into(), text: format!("EL-K{k}") }] }))
+            .await
+            .unwrap_or_else(|e| panic!("{}", e.message()));
+        assert_eq!(hits[0].box_.as_ref().map(|b| b.id), Some(k));
+    }
 }
 
 #[cfg(test)]

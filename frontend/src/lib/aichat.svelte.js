@@ -12,7 +12,16 @@ export const chat = $state({
   endpoints: [],
   endpoint: '',
   loaded: false,
+  /** text put into the input from outside (code reading: "ask the AI"), taken by the chat */
+  draft: '',
+  draftN: 0,
 });
+
+/** Puts `text` into the chat's input (the user still sends it). */
+export function prefill(text) {
+  chat.draft = text;
+  chat.draftN++;
+}
 // the pictures of the latest user message as data URLs (outside the state, large)
 let lastImages = [];
 
