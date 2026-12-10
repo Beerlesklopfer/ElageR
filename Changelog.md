@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Kistenetikett: Zeilenumbruch und größerer QR-Code (PR `fix/kistenetikett-umbruch`)
+
+- Ein langer Kistenname wird an Wortgrenzen auf bis zu drei Zeilen umbrochen, wenn die Schrift dadurch deutlich größer wird (z. B. „Sortimentskoffer / Spannungsversorgung“). Die Zeilen sind gleich breit verteilt und gleich groß.
+- Mit QR-Code hat das Etikett nur den äußeren Rahmen, der Code reicht bis an ihn heran: auf DK-11204 (17 mm) 7 statt 5 Druckpunkte je Punkt, damit passt er auch auf kräftig gedruckten Medien.
+- Nach dem Review: Der Untertitel bleibt kleiner als ein umbrochener Titel, auch wenn die zweite Titelzeile die längere ist. Passt ein Titel selbst in kleinster Schrift nicht in eine Zeile, wird er umbrochen. Beim Projektetikett ohne Namen behalten Untertitel und Version ihre eigene Größe.
+
 ### 2026-12-10 – Lager: Umlagern ohne Fach und Bestand, Kistenetikett mit QR-Code (PR `feat/kiste-qr-umlagern`)
 
 - **Umlagern:** Der Dialog schlägt jetzt die ganze Menge vor. Wird alles umgelagert und hat die Variante am Ziel noch keinen Platz, zieht der Lagereintrag selbst um: Kiste und Fach ändern sich, die Rasterposition der alten Kiste wird gelöscht, der Bestand geht ohne Buchung mit. So lassen sich auch Einträge ohne Fachnummer und Einträge mit Bestand 0 einsortieren. Bisher brauchte Umlagern eine Menge über 0. Hat die Variante am Ziel schon einen Platz, wird wie bisher auf ihn umgebucht, ohne Fach gilt die bisherige Regel (einziger Platz, sonst Rückfrage nach dem Fach). Ein leerer Eintrag auf einen belegten Platz wird abgewiesen (löschen statt umlagern). API: `POST /api/stock/transfer` mit `whole_place: true`; ohne den Schalter (auch MCP `transfer_stock`) bleibt alles wie bisher.
