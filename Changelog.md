@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-10 – Lager: Fachraster auch für noch leere Sortierkästen (PR `fix/lager-raster-ohne-fach`)
+
+- Eine Kiste mit Fachraster (z. B. „8x6 + 2 Fächer“) wurde ohne Raster angezeigt, solange keiner ihrer Einträge eine Fachnummer hatte, etwa die „WORKZONE® Profi-Organizer Rot 3“ mit zwei noch nicht einsortierten Buchsen. Gegen das Raster sprechen jetzt nur Fachnummern, die in kein Fach passen. Einträge ohne Fachnummer stehen wie bisher unter dem Raster als „ohne Fach“.
+
 ### 2026-12-10 – Wissen: Kategorien (PR `feat/wissen-kategorien`)
 
 - Der Reiter „Wissen“ hat jetzt links einen Kategorienbaum, wie die Familien bei den Gehäusen. Die Kategorie steht im EleLa-Feld `wissen.Thema` als Pfad mit „/“ (z. B. „Bauteile/Quarze & Oszillatoren“), EleLa zeigt sie weiter als Thema an.

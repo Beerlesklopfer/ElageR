@@ -124,8 +124,10 @@
       c.label = labelOf(c);
       for (const x of c.halves ?? []) x.label = labelOf(x);
     }
-    // Contents that fit no drawer at all mean the size is not a drawer layout.
-    if (contents.length && rest.length === contents.length) return null;
+    // Compartment numbers that fit no drawer at all mean the size is not a drawer layout;
+    // entries without a number (not sorted in yet) say nothing about it.
+    const numbered = contents.filter((e) => fachOf(e.lagernr));
+    if (numbered.length && numbered.every((e) => rest.includes(e))) return null;
     // The whole front should about fit the screen height (width = 80vh × w : h), but never
     // narrower than the drawers' minimum width (120px each, 6px gaps, 10px padding).
     const minW = cols * 120 + (cols - 1) * 6 + 20;
