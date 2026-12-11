@@ -870,16 +870,57 @@ pub async fn chat(st: &Shared, req: ChatReq) -> Result<ChatReply> {
     }
 }
 
-async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
-    let ini = ElagerIni::load(st.elager_ini.clone())?;
-    let eps = endpoints(&ini);
+/// The endpoint named in a request (empty = the default one, the first).
+fn pick_endpoint<'a>(eps: &'a [Endpoint], name: Option<&str>) -> Result<&'a Endpoint> {
     if eps.is_empty() {
         bail!("Keine KI eingerichtet: in den Einstellungen (ElageR) einen Abschnitt [KI <Name>] mit Url, ApiKey und Modell anlegen");
     }
-    let ep = match req.endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(n) => eps.iter().find(|e| e.name.eq_ignore_ascii_case(n)).ok_or_else(|| anyhow!("KI-Endpunkt „{n}“ ist nicht eingerichtet"))?,
-        None => &eps[0],
-    };
+    match name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => eps.iter().find(|e| e.name.eq_ignore_ascii_case(n)).ok_or_else(|| anyhow!("KI-Endpunkt „{n}“ ist nicht eingerichtet")),
+        None => Ok(&eps[0]),
+    }
+}
+
+/// Reading the print of one camera picture (button in the chat window).
+#[derive(Debug, Deserialize)]
+pub struct OcrReq {
+    /// Endpoint name; empty = the default one.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// The picture as data URL (JPEG/PNG/WebP).
+    pub image: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OcrReply {
+    /// The text read (empty = nothing readable).
+    pub text: String,
+    pub endpoint: String,
+    pub model: String,
+}
+
+/// The print of a picture, read by the endpoint's OCR model; the browser sends the
+/// text on to the chat as a question.
+pub async fn ocr(st: &Shared, req: OcrReq) -> Result<OcrReply> {
+    let ini = ElagerIni::load(st.elager_ini.clone())?;
+    let eps = endpoints(&ini);
+    let ep = pick_endpoint(&eps, req.endpoint.as_deref())?;
+    if ep.ocr_model.is_empty() {
+        bail!("KI-Endpunkt „{}“: kein OCR-Modell eingestellt (Einstellungen → KI: Modell mit der Rolle OCR)", ep.name);
+    }
+    if !image_ok(&req.image) {
+        bail!("Bild ist keine JPEG/PNG/WebP-Daten-URL");
+    }
+    let text = ocr_read(ep, std::slice::from_ref(&req.image))
+        .await
+        .map_err(|e| anyhow!(masked(format!("Das OCR-Modell „{}“ konnte den Aufdruck nicht lesen: {e:#}", ep.ocr_model), ep.key.as_deref())))?;
+    Ok(OcrReply { text, endpoint: ep.name.clone(), model: ep.ocr_model.clone() })
+}
+
+async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
+    let ini = ElagerIni::load(st.elager_ini.clone())?;
+    let eps = endpoints(&ini);
+    let ep = pick_endpoint(&eps, req.endpoint.as_deref())?;
     let chosen = match req.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         Some(m) if m.chars().count() > 200 => bail!("Modellname zu lang"),
         Some(m) => ep.with_chat_model(m),
@@ -1513,6 +1554,30 @@ mod tests {
         assert!(notice.contains("Das OCR-Modell „ocr-fail“ konnte den Aufdruck nicht lesen") && notice.contains("OCR kaputt"), "{notice}");
         assert!(notice.contains("Frage ohne Bild gesendet (erkannte Codes: qrcode: EL-K4)") && !notice.contains("Aufdruck (OCR)"), "{notice}");
         assert!(r.reply.contains("EL-K4"), "{}", r.reply);
+    }
+
+    #[tokio::test]
+    async fn the_ocr_button_reads_the_print_with_the_ocr_model_only() {
+        let (url, log) = ai_server(Kind::Plain).await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = chat_state(dir.path(), &format!("[KI T]\nUrl={url}\nModell1=text-chat\nModell1.Rollen=chat\nModell2=ocr\nModell2.Rollen=ocr\n[KI Ohne]\nUrl={url}\nModell=text-chat\n[KI Kaputt]\nUrl={url}\nModell1=text-chat\nModell1.Rollen=chat\nModell2=ocr-fail\nModell2.Rollen=ocr\n")).await;
+        let r = ocr(&st, OcrReq { endpoint: None, image: tiny_png() }).await.unwrap();
+        assert_eq!((r.text.as_str(), r.model.as_str(), r.endpoint.as_str()), ("LM358\nTI 23A", "ocr", "T"));
+        {
+            let l = log.lock().unwrap();
+            assert_eq!(l.len(), 1, "only the OCR model is asked");
+            assert_eq!(l[0]["model"], "ocr");
+            assert!(had_image(&l[0]));
+        }
+        let e = ocr(&st, OcrReq { endpoint: Some("Ohne".into()), image: tiny_png() }).await.unwrap_err().to_string();
+        assert!(e.contains("kein OCR-Modell eingestellt"), "{e}");
+        let e = ocr(&st, OcrReq { endpoint: Some("Kaputt".into()), image: tiny_png() }).await.unwrap_err().to_string();
+        assert!(e.contains("Das OCR-Modell „ocr-fail“ konnte den Aufdruck nicht lesen") && e.contains("OCR kaputt"), "{e}");
+        let e = ocr(&st, OcrReq { endpoint: None, image: "http://example.invalid/x.png".into() }).await.unwrap_err().to_string();
+        assert!(e.contains("Daten-URL"), "{e}");
+        let e = ocr(&st, OcrReq { endpoint: Some("Fehlt".into()), image: tiny_png() }).await.unwrap_err().to_string();
+        assert!(e.contains("„Fehlt“ ist nicht eingerichtet"), "{e}");
+        assert_eq!(log.lock().unwrap().len(), 2, "no request without an OCR model or with a bad picture");
     }
 
     #[tokio::test]

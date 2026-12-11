@@ -345,6 +345,7 @@ pub fn router(state: Shared) -> Router {
         .route("/ai/models", post(ai_models))
         .route("/ai/vision-test", post(ai_vision_test))
         .route("/ai/chat", post(ai_chat).layer(axum::extract::DefaultBodyLimit::max(24 * 1024 * 1024)))
+        .route("/ai/ocr", post(ai_ocr).layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)))
         .route("/ui/frame", post(ui_frame).layer(axum::extract::DefaultBodyLimit::max(crate::uihub::FRAME_MAX + 64 * 1024)))
         .route("/files/upload", post(files_upload).layer(axum::extract::DefaultBodyLimit::max(crate::files::UPLOAD_MAX + 64 * 1024)))
         .route("/files/model", get(files_model))
@@ -1071,6 +1072,11 @@ async fn ai_models(State(st): State<Shared>, Json(b): Json<crate::aichat::Models
 
 async fn ai_chat(State(st): State<Shared>, Json(b): Json<crate::aichat::ChatReq>) -> R<crate::aichat::ChatReply> {
     Ok(Json(crate::aichat::chat(&st, b).await?))
+}
+
+/// The print of a camera picture, read by the OCR model (button in the chat window).
+async fn ai_ocr(State(st): State<Shared>, Json(b): Json<crate::aichat::OcrReq>) -> R<crate::aichat::OcrReply> {
+    Ok(Json(crate::aichat::ocr(&st, b).await?))
 }
 
 async fn box_contents(State(st): State<Shared>, Path(id): Path<i64>) -> R<Vec<crate::db::Row>> {

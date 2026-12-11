@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Knopf „Aufdruck lesen“ im KI-Chat (PR `feat/ocr-knopf`)
+
+- **OCR per Knopf:** Im KI-Chat des Kamerafensters steht neben „Senden“ der Knopf „Aufdruck lesen“, sobald der gewählte KI-Server ein Modell mit der Rolle OCR hat und eine Kamera läuft. Er nimmt das Bild der groß gezeigten Kamera (ein festgehaltenes Bild hat Vorrang, wie beim Senden). Das OCR-Modell liest den Aufdruck, und der Text geht als Frage „Aufdruck (OCR): …“ an den Chat, zusammen mit dem, was im Eingabefeld steht. Das Bild erscheint als Vorschau an der Frage, geht aber nicht an das Chat-Modell. Erkennt das OCR-Modell nichts, wird nichts gesendet und ein Hinweis erscheint.
+- **REST:** `POST /api/ai/ocr {endpoint?, image}` (Daten-URL JPEG/PNG/WebP, höchstens 12 MiB) → `{text, endpoint, model}`. Ohne OCR-Modell, bei einem unbekannten Server oder einem falschen Bild gibt es eine deutsche Fehlermeldung, ohne dass der KI-Server gefragt wird. Fehler des OCR-Modells kommen mit maskiertem Schlüssel zurück.
+- Die Auswahl des Servers ist mit dem Chat zusammengelegt (`pick_endpoint`). Neue Texte in allen fünf Sprachen.
+- Test: Der Knopf fragt nur das OCR-Modell; die Fehlerfälle (kein OCR-Modell, OCR-Fehler, falsches Bild, unbekannter Server) stellen keine Anfrage.
+
 ### 2026-12-11 – Fotos für Kistenvorlagen (PR `feat/vorlagen-fotos`)
 
 - **Bilder an Kistenvorlagen:** Neue Bildart `box_kind` für `elager_kistenart`. REST (`/api/photos/box_kind/{id}`, `…/main`, `DELETE /api/photos/{id}`) und MCP (`add_photo`, `list_photos`, `set_photo`, `delete_photo`) kennen sie; die Konvention ist dieselbe wie bei EleLas Tabellen (Hauptbild in `Foto_ID` mit `ID_ID` NULL, weitere Bilder zeigen auf das Hauptbild). `/api/boxes/kinds` bzw. MCP `list_box_kinds` liefern `foto_id`.
