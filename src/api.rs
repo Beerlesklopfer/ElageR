@@ -341,6 +341,7 @@ pub fn router(state: Shared) -> Router {
         .route("/ai/endpoints", get(ai_endpoints))
         .route("/ai/test", post(ai_test))
         .route("/ai/models", post(ai_models))
+        .route("/ai/vision-test", post(ai_vision_test))
         .route("/ai/chat", post(ai_chat).layer(axum::extract::DefaultBodyLimit::max(24 * 1024 * 1024)))
         .route("/ui/frame", post(ui_frame).layer(axum::extract::DefaultBodyLimit::max(crate::uihub::FRAME_MAX + 64 * 1024)))
         .route("/files/upload", post(files_upload).layer(axum::extract::DefaultBodyLimit::max(crate::files::UPLOAD_MAX + 64 * 1024)))
@@ -990,12 +991,28 @@ async fn scan_resolve(State(st): State<Shared>, Json(b): Json<ScanResolveB>) -> 
 
 async fn ai_endpoints(State(st): State<Shared>) -> R<Vec<crate::aichat::Endpoint>> {
     let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
-    Ok(Json(crate::aichat::endpoints(&ini)))
+    // asks each stored server once per session which models read images
+    Ok(Json(crate::aichat::endpoints_checked(&ini).await))
 }
 
 #[derive(Deserialize)]
 struct AiTest {
     name: String,
+}
+
+#[derive(Deserialize)]
+struct AiVisionTest {
+    name: String,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// Image test of a model of a stored AI endpoint (button in the settings: sends a
+/// tiny picture, which may load the model). Locally or with a token, like the test.
+async fn ai_vision_test(State(st): State<Shared>, Json(b): Json<AiVisionTest>) -> R<crate::aichat::TestResult> {
+    server_tools_allowed(&st)?;
+    let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
+    Ok(Json(crate::aichat::vision_test(&ini, &b.name, b.model.as_deref()).await))
 }
 
 /// Connection test of a stored AI endpoint (probes a host: like the database test,
