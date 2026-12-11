@@ -208,6 +208,20 @@ fn db_url(cli: &Cli) -> Result<(String, Option<String>)> {
 }
 
 /// Fills in what neither command line nor environment set from the ElageR.ini.
+/// An ElageR.ini named with `--config` must exist. Read as empty, a server
+/// would start without its token, folders and EleLa.ini and fall back to an
+/// EleLa.ini in the working directory (an old one after a move). Lasting: a
+/// restart would not help, the unit shows the error.
+fn check_explicit_config(explicit: Option<&std::path::Path>, path: &std::path::Path) -> Result<()> {
+    if explicit.is_some() && !path.is_file() {
+        return Err(daemon::Lasting::unusable(format!(
+            "Konfiguration {} nicht gefunden (--config): ohne sie fehlen Token, Datenbank und Ordner",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
     // relative paths in the ElageR.ini count from its own folder (portable install)
     let base = ini.path.parent().map(PathBuf::from).unwrap_or_default();
@@ -269,6 +283,7 @@ async fn run(mut cli: Cli) -> Result<()> {
     let passthrough = serve_passthrough(&cli);
     let explicit_ai_user = cli.ai_user.clone();
     let elager_ini = settings::ElagerIni::load(settings::elager_ini_path(cli.config.as_deref()))?;
+    check_explicit_config(cli.config.as_deref(), &elager_ini.path)?;
     apply_elager_ini(&mut cli, &elager_ini)?;
     // URLs printed by the starter (background start) already carry https://
     daemon::set_tls(cli.tls_cert.is_some() && cli.tls_key.is_some());
@@ -760,6 +775,19 @@ mod tests {
     use crate::db::RowExt;
 
     /// Behind a reverse proxy a loopback address no longer means "local".
+    #[test]
+    fn a_missing_explicit_config_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("elager.ini");
+        let e = super::check_explicit_config(Some(&missing), &missing).unwrap_err();
+        assert_eq!(super::daemon::exit_code(&e), super::daemon::EXIT_UNUSABLE);
+        assert!(e.to_string().contains("nicht gefunden"));
+        // without --config the default file may be missing
+        assert!(super::check_explicit_config(None, &missing).is_ok());
+        std::fs::write(&missing, "[Server]\n").unwrap();
+        assert!(super::check_explicit_config(Some(&missing), &missing).is_ok());
+    }
+
     #[test]
     fn a_proxy_makes_loopback_requests_count_as_network() {
         let lo = "127.0.0.1:8484".parse().unwrap();

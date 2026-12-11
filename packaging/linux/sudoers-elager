@@ -17,7 +17,8 @@
 #   - systemctl status / journalctl: their pager (less) can start a shell;
 #     both work without sudo, the journal for members of "adm" or "systemd-journal"
 #   - an editor run as root: sudoedit edits a copy with the user's own editor;
-#     the two ini files only give the rights of the "elager" user
+#     the two ini files in /etc/elager (root 0755: sudoedit refuses neither the
+#     folder nor follows links) only give the rights of the "elager" user
 
 Cmnd_Alias ELAGER_SERVICE = \
     /usr/bin/systemctl start elager-server.service, \

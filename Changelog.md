@@ -8,7 +8,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 - **Konfiguration des System-Diensts in `/etc/elager`** statt in `/var/lib/elager`, Dateinamen klein: `elager.ini` (Start mit `--config /etc/elager/elager.ini`) und `elela.ini` (Datenbankverbindung, `Ini=elela.ini`). Beide gehören `root:elager`, Modus 0640: Der Dienst liest sie, ändern kann er sie nicht. Die Einstellungsseite zeigt sie deshalb gesperrt und nennt den Grund. Geändert wird per `sudoedit`, die sudoers-Vorlage erlaubt genau diese beiden Dateien. `/etc/elager` gehört Root, weil dort auch der Signaturschlüssel von `elager-install-deb` liegt: Ein Ordner, in den der Dienst schreiben darf, hätte ihm erlaubt, den Schlüssel auszutauschen.
 - `postinst` legt `/etc/elager` an. Die Vorlage heißt jetzt `/usr/share/doc/elager/examples/elager-server.ini`. In `/var/lib/elager` liegen nur noch Daten (Zwischenspeicher, Dateiordner).
-- **Umzug einer bestehenden Installation:** `ElageR.ini` → `/etc/elager/elager.ini` (darin `Ini=elela.ini`), `EleLa.ini` → `/etc/elager/elela.ini`, beide `root:elager` 0640, danach die neue sudoers-Vorlage installieren und den Dienst neu starten.
+- **Umzug einer bestehenden Installation macht das Paket:** Gibt es `/var/lib/elager/ElageR.ini` und noch keine `/etc/elager/elager.ini`, kopiert `postinst` sie (und `EleLa.ini` als `elela.ini`, `Ini=EleLa.ini` wird zu `Ini=elela.ini`) mit `root:elager` 0640 nach `/etc/elager`, bevor der Dienst neu startet. Die alten Dateien bleiben liegen und enthalten weiter Token und Passwort: nach dem Prüfen löschen. Die sudoers-Vorlage danach neu installieren (`sudoedit` der neuen Pfade).
+- **Fehlt die mit `--config` genannte Datei, startet ElageR nicht** (Exit 65, kein Neustart, die Unit zeigt den Fehler). Bisher galt sie als leer: Ein Server wäre ohne Token und Ordner gestartet und hätte eine alte `EleLa.ini` im Arbeitsverzeichnis genommen (Befund der Review).
+- `/etc/elager` bleibt bei `dpkg --purge` stehen (Token und Passwort darin von Hand löschen).
+- Test: Eine fehlende `--config`-Datei ist ein Fehler mit Exit 65, ohne `--config` nicht.
 
 ### 2026-12-11 – Drucker und Etikettenmedien über MCP verwalten (PR `feat/mcp-drucker-medien`)
 

@@ -4,13 +4,14 @@
 # ElageR as a system service on a server (e.g. the PDC), behind nginx
 # (/etc/nginx/sites-available/elager.conf). Not enabled by the package:
 #   install -m 0640 -o root -g elager /usr/share/doc/elager/examples/elager-server.ini /etc/elager/elager.ini
-#   (edit with sudoedit: database in /etc/elager/elela.ini, Token), then
+#   install -m 0640 -o root -g elager /dev/null /etc/elager/elela.ini
+#   (sudoedit both: database in elela.ini, Token in elager.ini), then
 #   systemctl enable --now elager-server
 #   journalctl -u elager-server             # log
 # Runs as the system user "elager" (sysusers.d/elager.conf). Configuration in
 # /etc/elager (elager.ini, elela.ini; root:elager 0640, read-only for the
 # service: the settings page shows them locked). Data in /var/lib/elager:
-# caches and the file folders of the old EleLa share under English names: datasheets (Bauteile), pictures (Bilder),
+# caches and the folders of the old EleLa share under English names: datasheets (Bauteile), pictures (Bilder),
 # docs (Doku), devices (Geräte), manuals (Handbuch), library (Library),
 # projects (Projekte), templates (Vorlagen).
 # Only one ElageR may serve a database: stop the instances on the desktops
