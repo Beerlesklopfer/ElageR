@@ -90,7 +90,7 @@
     {#if chat.messages.length || chat.busy}
       <div class="log" bind:this={log} aria-live="polite">
         {#each chat.messages as m, i (i)}
-          <div class="msg {m.role}" class:err={m.error} class:ask={m.question}>
+          <div class="msg {m.role}" class:err={m.error} class:question={m.question}>
             {#if m.pics?.length}<div class="pics">{#each m.pics as u}<img src={u} alt={t('aichat.picture')} />{/each}</div>{/if}
             <div class="text">{@html fmt(m.content)}</div>
             {#if m.steps?.length}
@@ -111,7 +111,7 @@
       <p class="muted small">{t('aichat.intro')}</p>
     {/if}
     <form class="ask" onsubmit={submit}>
-      <input type="text" bind:this={input} bind:value={text} maxlength="1000" placeholder={t('aichat.placeholder')} aria-label={t('aichat.placeholder')} disabled={chat.busy} />
+      <input type="text" bind:this={input} bind:value={text} maxlength="1000" placeholder={t('aichat.placeholder')} aria-label={t('aichat.placeholder')} readonly={chat.busy} aria-busy={chat.busy} />
       <button type="submit" class="btn primary" disabled={chat.busy || (!text.trim() && !(withPics && canPics))}>{t('aichat.send')}</button>
     </form>
     {#if canPics}<label class="check small"><input type="checkbox" bind:checked={withPics} /> {t('aichat.with_pictures')}</label>{/if}
@@ -138,19 +138,19 @@
   .head { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
   .head select { max-width: 60%; }
   .head .btn { margin-left: auto; }
-  .log { display: grid; gap: var(--s2); align-content: start; flex: 1 1 auto; min-height: 4rem; overflow: auto; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r-m); background: #fff; }
+  .log { display: grid; gap: var(--s2); align-content: start; flex: 1 1 auto; min-height: 2.5rem; overflow: auto; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r-m); background: #fff; }
   .msg { display: grid; gap: 0.3rem; padding: var(--s2) var(--s3); border-radius: var(--r-m); max-width: 92%; }
   .msg.user { justify-self: end; background: var(--copper-tint); }
   .msg.assistant { justify-self: start; background: var(--paper-2, #f3f4f2); }
-  .msg.ask { outline: 2px solid var(--copper-2); }
+  .msg.question { outline: 2px solid var(--copper-2); }
   .msg.err { color: var(--red); }
   .text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .pics { display: flex; gap: 0.3rem; }
   .pics img { width: 96px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 3px; }
   .steps { font-size: 0.8em; }
   .steps ul { margin: 0.2rem 0 0; padding-left: 1.1rem; }
-  .ask { display: flex; gap: var(--s2); }
-  form.ask { margin-top: auto; }
-  .ask input { flex: 1; }
+  form.ask { display: flex; gap: var(--s2); margin-top: auto; }
+  form.ask input { flex: 1; }
+  form.ask input[readonly] { color: var(--ink-3); }
   .err { color: var(--red); }
 </style>

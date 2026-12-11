@@ -39,6 +39,8 @@
     : askState.state ? t(`camera.ask_${askState.state}`)
     : remote.connected ? t('camera.ask_ai_hint') : t('camera.ask_offline'));
   let { open = $bindable(false) } = $props();
+  // the window's size is kept under "camera-chat" now; the old key (720px, no chat column) goes
+  try { localStorage.removeItem('elager.window.camera'); } catch { /* storage off */ }
 
   $effect(() => { if (open) untrack(refreshDevices); });
   // continuous code reading runs only while the window is open (the choice is kept)
@@ -88,6 +90,7 @@
      narrow: stacked, each part scrolls on its own (the window itself never needs scrolling) -->
 <Modal bind:open title={t('camera.title')} width={1400} passive name="camera-chat">
 {#if open}
+  <div class="camwrap">
   <div class="camwin">
   <div class="camcol">
   {#if !camera.supported}<span class="hint">{t('camera.unsupported')}</span>
@@ -162,6 +165,7 @@
   </div>
   <div class="chatcol"><AiChat onsetup={() => (open = false)} /></div>
   </div>
+  </div>
 {/if}
 </Modal>
 
@@ -171,11 +175,14 @@
   :global(dialog.win:has(.camwin):not(.zoomed):not(.sized)) { height: 90dvh; }
   :global(dialog.win:has(.camwin) > .body) { display: flex; flex-direction: column; overflow: hidden; }
   :global(dialog.win:has(.camwin) > .body > .form) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-  .camwin { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr); gap: var(--s4); }
+  /* the layout follows the width of the window (it can be resized), not of the viewport */
+  .camwrap { container-type: inline-size; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .camwin { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--s4); }
   .camcol { min-height: 0; overflow: auto; display: grid; gap: var(--s3); align-content: start; padding-right: var(--s1); }
-  .chatcol { min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); padding-left: var(--s4); }
-  @media (max-width: 899px) {
-    .camwin { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s3); }
+  /* overflow: fallback for a very low window, the log itself scrolls first */
+  .chatcol { min-height: 0; overflow: auto; display: flex; flex-direction: column; border-left: 1px solid var(--line); padding-left: var(--s4); }
+  @container (max-width: 860px) {
+    .camwin { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, auto) minmax(12rem, 1fr); gap: var(--s3); }
     .chatcol { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: var(--s3); }
   }
   .cams { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s3); }
