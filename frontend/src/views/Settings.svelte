@@ -10,20 +10,34 @@
   import LabelSettings from '../components/LabelSettings.svelte';
   import BoxKindSettings from '../components/BoxKindSettings.svelte';
   import DatasheetImport from '../components/DatasheetImport.svelte';
+  import AiSettings from '../components/AiSettings.svelte';
+  import AiInterface from './AiInterface.svelte';
   import { api } from '../lib/api.js';
-  import { setLeaveGuard } from '../lib/router.svelte.js';
+  import { untrack } from 'svelte';
+  import { setLeaveGuard, route, replaceHash } from '../lib/router.svelte.js';
   $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; session.remote; saveSession(); });
 
-  const tabs = ['general', 'labels', 'boxes', 'elager', 'elela'];
-  const iniTab = (k) => k === 'elager' || k === 'elela';
-  let tab = $state('general');
+  const tabs = ['general', 'labels', 'boxes', 'ai', 'elager', 'elela'];
+  // tab "KI": the AI chat's servers (ElageR.ini) and the AI interface (MCP)
+  const aiParts = ['chat', 'mcp'];
+  const iniTab = (k) => k === 'elager' || k === 'elela' || k === 'ai';
+  // #/settings?tab=ai&part=chat opens a tab directly (link in the camera window, old #/ai)
+  const wanted = () => (route.view === 'ai' ? { tab: 'ai', part: 'mcp' } : route.query ?? {});
+  let tab = $state(tabs.includes(wanted().tab) ? wanted().tab : 'general');
+  let part = $state(aiParts.includes(wanted().part) ? wanted().part : 'chat');
   let dirty = $state(0);
-  function switchTab(k) {
-    if (k === tab) return;
+  function switchTab(k, p = null) {
+    if (k === tab && (!p || p === part)) return;
     if (dirty && !confirm(t('ini.leave'))) return;
     dirty = 0;
     tab = k;
+    if (p) part = p;
+    replaceHash(tab === 'ai' ? `#/settings?tab=ai&part=${part}` : `#/settings?tab=${tab}`);
   }
+  $effect(() => {
+    const w = wanted();
+    untrack(() => { if (tabs.includes(w.tab)) switchTab(w.tab, aiParts.includes(w.part) ? w.part : null); });
+  });
   // closing or reloading the page, or going to another page of ElageR, with
   // unsaved settings asks first
   $effect(() => {
@@ -40,6 +54,9 @@
     try { files = await api.get('/settings'); } catch (e) { error = e.message; }
   }
   $effect(() => { if (iniTab(tab) && !files) load(); });
+  // the AI servers are part of the ElageR.ini: show what the other tab saved
+  let lastTab = 'general';
+  $effect(() => { const k = tab; untrack(() => { if (iniTab(k) && iniTab(lastTab) && k !== lastTab && files) load(); lastTab = k; }); });
 </script>
 
 <div class="page">
@@ -54,6 +71,16 @@
     <LabelSettings />
   {:else if tab === 'boxes'}
     <BoxKindSettings />
+  {:else if tab === 'ai'}
+    <div class="seg" role="tablist" aria-label={t('settings.tab.ai')}>
+      {#each aiParts as p}
+        <button role="tab" aria-selected={part === p} class:on={part === p} onclick={() => switchTab('ai', p)}>{t(`settings.ai.${p}`)}</button>
+      {/each}
+    </div>
+    {#if part === 'mcp'}<AiInterface embedded />
+    {:else if error}<p class="empty">{error}</p>
+    {:else if !files}<p class="empty">{t('common.loading')}</p>
+    {:else}<AiSettings file={files.elager} bind:dirty onsaved={load} />{/if}
   {:else if iniTab(tab)}
     {#if error}<p class="empty">{error}</p>
     {:else if !files}<p class="empty">{t('common.loading')}</p>
@@ -116,6 +143,10 @@
   .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line-2); }
   .tabs button { border: 0; background: none; padding: var(--s2) var(--s3); cursor: pointer; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; font: inherit; }
   .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--copper); }
+  .seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: var(--r-s); overflow: hidden; justify-self: start; flex-wrap: wrap; }
+  .seg button { border: 0; background: var(--silk); padding: 6px 12px; cursor: pointer; color: var(--ink-2); font: inherit; }
+  .seg button + button { border-left: 1px solid var(--line-2); }
+  .seg button.on { background: var(--mask); color: #fff; }
   section { padding: var(--s4); display: grid; gap: var(--s3); overflow: auto; }
   .form { max-width: 520px; }
   .hint { color: var(--ink-3); font-size: 0.82rem; }

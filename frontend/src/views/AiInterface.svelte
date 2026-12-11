@@ -8,6 +8,9 @@
   import { copyText } from '../lib/clipboard.js';
   import { shellQuote } from '../lib/shell.js';
 
+  // embedded: shown inside the settings (tab "KI"), without its own page frame
+  let { embedded = false } = $props();
+
   let tools = $state([]);
   const url = `${location.origin}/mcp`;
 
@@ -53,8 +56,8 @@
   const readonly = $derived(app.info?.ai_readonly || app.info?.readonly);
 </script>
 
-<div class="page">
-  <h1>{t('ai.title')}</h1>
+<div class="page" class:embedded>
+  {#if !embedded}<h1>{t('ai.title')}</h1>{/if}
   <p class="intro">{t('ai.intro')}</p>
   <p class="state" class:ro={readonly}>{readonly ? t('ai.readonly_on') : t('ai.readonly_off')}</p>
 
@@ -107,6 +110,7 @@
 
 <style>
   .page { padding: var(--s5); display: grid; gap: var(--s4); max-width: 1100px; align-content: start; }
+  .page.embedded { padding: 0; }
   .intro { max-width: 75ch; color: var(--ink-2); }
   .state { padding: var(--s2) var(--s3); border-left: 4px solid var(--green); background: var(--green-tint); border-radius: var(--r-s); }
   .state.ro { border-color: var(--amber); background: var(--amber-tint); }

@@ -156,7 +156,7 @@
       <span class="hint" class:copper={askState.state === 'taken'} role="status">{askHint}</span>
     {/if}
   {/if}
-  <AiChat />
+  <AiChat onsetup={() => (open = false)} />
 {/if}
 </Modal>
 

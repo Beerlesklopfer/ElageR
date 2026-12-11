@@ -57,7 +57,7 @@ pub fn endpoints(ini: &ElagerIni) -> Vec<Endpoint> {
         .sections()
         .into_iter()
         .filter_map(|sec| {
-            let name = sec.strip_prefix("KI ").or_else(|| sec.strip_prefix("ki "))?.trim().to_string();
+            let name = crate::settings::ki_endpoint_name(&sec)?.to_string();
             let url = ini.get(&sec, "Url")?;
             Some(Endpoint {
                 default: default.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(&name)),
@@ -76,6 +76,107 @@ pub fn endpoints(ini: &ElagerIni) -> Vec<Endpoint> {
     }
     out.sort_by_key(|e| !e.default);
     out
+}
+
+/// Result of a connection test or a model query.
+#[derive(Debug, Serialize)]
+pub struct TestResult {
+    pub ok: bool,
+    pub message: String,
+    /// Models the server offers (`GET <Url>/models`).
+    pub models: Vec<String>,
+}
+
+/// Time a connection test may take.
+const TEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Model query from the settings form: a stored endpoint by `name`, or the address
+/// typed in the form (`url`, with `key`/`ca` from the form) before it is saved.
+#[derive(Debug, Default, Deserialize)]
+pub struct ModelsReq {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    /// typed in the form (request body only); empty = the stored one, if allowed
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub ca: Option<String>,
+}
+
+/// `GET <base>/models` (OpenAI format): the model ids, sorted.
+async fn fetch_models(base: &str, key: Option<&str>, ca: Option<&std::path::Path>) -> Result<Vec<String>> {
+    let headers: Vec<(&str, String)> = key.iter().map(|k| ("authorization", format!("Bearer {k}"))).collect();
+    let opts = crate::httpc::Opts { timeout: TEST_TIMEOUT, ca };
+    let r = crate::httpc::get_json(&format!("{}/models", base.trim_end_matches('/')), &headers, opts).await?;
+    let mut models: Vec<String> = r
+        .get("data")
+        .and_then(J::as_array)
+        .map(|a| a.iter().filter_map(|m| m.get("id").and_then(J::as_str).map(str::to_string)).collect())
+        .unwrap_or_default();
+    models.sort();
+    models.dedup();
+    models.truncate(500);
+    Ok(models)
+}
+
+/// Asks the stored endpoint `name` for its models with its key and CA, and checks
+/// that its model is offered. Only stored endpoints: the key never goes to an
+/// address from the request.
+pub async fn test_endpoint(ini: &ElagerIni, name: &str) -> TestResult {
+    let name = name.trim();
+    let eps = endpoints(ini);
+    let Some(ep) = eps.iter().find(|e| e.name.eq_ignore_ascii_case(name)) else {
+        return TestResult { ok: false, message: format!("KI-Server „{name}“ ist nicht eingerichtet (erst speichern)"), models: vec![] };
+    };
+    let models = match fetch_models(&ep.url, ep.key.as_deref(), ep.ca.as_deref()).await {
+        Ok(m) => m,
+        Err(e) => return TestResult { ok: false, message: format!("Keine Verbindung zu „{}“: {e:#}", ep.name), models: vec![] },
+    };
+    let offered = models.is_empty() || models.iter().any(|m| m.eq_ignore_ascii_case(&ep.model));
+    let message = if ep.model.is_empty() {
+        format!("Verbunden, {} Modelle; kein Modell eingestellt", models.len())
+    } else if offered {
+        format!("Verbunden, {} Modelle; Modell „{}“ ist bereit", models.len(), ep.model)
+    } else {
+        format!("Verbunden, {} Modelle, aber Modell „{}“ ist nicht dabei", models.len(), ep.model)
+    };
+    TestResult { ok: !ep.model.is_empty() && offered, message, models }
+}
+
+/// The model list for the settings form. With `url`, that address is asked; the
+/// stored key (and CA) of endpoint `name` is only sent along if `url` is the
+/// stored address (like the database password: a stored secret never goes to
+/// another host). A key typed in the form is used as given.
+pub async fn list_models(ini: &ElagerIni, req: &ModelsReq) -> TestResult {
+    match list_models_inner(ini, req).await {
+        Ok(models) => TestResult { ok: true, message: format!("{} Modelle gefunden", models.len()), models },
+        Err(e) => TestResult { ok: false, message: format!("{e:#}"), models: vec![] },
+    }
+}
+
+async fn list_models_inner(ini: &ElagerIni, req: &ModelsReq) -> Result<Vec<String>> {
+    let nonempty = |o: &Option<String>| o.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let eps = endpoints(ini);
+    let stored = nonempty(&req.name).and_then(|n| eps.into_iter().find(|e| e.name.eq_ignore_ascii_case(&n)));
+    let (url, key, ca) = match nonempty(&req.url) {
+        Some(url) => {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                bail!("Adresse muss mit http:// oder https:// beginnen");
+            }
+            let url = url.trim_end_matches('/').to_string();
+            let same = stored.as_ref().filter(|e| e.url.eq_ignore_ascii_case(&url));
+            let key = nonempty(&req.key).or_else(|| same.and_then(|e| e.key.clone()));
+            let ca = nonempty(&req.ca).map(std::path::PathBuf::from).or_else(|| same.and_then(|e| e.ca.clone()));
+            (url, key, ca)
+        }
+        None => {
+            let e = stored.ok_or_else(|| anyhow!("Keine Adresse angegeben"))?;
+            (e.url, nonempty(&req.key).or(e.key), e.ca)
+        }
+    };
+    fetch_models(&url, key.as_deref(), ca.as_deref()).await.map_err(|e| anyhow!("Modelle nicht abrufbar: {e:#}"))
 }
 
 /// One message of the conversation as the browser keeps it.
@@ -337,6 +438,74 @@ mod tests {
         assert_eq!(e[1].key.as_deref(), Some("k1"));
         let shown = serde_json::to_string(&e).unwrap();
         assert!(!shown.contains("k1"), "keys never leave the server: {shown}");
+    }
+
+    /// A port on 127.0.0.1 nobody listens on: bound and closed again.
+    fn closed_port() -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = l.local_addr().unwrap().port();
+        drop(l);
+        p
+    }
+
+    #[tokio::test]
+    async fn test_reports_unreachable_server_in_german() {
+        let port = closed_port();
+        let i = ini(&format!("[KI Lokal]\nUrl=http://127.0.0.1:{port}/v1\nModell=m\nApiKey=geheim-123\n"));
+        let r = test_endpoint(&i, "lokal").await;
+        assert!(!r.ok && r.models.is_empty());
+        assert!(r.message.contains("Keine Verbindung zu „Lokal“") && r.message.contains("nicht erreichbar"), "{}", r.message);
+        assert!(!r.message.contains("geheim-123"), "the key never shows: {}", r.message);
+        let r = test_endpoint(&i, "Anders").await;
+        assert!(!r.ok && r.message.contains("nicht eingerichtet"), "{}", r.message);
+    }
+
+    /// A local stand-in for an OpenAI server: `GET /v1/models` answers only with
+    /// the key `richtig` (else 401, like a real server).
+    async fn fake_server() -> u16 {
+        use axum::{http::HeaderMap, routing::get, Json, Router};
+        let app = Router::new().route(
+            "/v1/models",
+            get(|h: HeaderMap| async move {
+                if h.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer richtig") {
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"error": {"message": "falscher Schlüssel"}})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"object": "list", "data": [{"id": "qwen2.5-vl"}, {"id": "gemma3"}]})))
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        port
+    }
+
+    #[tokio::test]
+    async fn models_come_from_the_server_and_the_stored_key_stays_home() {
+        let port = fake_server().await;
+        let url = format!("http://127.0.0.1:{port}/v1");
+        let other = format!("http://localhost:{port}/v1");
+        let i = ini(&format!("[KI Lokal]\nUrl={url}/\nModell=gemma3\nApiKey=richtig\n"));
+        // stored endpoint: list and connection test
+        let r = list_models(&i, &ModelsReq { name: Some("lokal".into()), ..Default::default() }).await;
+        assert!(r.ok, "{}", r.message);
+        assert_eq!(r.models, ["gemma3", "qwen2.5-vl"]);
+        let t = test_endpoint(&i, "Lokal").await;
+        assert!(t.ok && t.message.contains("bereit"), "{}", t.message);
+        // before the first save: address and key from the form
+        let r = list_models(&i, &ModelsReq { url: Some(other.clone()), key: Some("richtig".into()), ..Default::default() }).await;
+        assert!(r.ok && r.models.len() == 2, "{}", r.message);
+        // the stored key goes along to the stored address only
+        let r = list_models(&i, &ModelsReq { name: Some("Lokal".into()), url: Some(url.clone()), ..Default::default() }).await;
+        assert!(r.ok, "{}", r.message);
+        let r = list_models(&i, &ModelsReq { name: Some("Lokal".into()), url: Some(other), ..Default::default() }).await;
+        assert!(!r.ok && r.message.contains("Modelle nicht abrufbar") && r.message.contains("HTTP 401"), "{}", r.message);
+        // wrong typed key: the server's error text in German context
+        let r = list_models(&i, &ModelsReq { url: Some(url.clone()), key: Some("falsch".into()), ..Default::default() }).await;
+        assert!(!r.ok && r.message.contains("falscher Schlüssel"), "{}", r.message);
+        let r = list_models(&i, &ModelsReq { url: Some("ftp://x".into()), ..Default::default() }).await;
+        assert!(!r.ok && r.message.contains("http://"), "{}", r.message);
+        let r = list_models(&i, &ModelsReq::default()).await;
+        assert!(!r.ok && r.message.contains("Keine Adresse"), "{}", r.message);
     }
 
     #[test]
