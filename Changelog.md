@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Rechte im Browser mit Token (PR `fix/me-token`)
+
+- Die Oberfläche fragt ihre Rechte (`/api/me`) jetzt mit dem in den Einstellungen eingetragenen Token ab. Bisher fehlte der Token bei dieser einen Anfrage: Hinter dem Reverse-Proxy galt der Browser dann als nicht angemeldet, und Bereiche wie der Reiter „Benutzer“ in den Einstellungen fehlten, obwohl der Token alle Rechte hat. Auf dem eigenen Rechner fiel das nicht auf, weil „dieser Rechner“ ohnehin alle Rechte hat.
+
 ### 2026-12-11 – Projektordner als ZIP hochladen (PR `feat/project-zip-upload`)
 
 - **Projektordner einlagern:** In der Projektansicht (Reiter „Ordner“) lädt „Projektordner hochladen (ZIP)“ das ZIP eines KiCad-Projektordners hoch, mit Fortschrittsanzeige. Der Server entpackt es in einen neuen Ordner der Projektordner-Ablage und trägt ihn als Projektordner (`projekt.Handbuch`) ein; Dateiansicht, 3D, Gerber, Stücklisten-Import und WebDAV arbeiten sofort damit. Auch im Dialog „Neues Projekt“ lässt sich gleich ein ZIP mitgeben, es wird direkt nach dem Anlegen hochgeladen.
