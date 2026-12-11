@@ -32,6 +32,8 @@ async function request(method, path, body) {
     needsLogin(res, data);
     const err = new Error((data && data.error) || `HTTP ${res.status}`);
     err.status = res.status;
+    // structured details of some refusals (e.g. code "stock_changed" with the current menge)
+    if (data && typeof data === 'object') { err.code = data.code; err.data = data; }
     throw err;
   }
   return data;

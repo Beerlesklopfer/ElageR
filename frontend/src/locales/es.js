@@ -228,6 +228,8 @@ export default {
   'storage.variant_required': "Elija primero la variante sobre la que se registra.",
   'storage.qty_invalid': "Cantidad no válida: introduzca un número mayor que 0.",
   'storage.qty_invalid_count': "Cantidad no válida: introduzca un número igual o mayor que 0.",
+  'storage.scan_rejected': "Entrada de escáner detectada: no se ha registrado nada. Escriba la cantidad a mano.",
+  'storage.count_placeholder': "escriba la cantidad contada",
   'variant.empty': "Una variante nueva necesita al menos uno de estos datos: denominación, encapsulado, fabricante, referencia, segunda referencia o código de barras.",
   'print.no_filled_drawers': "Ningún compartimento de esta caja está ocupado ni rotulado: no hay nada preseleccionado. Marque los compartimentos a mano si hace falta.",
   'aichat.title': "Chat IA",

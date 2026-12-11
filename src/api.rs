@@ -74,6 +74,9 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let ApiError(e) = self;
         let e = crate::db::user_error(e);
+        if let Some(c) = e.downcast_ref::<stock::StockChanged>() {
+            return (StatusCode::CONFLICT, Json(json!({ "error": format!("{e:#}"), "code": "stock_changed", "menge": c.menge }))).into_response();
+        }
         let status = match e.downcast_ref::<DomainError>() {
             Some(DomainError::NotFound(_)) => StatusCode::NOT_FOUND,
             Some(DomainError::Invalid(_)) => StatusCode::BAD_REQUEST,
@@ -796,10 +799,13 @@ struct CountReq {
     bauteilkiste_id: i64,
     quantity: f64,
     reason: Option<String>,
+    /// the stock the user saw while counting: refused (409) if the place holds another now
+    #[serde(default)]
+    expected: Option<f64>,
 }
 
 async fn count(State(st): State<Shared>, User(a): User, Json(b): Json<CountReq>) -> R<J> {
-    let r = stock::set_count(&st.db, &a, b.bauteilkiste_id, b.quantity, b.reason).await?;
+    let r = stock::set_count_seen(&st.db, &a, b.bauteilkiste_id, b.quantity, b.reason, b.expected).await?;
     Ok(Json(json!({"booking": r})))
 }
 
@@ -1506,13 +1512,22 @@ async fn is_known_printer(st: &AppState, anschluss: &str, adresse: &str) -> bool
 
 async fn generic_create(State(st): State<Shared>, access: Access, User(a): User, Path(t): Path<String>, Json(b): Json<J>) -> R<J> {
     printer_target_allowed(&st, &access, &t, None, &b).await?;
-    let id = misc::generic_save(&st.db, &a, &t, None, data_from_json(&b)?).await?;
+    let id = generic_save_any(&st, &a, &t, None, data_from_json(&b)?).await?;
     Ok(Json(json!({"id": id})))
+}
+
+/// A box's template (`kistenart_id`) lives with its layout, not in `kiste`: see [`misc::save_box`].
+async fn generic_save_any(st: &Shared, a: &domain::Actor, t: &str, id: Option<i64>, data: crate::db::crud::Data) -> anyhow::Result<i64> {
+    if t == "kiste" {
+        misc::save_box(&st.db, a, id, data).await
+    } else {
+        misc::generic_save(&st.db, a, t, id, data).await
+    }
 }
 
 async fn generic_update(State(st): State<Shared>, access: Access, User(a): User, Path((t, id)): Path<(String, i64)>, Json(b): Json<J>) -> R<J> {
     printer_target_allowed(&st, &access, &t, Some(id), &b).await?;
-    misc::generic_save(&st.db, &a, &t, Some(id), data_from_json(&b)?).await?;
+    generic_save_any(&st, &a, &t, Some(id), data_from_json(&b)?).await?;
     Ok(ok())
 }
 
