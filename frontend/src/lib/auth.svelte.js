@@ -43,7 +43,8 @@ async function post(path, body) {
 /** Asks the server who this browser is. */
 export async function loadMe() {
   try {
-    const res = await fetch('/api/me');
+    // send the token typed in the settings: behind the proxy only it lets this browser in
+    const res = await fetch('/api/me', session.token ? { headers: { Authorization: `Bearer ${session.token}` } } : {});
     auth.me = res.ok ? await res.json() : null;
   } catch {
     auth.me = null;
