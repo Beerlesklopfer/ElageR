@@ -3,11 +3,18 @@
 // Thin client for the ElageR REST API. Errors carry the server's (German) message.
 import { session } from './session.svelte.js';
 import { app } from './app.svelte.js';
+import { auth, loggedIn } from './auth.svelte.js';
 
 function authHeaders() {
-  const headers = { 'X-ElageR-User': encodeURIComponent(session.user || '') };
+  // logged in: the server books under the session's user, the header would not count
+  const headers = loggedIn() ? {} : { 'X-ElageR-User': encodeURIComponent(session.user || '') };
   if (session.token) headers['Authorization'] = `Bearer ${session.token}`;
   return headers;
+}
+
+// 401 with `login: true` and no token typed in: show the login page
+function needsLogin(res, data) {
+  if (res.status === 401 && data && data.login === true && !session.token) auth.needLogin = true;
 }
 
 async function request(method, path, body) {
@@ -22,6 +29,7 @@ async function request(method, path, body) {
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!res.ok) {
+    needsLogin(res, data);
     const err = new Error((data && data.error) || `HTTP ${res.status}`);
     err.status = res.status;
     throw err;
