@@ -4,6 +4,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Direkt bearbeiten: Kiste und Fach-Inhalt im Lager, Varianten und Lieferanten im Bauteil-Fenster (PR `feat/kiste-inline`)
+
+- **Kistenkopf wie im Bauteil-Fenster:** Name (groß), Lagerort, Nummer, Info und Notiz der gewählten Kiste lassen sich direkt im Kopf ändern: Text, beim Überfahren ein Rahmen, beim Bearbeiten ein Kupferrahmen. Sobald etwas geändert ist, erscheinen „Speichern“ und „Verwerfen“; Enter speichert. Gespeichert werden nur die geänderten Felder über `PUT /api/t/kiste/{id}` (wie der Dialog „Bearbeiten“). Größe, Raster und Kistenvorlage bleiben im Dialog.
+- **Fach-Inhalt (Etikett) direkt ändern:** Die Inhaltsbezeichnung eines Lagerplatzes (`bauteilkiste.bezeichnung`) steht in der Tabelle unter der Fachnummer und im Fach-Fenster unter dem Bauteil als Eingabefeld; gespeichert mit demselben „Speichern“ über `PUT /api/stock/{id} {bezeichnung}`. Das Fach-Fenster zeigt „Speichern“ und „Verwerfen“ ebenfalls, solange etwas offen ist.
+- **Bauteil-Fenster: Varianten und Lieferanten direkt bearbeiten:** In der Variantentabelle lassen sich Bezeichnung, Gehäuse, Info, Artikelnr., Bemerkung, Hersteller und Status direkt ändern, im Reiter „Lieferanten“ Bestellnr., Preis und VPE (der Shop-Link steht als ↗ daneben). Gespeichert wird mit demselben „Speichern“ wie der Kopf des Bauteils, je Zeile nur die geänderten Felder über `PUT /api/variants/{id}` bzw. `PUT /api/suppliers/{id}`; „Verwerfen“ nimmt alles zurück. Öffnet man den Dialog „Bearbeiten“ einer Zeile mit ungespeicherten Eingaben, zeigt und speichert er sie mit. Mindestmenge und Bestand bleiben bei Lagerplatz und Buchung. Gemeinsamer Baustein `lib/rowedits.svelte.js` (auch für die Fach-Inhalte im Lager), Feldstil `.ie` in `styles.css`.
+- **Nichts geht still verloren:** Buchen, Umlagern, Inventur, Einlagern und Neuladen behalten ungespeicherte Eingaben. Der Dialog „Bearbeiten“ zeigt die ungespeicherten Kopffelder und speichert sie mit. Wer mit offenen Änderungen eine andere Kiste wählt, die Seite wechselt oder zurückgeht, wird im eigenen Dialog gefragt (nie `confirm()`); beim Schließen des Browser-Tabs fragt der Browser.
+- **Mehrere Wächter:** Die Rückfrage-Wächter der Seiten liegen jetzt übereinander. Ein Bauteil-Fenster über dem Lager nimmt beim Schließen den Wächter des Lagers nicht mehr mit.
+- Formular-IDs je Instanz eindeutig (`$props.id()`); neue Texte in den fünf Sprachen.
+
 ### 2026-12-11 – Lagertabelle: Knöpfe bleiben in der Spalte (PR `fix/storage-table`)
 
 - **Gleiche Knopfreihe in jeder Zeile:** „Entfernen“ steht jetzt immer da, bei Lagerplätzen mit Bestand ausgegraut mit Hinweis („erst ausbuchen oder umlagern“). Vorher fehlte der Knopf dort, und +, −, Inventur und Umlagern rückten nach rechts.

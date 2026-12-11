@@ -256,6 +256,7 @@ export default {
 
   'supplier.supplier': 'Lieferant',
   'supplier.order_no': 'Bestellnr.',
+  'supplier.open_shop': "Im Shop öffnen",
   'supplier.price': 'Preis / VPE',
   'supplier.pack': 'VPE',
   'supplier.from_qty': 'Ab Menge',
@@ -557,6 +558,9 @@ export default {
   'settings.changelog': "Änderungsprotokoll",
   'storage.compartments': "Fächer",
   'storage.number': "Nummer",
+  'storage.inline_hint': "Hier direkt ändern: Name, Lagerort, Nummer, Info und Notiz. Größe, Raster und Kistenvorlage über „Bearbeiten“.",
+  'storage.name_required': "Die Kiste braucht einen Namen",
+  'storage.leave_q': "Ungespeicherte Änderungen an dieser Kiste (Felder oder Fach-Inhalt) verwerfen?",
   'storage.select': "Kiste wählen, um ihren Inhalt zu sehen.",
   'storage.size': "Größe",
   'storage.front_w': "Frontbreite (mm)",

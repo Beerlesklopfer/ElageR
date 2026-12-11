@@ -256,6 +256,7 @@ export default {
 
   'supplier.supplier': 'Proveedor',
   'supplier.order_no': 'N.º de pedido',
+  'supplier.open_shop': "Abrir en la tienda",
   'supplier.price': 'Precio / paquete',
   'supplier.pack': 'Paquete',
   'supplier.from_qty': 'Desde cant.',
@@ -557,6 +558,9 @@ export default {
   'settings.changelog': "Registro de cambios",
   'storage.compartments': "Compartimentos",
   'storage.number': "Número",
+  'storage.inline_hint': "Editar aquí mismo: nombre, ubicación, número, info y nota. Tamaño, cuadrícula y plantilla de caja con «Editar».",
+  'storage.name_required': "La caja necesita un nombre",
+  'storage.leave_q': "¿Descartar los cambios no guardados de esta caja (campos o contenido de los compartimentos)?",
   'storage.select': "Elige una caja para ver su contenido.",
   'storage.size': "Tamaño",
   'storage.front_w': "Ancho frontal (mm)",

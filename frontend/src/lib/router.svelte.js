@@ -11,27 +11,30 @@ function parse() {
 export const route = $state(parse());
 
 // A page with unsaved input can veto leaving it (menu, links, search, back button).
-let leaveGuard = null;
+// Guards stack: a part popup over a page with its own unsaved input adds its guard on
+// top, and removing it leaves the page's guard in place. All must agree, top first.
+const guards = [];
 let current = location.hash;
+const leaveGuard = () => [...guards].reverse().every((g) => g());
 
 /** Registers `fn` (returns true = may leave); returns the function that removes it again. */
 export function setLeaveGuard(fn) {
-  leaveGuard = fn;
-  return () => { if (leaveGuard === fn) leaveGuard = null; };
+  guards.push(fn);
+  return () => { const i = guards.lastIndexOf(fn); if (i >= 0) guards.splice(i, 1); };
 }
 
 /** True if a page holds unsaved input (asks nobody). */
 export function hasUnsaved() {
-  return !!leaveGuard;
+  return guards.length > 0;
 }
 
 /** True if nothing unsaved holds the user back (asks if something does). */
 export function mayLeave() {
-  return !leaveGuard || leaveGuard();
+  return !guards.length || leaveGuard();
 }
 
 window.addEventListener('hashchange', () => {
-  if (location.hash !== current && leaveGuard && !leaveGuard()) {
+  if (location.hash !== current && guards.length && !leaveGuard()) {
     // stay: put the old address back without another hashchange
     history.replaceState(null, '', current || location.pathname + location.search);
     return;

@@ -256,6 +256,7 @@ export default {
 
   'supplier.supplier': 'Fournisseur',
   'supplier.order_no': 'Réf. commande',
+  'supplier.open_shop': "Ouvrir dans la boutique",
   'supplier.price': 'Prix / cond.',
   'supplier.pack': 'Cond.',
   'supplier.from_qty': 'À partir de',
@@ -557,6 +558,9 @@ export default {
   'settings.changelog': "Journal des modifications",
   'storage.compartments': "Compartiments",
   'storage.number': "Numéro",
+  'storage.inline_hint': "Modifier ici même : nom, emplacement, numéro, info et note. Taille, grille et modèle de boîte via « Modifier ».",
+  'storage.name_required': "La boîte a besoin d’un nom",
+  'storage.leave_q': "Abandonner les modifications non enregistrées de cette boîte (champs ou contenu des compartiments) ?",
   'storage.select': "Choisissez une boîte pour voir son contenu.",
   'storage.size': "Taille",
   'storage.front_w': "Largeur façade (mm)",

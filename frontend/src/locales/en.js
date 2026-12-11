@@ -256,6 +256,7 @@ export default {
 
   'supplier.supplier': 'Supplier',
   'supplier.order_no': 'Order no.',
+  'supplier.open_shop': "Open in shop",
   'supplier.price': 'Price / pack',
   'supplier.pack': 'Pack',
   'supplier.from_qty': 'From qty',
@@ -557,6 +558,9 @@ export default {
   'settings.changelog': "Change log",
   'storage.compartments': "Compartments",
   'storage.number': "Number",
+  'storage.inline_hint': "Edit right here: name, location, number, info and note. Size, grid and box template via “Edit”.",
+  'storage.name_required': "The box needs a name",
+  'storage.leave_q': "Discard unsaved changes to this box (fields or compartment contents)?",
   'storage.select': "Select a box to see what is in it.",
   'storage.size': "Size",
   'storage.front_w': "Front width (mm)",
