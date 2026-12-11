@@ -215,6 +215,22 @@ const FORGET_NO_IMAGES: Duration = Duration::from_secs(30 * 60);
 /// Addresses whose model list was already asked (and answered) for capabilities in this session.
 static PROBED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// Context windows (tokens) known in this session: from the model list or learned
+/// from a refusal ("does not fit the context window").
+static CONTEXT: LazyLock<Mutex<HashMap<(String, String), usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Models that refused the `temperature` parameter (e.g. OpenAI reasoning models).
+static NO_TEMPERATURE: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn known_context(url: &str, model: &str) -> Option<usize> {
+    CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).get(&known_key(url, model)).copied()
+}
+
+fn remember_context(url: &str, model: &str, tokens: usize) {
+    if !model.trim().is_empty() {
+        CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).insert(known_key(url, model), tokens);
+    }
+}
+
 fn known_key(url: &str, model: &str) -> (String, String) {
     (url.trim_end_matches('/').to_lowercase(), model.trim().to_lowercase())
 }
@@ -260,7 +276,7 @@ impl Endpoint {
         if !self.model.is_empty() && !self.models.iter().any(|m| m.id.eq_ignore_ascii_case(&self.model)) {
             wanted.push(self.model.clone());
         }
-        if wanted.iter().all(|m| known_vision(&self.url, m).is_some()) {
+        if wanted.iter().all(|m| known_vision(&self.url, m).is_some() && known_context(&self.url, m).is_some()) {
             return;
         }
         if PROBED.lock().unwrap_or_else(|e| e.into_inner()).contains(&self.url.to_lowercase()) {
@@ -286,6 +302,21 @@ struct ListedCaps {
     id: String,
     vision: Option<bool>,
     ocr: Option<bool>,
+    /// context window in tokens (loaded size before the largest possible one)
+    ctx: Option<usize>,
+}
+
+/// The context window an entry of a model list names: LM Studio `loaded_context_length`
+/// (or `loaded_instances[0].config.context_length`) before `max_context_length`, else
+/// `context_length`, `context_window` or `n_ctx`.
+fn listed_context(m: &J) -> Option<usize> {
+    let num = |v: Option<&J>| v.and_then(J::as_u64).filter(|n| *n >= 256).map(|n| n as usize);
+    num(m.get("loaded_context_length"))
+        .or_else(|| num(m.pointer("/loaded_instances/0/config/context_length")))
+        .or_else(|| num(m.get("context_length")))
+        .or_else(|| num(m.get("context_window")))
+        .or_else(|| num(m.get("n_ctx")))
+        .or_else(|| num(m.get("max_context_length")))
 }
 
 /// Reads a model list of LM Studio (`GET /api/v0/models`: `data`, `type` vlm/llm,
@@ -317,7 +348,7 @@ fn parse_model_list(r: &J) -> Vec<ListedCaps> {
             _ if caps_vision => Some(true),
             _ => None,
         });
-        out.push(ListedCaps { id: id.to_string(), vision, ocr });
+        out.push(ListedCaps { id: id.to_string(), vision, ocr, ctx: listed_context(m) });
     }
     out
 }
@@ -372,6 +403,9 @@ async fn probe(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, mode
         answered = true;
         if let Ok(r) = r {
             for m in parse_model_list(&r) {
+                if let Some(n) = m.ctx {
+                    remember_context(base, &m.id, n);
+                }
                 if let Some(can) = m.vision {
                     out.insert(m.id.clone(), can);
                 }
@@ -777,6 +811,111 @@ fn cut(s: String) -> String {
     format!("{}… (gekürzt)", s.chars().take(MAX_TOOL_CHARS).collect::<String>())
 }
 
+/// Context window assumed when the server does not name it (a refusal teaches the real one).
+const DEFAULT_CONTEXT: usize = 32768;
+/// Smallest context window assumed after refusals.
+const MIN_CONTEXT: usize = 2048;
+/// Tokens counted for one picture (vision models need about 256–1500).
+const IMAGE_TOKENS: usize = 1200;
+/// Characters an older assistant answer keeps when the conversation must shrink.
+const OLD_ANSWER_CHARS: usize = 600;
+
+/// Rough token count of a request part: text about 3 characters a token (German,
+/// JSON), a picture `IMAGE_TOKENS`, a message 4 more.
+fn est_tokens(v: &J) -> usize {
+    match v {
+        J::String(s) => s.chars().count() / 3 + 1,
+        J::Array(a) => a.iter().map(est_tokens).sum(),
+        J::Object(o) if o.get("type").and_then(J::as_str) == Some("image_url") => IMAGE_TOKENS,
+        J::Object(o) => o.values().map(est_tokens).sum::<usize>() + if o.contains_key("role") { 4 } else { 0 },
+        _ => 1,
+    }
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { format!("{}… (gekürzt)", s.chars().take(n).collect::<String>()) }
+}
+
+/// Shrinks `messages` (system first) to about `budget` tokens: older answers cut short,
+/// then the oldest messages dropped (the latest question stays), then tool results
+/// cut, then pictures beyond the first. Returns what was done (German) or `None`.
+fn fit(messages: &mut Vec<J>, budget: usize) -> Option<String> {
+    let total = |m: &[J]| m.iter().map(est_tokens).sum::<usize>();
+    if total(messages) <= budget {
+        return None;
+    }
+    let last_user = |m: &[J]| m.iter().rposition(|x| x["role"] == "user").unwrap_or(0);
+    let mut done = Vec::new();
+    // 1. older answers short
+    let lu = last_user(messages);
+    let mut cut_answers = false;
+    for m in messages[1..lu].iter_mut().filter(|m| m["role"] == "assistant") {
+        if let Some(t) = m["content"].as_str().filter(|t| t.chars().count() > OLD_ANSWER_CHARS) {
+            m["content"] = json!(clip(t, OLD_ANSWER_CHARS));
+            cut_answers = true;
+        }
+    }
+    if cut_answers {
+        done.push("ältere Antworten gekürzt".to_string());
+    }
+    // 2. oldest messages out
+    let mut dropped = 0;
+    while total(messages) > budget && last_user(messages) > 1 {
+        messages.remove(1);
+        dropped += 1;
+    }
+    if dropped > 0 {
+        done.push(format!("{dropped} ältere Nachricht(en) weggelassen"));
+    }
+    // 3. tool results shorter
+    for cap in [1500, 400] {
+        if total(messages) <= budget {
+            break;
+        }
+        let mut any = false;
+        for m in messages.iter_mut().filter(|m| m["role"] == "tool") {
+            if let Some(t) = m["content"].as_str().filter(|t| t.chars().count() > cap) {
+                m["content"] = json!(clip(t, cap));
+                any = true;
+            }
+        }
+        if any && !done.iter().any(|d| d.starts_with("Werkzeug")) {
+            done.push("Werkzeugergebnisse gekürzt".to_string());
+        }
+    }
+    // 4. one picture only
+    if total(messages) > budget {
+        let lu = last_user(messages);
+        if let Some(parts) = messages[lu]["content"].as_array_mut() {
+            let mut seen = 0;
+            let before = parts.len();
+            parts.retain(|p| p["type"] != "image_url" || { seen += 1; seen == 1 });
+            if parts.len() < before {
+                done.push("nur das erste Bild mitgeschickt".to_string());
+            }
+        }
+    }
+    (!done.is_empty()).then(|| done.join(", "))
+}
+
+/// The server refused a request that does not fit the model's context window.
+pub fn is_context_refusal(e: &anyhow::Error) -> bool {
+    let Some(h) = e.chain().find_map(|c| c.downcast_ref::<crate::httpc::HttpStatus>()) else { return false };
+    if !(400..500).contains(&h.status) {
+        return false;
+    }
+    let t = h.text.to_lowercase();
+    (t.contains("context") && ["window", "length", "exceed", "fit", "size"].iter().any(|w| t.contains(w)))
+        || ["n_ctx", "too many tokens", "prompt is too long", "tokens to keep", "maximum number of tokens"].iter().any(|w| t.contains(w))
+}
+
+/// The server refused the `temperature` parameter (only the default allowed).
+pub fn is_temperature_refusal(e: &anyhow::Error) -> bool {
+    let Some(h) = e.chain().find_map(|c| c.downcast_ref::<crate::httpc::HttpStatus>()) else { return false };
+    let t = h.text.to_lowercase();
+    (400..500).contains(&h.status) && t.contains("temperature") && ["unsupported", "not support", "does not support", "only the default"].iter().any(|w| t.contains(w))
+}
+
 /// Picture data URL check: only images, so nothing else is passed on.
 fn image_ok(u: &str) -> bool {
     ["data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,"].iter().any(|p| u.starts_with(p))
@@ -932,6 +1071,8 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
     }
     let last = req.messages.iter().rposition(|m| m.role == "user");
     let images: Vec<String> = last.map(|i| req.messages[i].images.iter().take(4).cloned().collect()).unwrap_or_default();
+    // capabilities and context windows, once per session
+    ep.probe_once().await;
     if images.is_empty() {
         let messages = build_messages(&req.messages, None)?;
         return model_turn(st, &ini, ep, &ep.model, messages).await.map_err(plain);
@@ -941,7 +1082,6 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
             bail!("Bild ist keine JPEG/PNG/WebP-Daten-URL");
         }
     }
-    ep.probe_once().await;
     let mut notes: Vec<String> = Vec::new();
     // 1. the chat model, 2. the image model, as long as not known to refuse pictures
     let mut with_pics = Vec::new();
@@ -962,6 +1102,7 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
                 if model != ep.model {
                     notes.push(format!("Bild an das Bildmodell „{model}“ gesendet."));
                 }
+                notes.extend(r.notice.take());
                 r.notice = (!notes.is_empty()).then(|| notes.join("\n"));
                 return Ok(r);
             }
@@ -1006,6 +1147,7 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
     let messages = build_messages(&req.messages, Some(&note))?;
     let mut r = model_turn(st, &ini, ep, &ep.model, messages).await.map_err(plain)?;
     r.image_dropped = true;
+    notes.extend(r.notice.take());
     r.notice = Some(notes.join("\n"));
     Ok(r)
 }
@@ -1096,28 +1238,55 @@ async fn model_turn(st: &Shared, ini: &ElagerIni, ep: &Endpoint, model: &str, mu
     let url = format!("{}/chat/completions", ep.url);
     let mut steps = Vec::new();
     let mut proposals = Vec::new();
-    for round in 0..=MAX_ROUNDS {
+    let tools_tokens = est_tokens(&J::Array(tools.clone()));
+    let mut trimmed: Option<String> = None;
+    let mut ctx_retries = 0;
+    let mut round = 0;
+    while round <= MAX_ROUNDS {
+        let ctx = known_context(&ep.url, model).unwrap_or(DEFAULT_CONTEXT);
+        // room for the answer: a quarter of the window, at most 2048 tokens
+        let budget = ctx.saturating_sub(tools_tokens).saturating_sub((ctx / 4).min(2048)).max(512);
+        if let Some(d) = fit(&mut messages, budget) {
+            trimmed = Some(format!("Gespräch gekürzt, damit es ins Kontextfenster von „{model}“ (etwa {ctx} Tokens) passt: {d}. Für ein neues Thema „Neues Gespräch“ beginnen."));
+        }
         // last round: no tools, the model must answer
         // (the tools stay listed: some servers refuse earlier tool messages without them)
-        let mut body = json!({"model": model, "messages": messages, "temperature": 0.2, "tools": tools});
+        let mut body = json!({"model": model, "messages": messages, "tools": tools});
+        if !NO_TEMPERATURE.lock().unwrap_or_else(|e| e.into_inner()).contains(&known_key(&ep.url, model)) {
+            body["temperature"] = json!(0.2);
+        }
         if round == MAX_ROUNDS {
             body["tool_choice"] = json!("none");
         }
         let opts = crate::httpc::Opts { timeout: DEADLINE, ca: ep.ca.as_deref() };
         let r = match crate::httpc::post_json(&url, &headers, &body, opts).await {
             Ok(r) => r,
+            Err(e) if is_temperature_refusal(&e) && body.get("temperature").is_some() => {
+                NO_TEMPERATURE.lock().unwrap_or_else(|e| e.into_inner()).insert(known_key(&ep.url, model));
+                continue;
+            }
+            Err(e) if is_context_refusal(&e) && ctx_retries < 5 && ctx > MIN_CONTEXT => {
+                // the window is smaller than assumed (or the estimate too low): halve it
+                ctx_retries += 1;
+                remember_context(&ep.url, model, (ctx / 2).max(MIN_CONTEXT));
+                continue;
+            }
             Err(e) => {
-                let text = masked(format!("KI „{}“: {e:#}", ep.name), ep.key.as_deref());
+                let mut text = masked(format!("KI „{}“: {e:#}", ep.name), ep.key.as_deref());
+                if is_context_refusal(&e) {
+                    text.push_str(" – das Gespräch passt nicht ins Kontextfenster des Modells. Bitte „Neues Gespräch“ beginnen oder ein Modell mit größerem Kontext laden.");
+                }
                 return Err(if is_image_refusal(&e) { TurnError::NoImages(text) } else { TurnError::Other(anyhow!(text)) });
             }
         };
+        round += 1;
         let msg = r.pointer("/choices/0/message").cloned().ok_or_else(|| anyhow!("KI „{}“: Antwort ohne Nachricht", ep.name))?;
         let calls = msg.get("tool_calls").and_then(J::as_array).cloned().unwrap_or_default();
         if calls.is_empty() {
             let reply = msg.get("content").and_then(J::as_str).unwrap_or("").trim().to_string();
             // small models often ask back in plain text instead of calling ask_user
             let question = reply.ends_with('?');
-            return Ok(ChatReply { reply, question, putaway: proposals, steps, endpoint: ep.name.clone(), model: model.to_string(), image_dropped: false, notice: None });
+            return Ok(ChatReply { reply, question, putaway: proposals, steps, endpoint: ep.name.clone(), model: model.to_string(), image_dropped: false, notice: trimmed });
         }
         messages.push(json!({"role": "assistant", "content": msg.get("content").cloned().unwrap_or(J::Null), "tool_calls": calls}));
         for c in &calls {
@@ -1138,7 +1307,7 @@ async fn model_turn(st: &Shared, ini: &ElagerIni, ep: &Endpoint, model: &str, mu
                     Some(t) => t.to_string(),
                     None => q,
                 };
-                return Ok(ChatReply { reply, question: true, putaway: proposals, steps, endpoint: ep.name.clone(), model: model.to_string(), image_dropped: false, notice: None });
+                return Ok(ChatReply { reply, question: true, putaway: proposals, steps, endpoint: ep.name.clone(), model: model.to_string(), image_dropped: false, notice: trimmed });
             }
             let result = match name.as_str() {
                 "web_search" => web_search(ini, args.get("query").and_then(J::as_str).unwrap_or("")).await,
@@ -1411,6 +1580,13 @@ mod tests {
                         J::String(s) => s.clone(),
                         c => c[0]["text"].as_str().unwrap_or("").to_string(),
                     }).unwrap_or_default();
+                    if model == "notemp" && b.get("temperature").is_some() {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported."}})));
+                    }
+                    // "small": a window of about 3000 characters of messages
+                    if model == "small" && serde_json::to_string(&msgs).unwrap().len() > 3000 {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "The request is invalid or does not fit the model's context window"}})));
+                    }
                     if img && model.starts_with("text-") {
                         return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "Model does not support image input"}})));
                     }
@@ -1489,6 +1665,70 @@ mod tests {
 
     fn had_image(b: &J) -> bool {
         b["messages"].as_array().unwrap().iter().any(|m| m["content"].as_array().is_some_and(|c| c.iter().any(|p| p["type"] == "image_url")))
+    }
+
+    #[test]
+    fn fit_drops_old_messages_but_keeps_the_question() {
+        let long = "x".repeat(3000);
+        let mut m = vec![json!({"role": "system", "content": "s"})];
+        for i in 0..6 {
+            m.push(json!({"role": "user", "content": format!("Frage {i} {long}")}));
+            m.push(json!({"role": "assistant", "content": long.clone()}));
+        }
+        m.push(json!({"role": "user", "content": "letzte Frage"}));
+        m.push(json!({"role": "assistant", "content": null, "tool_calls": [{"id": "1"}]}));
+        m.push(json!({"role": "tool", "tool_call_id": "1", "content": "y".repeat(6000)}));
+        assert!(fit(&mut m.clone(), 100_000).is_none(), "fits: unchanged");
+        let note = fit(&mut m, 1000).unwrap();
+        assert!(note.contains("weggelassen") && note.contains("Werkzeug"), "{note}");
+        assert_eq!(m[0]["role"], "system");
+        assert_eq!(m[1]["content"], "letzte Frage", "the question stays, everything before it is gone");
+        assert!(m.iter().map(est_tokens).sum::<usize>() <= 1000);
+        assert_eq!(m.last().unwrap()["role"], "tool", "the tool round stays whole");
+    }
+
+    #[test]
+    fn context_and_temperature_refusals_are_told_apart() {
+        let e = |code: u16, text: &str| anyhow::Error::new(crate::httpc::HttpStatus { status: code, text: text.into() });
+        assert!(is_context_refusal(&e(400, "The request is invalid or does not fit the model's context window")));
+        assert!(is_context_refusal(&e(400, "This model's maximum context length is 8192 tokens")));
+        assert!(is_context_refusal(&e(400, "the request exceeds the available context size, try increasing it")));
+        assert!(!is_context_refusal(&e(400, "Model does not support image input")));
+        assert!(!is_context_refusal(&e(500, "context length exceeded")), "server errors are not a refusal");
+        assert!(is_temperature_refusal(&e(400, "Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported.")));
+        assert!(!is_temperature_refusal(&e(400, "context window")));
+    }
+
+    #[test]
+    fn model_lists_name_the_context_window() {
+        assert_eq!(listed_context(&json!({"id": "a", "loaded_context_length": 8192, "max_context_length": 131072})), Some(8192));
+        assert_eq!(listed_context(&json!({"key": "a", "max_context_length": 32768, "loaded_instances": [{"config": {"context_length": 4096}}]})), Some(4096));
+        assert_eq!(listed_context(&json!({"id": "a", "context_length": 16384})), Some(16384));
+        assert_eq!(listed_context(&json!({"id": "a"})), None);
+    }
+
+    #[tokio::test]
+    async fn a_refused_temperature_and_a_too_long_conversation_are_retried() {
+        let (url, log) = ai_server(Kind::Plain).await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = chat_state(dir.path(), &format!("[KI T]\nUrl={url}\nModell=notemp\n")).await;
+        let q = |model: &str, history: Vec<Msg>| ChatReq { endpoint: None, model: Some(model.into()), messages: history, codes: None };
+        let one = vec![Msg { role: "user".into(), content: "Hallo".into(), images: vec![] }];
+        let r = chat(&st, q("notemp", one.clone())).await.unwrap();
+        assert!(r.reply.starts_with("notemp|"), "{}", r.reply);
+        let r = chat(&st, q("notemp", one)).await.unwrap();
+        assert!(r.reply.starts_with("notemp|"));
+        assert_eq!(log.lock().unwrap().len(), 3, "the refusal is remembered: the second question needs no retry");
+        // a long conversation for a small window: halved until it fits, older messages left out
+        let mut long = Vec::new();
+        for i in 0..20 {
+            long.push(Msg { role: "user".into(), content: format!("Frage {i} {}", "x".repeat(500)), images: vec![] });
+            long.push(Msg { role: "assistant".into(), content: "y".repeat(500), images: vec![] });
+        }
+        long.push(Msg { role: "user".into(), content: "neu, 3 stk".into(), images: vec![] });
+        let r = chat(&st, q("small", long)).await.unwrap();
+        assert!(r.reply.ends_with("neu, 3 stk"), "{}", r.reply);
+        assert!(r.notice.as_deref().is_some_and(|n| n.contains("gekürzt")), "{:?}", r.notice);
     }
 
     #[tokio::test]
@@ -1641,7 +1881,7 @@ mod tests {
 
     #[test]
     fn model_lists_of_lm_studio_and_eliezer_are_read() {
-        let l = |id: &str, vision: Option<bool>, ocr: Option<bool>| ListedCaps { id: id.into(), vision, ocr };
+        let l = |id: &str, vision: Option<bool>, ocr: Option<bool>| ListedCaps { id: id.into(), vision, ocr, ctx: None };
         // LM Studio v0: type vlm/llm, capabilities as array
         let v0 = json!({"object": "list", "data": [
             {"id": "a", "type": "vlm"},
