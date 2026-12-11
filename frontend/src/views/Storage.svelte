@@ -5,6 +5,7 @@
   import Window from '../components/Window.svelte';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { askDelete } from '../lib/confirm.svelte.js';
   import { qty, pic } from '../lib/format.js';
   import { untrack } from 'svelte';
   import { route, go, setLeaveGuard, leaveAnyway } from '../lib/router.svelte.js';
@@ -356,7 +357,7 @@
     }
   }
   async function deleteBox() {
-    if (!confirm(t('common.confirm_delete', { name: box?.bezeichnung }))) return;
+    if (!(await askDelete(box?.bezeichnung))) return;
     // the box is gone: its unsaved header input goes with it, no question about leaving
     try { await api.del(`/t/kiste/${sel}`); toast(t('common.deleted')); discard(); go('storage'); loadBoxes(); } catch (e) { fail(e); }
   }

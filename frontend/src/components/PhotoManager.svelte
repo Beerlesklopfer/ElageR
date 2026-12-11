@@ -14,6 +14,7 @@
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { askDelete } from '../lib/confirm.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import Photo from './Photo.svelte';
 
@@ -126,7 +127,7 @@
     try { photos = await api.put(`/photos/${kind}/${id}/main`, { photo_id: f.id }); onchange?.(); } catch (e) { fail(e); }
   }
   async function remove(f) {
-    if (!confirm(t('photos.delete_confirm'))) return;
+    if (!(await askDelete(f.bezeichnung || label, t('photos.delete_confirm', { name: f.bezeichnung || label })))) return;
     try { await api.del(`/photos/${f.id}`); toast(t('common.deleted')); await load(); onchange?.(); } catch (e) { fail(e); }
   }
 </script>

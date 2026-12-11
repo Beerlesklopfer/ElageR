@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Eigene Dialoge statt Browser-Abfragen (PR `fix/audit-teil2`)
+
+- **Keine Browser-Abfragen mehr:** Alle `confirm()`- und `prompt()`-Abfragen der Oberfläche sind durch ElageR-eigene Dialoge ersetzt: Löschen von Bauteil, Variante, Lieferanten-Angebot, Adresse, Kategorie, Gehäuse, Kiste, Kistenart, Etiketten-Medium und -Drucker, Bestellung, Projektposition, Projektdokument, Datenblatt und Bild; Entfernen eines leeren Lagerplatzes im Bauteil; Lösen einer CAD-Zuordnung; Familie/Kategorie entfernen bzw. zusammenführen; Fertigung buchen; Datenblätter einlagern; neue Revision beginnen; Git-Repository anlegen.
+- **Ein gemeinsamer Dialog:** `lib/confirm.svelte.js` stellt `ask()`, `askDelete()`, `askText()` und `leaveGuard()` bereit, ein einziges `<ConfirmHost/>` in `App.svelte` zeigt sie an. Jede Rückfrage nennt das betroffene Element und sagt, ob es sich rückgängig machen lässt; zerstörerische Aktionen haben einen roten Knopf mit dem Namen der Aktion („Löschen“, „Entfernen“, „Ausbuchen“, „Verwerfen“) und beginnen auf „Abbrechen“. Esc und × brechen ab.
+- **Neue Kategorie im „Neues Bauteil“-Dialog:** Das „+“ neben „Kategorie“ öffnet einen kleinen Eingabedialog (Enter legt an) statt der Browser-Eingabe; die Texte sprechen jetzt von „Kategorie“ statt „Typ“.
+- **Verlassen mit ungespeicherten Änderungen:** Die Wächter des Bauteilfensters und der Einstellungen fragen im eigenen Dialog. Der Router reicht dazu jedem Wächter eine Wiederholung mit (`retry`): Nach „Verwerfen“ wird der zurückgehaltene Seitenwechsel bzw. das Schließen des Bauteilfensters wiederholt, darunterliegende Wächter (z. B. die Kiste) fragen danach selbst. Beim Schließen des Browser-Tabs bleibt die Abfrage des Browsers (`beforeunload`), die sich nicht ersetzen lässt.
+- Neue und geänderte Texte in allen fünf Sprachen.
+
 ### 2026-12-11 – Druckdialog merkt sich Einstellungen und Fachauswahl (PR `feat/druckdialog-merken`)
 
 - **Einstellungen je Etikettenart:** Der Druckdialog (Kanban-Karte, Kistenetikett, Inhaltsliste, Fachetiketten, Projektetikett) merkt sich im Browser (localStorage, Schlüssel `elager.print.v1.<art>`) die Einstellungen, die man selbst geändert hat: Drucker, Medium, Rahmen/Umriss, Kopien, Schnitt, Feldgröße, Blattgröße (nur wenn bearbeitet, bei der Inhaltsliste nur die Breite). Etikettenlänge und Ausrichtung werden je Medium gemerkt und nur für dasselbe Medium übernommen. Beim nächsten Öffnen derselben Art sind sie vorgewählt. Texte (Bauteil, Kiste, Beschriftung) werden nie gemerkt, „Merken“ ist beim Öffnen immer angehakt.

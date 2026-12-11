@@ -2,6 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
   import { t, languages } from '../lib/i18n.svelte.js';
+  import { leaveGuard } from '../lib/confirm.svelte.js';
   import { session, saveSession } from '../lib/session.svelte.js';
   import { app } from '../lib/app.svelte.js';
   import { remote } from '../lib/remote.svelte.js';
@@ -63,7 +64,7 @@
     if (!dirty) return;
     const h = (e) => { e.preventDefault(); e.returnValue = ''; };
     window.addEventListener('beforeunload', h);
-    const unguard = setLeaveGuard(() => confirm(t('ini.leave')));
+    const unguard = setLeaveGuard(leaveGuard(t('settings.leave_q')));
     return () => { window.removeEventListener('beforeunload', h); unguard(); };
   });
   let files = $state(null);

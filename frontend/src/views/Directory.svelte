@@ -10,6 +10,7 @@
   import { untrack } from 'svelte';
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { ask, askDelete } from '../lib/confirm.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { loadLookups } from '../lib/lookups.svelte.js';
   import { route, replaceHash } from '../lib/router.svelte.js';
@@ -263,7 +264,7 @@
     } catch (e) { fail(e); throw e; }
   }
   async function del() {
-    if (!confirm(t('common.confirm_delete', { name: values.bezeichnung }))) return;
+    if (!(await askDelete(values.bezeichnung))) return;
     try {
       await api.del(`/t/${table}/${editId}`); toast(t('common.deleted')); open = false; load(); if (grp) loadFamilies();
       if (kind === 'knowledge') { if (kp?.current()?.id === editId) pageOpen = false; else kp?.refresh(); }
@@ -280,8 +281,8 @@
       const dest = [to, rest].filter(Boolean).join('/');
       return dest && treeId(dest) && !inside(treeId(dest)) ? treeId(dest) : null;
     }).filter(Boolean);
-    if (!to && !confirm(tg('family_remove_confirm', { name: family }))) throw new Error('cancelled');
-    if (merges.length && !confirm(tg('family_merge_confirm', { name: family, into: merges.join(', ') }))) throw new Error('cancelled');
+    if (!to && !(await ask({ title: tg('family_remove_title'), text: tg('family_remove_confirm', { name: family }), ok: t('confirm.remove'), danger: true }))) throw new Error('cancelled');
+    if (merges.length && !(await ask({ title: tg('family_merge_title'), text: tg('family_merge_confirm', { name: family, into: merges.join(', ') }), ok: t('confirm.merge'), danger: true }))) throw new Error('cancelled');
     try {
       const r = await api.post(grp.rename, { from: family, to });
       toast(tg('family_renamed', { n: r.changed }));

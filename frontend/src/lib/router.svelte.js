@@ -23,11 +23,18 @@ let agreedFor = null;
 // one change of the address that passes without asking (see leaveAnyway)
 let release = null;
 
-function ask(list, target) {
+// retry: repeats the held back step (a guard that asks in the app's own dialog calls it
+// once the user agreed; it then counts as agreed and the guards below it are asked).
+function ask(list, target, retry) {
   if (agreedFor !== target) { agreed = new Set(); agreedFor = target; }
   for (const g of [...list].reverse()) {
     if (agreed.has(g)) continue;
-    if (!g.fn()) return false;
+    const later = () => {
+      if (agreedFor !== target) { agreed = new Set(); agreedFor = target; }
+      agreed.add(g);
+      retry?.();
+    };
+    if (!g.fn(later)) return false;
     agreed.add(g);
   }
   agreed = new Set();
@@ -35,7 +42,11 @@ function ask(list, target) {
   return true;
 }
 
-/** Registers `fn` (returns true = may leave); returns the function that removes it again. */
+/**
+ * Registers `fn(retry)` (returns true = may leave); returns the function that removes it again.
+ * A guard that asks asynchronously returns false and calls `retry()` once the user agreed
+ * (see leaveGuard in confirm.svelte.js).
+ */
 export function setLeaveGuard(fn, scope = 'page') {
   const g = { fn, scope };
   guards.push(g);
@@ -47,15 +58,15 @@ export function hasUnsaved() {
   return guards.length > 0;
 }
 
-/** True if nothing unsaved holds the user back (asks if something does). */
-export function mayLeave() {
-  return !guards.length || ask(guards, location.hash);
+/** True if nothing unsaved holds the user back (asks if something does; `then` runs once agreed later). */
+export function mayLeave(then = null) {
+  return !guards.length || ask(guards, location.hash, () => { if (mayLeave(then)) then?.(); });
 }
 
 /** True if the part window may close (asks only its own guard, not the page's below). */
-export function mayClosePopup() {
+export function mayClosePopup(then = null) {
   const list = guards.filter((g) => g.scope === 'popup');
-  return !list.length || ask(list, 'popup-close');
+  return !list.length || ask(list, 'popup-close', () => { if (mayClosePopup(then)) then?.(); });
 }
 
 /** Goes to `h` without asking any guard: the user already agreed in the app's own dialog. */
@@ -68,7 +79,8 @@ export function leaveAnyway(h) {
 window.addEventListener('hashchange', () => {
   const pass = release !== null && location.hash === release;
   release = null;
-  if (!pass && location.hash !== current && guards.length && !ask(guards, location.hash)) {
+  const target = location.hash;
+  if (!pass && target !== current && guards.length && !ask(guards, target, () => { location.hash = target; })) {
     // stay: put the old address back without another hashchange
     history.replaceState(null, '', current || location.pathname + location.search);
     return;

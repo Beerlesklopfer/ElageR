@@ -6,6 +6,7 @@
   import { untrack } from 'svelte';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { askDelete } from '../lib/confirm.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from './FormDialog.svelte';
@@ -85,7 +86,7 @@
   }
 
   async function del() {
-    if (!confirm(t('common.confirm_delete', { name: values.bezeichnung }))) return;
+    if (!(await askDelete(values.bezeichnung))) return;
     error = null;
     try {
       await api.del(`/t/adr/${id}`);
