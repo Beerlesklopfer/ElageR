@@ -30,7 +30,7 @@
     <h2 id="funktionen-titel">Funktionen</h2>
     <ul class="funktionen">
       {{- range hugo.Data.funktionen.eintrag }}
-      <li><strong>{{ .titel }}:</strong> {{ .text }}</li>
+      <li><strong>{{ .titel }}:</strong> {{ .text | markdownify }}</li>
       {{- end }}
     </ul>
   </section>
