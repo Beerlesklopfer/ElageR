@@ -192,6 +192,8 @@ export default {
   'storage.new_place': 'Nueva ubicación',
   'storage.content_label': 'Contenido (etiqueta)',
   'storage.content_label_hint': 'Descripción del contenido del compartimento, como en la etiqueta',
+  'storage.drawer_label_field': "Rótulo del cajón",
+  'storage.drawer_label_field_hint': "Se imprime en la etiqueta del cajón; se guarda en el primer lugar del cajón (EleLa: Bezeichnung)",
   'storage.box_pos_x': "Pos. X (estante)",
   'storage.box_pos_y': "Pos. Y (estante)",
   'storage.status_hint': "Código de estado EleLa (0 = liberado)",

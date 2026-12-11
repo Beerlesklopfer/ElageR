@@ -373,6 +373,9 @@
   // the drawer vanished or was blocked (box layout changed, entries moved): close its window
   $effect(() => { if (drawerOpen && (!drawer || drawer.blocked)) drawerOpen = false; });
   function openDrawer(c) { drawerNr = c.nr; drawerOpen = true; }
+  // the place whose content label names the drawer (the first one with a label, else the
+  // first place); an empty drawer has no place to carry a label
+  const labelPlace = (c) => c.items.find((e) => labels.form[e.id] && e.bezeichnung?.trim()) ?? c.items.find((e) => labels.form[e.id]) ?? null;
   const drawerTitle = (c) => `${t('storage.drawer')} ${c.nr}${c.label ? ' – ' + c.label : ''}`;
   function trailFor(c, e) {
     const boxName = box?.bezeichnung ?? '';
@@ -669,6 +672,7 @@
         <button class="btn small" type="button" onclick={discard}>{t('common.discard')}</button>
         <span class="grow"></span>
       {/if}
+      {#if labelPlace(drawer)}<input id={`${uid}-drawerlabel`} class="drawerlabel small" type="text" form={formId} bind:value={labels.form[labelPlace(drawer).id].bezeichnung} placeholder={t('storage.drawer_label_field')} aria-label={t('storage.drawer_label_field')} title={t('storage.drawer_label_field_hint')} />{/if}
       <button class="btn small primary" onclick={() => (putOpen = true)}>{t('putaway.title')}</button>
       <button class="btn small" onclick={() => printLabel('fach', drawerLabels(drawer))}>{t('print.drawer_label')}</button>
     </div>
@@ -748,6 +752,7 @@
   .edit .nummer::-webkit-inner-spin-button, .edit .nummer::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
   .lbl { display: block; width: 100%; max-width: 28ch; margin-top: 2px; color: var(--ink-3); font-size: 0.86rem; }
   .drawerbar .grow { flex: 1; }
+  .drawerlabel { flex: 0 1 24ch; min-width: 12ch; }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
   /* The compartment tray: a sorting box seen from above. */

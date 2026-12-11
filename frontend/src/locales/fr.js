@@ -192,6 +192,8 @@ export default {
   'storage.new_place': 'Nouvel emplacement',
   'storage.content_label': 'Contenu (étiquette)',
   'storage.content_label_hint': 'Désignation du contenu du compartiment, comme sur l’étiquette',
+  'storage.drawer_label_field': "Libellé du tiroir",
+  'storage.drawer_label_field_hint': "Imprimé sur l’étiquette du tiroir ; enregistré sur le premier emplacement du tiroir (EleLa : Bezeichnung)",
   'storage.box_pos_x': "Pos. X (étagère)",
   'storage.box_pos_y': "Pos. Y (étagère)",
   'storage.status_hint': "Code d’état EleLa (0 = libéré)",

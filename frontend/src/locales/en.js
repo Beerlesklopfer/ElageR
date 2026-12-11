@@ -192,6 +192,8 @@ export default {
   'storage.new_place': 'New storage place',
   'storage.content_label': 'Content (label)',
   'storage.content_label_hint': 'Content description of the compartment as on its label (EleLa: Bezeichnung)',
+  'storage.drawer_label_field': "Drawer label",
+  'storage.drawer_label_field_hint': "Printed on the drawer label; stored on the drawer's first place (EleLa: Bezeichnung)",
   'storage.box_pos_x': "Pos. X (shelf)",
   'storage.box_pos_y': "Pos. Y (shelf)",
   'storage.status_hint': "EleLa status code (0 = released)",

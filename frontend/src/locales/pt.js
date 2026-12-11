@@ -192,6 +192,8 @@ export default {
   'storage.new_place': 'Nova localização',
   'storage.content_label': 'Conteúdo (etiqueta)',
   'storage.content_label_hint': 'Descrição do conteúdo do compartimento, como na etiqueta',
+  'storage.drawer_label_field': "Rótulo da gaveta",
+  'storage.drawer_label_field_hint': "Impresso na etiqueta da gaveta; guardado no primeiro local da gaveta (EleLa: Bezeichnung)",
   'storage.box_pos_x': "Pos. X (prateleira)",
   'storage.box_pos_y': "Pos. Y (prateleira)",
   'storage.status_hint': "Código de estado EleLa (0 = liberado)",

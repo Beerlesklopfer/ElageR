@@ -192,6 +192,8 @@ export default {
   'storage.new_place': 'Lagerplatz anlegen',
   'storage.content_label': 'Inhalt (Etikett)',
   'storage.content_label_hint': 'Inhaltsbezeichnung des Fachs, wie auf dem Etikett (EleLa: Bezeichnung)',
+  'storage.drawer_label_field': "Fachbeschriftung",
+  'storage.drawer_label_field_hint': "Steht auf dem Fachetikett; wird am ersten Lagerplatz des Fachs gespeichert (EleLa: Bezeichnung)",
   'storage.box_pos_x': "Pos. X (Regal)",
   'storage.box_pos_y': "Pos. Y (Regal)",
   'storage.status_hint': "EleLa-Statuscode (0 = Freigabe)",
