@@ -52,7 +52,9 @@
           lid: box?.deckel_breite > 0 && box?.deckel_hoehe > 0 ? [box.deckel_breite, box.deckel_hoehe] : null,
         }
       : printKind === 'fach' && sorter
-        ? { cells: fachCells(sorter.cells), selected: printDrawers }
+        // without a given choice only drawers with content or a label are ticked: empty ones
+        // stay in the list (to be ticked by hand) but are not printed blank by default
+        ? { cells: fachCells(sorter.cells), selected: printDrawers ?? fachCells(sorter.cells).filter((c) => String(c.text ?? '').trim()).map((c) => c.nr) }
         // the QR code EL-K<box> opens the box when scanned (global search)
         : { title: box?.bezeichnung ?? '', subtitle: '', code: sel > 0 ? `EL-K${sel}` : '' },
   );

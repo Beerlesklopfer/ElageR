@@ -7,7 +7,10 @@
   import { t } from '../lib/i18n.svelte.js';
 
   // toServer: stored value → path to open the chooser at; fromServer: chosen path → stored value (both may be async)
+  // placeholder: a default path (also where the chooser starts); label: a name shown in the
+  // empty field and read by screen readers instead (not a path). inputClass/buttonClass: styling
   let { value = $bindable(), mode = 'dir', ext = '', multi = false, disabled = false, placeholder = '', id,
+    label: fieldLabel = '', inputClass = '', buttonClass = 'btn small',
     toServer = (v) => v, fromServer = (p) => p } = $props();
 
   let open = $state(false);
@@ -55,8 +58,8 @@
   </div>
 {:else}
   <div class="row">
-    <input {id} type="text" class="mono grow" bind:value {disabled} {placeholder} spellcheck="false" />
-    <button type="button" class="btn small" {disabled} onclick={() => openPicker(-1)} title={label} aria-label={label}>…</button>
+    <input {id} type="text" class="mono grow {inputClass}" bind:value {disabled} placeholder={placeholder || fieldLabel} aria-label={fieldLabel || null} spellcheck="false" />
+    <button type="button" class={buttonClass} {disabled} onclick={() => openPicker(-1)} title={label} aria-label={label}>…</button>
   </div>
 {/if}
 

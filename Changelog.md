@@ -4,6 +4,19 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Fehler aus der Browser-Prüfung, Teil 1 (PR `fix/audit-teil1`)
+
+- **Einbuchen mit Variantenwahl:** „Einbuchen“ im Kopf des Bauteil-Fensters buchte immer auf die erste Variante, ohne sie zu zeigen. Der Buchungsdialog hat jetzt eine Variantenauswahl, sobald das Bauteil mehr als eine Variante hat; ohne Wahl wird nicht gebucht („Bitte zuerst die Variante wählen …“). Mit nur einer Variante ist sie vorgewählt und wird genannt. „Einbuchen“ in einer Variantenzeile wählt diese Variante vor, sie lässt sich im Dialog noch ändern.
+- **Lagerplatz vorgewählt:** Beim Einbuchen einer Variante steht nicht mehr „Ohne Kiste“ vor, sondern ihr vorhandener Lagerplatz (bei mehreren der mit dem größten Bestand). Die Auswahl „Lagerplatz“ nennt je Platz Kiste, Fach und Bestand und bucht direkt auf diesen Eintrag; darunter stehen „Ohne Kiste“ und die Kisten für einen neuen Platz.
+- **Ungültige Menge:** Eine Eingabe wie „abc“ oder 0 blockierte das Buchen still. Der Dialog zeigt jetzt eine Fehlermeldung; auch Fehler des Servers stehen im Dialog.
+- **Bauteil-Fenster, Reiter Lager:** Die Schaltflächen einer Zeile verrutschen nicht mehr. „Entfernen“ steht immer da wie im Lager (PR #75) und ist bei Bestand oder Reservierung gesperrt, mit dem Hinweis „Nur leere Lagerplätze lassen sich entfernen …“.
+- **Tabellenzellen mit Bild:** `td.withpic` war `display: flex` und damit keine Tabellenzelle mehr: Die Trennlinie saß mitten in der Zeile, die gelbe Markierung „unter Mindestbestand“ füllte die Zeile nicht. Die Zelle bleibt jetzt Tabellenzelle, Bild und Text liegen in einem inneren Flex-Block (Bauteil-Fenster, Bestellungen, Projekte; Lager und Adressen hatten das schon).
+- **Fachetiketten:** Der Dialog wählt nur noch Fächer mit Inhalt oder Etikett vor, statt alle (auch leere) Fächer; leere bleiben in der Liste und lassen sich von Hand ankreuzen.
+- **Offener Bestellwert:** zählt nur noch nicht eingegangene Positionen (Offen, Bestellt, Später) und bei einer Teillieferung den noch fehlenden Rest. Gelieferte, eingelagerte und stornierte Positionen zählen nicht mehr mit.
+- **Kopf des Bauteil-Fensters:** Beschreibung und Datenblatt sehen aus wie Name und Info: ohne Rahmen, beim Überfahren ein Rahmen, beim Bearbeiten ein Kupferrahmen, kein weißer Hintergrund mehr. Die Bezeichnungen „Beschreibung“ und „Datenblatt“ stehen als Platzhalter im Feld (für Bildschirmleser als `aria-label`). Die Beschreibung wächst mit dem Text, leer ist sie eine Zeile. Der Knopf „…“ zur Dateiwahl bleibt unauffällig rechts. Im Namensfeld ist die Rechtschreibprüfung aus, Enter speichert.
+- **Keine leere neue Variante:** „Neue Variante“ speichert nicht mehr ohne Bezeichnung und Artikelnummer; der Dialog sagt, was fehlt.
+- Neue Texte in den fünf Sprachen.
+
 ### 2026-12-11 – Direkt bearbeiten: Kiste und Fach-Inhalt im Lager, Varianten und Lieferanten im Bauteil-Fenster (PR `feat/kiste-inline`)
 
 - **Kistenkopf wie im Bauteil-Fenster:** Name (groß), Lagerort, Nummer, Info und Notiz der gewählten Kiste lassen sich direkt im Kopf ändern: Text, beim Überfahren ein Rahmen, beim Bearbeiten ein Kupferrahmen. Sobald etwas geändert ist, erscheinen „Speichern“ und „Verwerfen“; Enter speichert. Gespeichert werden nur die geänderten Felder über `PUT /api/t/kiste/{id}` (wie der Dialog „Bearbeiten“). Größe, Raster und Kistenvorlage bleiben im Dialog.

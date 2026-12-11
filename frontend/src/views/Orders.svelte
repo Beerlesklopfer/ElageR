@@ -65,7 +65,19 @@
       })
       .sort((a, b) => (a.last ? 1 : 0) - (b.last ? 1 : 0) || String(b.last ?? '').localeCompare(String(a.last ?? '')) || a.name.localeCompare(b.name) || a.nr.localeCompare(b.nr));
   });
-  const sumAll = $derived(orders.reduce((s, g) => s + g.sum, 0));
+  // open order value: only lines not received yet (open, ordered, later) and the missing
+  // rest of a partial delivery; delivered, stored and cancelled lines are left out
+  const openValue = (o) => {
+    const st = o.status ?? 0;
+    const v = total(o) ?? 0;
+    if (st === 0 || st === 1 || st === 4) return v;
+    if (st === 5) {
+      const ordered = o.menge ?? 0;
+      return ordered > 0 ? v * Math.max(ordered - (o.lager_mengevpesum ?? 0), 0) / ordered : 0;
+    }
+    return 0;
+  };
+  const sumAll = $derived(rows.reduce((s, o) => s + openValue(o), 0));
   // expanded orders; while filtering every hit is shown expanded (and can't be folded)
   let expanded = $state({});
   const filtering = $derived(!!shownQ.trim());
@@ -170,11 +182,11 @@
                     {#each g.list as o (o.id)}
                       {@const s = sup(o)}
                       <tr>
-                        <td class="withpic"><Photo id={pic(o)} alt={o.bauteil ?? o.bezeichnung} /><div>
+                        <td><div class="withpic"><Photo id={pic(o)} alt={o.bauteil ?? o.bezeichnung} /><div>
                           {#if o.bauteil_id}<a href={`#/parts/${o.bauteil_id}`} onclick={partClick(o.bauteil_id, load)}><strong>{o.bauteil ?? o.bezeichnung}</strong></a>{:else}<strong>{o.bezeichnung}</strong>{/if}
                           <span class="muted">{o.variante ?? ''} {o.gehause ?? ''}</span>
                           {#if o.projekt}<div class="small muted">{t('projects.title')}: {o.projekt}</div>{/if}
-                        </div></td>
+                        </div></div></td>
                         <td class="mono">{s.nr ?? ''}</td>
                         <td class="num mono">{qty(o.menge)}{#if o.lager_mengevpesum > 0}<div class="small muted">{t('orders.received')}: {qty(o.lager_mengevpesum)}</div>{/if}</td>
                         <td class="num mono">{qty(s.vpe)}</td>

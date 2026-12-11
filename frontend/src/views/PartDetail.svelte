@@ -48,6 +48,7 @@
   let varOpen = $state(false);
   let varValues = $state({});
   let varId = $state(null);
+  let varError = $state(null);
   let supOpen = $state(false);
   let supValues = $state({});
   let supId = $state(null);
@@ -147,6 +148,21 @@
       toast(t('common.saved'));
     } catch (err) { fail(err); } finally { saving = false; refresh(); }
   }
+  // Enter in the name saves the part like the other header fields (the name must not be empty)
+  function enterSaves(e) {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    if (!e.currentTarget.reportValidity()) return;
+    savePart();
+  }
+  // the description grows with its text (one line when empty); field-sizing where supported
+  let descEl = $state();
+  $effect(() => {
+    form.beschreibung;
+    if (!descEl || CSS.supports?.('field-sizing', 'content')) return;
+    descEl.style.height = 'auto';
+    descEl.style.height = `${descEl.scrollHeight + 2}px`;
+  });
   const discard = () => { form = { ...base }; varEdits.discard(); supEdits.discard(); };
   // a changed variant (e.g. its package) changes its CAD data too
   const refresh = () => { load(); onchange?.(); if (cadFor !== null) loadCad(); };
@@ -230,10 +246,16 @@
     try { await api.del(`/parts/${id}`); toast(t('common.deleted')); discard(); onchange?.(); if (onclose) onclose(); else go('parts'); } catch (e) { fail(e); }
   }
 
-  function newVariant() { varId = null; varValues = { status: 0, smd: 0 }; varOpen = true; }
+  function newVariant() { varId = null; varError = null; varValues = { status: 0, smd: 0 }; varOpen = true; }
   // the dialog shows the row's unsaved inline edits and saves them with its own changes
-  function editVariant(v) { varId = v.id; varValues = { ...v, ...varEdits.rowChanges(v.id) }; varOpen = true; }
+  function editVariant(v) { varId = v.id; varError = null; varValues = { ...v, ...varEdits.rowChanges(v.id) }; varOpen = true; }
   async function saveVariant(v) {
+    varError = null;
+    // a new variant needs at least a name or an article number (else it saves as an empty row)
+    if (!varId && !String(v.bezeichnung ?? '').trim() && !String(v.artikelnr ?? '').trim()) {
+      varError = t('variant.empty');
+      throw new Error(varError);
+    }
     try {
       if (varId) {
         const body = { ...varEdits.rowChanges(varId), ...v };
@@ -311,7 +333,10 @@
     else go('parts', to);
   }
 
+  // only an empty place can be removed (as in the storage view); the button stays in place
+  const removable = (e) => Math.abs(e.menge ?? 0) < 1e-9 && Math.abs(e.mengeres ?? 0) < 1e-9;
   async function deleteEntry(e) {
+    if (!removable(e)) return;
     const name = [e.kiste ?? t('storage.without_box'), e.lagernr ? `${t('storage.compartment')} ${e.lagernr}` : '', e.variante ?? ''].filter(Boolean).join(' · ');
     if (!confirm(t('common.confirm_delete', { name }))) return;
     try { await api.del(`/stock/${e.id}`); toast(t('common.deleted')); refresh(); } catch (err) { fail(err); }
@@ -350,15 +375,11 @@
         <select class="typ" bind:value={form.tree_typ_id} aria-label={t('parts.type')} title={d.typ_pfad}>
           {#each lookups.types as o}<option value={o.value}>{o.label}</option>{/each}
         </select>
-        <input class="name" type="text" bind:value={form.bezeichnung} required aria-label={t('common.name')} placeholder={t('common.name')} />
+        <input class="name" type="text" bind:value={form.bezeichnung} required spellcheck="false" aria-label={t('common.name')} placeholder={t('common.name')} onkeydown={enterSaves} />
         <input class="info" type="text" bind:value={form.info} aria-label={t('common.info')} placeholder={t('common.info')} />
-        <label class="field descfield">
-          <span class="muted small">{t('common.description')}</span>
-          <textarea class="desc" rows="3" bind:value={form.beschreibung}></textarea>
-        </label>
+        <textarea class="desc" rows="1" bind:this={descEl} bind:value={form.beschreibung} aria-label={t('common.description')} placeholder={t('common.description')}></textarea>
         <div class="row ds">
-          <span class="muted small">{t('common.datasheet')}</span>
-          <div class="grow"><PathField mode="file" bind:value={form.handbuch} placeholder="" toServer={localPath} fromServer={storedPath} /></div>
+          <div class="grow"><PathField mode="file" bind:value={form.handbuch} placeholder="" label={t('common.datasheet')} buttonClass="btn small quiet" toServer={localPath} fromServer={storedPath} /></div>
           {#if app.info?.upload_enabled}
             <label class="btn small upload" class:busy={uploading} title={t('upload.hint')}>
               <span aria-live="polite">{uploading ? t('upload.busy') : t('upload.button')}</span>
@@ -379,7 +400,7 @@
       </div>
     {/if}
     <div class="row actions">
-      <button class="btn primary" onclick={() => stock('in', null, d.varianten[0] ?? null)} disabled={!d.varianten.length}>{t('storage.book_in')}</button>
+      <button class="btn primary" onclick={() => stock('in')} disabled={!d.varianten.length}>{t('storage.book_in')}</button>
       {#if dirty}
         <button class="btn primary" type="submit" form={`${uid}-form`} disabled={saving || !form.bezeichnung}>{t('common.save')}</button>
         <button class="btn" type="button" onclick={discard}>{t('common.discard')}</button>
@@ -406,7 +427,7 @@
               {#each d.varianten as v (v.id)}
                 {@const vf = varEdits.form[v.id]}
                 <tr>
-                  <td class="withpic">
+                  <td><div class="withpic">
                     <Photo id={[v.foto_id, v.gehause_foto_id]} alt={v.bezeichnung || v.gehause} />
                     {#if vf}
                     <div class="rowedit">
@@ -423,7 +444,7 @@
                       <input id={`${uid}-v${v.id}-note`} class="ie small muted" type="text" form={`${uid}-form`} bind:value={vf.bemerkung} aria-label={`${t('common.note')} – ${vlabel(v)}`} placeholder={t('common.note')} />
                     </div>
                     {/if}
-                  </td>
+                  </div></td>
                   <td>{#if vf}<select id={`${uid}-v${v.id}-maker`} class="ie" form={`${uid}-form`} bind:value={vf.adr_id} aria-label={`${t('variant.manufacturer')} – ${vlabel(v)}`}>
                     <option value={null}>—</option>
                     {#if vf.adr_id != null && !manufacturers.some((o) => o.value === vf.adr_id)}<option value={vf.adr_id}>{v.hersteller ?? `#${vf.adr_id}`}</option>{/if}
@@ -478,7 +499,7 @@
                   <td>{#if e.kiste_id}<a href={`#/storage/${e.kiste_id}`}>{e.kiste}</a>{:else}<span class="muted">{t('storage.without_box')}</span>{/if}
                     {#if e.lagerort}<div class="muted small">{e.lagerort}</div>{/if}</td>
                   <td class="mono">{e.lagernr ?? ''}</td>
-                  <td class="withpic"><Photo id={[e.variante_foto_id, e.gehause_foto_id]} alt={e.variante || e.gehause} /><span>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span></span></td>
+                  <td><div class="withpic"><Photo id={[e.variante_foto_id, e.gehause_foto_id]} alt={e.variante || e.gehause} /><span>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span></span></div></td>
                   <td class="num mono big">{qty(e.menge)}</td>
                   <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
                   <td class="num rowbtns">
@@ -487,7 +508,7 @@
                     <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
                     <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
                     <button class="btn small quiet" onclick={() => editEntry(e)} aria-label={t('storage.entry_settings')}>⋯</button>
-                    {#if !e.menge && !e.mengeres}<button class="btn small quiet danger" onclick={() => deleteEntry(e)} aria-label={t('storage.delete_place')} title={t('storage.delete_place')}>✕</button>{/if}
+                    <button class="btn small quiet danger" onclick={() => deleteEntry(e)} disabled={!removable(e)} title={removable(e) ? t('storage.remove_place_hint') : t('storage.remove_place_blocked')}>{t('storage.remove_place')}</button>
                   </td>
                 </tr>
               {/each}
@@ -585,12 +606,12 @@
   </article>
 
   {#if kanbanFor}<LabelPrint bind:open={kanbanOpen} kind="kanban" owner={{ tabelle: 'bauteilvariante', id: kanbanFor }} defaults={kanbanDefaults} />{/if}
-  <FormDialog bind:open={varOpen} title={varId ? t('common.edit') : t('part.new_variant')} fields={variantFields} values={varValues} onsave={saveVariant} extra={varId && varOpen ? varPics : null} />
+  <FormDialog bind:open={varOpen} title={varId ? t('common.edit') : t('part.new_variant')} fields={variantFields} values={varValues} onsave={saveVariant} error={varError} extra={varId && varOpen ? varPics : null} />
   {#snippet varPics()}<PhotoManager kind="variant" id={varId} label={t('photos.title')} onchange={refresh} />{/snippet}
   <FormDialog bind:open={supOpen} title={supId ? t('common.edit') : t('supplier.new')} fields={supplierFields} values={supValues} onsave={saveSupplier} />
   <FormDialog bind:open={placeOpen} title={t('storage.new_place')} fields={placeFields} values={placeValues} onsave={savePlace} error={placeError} />
   <FormDialog bind:open={entryOpen} title={t('storage.entry_settings')} fields={entryFields} values={entryValues} onsave={saveEntry} />
-  <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} variant={stockVariant} boxes={lookups.boxes} ondone={refresh} />
+  <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} variant={stockVariant} variants={d.varianten} places={d.lager} boxes={lookups.boxes} ondone={refresh} />
   <PartMove bind:open={moveOpen} source={moveSource} onmoved={moved} />
 {:else}
   <p class="empty">{t('common.loading')}</p>
@@ -612,9 +633,12 @@
   .edit .typ { justify-self: start; font-size: 0.86rem; color: var(--ink-3); }
   .edit .name { font-size: 1.6rem; font-weight: 700; }
   .edit .info { font-weight: 700; color: var(--ink-2); }
-  .descfield { display: grid; gap: 2px; margin-top: var(--s2); }
-  .edit .descfield textarea { margin-left: 0; border-color: var(--line-2); background: var(--silk); color: var(--ink); resize: vertical; field-sizing: content; min-height: 4.5em; }
+  .edit .desc { resize: none; field-sizing: content; min-height: calc(1lh + 6px); overflow: hidden; color: var(--ink); }
   .ds { gap: var(--s2); }
+  /* the datasheet path field (PathField) looks like the other header fields: no box until hover */
+  .ds :global(input[type=text]) { border: 1px solid transparent; background: transparent; box-shadow: none; border-radius: var(--r-s); padding: 2px var(--s2); margin-left: calc(-1 * var(--s2)); font: inherit; color: inherit; height: auto; }
+  .ds :global(input[type=text]:hover) { border-color: var(--line-2); background: var(--silk); }
+  .ds :global(input[type=text]:focus) { border-color: var(--copper); background: #fff; outline: none; }
   .rowedit { display: grid; gap: 1px; min-width: 0; }
   .rowedit .vname { gap: var(--s2); flex-wrap: wrap; }
   .rowedit .strong { font-weight: 700; }
