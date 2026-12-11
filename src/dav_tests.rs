@@ -188,13 +188,14 @@ fn destination_read_like_dav_server() {
     // backslashes, dot segments and encoded dots: the url crate normalises them away
     for d in [
         r"http://h/dav/proj/x\..\..\anders/a.txt",
+        "http://h/dav/proj/%2E%2e/%2e%2e/anders/a.txt",
+        "http://h/dav/proj/./a.txt",
         "http://h/dav/proj/%2e%2e/anders/a.txt",
         "http://h/dav/proj/x/../../anders/a.txt",
         "/dav/proj/../anders/a.txt",
         "/dav/proj/.git/a",
     ] {
-        let ds = destination_segments(d);
-        assert!(ds.as_ref().is_none_or(|ds| ds.first().map(String::as_str) != Some("proj")), "{d}: {ds:?}");
+        assert_eq!(destination_segments(d), None, "{d}");
     }
 }
 
@@ -514,4 +515,73 @@ async fn listing_and_delete_with_hidden_entries() {
     let r = call(addr, "COPY", "/dav/proj/leer/", &[("destination", "/dav/proj/mac/".into())], b"").await;
     assert_eq!(r.status, 409, "{}", r.text());
     assert!(f.root.join("mac/teil.txt").exists());
+}
+
+/// A symlink in a read-only folder that leads into a writable one: the link itself
+/// is the entry that would change, so it is neither deleted, replaced nor moved.
+#[cfg(unix)]
+#[tokio::test]
+async fn symlink_in_readonly_folder_stays() {
+    let f = fixture().await;
+    std::fs::create_dir_all(f.root.join("geraete")).unwrap();
+    std::os::unix::fs::symlink(f.root.join("board"), f.root.join("geraete/Projekt")).unwrap();
+    std::os::unix::fs::symlink(f.root.join("board/plan.txt"), f.root.join("geraete/plan.txt")).unwrap();
+    let (fa, _) = crate::files::FileAccess::new(std::slice::from_ref(&f.root), &[]).unwrap().with_dav_writable(&[f.root.join("board")]);
+    let addr = serve(state(f.db.clone(), fa, true)).await;
+    for (m, p, d) in [
+        ("DELETE", "/dav/proj/geraete/Projekt", None),
+        ("DELETE", "/dav/proj/geraete/plan.txt", None),
+        ("PUT", "/dav/proj/geraete/plan.txt", None),
+        ("MOVE", "/dav/proj/geraete/plan.txt", Some("/dav/proj/board/weg.txt")),
+        ("MOVE", "/dav/proj/geraete/Projekt", Some("/dav/proj/board/weg")),
+    ] {
+        let mut h = vec![];
+        if let Some(d) = d {
+            h.push(("destination", d.to_string()));
+        }
+        let r = call(addr, m, p, &h, b"neu").await;
+        assert_eq!(r.status, 403, "{m} {p}: {}", r.text());
+    }
+    assert_eq!(std::fs::read_link(f.root.join("geraete/Projekt")).unwrap(), f.root.join("board"));
+    assert_eq!(std::fs::read_link(f.root.join("geraete/plan.txt")).unwrap(), f.root.join("board/plan.txt"));
+    assert_eq!(std::fs::read(f.root.join("board/plan.txt")).unwrap(), b"x");
+    // no temporary file left in the read-only folder
+    let names: Vec<String> = std::fs::read_dir(f.root.join("geraete")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    // through the linked folder the writable folder itself is reached: allowed
+    assert_eq!(call(addr, "PUT", "/dav/proj/geraete/Projekt/neu.txt", &[], b"x").await.status, 201);
+    assert!(f.root.join("board/neu.txt").exists());
+}
+
+/// DELETE refuses a folder holding an entry DAV hides (here a symlink leading
+/// outside) before removing anything; the listing leaves that entry out.
+#[cfg(unix)]
+#[tokio::test]
+async fn delete_refuses_folder_with_link_outside() {
+    let f = fixture().await;
+    std::fs::create_dir_all(f.root.join("mix")).unwrap();
+    std::fs::write(f.root.join("mix/keep.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(&f.outside, f.root.join("mix/raus")).unwrap();
+    let addr = serve(state(f.db.clone(), f.files.clone(), true)).await;
+    let r = call(addr, "PROPFIND", "/dav/proj/mix/", &[("depth", "1".into())], b"").await;
+    assert!(r.text().contains("keep.txt") && !r.text().contains("raus"), "{}", r.text());
+    let r = call(addr, "DELETE", "/dav/proj/mix/", &[], b"").await;
+    assert_eq!(r.status, 409, "{}", r.text());
+    assert!(f.root.join("mix/keep.txt").exists() && f.outside.join("secret.txt").exists());
+}
+
+/// A network server: a foreign Origin cannot write even with valid Basic credentials.
+#[tokio::test]
+async fn foreign_origin_with_basic_refused() {
+    let f = fixture().await;
+    add_user(&f.db, "Root", "admin").await;
+    add_user(&f.db, "Anna", "entwickler").await;
+    let addr = serve(state(f.db.clone(), f.files.clone(), false)).await;
+    let evil = ("origin", "https://evil.example".to_string());
+    let r = call(addr, "PUT", "/dav/proj/fremd.txt", &[basic("Anna"), evil.clone()], b"x").await;
+    assert_eq!(r.status, 403, "{}", r.text());
+    assert!(!f.root.join("fremd.txt").exists());
+    // a foreign page does not read either (as for /api); without Origin the user writes
+    assert_eq!(call(addr, "GET", "/dav/proj/a.txt", &[basic("Anna"), evil], b"").await.status, 403);
+    assert_eq!(call(addr, "PUT", "/dav/proj/fremd.txt", &[basic("Anna")], b"x").await.status, 201);
 }

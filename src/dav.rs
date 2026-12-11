@@ -195,19 +195,59 @@ fn locate(fa: &crate::files::FileAccess, root: &Path, rel: &Path, op: Op) -> FsR
 /// (removing: strictly below it).
 fn confine(fa: &crate::files::FileAccess, root: &Path, rel: &Path, op: Op) -> FsResult<PathBuf> {
     let (full, real) = locate(fa, root, rel, op)?;
-    match op {
-        Op::Read => {}
-        Op::Write if !writable(fa, &real) => return Err(FsError::Forbidden),
-        Op::Remove if !writable(fa, &real) || fa.dav_writable.contains(&real) => return Err(FsError::Forbidden),
-        _ => {}
+    if op == Op::Read {
+        return Ok(full);
+    }
+    // the directory entry that changes (a symlink is deleted, replaced or moved
+    // itself, and PUT puts its temporary file next to it) and what it leads to
+    let entry = match (full.parent(), full.file_name()) {
+        (Some(parent), Some(name)) if full != root => real_of(parent).ok_or(FsError::Forbidden)?.join(name),
+        _ => real.clone(),
+    };
+    for p in [&entry, &real] {
+        if !writable(fa, p) || (op == Op::Remove && fa.dav_writable.contains(p)) {
+            return Err(FsError::Forbidden);
+        }
     }
     Ok(full)
 }
 
+/// Real location of `p`: canonical path of its nearest existing ancestor (itself if
+/// it exists) with the missing rest appended.
+fn real_of(p: &Path) -> Option<PathBuf> {
+    let mut a = Some(p);
+    while let Some(x) = a {
+        if std::fs::symlink_metadata(x).is_ok() {
+            let c = std::fs::canonicalize(x).ok()?;
+            return Some(c.join(p.strip_prefix(x).ok()?));
+        }
+        a = x.parent();
+    }
+    None
+}
+
+/// An entry of a folder that DAV does not show: a name it does not reach, or a real
+/// location (symlinks resolved) outside the root, below a hidden entry or not
+/// served ([`crate::files::FileAccess::allowed`]: on Windows hidden and system
+/// entries, AppData). Listings leave these out; recursive removal refuses folders
+/// holding them, since it could not remove them.
+fn entry_hidden(fa: &crate::files::FileAccess, root: &Path, path: &Path) -> bool {
+    if path.file_name().is_none_or(|n| bad_segment(&n.to_string_lossy())) {
+        return true;
+    }
+    match std::fs::canonicalize(path) {
+        Ok(real) => {
+            !real.strip_prefix(root).is_ok_and(|rest| !rest.components().any(|c| bad_segment(&c.as_os_str().to_string_lossy()))) || !fa.allowed(&real)
+        }
+        // dangling symlink or unreadable
+        Err(_) => true,
+    }
+}
+
 /// What a folder below `dir` (or `dir` itself) holds: a git repository (a project
-/// with released revisions), any entry DAV does not show. Symlinks are not
-/// followed; a tree too large to look through counts as holding both.
-fn scan(dir: &Path) -> (bool, bool) {
+/// with released revisions), any entry DAV does not show ([`entry_hidden`]).
+/// Symlinks are not followed; a tree too large to look through counts as holding both.
+fn scan(fa: &crate::files::FileAccess, root: &Path, dir: &Path) -> (bool, bool) {
     let (mut repo, mut hidden_entry) = (false, false);
     let mut stack = vec![dir.to_path_buf()];
     let mut seen = 0usize;
@@ -226,7 +266,7 @@ fn scan(dir: &Path) -> (bool, bool) {
             if name == ".git" {
                 repo = true;
             }
-            if bad_segment(&name.to_string_lossy()) {
+            if entry_hidden(fa, root, &e.path()) {
                 hidden_entry = true;
             }
             if repo && hidden_entry {
@@ -275,7 +315,7 @@ fn refuse_recursive(fa: &crate::files::FileAccess, root: &Path, rel: &[String], 
     if !m.is_dir() {
         return None;
     }
-    let (repo, hidden_entry) = scan(&full);
+    let (repo, hidden_entry) = scan(fa, root, &full);
     if repo {
         return Some((
             StatusCode::FORBIDDEN,
@@ -312,17 +352,6 @@ impl GuardedFs {
     }
 }
 
-/// A listed symlink whose target is not reachable over DAV (outside the root,
-/// hidden, not served): left out of the listing.
-fn link_hidden(fa: &crate::files::FileAccess, root: &Path, link: &Path) -> bool {
-    match std::fs::canonicalize(link) {
-        Ok(real) => {
-            !real.strip_prefix(root).is_ok_and(|rest| !rest.components().any(|c| bad_segment(&c.as_os_str().to_string_lossy()))) || !fa.allowed(&real)
-        }
-        Err(_) => true,
-    }
-}
-
 impl DavFileSystem for GuardedFs {
     fn open<'a>(&'a self, path: &'a DavPath, options: OpenOptions) -> FsFuture<'a, Box<dyn DavFile>> {
         Box::pin(async move {
@@ -352,12 +381,9 @@ impl DavFileSystem for GuardedFs {
                     if bad_segment(&name) {
                         return None;
                     }
-                    // a symlink shows its target's metadata: only when that is reachable too
-                    let link = dir.join(&name);
-                    if tokio::task::spawn_blocking(move || std::fs::symlink_metadata(&link).map_or(true, |m| m.is_symlink()) && link_hidden(&fa, &root, &link))
-                        .await
-                        .unwrap_or(true)
-                    {
+                    // also symlinks leading outside (their target's metadata would show)
+                    let path = dir.join(&name);
+                    if tokio::task::spawn_blocking(move || entry_hidden(&fa, &root, &path)).await.unwrap_or(true) {
                         return None;
                     }
                     Some(Ok(e))
@@ -407,7 +433,8 @@ impl DavFileSystem for GuardedFs {
             let src = self.check(from, Op::Remove).await?;
             self.check(to, Op::Remove).await?;
             // a project folder with its repository (released revisions) stays where it is
-            if tokio::task::spawn_blocking(move || src.is_dir() && scan(&src).0).await.unwrap_or(true) {
+            let (fa, root) = (self.fa.clone(), self.root.clone());
+            if tokio::task::spawn_blocking(move || src.is_dir() && scan(&fa, &root, &src).0).await.unwrap_or(true) {
                 return Err(FsError::Forbidden);
             }
             DavFileSystem::rename(&self.inner, from, to).await
@@ -691,6 +718,10 @@ fn segments(path: &str) -> Option<Vec<String>> {
 /// normalised form has a segment DAV does not reach, or the two differ.
 fn destination_segments(v: &str) -> Option<Vec<String>> {
     let v = v.trim();
+    // dot segments the URL parser would resolve away (also `\` and `%2e`) count as given
+    if v.split(['/', '\\']).any(|seg| percent_decode_str(seg).decode_utf8_lossy().starts_with('.')) {
+        return None;
+    }
     let p = if v.starts_with('/') { v.to_string() } else { v.parse::<url::Url>().ok()?.path().to_string() };
     let raw = segments(&p)?;
     let norm = DavPath::new(&p).ok()?;
