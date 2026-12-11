@@ -213,6 +213,7 @@ export default {
   'storage.remove_place_title': "Leeren Lagerplatz entfernen",
   'storage.remove_place_q': "Den leeren Lagerplatz {name} entfernen? Die Buchungen im Journal bleiben erhalten.",
   'storage.remove_place_hint': "Leeren Lagerplatz entfernen",
+  'storage.remove_place_blocked': "Nur leere Lagerplätze lassen sich entfernen: erst ausbuchen oder umlagern",
   'aichat.title': "KI-Chat",
   'aichat.endpoint': "KI",
   'aichat.reset': "Neues Gespräch",

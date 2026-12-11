@@ -213,6 +213,7 @@ export default {
   'storage.remove_place_title': "Quitar ubicación vacía",
   'storage.remove_place_q': "¿Quitar la ubicación vacía {name}? Los movimientos del diario se conservan.",
   'storage.remove_place_hint': "Quitar ubicación vacía",
+  'storage.remove_place_blocked': "Solo se pueden quitar ubicaciones vacías: primero dar de baja o trasladar",
   'aichat.title': "Chat IA",
   'aichat.endpoint': "IA",
   'aichat.reset': "Nueva conversación",
