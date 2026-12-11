@@ -17,7 +17,8 @@
   /**
    * kind: 'kiste' | 'inhalt' | 'fach' | 'projekt' | 'kanban'; owner: { tabelle, id };
    * defaults: the texts; for 'inhalt' cols, rows, cells; for 'fach' cells
-   * [{ nr, text }] and selected (the drawer numbers to print, null = all);
+   * [{ nr, text }], selected (the drawer numbers to print, null = all) and hint (a note shown
+   * above the drawer list);
    * for 'kanban' title, rows [[label, value, short label]], note and code
    */
   let { open = $bindable(false), kind = 'kiste', owner, defaults = {} } = $props();
@@ -385,6 +386,7 @@
           <label>{t('print.field_height')}<input type="number" min="5" max="300" step="0.5" bind:value={fh} /></label>
         </div>
         {#if geo && !pt && !geo.length && !sheet && series}<label class="row"><input type="checkbox" bind:checked={turn} /> {t('print.turn')}</label>{/if}
+        {#if defaults.hint}<p class="muted small" role="status">{defaults.hint}</p>{/if}
         <div class="drawers">
           <div class="dhead small">
             <span>{t('print.drawers', { n: picked.length, of: (v.cells ?? []).length })}</span>

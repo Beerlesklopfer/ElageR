@@ -4,6 +4,29 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Fehler aus der Browser-Prüfung, Teil 1 (PR `fix/audit-teil1`)
+
+- **Einbuchen mit Variantenwahl:** „Einbuchen“ im Kopf des Bauteil-Fensters buchte immer auf die erste Variante, ohne sie zu zeigen. Der Buchungsdialog hat jetzt eine Variantenauswahl, sobald das Bauteil mehr als eine Variante hat; ohne Wahl wird nicht gebucht („Bitte zuerst die Variante wählen …“). Mit nur einer Variante ist sie vorgewählt und wird genannt. „Einbuchen“ in einer Variantenzeile wählt diese Variante vor, sie lässt sich im Dialog noch ändern.
+- **Lagerplatz vorgewählt:** Beim Einbuchen einer Variante steht nicht mehr „Ohne Kiste“ vor, sondern ihr vorhandener Lagerplatz (bei mehreren der mit dem größten Bestand). Die Auswahl „Lagerplatz“ nennt je Platz Kiste, Fach und Bestand und bucht direkt auf diesen Eintrag; darunter stehen „Ohne Kiste“ und die Kisten für einen neuen Platz.
+- **Ungültige Menge:** Eine Eingabe wie „abc“ oder 0 blockierte das Buchen still. Der Dialog zeigt jetzt eine Fehlermeldung; auch Fehler des Servers stehen im Dialog.
+- **Bauteil-Fenster, Reiter Lager:** Die Schaltflächen einer Zeile verrutschen nicht mehr. „Entfernen“ steht immer da wie im Lager (PR #75) und ist bei Bestand oder Reservierung gesperrt, mit dem Hinweis „Nur leere Lagerplätze lassen sich entfernen …“.
+- **Tabellenzellen mit Bild:** `td.withpic` war `display: flex` und damit keine Tabellenzelle mehr: Die Trennlinie saß mitten in der Zeile, die gelbe Markierung „unter Mindestbestand“ füllte die Zeile nicht. Die Zelle bleibt jetzt Tabellenzelle, Bild und Text liegen in einem inneren Flex-Block (Bauteil-Fenster, Bestellungen, Projekte; Lager und Adressen hatten das schon).
+- **Fachetiketten:** Der Dialog wählt nur noch Fächer mit Inhalt oder Etikett vor, statt alle (auch leere) Fächer; leere bleiben in der Liste und lassen sich von Hand ankreuzen.
+- **Offener Bestellwert:** zählt nur noch nicht eingegangene Positionen (Offen, Bestellt, Später) und bei einer Teillieferung den noch fehlenden Rest. Gelieferte, eingelagerte und stornierte Positionen zählen nicht mehr mit.
+- **Kopf des Bauteil-Fensters:** Beschreibung und Datenblatt sehen aus wie Name und Info: ohne Rahmen, beim Überfahren ein Rahmen, beim Bearbeiten ein Kupferrahmen, kein weißer Hintergrund mehr. Die Bezeichnungen „Beschreibung“ und „Datenblatt“ stehen als Platzhalter im Feld (für Bildschirmleser als `aria-label`). Die Beschreibung wächst mit dem Text, leer ist sie eine Zeile. Der Knopf „…“ zur Dateiwahl bleibt unauffällig rechts. Im Namensfeld ist die Rechtschreibprüfung aus, Enter speichert.
+- **Keine leere neue Variante:** „Neue Variante“ speichert nicht mehr ohne Bezeichnung und Artikelnummer; der Dialog sagt, was fehlt.
+- Neue Texte in den fünf Sprachen.
+- Nach dem Review:
+  - „Neuer Lagerplatz“ bucht nicht mehr still auf einen vorhandenen Platz. Bei einer Kiste legt der Dialog den Platz zuerst an (`POST /api/stock/entries`, mit Fach-Feld) und bucht dann genau darauf; einen schon vorhandenen Platz meldet er als Fehler. „Ohne Kiste“ sendet `ohne_kiste: true`: Der Server nimmt dann nur den Platz der Variante ohne Kiste oder legt ihn an, statt mit „liegt an n Lagerplätzen“ abzubrechen. Ohne das Feld bleibt `book_stock` (MCP) wie bisher; dazu gibt es einen Rust-Test. Gibt es den Platz ohne Kiste schon, steht er nur unter den vorhandenen Plätzen.
+  - Eine neue Variante gilt als nicht leer, sobald Bezeichnung, Gehäuse, Hersteller, Artikelnr., zweite Artikelnr. oder Barcode angegeben ist.
+  - Enter im Namen sendet das Kopfformular ab (`requestSubmit`), damit der Browser die Pflichtfelder prüft.
+  - Offener Bestellwert: Bei Offen, Bestellt, Später und Teillieferung wird ein schon eingelagerter Anteil abgezogen.
+  - Fachetiketten: Ist in der Kiste kein Fach belegt oder beschriftet, nennt der Dialog das.
+  - Das gesperrte „Entfernen“ ist `aria-disabled`, damit der Hinweis beim Überfahren sichtbar bleibt; ein Klick darauf bewirkt nichts.
+  - Ohne `field-sizing` passt sich die Höhe der Beschreibung auch einer neuen Breite an (ResizeObserver).
+  - Fehler im Buchungsdialog erscheinen nur noch im Dialog, nicht zusätzlich als Meldung am Rand.
+  - `PathField`: `label` gilt auch für mehrzeilige Felder; das ungenutzte `inputClass` ist entfernt.
+
 ### 2026-12-11 – Kamera-Dialog: Chat an der Seite (PR `feat/kamera-chat-seite`)
 
 - Der KI-Chat steht im Kamera-Fenster jetzt als eigene Spalte rechts neben Kamera und Bedienelementen, über die volle Fensterhöhe. Der Verlauf scrollt für sich, das Eingabefeld bleibt unten am Chat stehen; das Fenster selbst muss nicht mehr gescrollt werden.
