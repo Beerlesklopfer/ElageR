@@ -35,8 +35,8 @@ Cmnd_Alias ELAGER_NGINX = \
 Cmnd_Alias ELAGER_DEB = /usr/sbin/elager-install-deb
 
 Cmnd_Alias ELAGER_EDIT = \
-    sudoedit /var/lib/elager/ElageR.ini, \
-    sudoedit /var/lib/elager/EleLa.ini
+    sudoedit /etc/elager/elager.ini, \
+    sudoedit /etc/elager/elela.ini
 
 # no shell escapes from the allowed programs (not for the installer: dpkg runs scripts)
 Defaults!ELAGER_SERVICE, ELAGER_NGINX noexec

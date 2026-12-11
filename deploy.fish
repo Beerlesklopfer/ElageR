@@ -75,13 +75,13 @@ function install_desktop
 end
 
 # Server pieces below root $argv[1] (Debian package only): system service, its
-# system user, nginx site (a conffile, not enabled) and the example ElageR.ini.
+# system user, nginx site (a conffile, not enabled) and the example elager.ini.
 function install_server
     set -l root $argv[1]
     install -Dm644 packaging/linux/elager-server.service $root/usr/lib/systemd/system/elager-server.service
     and install -Dm644 packaging/linux/elager.sysusers $root/usr/lib/sysusers.d/elager.conf
     and install -Dm644 packaging/linux/nginx-elager.conf $root/etc/nginx/sites-available/elager.conf
-    and install -Dm644 packaging/linux/ElageR-server.ini $root/usr/share/doc/elager/examples/ElageR-server.ini
+    and install -Dm644 packaging/linux/elager-server.ini $root/usr/share/doc/elager/examples/elager-server.ini
     and install -Dm644 packaging/linux/sudoers-elager $root/usr/share/doc/elager/examples/sudoers-elager
     and install -Dm755 packaging/linux/elager-install-deb $root/usr/sbin/elager-install-deb
 end
@@ -207,8 +207,8 @@ if test $build -eq 1
     # Desktop launcher, icon and systemd user service.
     install -d -m755 $work/$tarname/linux
     and install -m644 packaging/linux/elager.desktop packaging/linux/elager.svg packaging/linux/elager.service $work/$tarname/linux/
-    # server: system service, system user, nginx site, example ElageR.ini
-    and install -m644 packaging/linux/elager-server.service packaging/linux/elager.sysusers packaging/linux/nginx-elager.conf packaging/linux/ElageR-server.ini packaging/linux/sudoers-elager $work/$tarname/linux/
+    # server: system service, system user, nginx site, example elager.ini
+    and install -m644 packaging/linux/elager-server.service packaging/linux/elager.sysusers packaging/linux/nginx-elager.conf packaging/linux/elager-server.ini packaging/linux/sudoers-elager $work/$tarname/linux/
     and install -m755 packaging/linux/elager-install-deb $work/$tarname/linux/
     or die "Starter können nicht kopiert werden"
     tar -C $work --owner=0 --group=0 --numeric-owner -czf $dist/$tarname.tar.gz $tarname

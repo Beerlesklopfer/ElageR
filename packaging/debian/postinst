@@ -9,6 +9,11 @@ set -e
 if [ "$1" = configure ] && command -v systemd-sysusers >/dev/null 2>&1; then
     systemd-sysusers elager.conf >/dev/null 2>&1 || true
 fi
+# its configuration (elager.ini, elela.ini) and the signing key of
+# elager-install-deb: owned by root, the service only reads
+if [ "$1" = configure ]; then
+    install -d -m 0755 -o root -g root /etc/elager
+fi
 if [ "$1" = configure ] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
     # an upgrade: a running server service picks up the new program

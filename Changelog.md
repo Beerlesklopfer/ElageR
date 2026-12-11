@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Server-Konfiguration nach /etc/elager (PR `fix/server-config-etc`)
+
+- **Konfiguration des System-Diensts in `/etc/elager`** statt in `/var/lib/elager`, Dateinamen klein: `elager.ini` (Start mit `--config /etc/elager/elager.ini`) und `elela.ini` (Datenbankverbindung, `Ini=elela.ini`). Beide gehören `root:elager`, Modus 0640: Der Dienst liest sie, ändern kann er sie nicht. Die Einstellungsseite zeigt sie deshalb gesperrt und nennt den Grund. Geändert wird per `sudoedit`, die sudoers-Vorlage erlaubt genau diese beiden Dateien. `/etc/elager` gehört Root, weil dort auch der Signaturschlüssel von `elager-install-deb` liegt: Ein Ordner, in den der Dienst schreiben darf, hätte ihm erlaubt, den Schlüssel auszutauschen.
+- `postinst` legt `/etc/elager` an. Die Vorlage heißt jetzt `/usr/share/doc/elager/examples/elager-server.ini`. In `/var/lib/elager` liegen nur noch Daten (Zwischenspeicher, Dateiordner).
+- **Umzug einer bestehenden Installation:** `ElageR.ini` → `/etc/elager/elager.ini` (darin `Ini=elela.ini`), `EleLa.ini` → `/etc/elager/elela.ini`, beide `root:elager` 0640, danach die neue sudoers-Vorlage installieren und den Dienst neu starten.
+
 ### 2026-12-11 – Drucker und Etikettenmedien über MCP verwalten (PR `feat/mcp-drucker-medien`)
 
 - **Neue MCP-Werkzeuge:** `create_printer`, `update_printer`, `delete_printer`, `create_label_medium`, `update_label_medium`, `delete_label_medium`. Bisher konnte eine KI Drucker und Medien nur lesen (`list_printers`, `list_label_media`), drucken und den Brother-Katalog importieren. Die Werkzeuge speichern über dieselbe Funktion wie Einstellungen → Etiketten. Verwendung (`usage`) als Liste von Etikettenarten, jede Art nur bei einem Drucker. Ein Medium, das ein Drucker geladen hat oder auf dem ein Etikett gedruckt wird, lässt sich nicht löschen. Gespeicherte Etiketten eines gelöschten Druckers gehen zurück an den Drucker, der für ihre Art eingetragen ist.
