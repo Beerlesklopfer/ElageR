@@ -131,7 +131,9 @@
     const all = (defaults.cells ?? []).map((c) => c.nr);
     const stored = useMemory && keepSel ? readStore(selKey) : null;
     if (Array.isArray(stored)) {
-      const still = stored.filter((nr) => all.includes(nr));
+      // "13v" / "13h" of an older choice mean drawer 13 (a split drawer has one label)
+      const norm = (nr) => String(nr).trim().replace(/[vh]$/i, '').replace(/^0+(?=.)/, '').toLowerCase();
+      const still = [...new Set(stored.map((nr) => all.find((a) => norm(a) === norm(nr))).filter((nr) => nr != null))];
       // a choice whose drawers are all gone falls back to the default
       if (!stored.length || still.length) { fromMemory = true; return still; }
     }

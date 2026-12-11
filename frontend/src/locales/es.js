@@ -193,7 +193,7 @@ export default {
   'storage.content_label': 'Contenido (etiqueta)',
   'storage.content_label_hint': 'Descripción del contenido del compartimento, como en la etiqueta',
   'storage.drawer_label_field': "Rótulo del cajón",
-  'storage.drawer_label_field_hint': "Se imprime en la etiqueta del cajón; se guarda en el primer lugar del cajón o de la mitad (EleLa: Bezeichnung)",
+  'storage.drawer_label_field_hint': "Se imprime en la única etiqueta del cajón, también si está dividido; se guarda en el primer lugar, en todos los de un cajón dividido (EleLa: Bezeichnung)",
   'storage.save_before_print': "Guardar primero, luego imprimir",
   'storage.box_pos_x': "Pos. X (estante)",
   'storage.box_pos_y': "Pos. Y (estante)",

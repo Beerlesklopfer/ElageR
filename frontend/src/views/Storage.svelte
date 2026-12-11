@@ -42,8 +42,9 @@
   const textOf = (c) => c.label || [...new Set(c.items.map((e) => e.bauteil))].join(', ');
   // a drawer split front/back: both halves in one text
   const cellText = (c) => c.halves ? c.halves.filter((x) => x.items.length).map((x) => `${x.half}: ${textOf(x)}`).join(' ') : textOf(c);
-  // compartment labels: one per drawer, two for a split one, none for a blocked one
-  const fachCells = (cells) => cells.filter((c) => !c.blocked).flatMap((c) => c.halves ? c.halves.map((x) => ({ nr: x.nr, text: textOf(x) })) : [{ nr: c.nr, text: textOf(c) }]);
+  // compartment labels: one per drawer, also for a split one (its front carries one label,
+  // with the plain drawer number); none for a blocked drawer
+  const fachCells = (cells) => cells.filter((c) => !c.blocked).map((c) => ({ nr: c.nr, text: textOf(c) }));
   const printDefaults = $derived(
     printKind === 'inhalt' && sorter
       ? {
@@ -250,6 +251,9 @@
     }
     const labelOf = (x) => x.items.map((e) => e.bezeichnung?.trim()).find(Boolean) ?? '';
     for (const c of cells) {
+      // a split drawer: front half first (the contents come sorted by number, "13h" before
+      // "13v"), as the server does for the drawer label
+      if (c.halves) c.items = c.halves.flatMap((x) => x.items);
       c.label = labelOf(c);
       for (const x of c.halves ?? []) x.label = labelOf(x);
     }
@@ -388,7 +392,11 @@
     ];
   }
   const cellOf = (e) => sorter?.cells.find((c) => c.items.includes(e)) ?? null;
-  const drawerLabels = (c) => (c.halves ? c.halves.map((x) => x.nr) : [c.nr]);
+  // the drawer label: one per drawer; a split drawer has one label for both halves, so the
+  // text goes to every place in it (else the first labelled place would win)
+  function setDrawerLabel(c, v) {
+    for (const e of c.halves ? c.items : [labelPlace(c)]) if (e && labels.form[e.id]) labels.form[e.id].bezeichnung = v;
+  }
 
   // Managing the grid with the mouse, saved at once: drag across drawers to join
   // them, right click (or the context menu key) for block, split front/back, separate.
@@ -676,14 +684,11 @@
         <button class="btn small" type="button" onclick={discard}>{t('common.discard')}</button>
         <span class="grow"></span>
       {/if}
-      <!-- a split drawer is labelled per half, like its label header -->
-      {#each drawer.halves ?? [drawer] as x (x.half ?? '')}
-        {@const p = labelPlace(x)}
-        {#if p}{@const name = x.half ? `${t('storage.drawer_label_field')} – ${x.half === 'v' ? t('storage.front') : t('storage.back')}` : t('storage.drawer_label_field')}<input id={`${uid}-drawerlabel-${x.half ?? ''}`} class="drawerlabel small" type="text" form={formId} bind:value={labels.form[p.id].bezeichnung} placeholder={name} aria-label={name} title={t('storage.drawer_label_field_hint')} />{/if}
-      {/each}
+      <!-- one label per drawer, also for a split one -->
+      {#if labelPlace(drawer)}{@const p = labelPlace(drawer)}<input id={`${uid}-drawerlabel`} class="drawerlabel small" type="text" form={formId} value={labels.form[p.id].bezeichnung ?? ''} oninput={(ev) => setDrawerLabel(drawer, ev.currentTarget.value)} placeholder={t('storage.drawer_label_field')} aria-label={t('storage.drawer_label_field')} title={t('storage.drawer_label_field_hint')} />{/if}
       <button class="btn small primary" onclick={() => (putOpen = true)}>{t('putaway.title')}</button>
       <!-- the label prints what is stored: save typed labels first -->
-      <button class="btn small" onclick={() => printLabel('fach', drawerLabels(drawer))} disabled={dirty} title={dirty ? t('storage.save_before_print') : undefined}>{t('print.drawer_label')}</button>
+      <button class="btn small" onclick={() => printLabel('fach', [drawer.nr])} disabled={dirty} title={dirty ? t('storage.save_before_print') : undefined}>{t('print.drawer_label')}</button>
     </div>
     {#if drawer.items.length}
       <table class="data">

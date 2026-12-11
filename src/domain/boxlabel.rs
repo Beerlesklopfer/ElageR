@@ -29,6 +29,8 @@ pub struct Drawer {
     pub text: String,
     /// Split front/back: (lagernr, text) of `v` and `h`
     pub halves: Option<Vec<(String, String)>>,
+    /// Text of the drawer label: one per drawer, a split one too (both halves together)
+    pub label: String,
 }
 
 /// The layout made to fit the grid: numbers outside it and joins that are no
@@ -108,12 +110,17 @@ pub fn drawers(groesse: &str, raster: &Raster, contents: &[Row]) -> Option<(u32,
                 .collect()
         };
         let halves = (l.geteilt.contains(&n) && !blocked).then(|| ['v', 'h'].iter().map(|&x| (format!("{nr}{x}"), text_of(&in_cell(Some(x))))).collect::<Vec<_>>());
+        let label = match &halves {
+            Some(_) => text_of(&[in_cell(Some('v')), in_cell(Some('h'))].concat()),
+            None if blocked => String::new(),
+            None => text_of(&in_cell(None)),
+        };
         let text = match &halves {
             Some(hs) => hs.iter().filter(|(_, t)| !t.is_empty()).map(|(l, t)| format!("{}: {t}", l.chars().last().unwrap_or(' '))).collect::<Vec<_>>().join(" "),
             None if blocked => String::new(),
             None => text_of(&in_cell(None)),
         };
-        out.push(Drawer { n, nr, col: (n - 1) % cols + 1, row: (n - 1) / cols + 1, w, h, blocked, text, halves });
+        out.push(Drawer { n, nr, col: (n - 1) % cols + 1, row: (n - 1) / cols + 1, w, h, blocked, text, halves, label });
     }
     Some((cols, rows, out))
 }
@@ -144,7 +151,7 @@ async fn load(db: &Db, box_id: i64) -> Result<(Row, Raster, Vec<Row>, Option<(f6
 
 /// A label of the box: `kiste` (front), `inhalt` (contents list for the lid)
 /// or `fach` (compartment labels; `drawers`: the compartment numbers to print,
-/// e.g. "07" or "15v", empty = all).
+/// e.g. "07", "15v" meaning drawer 15 (one label per drawer, a split one too), empty = all).
 pub async fn job(db: &Db, box_id: i64, art: &str, drawers_wanted: &[String]) -> Result<Job> {
     let (k, raster, contents, lid) = load(db, box_id).await?;
     // the lid size is that of the contents list only
@@ -163,16 +170,14 @@ pub async fn job(db: &Db, box_id: i64, art: &str, drawers_wanted: &[String]) -> 
         }
         "fach" => {
             let (_, _, ds) = grid()?;
-            // one per compartment, two for a split one, none for a blocked one
-            let all: Vec<Cell> = ds
-                .iter()
-                .filter(|d| !d.blocked)
-                .flat_map(|d| match &d.halves {
-                    Some(hs) => hs.iter().map(|(nr, t)| Cell { nr: nr.clone(), text: t.clone(), ..Default::default() }).collect::<Vec<_>>(),
-                    None => vec![Cell { nr: d.nr.clone(), text: d.text.clone(), ..Default::default() }],
-                })
-                .collect();
-            let norm = |s: &str| s.trim().trim_start_matches('0').to_lowercase();
+            // one per compartment, also for a split one (its front has room for one label,
+            // with the plain number); none for a blocked one
+            let all: Vec<Cell> = ds.iter().filter(|d| !d.blocked).map(|d| Cell { nr: d.nr.clone(), text: d.label.clone(), ..Default::default() }).collect();
+            // "13v" / "13h" ask for the label of drawer 13
+            let norm = |s: &str| {
+                let s = s.trim();
+                s.strip_suffix(['v', 'V', 'h', 'H']).unwrap_or(s).trim_start_matches('0').to_lowercase()
+            };
             let cells: Vec<Cell> = if drawers_wanted.is_empty() {
                 all
             } else {
@@ -230,9 +235,21 @@ mod tests {
         assert!(by(6).blocked && by(6).text.is_empty());
         assert_eq!(by(5).text, "v: R 10k h: R 1k");
         assert_eq!(by(5).halves.as_ref().unwrap()[0].0, "05v");
+        // a split drawer still has one label, with both halves' contents
+        assert_eq!(by(5).label, "R 10k, R 1k");
+        assert_eq!(by(3).label, "Displays");
         assert_eq!((by(7).w, by(7).h), (2, 2));
         assert!(ds.iter().all(|d| ![8, 11, 12].contains(&d.n)));
         assert!(drawers("ohne Raster", &raster, &contents).is_none());
+    }
+
+    #[test]
+    fn split_drawer_label_takes_the_front_half_first() {
+        let raster = Raster::parse(None, None, Some("2")).unwrap();
+        // sorted by number like box_contents: the back half comes first
+        let contents = vec![data! {"lagernr" => "02h", "bauteil" => "D", "bezeichnung" => "Dioden"}, data! {"lagernr" => "02v", "bauteil" => "R", "bezeichnung" => "Widerstände"}];
+        let (_, _, ds) = drawers("2x1 Fächer", &raster, &contents).unwrap();
+        assert_eq!(ds.iter().find(|d| d.n == 2).unwrap().label, "Widerstände");
     }
 
     #[test]

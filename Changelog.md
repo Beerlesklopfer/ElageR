@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Ein Fachetikett je Schublade, auch geteilt (PR `fix/fach-label-one-per-drawer`)
+
+- **Geteilte Schublade = ein Etikett:** Eine vorne/hinten geteilte Schublade hat vorne nur Platz für ein Fachetikett. „Fachetiketten“ und „Fachetikett drucken“ geben ihr deshalb ein Etikett mit der Schubladennummer (z. B. „13“, nicht „13v“ und „13h“) und dem Inhalt beider Hälften bzw. ihrer Fachbeschriftung. Gilt auch für `print_box_label` (MCP); „13v“ in `drawers` meint Schublade 13.
+- **Ein Feld Fachbeschriftung:** Das Fachfenster einer geteilten Schublade hat wieder ein Feld statt je Hälfte eins; der Text wird an allen Lagerplätzen der Schublade gespeichert. Nimmt die Änderung aus PR `fix/fach-label-turn` (Feld je Hälfte) zurück.
+- Nach dem Review: Bei verschieden beschrifteten Hälften gilt vorne vor hinten, im Browser wie im Server. Eine gemerkte Fachauswahl mit „13v“/„13h“ wählt jetzt Schublade 13, statt sie stillschweigend wegzulassen.
+
 ### 2026-12-11 – Fachetikett drehen, Fachbeschriftung im Fachfenster (PR `fix/fach-label-turn`)
 
 - **Drehen beim Fachetikett:** Der Haken „Text gedreht“ im Dialog „Fachetiketten drucken“ erscheint jetzt auch, wenn nur ein Fach ausgewählt ist (Nachdruck), und auch auf gestanzten Etiketten (z. B. DK-11204, 17 × 54 mm). Bisher gab es ihn nur für eine Serie auf Endlosband.

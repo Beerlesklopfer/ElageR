@@ -193,7 +193,7 @@ export default {
   'storage.content_label': 'Content (label)',
   'storage.content_label_hint': 'Content description of the compartment as on its label (EleLa: Bezeichnung)',
   'storage.drawer_label_field': "Drawer label",
-  'storage.drawer_label_field_hint': "Printed on the drawer label; stored on the first place of the drawer or half (EleLa: Bezeichnung)",
+  'storage.drawer_label_field_hint': "Printed on the drawer's one label, also for a split drawer; stored on its first place, on all places of a split drawer (EleLa: Bezeichnung)",
   'storage.save_before_print': "Save first, then print",
   'storage.box_pos_x': "Pos. X (shelf)",
   'storage.box_pos_y': "Pos. Y (shelf)",
