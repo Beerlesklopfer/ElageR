@@ -120,6 +120,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "receive_order", description: "Book a delivered order line into stock (pieces = packs × pack size); updates the weighted purchase price.", schema: || obj(json!({"order_id": {"type": "integer"}, "quantity": {"type": "number", "description": "packs received; default = rest"}, "bauteilkiste_id": {"type": "integer"}, "box_id": {"type": "integer"}}), &["order_id"]), read_only: false, destructive: false },
         Tool { name: "version", description: "Which ElageR build answers: version, git commit (with -dirty when built from uncommitted changes), branch, commit date and build time, plus the database it is connected to. Use it to check whether a feature from a given commit is installed.", schema: || obj(json!({}), &[]), read_only: true, destructive: false },
         Tool { name: "list_projects", description: "Projects/devices with number of BOM positions; id_id is the parent in the project tree (null = top level), projektversion_id is set while the project is frozen as a revision.", schema: || obj(json!({"query": {"type": "string"}}), &[]), read_only: true, destructive: false },
+        Tool { name: "create_project", description: "Create a project (EleLa projekt): name required; folder is the project folder (Handbuch) with the KiCad files, as this server sees it (project_files lists them). parent_id puts it under another project in the tree and it inherits the parent's type, so a device (Gerät) can only be created under an existing device; without parent_id (or 0) it is a top-level project. Search list_projects first: names need not be unique and there is no delete tool. Then import_bom with a schematic from project_files fills the BOM. Ask the user before calling.", schema: || obj(field_props(PROJECT_FIELDS, None), &["name"]), read_only: false, destructive: false },
         Tool { name: "move_project", description: "Move a project in the project tree (EleLa projekt.ID_ID) under another project, e.g. all ESP32 boards under a project \"ESP32\"; parent_id null or omitted = top level. Organises only, so frozen projects can be moved too. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}, "parent_id": {"type": ["integer", "null"]}}), &["project_id"]), read_only: false, destructive: false },
         Tool { name: "project_files", description: "Files in the project folder (projekt.Handbuch), recursive, each with kind pdf|kicad|gerber|image|cad|doc|archive|other. Optional kind filter. With version_id (from project_revisions): the files of that released version (its git tag) from a read-only copy, so read_file reads the released state. Needs a server started with --doc-root.", schema: || obj(json!({"project_id": {"type": "integer"}, "version_id": {"type": "integer"}, "kind": {"type": "string", "enum": ["pdf", "kicad", "gerber", "image", "cad", "doc", "archive", "other"]}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "read_file", description: "Text content of a document file (KiCad schematic/PCB, Gerber, CSV, TXT …) by path as returned by project_files or stored in EleLa. Max 512 KiB; binary files (PDF, images) are refused.", schema: || obj(json!({"path": {"type": "string"}}), &["path"]), read_only: true, destructive: false },
@@ -281,6 +282,14 @@ const PART_FIELDS: &[Field] = &[
     ("library", "library", F::Text, "CAD symbol library"),
     ("info", "info", F::Text, "short info"),
     ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos); a picture of another entry is copied"),
+];
+
+const PROJECT_FIELDS: &[Field] = &[
+    ("name", "bezeichnung", F::Text, "name (Bezeichnung), e.g. 'MCP230-232'"),
+    ("description", "beschreibung", F::Text, ""),
+    ("folder", "handbuch", F::Text, "project folder with the KiCad files, as this server sees it"),
+    ("parent_id", "id_id", F::Ref("projekt", "Projekt"), "parent project in the tree (list_projects); omitted = top level"),
+    ("customer_id", "adr_id", F::Ref("adr", "Kunde"), "customer address (list_addresses, e.g. role kunde)"),
 ];
 
 const VARIANT_FIELDS: &[Field] = &[
@@ -1468,6 +1477,16 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             .await?,
         )?,
         "list_projects" => rows(projects::list(db, arg_s(a, "query").as_deref()).await?),
+        "create_project" => {
+            // EleLa stores top level as NULL or 0 (list_projects shows either): 0 = top level
+            let mut a = a.clone();
+            if a.get("parent_id").and_then(|v| v.as_i64()) == Some(0) {
+                a["parent_id"] = J::Null;
+            }
+            let d = field_data(db, "projekt", PROJECT_FIELDS, &a).await?;
+            let id = projects::create(db, &actor, d).await?;
+            serde_json::to_value(projects::detail(db, id).await?)?
+        }
         "move_project" => {
             let id = need_i(a, "project_id")?;
             projects::move_to(db, &actor, id, arg_i(a, "parent_id")).await?;
@@ -1913,6 +1932,36 @@ mod tests {
         let res = &r["result"];
         let text = res["content"][0]["text"].as_str().unwrap().to_string();
         (res["isError"].as_bool().unwrap(), serde_json::from_str(&text).unwrap_or(J::String(text)))
+    }
+
+    /// create_project: name required, folder and parent are stored, an unknown parent is refused.
+    #[tokio::test]
+    async fn create_project_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let st = state(db.clone(), false);
+        let (err, r) = call(&st, "create_project", json!({"name": "ESP32"})).await;
+        assert!(!err, "{r}");
+        let parent = r["projekt"]["id"].as_i64().unwrap();
+        let (err, r) = call(&st, "create_project", json!({"name": "MCP230-232", "folder": "/srv/kicad/MCP230-232", "parent_id": parent})).await;
+        assert!(!err, "{r}");
+        assert_eq!(r["projekt"]["bezeichnung"], "MCP230-232");
+        assert_eq!(r["projekt"]["handbuch"], "/srv/kicad/MCP230-232");
+        assert_eq!(r["projekt"]["id_id"].as_i64(), Some(parent));
+        let (err, _) = call(&st, "create_project", json!({"folder": "/x"})).await;
+        assert!(err, "name is required");
+        let (err, _) = call(&st, "create_project", json!({"name": "X", "parent_id": 9999})).await;
+        assert!(err, "unknown parent");
+        let (err, _) = call(&st, "create_project", json!({"name": "X", "customer_id": 9999})).await;
+        assert!(err, "unknown customer");
+        // parent_id 0 is top level, as EleLa stores it
+        let (err, r) = call(&st, "create_project", json!({"name": "Top", "parent_id": 0})).await;
+        assert!(!err, "{r}");
+        assert!(r["projekt"]["id_id"].as_i64().unwrap_or(0) == 0, "{r}");
+        // the AI interface in read-only mode may not create
+        let ro = state(db, true);
+        let (err, _) = call(&ro, "create_project", json!({"name": "Y"})).await;
+        assert!(err, "read-only");
     }
 
     /// Kanban card and label previews come back as PNG image content; nothing is printed.
