@@ -17,6 +17,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Keine leere neue Variante:** „Neue Variante“ speichert nicht mehr ohne Bezeichnung und Artikelnummer; der Dialog sagt, was fehlt.
 - Neue Texte in den fünf Sprachen.
 
+### 2026-12-11 – Kamera-Dialog: Chat an der Seite (PR `feat/kamera-chat-seite`)
+
+- Der KI-Chat steht im Kamera-Fenster jetzt als eigene Spalte rechts neben Kamera und Bedienelementen, über die volle Fensterhöhe. Der Verlauf scrollt für sich, das Eingabefeld bleibt unten am Chat stehen; das Fenster selbst muss nicht mehr gescrollt werden.
+- Das Kamera-Fenster ist breiter (bis 1400 px bzw. 96 % der Fensterbreite). Eine früher von Hand eingestellte Größe des Kamera-Fensters gilt dafür nicht mehr.
+- Ist das Kamera-Fenster schmal (unter 860 px, auch wenn es von Hand schmal gezogen wird), stehen Kamera und Chat untereinander; der Chat behält mindestens 12 rem Höhe, Kamera und Chatverlauf scrollen für sich, das Chat-Eingabefeld bleibt sichtbar.
+- Nach dem Review: Umschalten nach Fensterbreite statt Bildschirmbreite (Container-Query); Chat-Spalte darf schmaler werden, bei sehr niedrigem Fenster scrollt sie als Ganzes; die alte gespeicherte Fenstergröße (`elager.window.camera`) wird entfernt; das Chat-Eingabefeld ist während der KI-Antwort nur gesperrt (readonly) statt deaktiviert, damit Weitertippen nicht die Tastenkürzel 1/2/Leertaste auslöst; Klassenname der Rückfrage-Nachricht kollidiert nicht mehr mit dem Eingabeformular.
+
+
 ### 2026-12-11 – Direkt bearbeiten: Kiste und Fach-Inhalt im Lager, Varianten und Lieferanten im Bauteil-Fenster (PR `feat/kiste-inline`)
 
 - **Kistenkopf wie im Bauteil-Fenster:** Name (groß), Lagerort, Nummer, Info und Notiz der gewählten Kiste lassen sich direkt im Kopf ändern: Text, beim Überfahren ein Rahmen, beim Bearbeiten ein Kupferrahmen. Sobald etwas geändert ist, erscheinen „Speichern“ und „Verwerfen“; Enter speichert. Gespeichert werden nur die geänderten Felder über `PUT /api/t/kiste/{id}` (wie der Dialog „Bearbeiten“). Größe, Raster und Kistenvorlage bleiben im Dialog.
