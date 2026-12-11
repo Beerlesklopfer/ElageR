@@ -4,6 +4,26 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – KI-Chat einrichten: KI-Server in den Einstellungen, KI-Schnittstelle zieht in die Einstellungen (PR `feat/ki-einstellungen`)
+
+- **Neuer Reiter „KI“ in den Einstellungen** mit zwei Teilen: „KI-Chat (lokale KI)“ und „KI-Schnittstelle (MCP)“. Der Menüpunkt „KI-Schnittstelle“ in der Seitenleiste entfällt; seine Seite steht unverändert im zweiten Teil. Alte Verweise auf `#/ai` (auch `ui_navigate` mit `ai`) führen dorthin (`#/settings?tab=ai&part=mcp`).
+- **KI-Server einrichten:** Liste der Server für den KI-Chat im Kamera-Fenster mit Name, Adresse (OpenAI-kompatibel), Modell, API-Schlüssel und optionaler CA-Datei (mit Pfadauswahl). Server hinzufügen, ändern und löschen (Rückfrage im eigenen Dialog), Standard-Server wählen, Adresse der Websuche (SearXNG). Gespeichert wird über den bestehenden Schreiber der ElageR.ini als `[KI <Name>]`, `[KI] Standard` und `[KI] Suche`; andere Einträge und Kommentare in diesen Abschnitten bleiben. Ein gelöschter Server verliert alle seine Einträge, ein leerer Abschnittskopf wird entfernt. Der Name eines gespeicherten Servers bleibt fest.
+- **Lokale KI auf Port 1234:** Für einen neuen Server steht `http://<host>:1234/v1` als Vorgabe im Adressfeld. Ein Rechnername ohne Port wird zu `http://<Rechner>:1234/v1` ergänzt, ein Rechner mit Port ohne Pfad bekommt `/v1`; eine Adresse mit Pfad bleibt, wie sie ist.
+- **Modell aus der Liste des Servers:** Das Feld „Modell“ ist ein Kombifeld: freie Eingabe bleibt möglich, die Vorschläge kommen aus `GET <Url>/models`. Sie werden beim ersten Öffnen geladen oder mit dem Knopf „Modelle abfragen“ neu geholt, auch vor dem ersten Speichern mit der Adresse und dem Schlüssel aus dem Formular. Fehler stehen auf Deutsch unter dem Feld.
+- **„Verbindung testen“** je gespeichertem Server: fragt `<Url>/models` mit Schlüssel und CA und meldet, ob das eingestellte Modell dabei ist, oder den Fehler.
+- **API-Schlüssel nur schreibbar:** Die Einstellungen liefern nie den Schlüssel, nur „gesetzt: ja/nein“. Ein leeres Feld behält den gespeicherten Schlüssel (das prüft jetzt auch der Server, für alle geheimen Werte), „Schlüssel entfernen“ löscht ihn. Den gespeicherten Schlüssel schickt ElageR nur an die gespeicherte Adresse; wer eine andere Adresse abfragt, muss den Schlüssel neu eingeben. Ein im Formular getippter Schlüssel geht nur im Rumpf der Anfrage zum Server, nie in der URL. Die Adresse eines KI-Servers muss mit `http://` oder `https://` beginnen.
+- **Kamera-Fenster:** Ohne eingerichteten KI-Server zeigt der KI-Chat einen kurzen Hinweis mit „KI-Chat einrichten“ (öffnet die Einstellungen an der richtigen Stelle) statt nichts.
+- **API:** `POST /api/ai/test {name}` (Verbindungstest eines gespeicherten Servers) und `POST /api/ai/models {name?, url?, key?, ca?}` (Modell-Liste), beide nur lokal oder mit Token, Antwort `{ok, message, models}`.
+- Alle neuen Texte in den fünf Sprachen; Tests für den Rundlauf der ElageR.ini (Schlüssel verdeckt, bei leerer Eingabe behalten, ausdrücklich entfernt, andere Einträge bleiben) und für Test und Modell-Liste ohne Netz (geschlossener Port und ein kleiner axum-Stummel auf 127.0.0.1).
+- Nach dem Review:
+  - Ändert sich bei einem KI-Server Schema, Rechner oder Port der Adresse, während der gespeicherte API-Schlüssel bleibt, lehnt der Server das Speichern ab („Adresse geändert: bitte den API-Schlüssel neu eingeben (oder entfernen)“). Das gilt im Reiter „KI“, im allgemeinen Editor der ElageR.ini und für jede Schreibweise. Ein neuer Abschnitt, der sich von einem vorhandenen nur in Groß-/Kleinschreibung unterscheidet (`[KI lokal]` neben `[KI Lokal]`), wird als Doppel abgewiesen. Der Reiter „KI“ zeigt den Hinweis schon beim Ändern der Adresse.
+  - Gibt ein Server den Schlüssel in seiner Fehlermeldung zurück, erscheint er bei Verbindungstest, Modell-Liste und Chat als `***`.
+  - Eine leere Eingabe behält nur echte Geheimnisse (Passwort, API-Schlüssel und Token aus dem Schema sowie `ApiKey` eines KI-Servers). Einträge, die nur nach Geheimnis klingen (z. B. `Hotkey`), lassen sich wieder leeren; angezeigt werden sie weiterhin nicht.
+  - `[KI] Suche` muss auch auf dem Server mit `http://` oder `https://` beginnen.
+  - Formular-IDs und Radiogruppe im Reiter „KI“ sind je Instanz eindeutig (`$props.id()`).
+  - Beim Wechsel des Einstellungs-Reiters mit ungespeicherten Änderungen fragt der eigene Dialog statt `confirm()`.
+  - Kann der KI-Chat die Server nicht laden, sagt er das (mit „Erneut versuchen“), statt „noch kein KI-Server“ zu melden.
+
 ### 2026-12-11 – Fokus-Werkzeuge zum Einsortieren: Codes lesen im Kamera-Fenster, Übersicht und Mikroskop (PR `feat/fokus-scan`)
 
 - **Code lesen:** Das Kamera-Fenster liest Etiketten-Codes (QR, Data Matrix, PDF417, Code 128/39/93, EAN-13/UPC-A) der groß gezeigten Kamera, auf Knopfdruck („Jetzt lesen“, Leertaste) oder dauernd (etwa alle 0,7 s, nur wenn sich das Bild geändert hat, immer nur eine Anfrage zugleich). Ein neuer Treffer piept und blinkt kurz; derselbe Code meldet sich erst nach ein paar Sekunden wieder. Der Server liest die Codes selbst (rxing), auch mit gestrecktem Kontrast und verkleinert, und schaut nur lesend im Bestand nach.

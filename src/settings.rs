@@ -151,6 +151,37 @@ impl IniDoc {
         }
         Ok(())
     }
+
+    /// Section names as their headers are written, each once (case-insensitive).
+    /// Note: a section that appears twice (two headers) is one section here, as for
+    /// `get`/`set`, which read the first value and rewrite every occurrence.
+    pub fn section_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for l in &self.lines {
+            if let Some(h) = header(l) {
+                if !out.iter().any(|s| s.eq_ignore_ascii_case(h)) {
+                    out.push(h.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Removes the header of `section` if nothing but blank lines follow it up
+    /// to the next section (a comment or an entry keeps it).
+    pub fn remove_section_if_empty(&mut self, section: &str) {
+        let Some(at) = self.lines.iter().position(|l| header(l).is_some_and(|h| h.eq_ignore_ascii_case(section))) else { return };
+        let end = self.lines[at + 1..].iter().position(|l| header(l).is_some()).map(|i| at + 1 + i).unwrap_or(self.lines.len());
+        if self.lines[at + 1..end].iter().any(|l| !l.trim().is_empty()) {
+            return;
+        }
+        self.lines.drain(at..end);
+        if at == self.lines.len() {
+            while self.lines.last().is_some_and(|l| l.trim().is_empty()) {
+                self.lines.pop();
+            }
+        }
+    }
 }
 
 fn check_name(s: &str, what: &str) -> Result<()> {
@@ -416,6 +447,44 @@ pub const ELAGER: &[Param] = &[
     pe("KI", "Suche", TEXT, ""),
 ];
 
+/// Section of an AI chat endpoint (`[KI <name>]`): its name.
+pub fn ki_endpoint_name(section: &str) -> Option<&str> {
+    let s = section.trim();
+    let head = s.get(..3)?;
+    if !head.eq_ignore_ascii_case("KI ") {
+        return None;
+    }
+    Some(s[3..].trim()).filter(|n| !n.is_empty())
+}
+
+/// Kind of the known keys of an endpoint section `[KI <name>]` (the section
+/// name is free, so they are not in the static schema).
+fn ki_kind(section: &str, key: &str) -> Option<Kind> {
+    ki_endpoint_name(section)?;
+    match key.to_ascii_lowercase().as_str() {
+        "url" | "modell" => Some(TEXT),
+        "apikey" => Some(SECRET),
+        "ca" => Some(ANY_FILE),
+        _ => None,
+    }
+}
+
+/// A real secret (schema `Secret` or an endpoint's `ApiKey`): empty input keeps it.
+/// Unlike `is_secret` not by the name heuristic, so keys like `Hotkey` or
+/// `KeyFormat` can still be cleared.
+fn is_real_secret(schema: &[Param], section: &str, key: &str) -> bool {
+    find_param(schema, section, key).map(|p| p.kind).or_else(|| ki_kind(section, key)).is_some_and(|k| matches!(k, Kind::Secret))
+}
+
+/// The value of `[section] key` is never shown (real secret or a name that looks like one).
+fn is_secret(schema: &[Param], section: &str, key: &str) -> bool {
+    find_param(schema, section, key)
+        .map(|p| p.kind)
+        .or_else(|| ki_kind(section, key))
+        .map(|k| matches!(k, Kind::Secret))
+        .unwrap_or_else(|| looks_secret(key))
+}
+
 fn find_param(schema: &[Param], section: &str, key: &str) -> Option<Param> {
     schema
         .iter()
@@ -568,7 +637,7 @@ pub fn view(id: &'static str, path: Option<&Path>, schema: &'static [Param], loc
         .entries()
         .into_iter()
         .map(|(section, key, value)| {
-            let secret = find_param(schema, &section, &key).map(|p| matches!(p.kind, Kind::Secret)).unwrap_or_else(|| looks_secret(&key));
+            let secret = is_secret(schema, &section, &key);
             Entry { set: !value.trim().is_empty(), value: (!secret).then_some(value), secret, section, key }
         })
         .collect();
@@ -611,6 +680,48 @@ fn check_password_kept(before: &IniDoc, after: &IniDoc) -> Result<()> {
     Ok(())
 }
 
+/// Scheme, host and port of an address (lower case, default port filled in):
+/// what decides where a request, and the key with it, goes.
+fn url_origin(url: &str) -> Option<String> {
+    let u = url.trim().to_ascii_lowercase();
+    let (scheme, rest) = u.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let has_port = match authority.rfind(':') {
+        Some(i) => !authority[i..].contains(']'),
+        None => false,
+    };
+    let default = match scheme {
+        "https" => "443",
+        "http" => "80",
+        _ => "",
+    };
+    Some(if has_port || default.is_empty() { format!("{scheme}://{authority}") } else { format!("{scheme}://{authority}:{default}") })
+}
+
+/// The stored API key of an AI endpoint may only stay if its address keeps its
+/// origin (scheme, host, port): otherwise the key would go to the new host
+/// (like the database password, compared before and after all changes).
+fn check_ki_keys_kept(before: &IniDoc, after: &IniDoc) -> Result<()> {
+    let val = |d: &IniDoc, s: &str, k: &str| d.get(s, k).map(|v| v.trim().to_string()).unwrap_or_default();
+    for sec in after.section_names().iter().filter(|s| ki_endpoint_name(s).is_some()) {
+        let key = val(after, sec, "ApiKey");
+        if key.is_empty() || val(before, sec, "ApiKey") != key {
+            continue; // no key, or entered anew in this save
+        }
+        let new_url = val(after, sec, "Url");
+        if new_url.is_empty() {
+            continue; // no address: the key goes nowhere
+        }
+        let old_url = val(before, sec, "Url");
+        let old = (!old_url.is_empty()).then(|| url_origin(&old_url)).flatten();
+        if old.is_none() || old != url_origin(&new_url) {
+            bail!(crate::domain::DomainError::Invalid(format!("[{sec}] Adresse geändert: bitte den API-Schlüssel neu eingeben (oder entfernen)")));
+        }
+    }
+    Ok(())
+}
+
 /// Writes the default of every parameter with a non-empty default that is
 /// missing or empty in `doc`.
 fn fill_defaults(doc: &mut IniDoc, schema: &[Param]) -> Result<()> {
@@ -641,11 +752,14 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
     } else {
         IniDoc::parse(&bytes)
     };
+    // A secret is never sent to the GUI, so an empty field means "keep it";
+    // only an explicit removal (None) deletes it.
     // A documented parameter left empty is removed, so EleLa falls back to its
     // default (an existing empty key would be read as "", not as the default).
     let changes: Vec<Change> = s
         .changes
         .iter()
+        .filter(|c| !(is_real_secret(schema, &c.section, &c.key) && c.value.as_deref().is_some_and(|v| v.trim().is_empty())))
         .map(|c| Change {
             section: c.section.clone(),
             key: c.key.clone(),
@@ -654,7 +768,22 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
         .collect();
     let before = doc.clone();
     let mut n = 0;
+    // sections as written in the file (an endpoint section spelled differently
+    // would silently take over the existing one and its key)
+    let written = before.section_names();
     for c in &changes {
+        let url_key = (ki_endpoint_name(&c.section).is_some() && c.key.eq_ignore_ascii_case("url")) || (c.section.eq_ignore_ascii_case("KI") && c.key.eq_ignore_ascii_case("Suche"));
+        if let (true, Some(v)) = (url_key, &c.value) {
+            let v = v.trim();
+            if !v.is_empty() && !(v.starts_with("http://") || v.starts_with("https://")) {
+                bail!(crate::domain::DomainError::Invalid(format!("[{}] {}: „{v}“ muss mit http:// oder https:// beginnen", c.section, c.key)));
+            }
+        }
+        if ki_endpoint_name(&c.section).is_some() {
+            if let Some(w) = written.iter().find(|w| w.eq_ignore_ascii_case(c.section.trim()) && w.as_str() != c.section.trim()) {
+                bail!(crate::domain::DomainError::Invalid(format!("KI-Server [{}] gibt es schon als [{w}] (Groß-/Kleinschreibung zählt nicht)", c.section)));
+            }
+        }
         if let Some(p) = find_param(schema, &c.section, &c.key) {
             if let Some(v) = &c.value {
                 validate(&p, v).map_err(|e| crate::domain::DomainError::Invalid(format!("[{}] {e}", p.section)))?;
@@ -667,6 +796,11 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
     }
     if find_param(schema, "DB", "Password").is_some() {
         check_password_kept(&before, &doc)?;
+    }
+    check_ki_keys_kept(&before, &doc)?;
+    // a removed AI endpoint leaves no empty [KI <name>] header behind
+    for c in changes.iter().filter(|c| c.value.is_none() && ki_endpoint_name(&c.section).is_some()) {
+        doc.remove_section_if_empty(&c.section);
     }
     // ElageR.ini (our own file) always lists the defaults, so the effective
     // values (e.g. [Server] Bind) are visible to whoever opens it. Not for the
@@ -997,6 +1131,96 @@ mod tests {
         save(&f, ELELA, &s, false).unwrap();
         // documented: removed (EleLa uses its default); unknown: kept empty
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "[Programm]\nEigenes=\n");
+    }
+
+    #[test]
+    fn ai_endpoint_key_is_write_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ElageR.ini");
+        let text = "[KI]\nStandard=Lokal\n\n[KI Lokal]\n; eigener Kommentar\nUrl=http://127.0.0.1:1/v1\nModell=m1\nApiKey=geheim-1\nTemperatur=0.3\n\n[KI Weg]\nUrl=http://x/v1\nApiKey=k2\n\n[Server]\nBind=127.0.0.1:8630\n";
+        std::fs::write(&f, text).unwrap();
+        // GET: the key is masked, only "set" is shown
+        let v = view("elager", Some(&f), ELAGER, None).unwrap();
+        let k = v.entries.iter().find(|e| e.section == "KI Lokal" && e.key == "ApiKey").unwrap();
+        assert!(k.secret && k.set && k.value.is_none());
+        assert!(!serde_json::to_string(&v.entries).unwrap().contains("geheim-1"));
+        // empty key on save keeps the stored one; other keys and the comment stay
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Modell", Some("m2")), ch("KI Lokal", "ApiKey", Some(""))] };
+        save(&f, ELAGER, &s, true).unwrap();
+        let out = std::fs::read_to_string(&f).unwrap();
+        assert!(out.contains("[KI Lokal]\n; eigener Kommentar\nUrl=http://127.0.0.1:1/v1\nModell=m2\nApiKey=geheim-1\nTemperatur=0.3\n"), "{out}");
+        // a new key replaces it, an explicit removal deletes it
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "ApiKey", Some("neu"))] };
+        save(&f, ELAGER, &s, true).unwrap();
+        assert_eq!(ElagerIni::load(f.clone()).unwrap().get("KI Lokal", "ApiKey").as_deref(), Some("neu"));
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "ApiKey", None)] };
+        save(&f, ELAGER, &s, true).unwrap();
+        let out = std::fs::read_to_string(&f).unwrap();
+        assert!(!out.contains("ApiKey=neu") && out.contains("Temperatur=0.3") && out.contains("; eigener Kommentar"), "{out}");
+        // removing every key of an endpoint removes its header, neighbours stay
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Weg", "Url", None), ch("KI Weg", "ApiKey", None)] };
+        save(&f, ELAGER, &s, true).unwrap();
+        let out = std::fs::read_to_string(&f).unwrap();
+        assert!(!out.contains("[KI Weg]") && !out.contains("k2") && out.contains("[Server]\nBind=127.0.0.1:8630"), "{out}");
+        assert!(out.contains("[KI]\nStandard=Lokal\n"), "{out}");
+        // an endpoint address must be http(s)
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Neu", "Url", Some("file:///etc/passwd"))] };
+        assert!(save(&f, ELAGER, &s, true).is_err());
+        assert_eq!(ki_endpoint_name("ki  Zwei "), Some("Zwei"));
+        assert_eq!(ki_endpoint_name("KI"), None);
+        assert_eq!(ki_endpoint_name("Kiste"), None);
+    }
+
+    #[test]
+    fn ai_key_stays_with_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ElageR.ini");
+        std::fs::write(&f, "[KI Lokal]\nUrl=http://eliezer:1234/v1\nModell=m\nApiKey=geheim\n").unwrap();
+        // another host, port or scheme with the stored key: refused, file unchanged
+        for url in ["http://evil.example:1234/v1", "http://eliezer:9999/v1", "https://eliezer:1234/v1"] {
+            let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some(url))] };
+            let e = save(&f, ELAGER, &bad, true).unwrap_err().to_string();
+            assert!(e.contains("Adresse geändert: bitte den API-Schlüssel neu eingeben (oder entfernen)"), "{e}");
+        }
+        // an empty key field does not count as "entered anew"
+        let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://evil/v1")), ch("KI Lokal", "ApiKey", Some(""))] };
+        assert!(save(&f, ELAGER, &bad, true).is_err());
+        assert!(std::fs::read_to_string(&f).unwrap().contains("Url=http://eliezer:1234/v1"));
+        // a section spelled in other case is the same server: refused as duplicate
+        let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI lokal", "Url", Some("http://evil/v1"))] };
+        let e = save(&f, ELAGER, &bad, true).unwrap_err().to_string();
+        assert!(e.contains("gibt es schon als [KI Lokal]"), "{e}");
+        // same origin (other path, explicit default port, case) is fine
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://Eliezer:1234/api/v1"))] };
+        save(&f, ELAGER, &ok, true).unwrap();
+        // a new key or a removed key with the move is fine
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://neu:1234/v1")), ch("KI Lokal", "ApiKey", Some("neu"))] };
+        save(&f, ELAGER, &ok, true).unwrap();
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://anders/v1")), ch("KI Lokal", "ApiKey", None)] };
+        save(&f, ELAGER, &ok, true).unwrap();
+        let ini = ElagerIni::load(f.clone()).unwrap();
+        assert!(ini.get("KI Lokal", "ApiKey").is_none());
+        assert_eq!(url_origin("http://h/v1"), url_origin("HTTP://h:80/x"));
+        assert_ne!(url_origin("http://h/v1"), url_origin("https://h/v1"));
+        assert_eq!(url_origin("http://[::1]/v1").as_deref(), Some("http://[::1]:80"));
+        // [KI] Suche must be http(s) too
+        let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI", "Suche", Some("file:///etc"))] };
+        assert!(save(&f, ELAGER, &bad, true).is_err());
+    }
+
+    #[test]
+    fn only_real_secrets_survive_an_empty_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ElageR.ini");
+        std::fs::write(&f, "[Mouser]\nApiKey=m\n[Eigenes]\nHotkey=F5\n").unwrap();
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("Mouser", "ApiKey", Some("")), ch("Eigenes", "Hotkey", Some(""))] };
+        save(&f, ELAGER, &s, true).unwrap();
+        let ini = ElagerIni::load(f.clone()).unwrap();
+        assert_eq!(ini.get("Mouser", "ApiKey").as_deref(), Some("m"), "a real secret stays");
+        assert!(ini.get("Eigenes", "Hotkey").is_none(), "a name that only looks secret can be cleared");
+        // … but is still not shown
+        let v = view("elager", Some(&f), ELAGER, None).unwrap();
+        assert!(v.entries.iter().find(|e| e.key == "Hotkey").unwrap().secret);
     }
 
     #[test]

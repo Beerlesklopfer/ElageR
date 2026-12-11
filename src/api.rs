@@ -337,6 +337,8 @@ pub fn router(state: Shared) -> Router {
         .route("/files/stored", get(files_stored))
         .route("/files/local", get(files_local))
         .route("/ai/endpoints", get(ai_endpoints))
+        .route("/ai/test", post(ai_test))
+        .route("/ai/models", post(ai_models))
         .route("/ai/chat", post(ai_chat).layer(axum::extract::DefaultBodyLimit::max(24 * 1024 * 1024)))
         .route("/ui/frame", post(ui_frame).layer(axum::extract::DefaultBodyLimit::max(crate::uihub::FRAME_MAX + 64 * 1024)))
         .route("/files/upload", post(files_upload).layer(axum::extract::DefaultBodyLimit::max(crate::files::UPLOAD_MAX + 64 * 1024)))
@@ -967,6 +969,30 @@ async fn scan_resolve(State(st): State<Shared>, Json(b): Json<ScanResolveB>) -> 
 async fn ai_endpoints(State(st): State<Shared>) -> R<Vec<crate::aichat::Endpoint>> {
     let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
     Ok(Json(crate::aichat::endpoints(&ini)))
+}
+
+#[derive(Deserialize)]
+struct AiTest {
+    name: String,
+}
+
+/// Connection test of a stored AI endpoint (probes a host: like the database test,
+/// only locally or with a token).
+async fn ai_test(State(st): State<Shared>, Json(b): Json<AiTest>) -> R<crate::aichat::TestResult> {
+    server_tools_allowed(&st)?;
+    let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
+    Ok(Json(crate::aichat::test_endpoint(&ini, &b.name).await))
+}
+
+/// Model list for the settings form (stored endpoint or the address typed in the
+/// form; a typed key only comes in the body). Probes a host: locally or with a token.
+/// Accepted by design: whoever may use these tools (this computer, or a token holder)
+/// can make the server ask any http(s) address, like the database test; the stored
+/// key only goes to the stored address (see `aichat::list_models`).
+async fn ai_models(State(st): State<Shared>, Json(b): Json<crate::aichat::ModelsReq>) -> R<crate::aichat::TestResult> {
+    server_tools_allowed(&st)?;
+    let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
+    Ok(Json(crate::aichat::list_models(&ini, &b).await))
 }
 
 async fn ai_chat(State(st): State<Shared>, Json(b): Json<crate::aichat::ChatReq>) -> R<crate::aichat::ChatReply> {

@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 ElageR contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script>
-  import { route, go } from './lib/router.svelte.js';
+  import { route, go, replaceHash } from './lib/router.svelte.js';
   import { t } from './lib/i18n.svelte.js';
   import { session, saveSession } from './lib/session.svelte.js';
   import { toasts } from './lib/toast.svelte.js';
@@ -16,6 +16,14 @@
   import CameraDialog from './components/CameraDialog.svelte';
   let cameraOpen = $state(false);
   const camOn = $derived(remote.connected && camera.live.length > 0);
+  // the AI interface (MCP) moved into the settings (tab "KI"): old links #/ai lead there
+  $effect(() => {
+    if (route.view !== 'ai') return;
+    untrack(() => {
+      replaceHash('#/settings?tab=ai&part=mcp');
+      Object.assign(route, { view: 'settings', id: null, sub: null, query: { tab: 'ai', part: 'mcp' } });
+    });
+  });
   // moving to another page closes a part opened over the old one
   $effect(() => { route.view; route.id; untrack(() => (partPopup.id = null)); });
   import Overview from './views/Overview.svelte';
@@ -25,7 +33,6 @@
   import Projects from './views/Projects.svelte';
   import Directory from './views/Directory.svelte';
   import Categories from './views/Categories.svelte';
-  import AiInterface from './views/AiInterface.svelte';
   import Settings from './views/Settings.svelte';
   import AddressDialog from './components/AddressDialog.svelte';
   import { newAddress, settleAddress } from './lib/addressDialog.svelte.js';
@@ -113,12 +120,6 @@
     </ul>
     <ul class="bottom">
       <li>
-        <a href="#/ai" class:active={route.view === 'ai'}>
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M7 7h10v10H7zM10 10h4v4h-4z" /></svg>
-          <span>{t('nav.ai')}</span>
-        </a>
-      </li>
-      <li>
         <a href="#/settings" class:active={route.view === 'settings'}>
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12l2-1-1-3-2 .3-1.3-1.3L17 5l-3-1-1 2h-2L10 4 7 5l.3 2L6 8.3 4 8 3 11l2 1v0l-2 1 1 3 2-.3L7.3 17 7 19l3 1 1-2h2l1 2 3-1-.3-2 1.3-1.3 2 .3 1-3z" /></svg>
           <span>{t('nav.settings')}</span>
@@ -150,8 +151,7 @@
       {:else if route.view === 'projects'}<Projects />
       {:else if route.view === 'categories'}<Categories />
       {:else if route.view === 'addresses' || route.view === 'packages' || route.view === 'knowledge'}<Directory kind={route.view} />
-      {:else if route.view === 'ai'}<AiInterface />
-      {:else if route.view === 'settings'}<Settings />
+      {:else if route.view === 'settings' || route.view === 'ai'}<Settings />
       {:else}<Overview />{/if}
     </main>
   </div>
