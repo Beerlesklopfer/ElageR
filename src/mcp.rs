@@ -340,7 +340,7 @@ const MEDIUM_FIELDS: &[Field] = &[
     ("material", "material", F::Text, "Papier, Karton, Film, laminiert, Textil, Schrumpfschlauch …"),
     ("width", "breite", F::Float, "width in mm"),
     ("length", "laenge", F::Float, "length in mm of a die-cut label; null = endless"),
-    ("print_colours", "druckfarben", F::Text, "schwarz or schwarz-rot"),
+    ("print_colours", "druckfarben", F::Text, "colour of the print: schwarz, schwarz-rot (two-colour roll), weiß, blau, gold, rot …"),
     ("colour", "farbe", F::Text, "text on background, e.g. 'schwarz auf weiß'"),
     ("adhesive", "klebend", F::Flag, ""),
     ("removable", "abloesbar", F::Flag, ""),
@@ -1373,14 +1373,14 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         }
         "update_printer" => {
             let id = need_i(a, "printer_id")?;
+            if crate::db::crud::get(db, "elager_drucker", id).await?.is_none() {
+                return Err(domain::not_found(format!("Drucker #{id} nicht gefunden")));
+            }
             let d = printer_data(db, a).await?;
             if d.is_empty() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
             }
             printer_target_allowed(st, &d)?;
-            if crate::db::crud::get(db, "elager_drucker", id).await?.is_none() {
-                return Err(domain::not_found(format!("Drucker #{id} nicht gefunden")));
-            }
             misc::generic_save(db, &actor, "elager_drucker", Some(id), d).await?;
             json!({"id": id, "printer": misc::generic_get(db, "elager_drucker", id).await?})
         }
@@ -2594,18 +2594,16 @@ mod tests {
     async fn printers_and_media_crud() {
         let dir = tempfile::tempdir().unwrap();
         let st = state(crate::db::test_db(dir.path()).await, false);
-        let (err, v) = call(&st, "create_label_medium", json!({"name": "TZe-231", "series": "pt", "kind": "tze", "width": 12, "print_colours": "Schwarz", "adhesive": true})).await;
+        let (err, v) = call(&st, "create_label_medium", json!({"name": "TZe-231", "series": "pt", "kind": "tze", "width": 12, "print_colours": "schwarz", "adhesive": true})).await;
         assert!(!err, "{v}");
         let m = v["id"].as_i64().unwrap();
         assert_eq!(v["medium"]["serie"], "PT");
-        assert_eq!(v["medium"]["druckfarben"], "schwarz");
         for (args, msg) in [
             (json!({"name": "X"}), "series fehlt"),
             (json!({"name": "X", "series": "DK"}), "QL, PT oder A4"),
             (json!({"name": "X", "series": "QL", "width": -3}), "Maß in mm"),
             (json!({"name": "X", "series": "QL", "dense": 7}), "Stufe 0–3"),
-            (json!({"name": "X", "series": "QL", "print_colours": "blau"}), "schwarz-rot"),
-            (json!({"name": "TZe-231 ", "series": "PT"}), "existiert bereits"),
+            (json!({"name": "tze-231", "series": "PT"}), "existiert bereits"),
         ] {
             let (err, v) = call(&st, "create_label_medium", args.clone()).await;
             assert!(err && v.to_string().contains(msg), "{args}: {v}");
@@ -2626,6 +2624,9 @@ mod tests {
         assert!(err && v.to_string().contains("address fehlt"), "{v}");
         let (err, v) = call(&st, "create_printer", json!({"name": "QL", "connection": "usb", "address": "/dev/usb/lp0", "usage": ["fach"]})).await;
         assert!(err && v.to_string().contains("PT-P750W"), "a kind on one printer only: {v}");
+        // two printers of the same model may share a name
+        let (err, v) = call(&st, "create_printer", json!({"name": "PT-P750W", "connection": "usb", "address": "/dev/usb/lp0"})).await;
+        assert!(!err, "{v}");
         let (err, v) = call(&st, "create_printer", json!({"name": "QL", "connection": "usb", "address": "/dev/usb/lp0", "medium_id": 999})).await;
         assert!(err && v.to_string().contains("Medium #999"), "{v}");
         let (err, v) = call(&st, "update_printer", json!({"printer_id": p, "usage": null, "feed": 98.5})).await;
@@ -2647,6 +2648,11 @@ mod tests {
         assert!(err && v.to_string().contains("nur lokal oder mit Token"), "{v}");
         let (err, v) = call(&net, "update_printer", json!({"printer_id": p, "info": "Werkbank"})).await;
         assert!(!err, "{v}");
+        let mut s = (*net).clone();
+        s.token = Some("geheim".into());
+        let net_token = Arc::new(s);
+        let (err, v) = call(&net_token, "update_printer", json!({"printer_id": p, "address": "192.0.2.8"})).await;
+        assert!(!err && v["printer"]["adresse"] == "192.0.2.8", "with a token: {v}");
 
         let (err, v) = call(&st, "delete_printer", json!({"printer_id": p})).await;
         assert!(!err, "{v}");
