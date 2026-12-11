@@ -79,6 +79,7 @@ impl IntoResponse for ApiError {
             Some(DomainError::Invalid(_)) => StatusCode::BAD_REQUEST,
             Some(DomainError::Conflict(_)) => StatusCode::CONFLICT,
             Some(DomainError::Forbidden(_)) => StatusCode::FORBIDDEN,
+            Some(DomainError::Locked(_)) => StatusCode::LOCKED,
             None => StatusCode::INTERNAL_SERVER_ERROR,
         };
         if status == StatusCode::INTERNAL_SERVER_ERROR {
@@ -570,6 +571,7 @@ pub fn router(state: Shared) -> Router {
         .route("/files/sc", get(files_sc))
         .route("/files/sc/thumb", get(files_sc_thumb))
         .route("/audit", get(audit))
+        .route("/folder-locks", get(folder_locks))
         .route("/settings", get(settings_get))
         .route("/settings/{file}", put(settings_put))
         .route("/settings/test-db", post(settings_test_db))
@@ -588,7 +590,9 @@ pub fn router(state: Shared) -> Router {
         // before any login: these check the session themselves
         .route("/login", post(login))
         .route("/logout", post(logout))
-        .route("/me", get(me));
+        .route("/me", get(me))
+        // project folder locks: own auth like /dav (HTTP Basic, session, token)
+        .route("/folder-lock", axum::routing::any(crate::dav::folder_lock));
     Router::new()
         .nest("/api", api)
         // add_photo sends pictures as base64 (10 MiB → about 13.4 MiB)
@@ -964,8 +968,35 @@ async fn list_projects(State(st): State<Shared>, Query(q): Query<SearchQ>) -> R<
     Ok(Json(projects::list(&st.db, q.q.as_deref()).await?))
 }
 
-async fn get_project(State(st): State<Shared>, Path(id): Path<i64>) -> R<projects::ProjectDetail> {
-    Ok(Json(projects::detail(&st.db, id).await?))
+async fn get_project(State(st): State<Shared>, Path(id): Path<i64>) -> R<J> {
+    Ok(Json(project_with_lock(&st, id).await?))
+}
+
+/// The project detail with the lock of its folder (`lock`, null when free): who
+/// holds it and since when.
+pub async fn project_with_lock(st: &AppState, id: i64) -> anyhow::Result<J> {
+    let mut v = serde_json::to_value(projects::detail(&st.db, id).await?)?;
+    // a lock that cannot be read leaves the project readable
+    let lock = domain::folderlocks::of_project(&st.db, &st.files, id).await.unwrap_or_else(|e| {
+        tracing::warn!("Sperre des Projektordners von #{id} nicht lesbar: {e:#}");
+        None
+    });
+    v["lock"] = serde_json::to_value(lock)?;
+    Ok(v)
+}
+
+/// All project folder locks (GUI, overview).
+async fn folder_locks(State(st): State<Shared>) -> R<Vec<domain::folderlocks::FolderLock>> {
+    Ok(Json(domain::folderlocks::list(&st.db, &st.files).await?))
+}
+
+/// The ElageR user writing, for folder locks: None for the token, this computer
+/// and an open server (no user, never the holder of a lock).
+pub fn lock_writer(access: &Access) -> Option<String> {
+    match access {
+        Access::Session(u) => Some(u.name.clone()),
+        _ => None,
+    }
 }
 
 async fn create_project(State(st): State<Shared>, User(a): User, Json(b): Json<J>) -> R<J> {
@@ -1963,11 +1994,16 @@ async fn project_revisions(State(st): State<Shared>, Path(id): Path<i64>) -> R<d
 
 async fn project_release(
     State(st): State<Shared>,
+    access: Access,
     User(a): User,
     Path(id): Path<i64>,
     Json(b): Json<domain::revisions::NewRevision>,
 ) -> R<domain::revisions::Released> {
     let dir = if b.ohne_tag { None } else { project_folder(&st, id).await? };
+    if dir.is_some() {
+        // the tag is written into the folder's repository
+        domain::folderlocks::check_project(&st.db, &st.files, id, lock_writer(&access).as_deref()).await?;
+    }
     Ok(Json(domain::revisions::release(&st.db, &a, id, &b, dir).await?))
 }
 
@@ -2057,6 +2093,8 @@ async fn project_folder_zip(
     server_tools_allowed(&st, &access, &[crate::auth::Right::Projekte])?;
     // refuse before the upload is read where that is already clear
     let (root, _) = pz::precheck(&st.db, &st.files, id, None).await?;
+    let writer = lock_writer(&access);
+    pz::check_locks(&st.db, &st.files, id, None, writer.as_deref()).await?;
     let slot = pz::SLOTS.acquire().await.map_err(anyhow::Error::from)?;
     let bad = |e: axum::extract::multipart::MultipartError| DomainError::Invalid(format!("Upload abgebrochen: {}", e.body_text()));
     let path = root.join(format!(".upload-{}.zip", uuid::Uuid::new_v4().simple()));
@@ -2107,7 +2145,7 @@ async fn project_folder_zip(
     }
     // from here on a job of its own: a client that goes away does not stop it halfway
     tmp.0 = None;
-    let opts = pz::Options { name, replace_link };
+    let opts = pz::Options { name, replace_link, writer };
     let r = pz::store_detached(st.db.clone(), st.files.clone(), a, id, pz::Source::File(path), opts, slot).await?;
     Ok(Json(serde_json::to_value(r)?))
 }
@@ -2123,11 +2161,12 @@ pub fn refuse_doc_root(st: &AppState, dir: &std::path::Path) -> Result<(), ApiEr
     Ok(())
 }
 
-async fn project_repo_init(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+async fn project_repo_init(State(st): State<Shared>, access: Access, User(a): User, Path(id): Path<i64>) -> R<J> {
     let dir = project_folder(&st, id)
         .await?
         .ok_or_else(|| DomainError::Conflict("Für dieses Projekt ist kein Projektordner eingetragen".into()))?;
     refuse_doc_root(&st, &dir)?;
+    domain::folderlocks::check_project(&st.db, &st.files, id, lock_writer(&access).as_deref()).await?;
     let commit = domain::revisions::init_repo(&st.db, &a, id, &dir).await?;
     Ok(Json(json!({"ok": true, "commit": commit, "folder": dir.display().to_string()})))
 }
@@ -3142,6 +3181,70 @@ mod login_tests {
             _ => body.to_string(),
         };
         Resp { status, head: head.to_string(), body }
+    }
+
+    /// A project folder locked by another user refuses the ZIP upload (423), for a
+    /// session and for the token; the holder uploads. The lock shows in the project.
+    #[tokio::test]
+    async fn project_folder_zip_refused_while_locked() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let docs = dir.path().join("docs");
+        std::fs::create_dir_all(docs.join("projekte/Alt")).unwrap();
+        std::fs::create_dir_all(docs.join("projekte/Ziel")).unwrap();
+        let mut s = (*state(db.clone(), false, Some("tok"))).clone();
+        let (fa, w) = crate::files::FileAccess::new(std::slice::from_ref(&docs), &[])
+            .unwrap()
+            .with_project_root(&docs.join("projekte"))
+            .with_dav_writable(&[docs.join("projekte")]);
+        assert!(w.is_empty(), "{w:?}");
+        s.files = fa.clone();
+        let st = Arc::new(s);
+        let addr = serve(st.clone()).await;
+        add_user(&db, "Anna", "admin").await;
+        add_user(&db, "Ben", "entwickler").await;
+        st.auth.changed();
+        let alt = std::fs::canonicalize(docs.join("projekte/Alt")).unwrap();
+        let id = projects::create(&db, &Actor::new("t"), crate::data! {"bezeichnung" => "Netzteil", "handbuch" => alt.to_string_lossy().into_owned()})
+            .await
+            .unwrap();
+        let other = projects::create(&db, &Actor::new("t"), crate::data! {"bezeichnung" => "Anderes"}).await.unwrap();
+        domain::folderlocks::acquire(&db, &fa, &alt, "Ben", None).await.unwrap();
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zw.start_file("Netzteil.kicad_pro", zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"{}").unwrap();
+        let z = zw.finish().unwrap().into_inner();
+        let origin = format!("http://{addr}");
+        let path = format!("/api/projects/{id}/folder-zip");
+        let fields = [("name", "Neu"), ("replace_link", "true")];
+
+        // the project shows who holds the lock
+        let r = http(addr, "GET", &format!("/api/projects/{id}"), &[("Authorization", "Bearer tok")], "").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json()["lock"]["user"].as_str(), Some("Ben"));
+        let r = http(addr, "GET", &format!("/api/projects/{other}"), &[("Authorization", "Bearer tok")], "").await;
+        assert!(r.json()["lock"].is_null(), "{}", r.body);
+
+        // an administrator and the token: 423 naming Ben, nothing unpacked
+        let anna = login(addr, "Anna").await;
+        let r = post_multipart(addr, &path, &[("Cookie", anna.as_str()), ("Origin", origin.as_str())], &z, &fields).await;
+        assert_eq!(r.status, 423, "{}", r.body);
+        assert!(r.body.contains("Ben"), "{}", r.body);
+        let r = post_multipart(addr, &path, &[("Authorization", "Bearer tok")], &z, &fields).await;
+        assert_eq!(r.status, 423, "{}", r.body);
+        assert!(!docs.join("projekte/Neu").exists());
+        // the target folder locked: refused too
+        let ziel = std::fs::canonicalize(docs.join("projekte/Ziel")).unwrap();
+        domain::folderlocks::acquire(&db, &fa, &ziel, "Ben", None).await.unwrap();
+        let r = post_multipart(addr, &format!("/api/projects/{other}/folder-zip"), &[("Authorization", "Bearer tok")], &z, &[("name", "Ziel")]).await;
+        assert_eq!(r.status, 423, "{}", r.body);
+        assert!(std::fs::read_dir(&ziel).unwrap().next().is_none());
+        // the holder uploads
+        let ben = login(addr, "Ben").await;
+        let r = post_multipart(addr, &path, &[("Cookie", ben.as_str()), ("Origin", origin.as_str())], &z, &fields).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(docs.join("projekte/Neu/Netzteil.kicad_pro").is_file());
     }
 
     /// Project folder as ZIP over REST: `lesen` gets 403, a write without Origin is

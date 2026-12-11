@@ -20,7 +20,17 @@
 //!   foreign Origin is refused in every mode.
 //! - PUT streams into a temporary file in the target folder and renames it over the
 //!   target when complete (atomic, permissions of a replaced file kept).
-//! - Locks are faked (Windows and macOS need LOCK to mount writable).
+//! - WebDAV locks are faked (Windows and macOS need LOCK to mount writable). Real
+//!   locks are ElageR's project folder locks ([`crate::domain::folderlocks`]):
+//!   while another user holds the lock of a project folder, every write into it
+//!   (PUT, DELETE, MKCOL, PROPPATCH, LOCK, MOVE source and target, COPY target)
+//!   answers 423 Locked with the holder's name – also with the token or from this
+//!   computer (no user). KiCad takes them: a user creating a KiCad lock file
+//!   `~<file>.lck` in a project folder (PUT, LOCK, COPY/MOVE target) locks the
+//!   folder before the file is written; when the holder removes the last of these
+//!   files (DELETE, MOVE away), the lock is released. Besides, they can be taken
+//!   and released over `/api/folder-lock` ([`folder_lock`]), with the same
+//!   credentials as `/dav` (HTTP Basic).
 
 use crate::api::{Access, Shared};
 use crate::auth::{LoginError, Peer, Right};
@@ -122,6 +132,12 @@ pub fn location(fa: &crate::files::FileAccess, local: &Path) -> Option<String> {
         url.pop();
     }
     Some(url)
+}
+
+/// Decoded `/dav/…` path of a canonical local folder or file ([`location`] without
+/// percent-encoding), e.g. `/dav/projects/Verstärker/`.
+pub fn dav_path(fa: &crate::files::FileAccess, local: &Path) -> Option<String> {
+    location(fa, local).map(|u| percent_decode_str(&u).decode_utf8_lossy().into_owned())
 }
 
 /// A canonical path lies below a folder WebDAV may write to (`[Dateien] DavSchreibbar`).
@@ -615,6 +631,18 @@ struct DavUser {
     name: String,
     write: bool,
     via: &'static str,
+    /// ElageR user id (Basic, session)
+    id: Option<i64>,
+    /// may release any folder lock: the right `benutzer`, the token, this computer
+    admin: bool,
+}
+
+impl DavUser {
+    /// The ElageR user writing, for folder locks: None for the token and this
+    /// computer (no user), which never hold a lock.
+    fn writer(&self) -> Option<&str> {
+        matches!(self.via, "basic" | "session").then_some(self.name.as_str())
+    }
 }
 
 fn text(status: StatusCode, msg: &str) -> Response {
@@ -669,7 +697,7 @@ async fn authorize(st: &Shared, headers: &HeaderMap, peer: Option<std::net::Sock
         if st.auth.login_enabled(&st.db).await {
             let ip = crate::auth::client_ip(&st.auth, headers, peer);
             return match st.auth.login_basic(&st.db, &name, &pw, &ip).await {
-                Ok(u) => Ok(DavUser { write: u.may(Right::Projekte), name: u.name, via: "basic" }),
+                Ok(u) => Ok(DavUser { write: u.may(Right::Projekte), admin: u.may(Right::Benutzer), id: Some(u.id), name: u.name, via: "basic" }),
                 Err(LoginError::Failed) | Err(LoginError::NotSetUp) => Err(challenge("Benutzername oder Passwort falsch")),
                 Err(LoginError::TooMany) => Err(text(StatusCode::TOO_MANY_REQUESTS, crate::auth::TOO_MANY)),
                 Err(LoginError::Wait(s)) => {
@@ -688,11 +716,11 @@ async fn authorize(st: &Shared, headers: &HeaderMap, peer: Option<std::net::Sock
         // no users: name and password mean nothing, the mode of the server decides
     }
     match crate::api::resolve_access(st, headers, true).await {
-        Some(Access::Token) => Ok(DavUser { name: st.default_user.clone(), write: true, via: "token" }),
-        Some(Access::Local) => Ok(DavUser { name: st.default_user.clone(), write: true, via: "local" }),
-        Some(Access::Session(u)) => Ok(DavUser { write: u.may(Right::Projekte), name: u.name, via: "session" }),
+        Some(Access::Token) => Ok(DavUser { name: st.default_user.clone(), write: true, via: "token", id: None, admin: true }),
+        Some(Access::Local) => Ok(DavUser { name: st.default_user.clone(), write: true, via: "local", id: None, admin: true }),
+        Some(Access::Session(u)) => Ok(DavUser { write: u.may(Right::Projekte), admin: u.may(Right::Benutzer), id: Some(u.id), name: u.name, via: "session" }),
         // network server without users and token: reading as before, never anonymous writes
-        Some(Access::Open) => Ok(DavUser { name: "anonym".into(), write: false, via: "open" }),
+        Some(Access::Open) => Ok(DavUser { name: "anonym".into(), write: false, via: "open", id: None, admin: false }),
         None => Err(challenge("Anmeldung erforderlich (ElageR-Benutzer)")),
     }
 }
@@ -817,16 +845,68 @@ async fn serve(st: Shared, req: Request) -> Response {
         }
         dest_shown = Some(dest);
     }
+    // KiCad lock files `~<file>.lck` created (PUT, LOCK, COPY/MOVE target) and
+    // removed (DELETE, MOVE source): they take and release the folder lock
+    let lck = |rel: &[String]| rel.last().is_some_and(|n| crate::domain::folderlocks::is_lock_file(n));
+    let mut lck_new: Vec<Vec<String>> = Vec::new();
+    let mut lck_gone: Vec<Vec<String>> = Vec::new();
+    match method.as_str() {
+        "PUT" | "LOCK" if lck(&segs[1..]) => lck_new.push(segs[1..].to_vec()),
+        "DELETE" | "MOVE" if lck(&segs[1..]) => lck_gone.push(segs[1..].to_vec()),
+        _ => {}
+    }
+    if matches!(method.as_str(), "COPY" | "MOVE") {
+        if let Some((rel, _)) = written.last().filter(|(rel, _)| lck(rel)) {
+            lck_new.push(rel.clone());
+        }
+    }
+    // the project folders a write reaches (their locks are checked below)
+    let mut lock_keys: Vec<PathBuf> = Vec::new();
+    let mut removed_dirs: Vec<PathBuf> = Vec::new();
+    let mut lck_new_keys: Vec<PathBuf> = Vec::new();
+    let mut lck_gone_keys: Vec<PathBuf> = Vec::new();
     if !removed.is_empty() || !written.is_empty() {
         let (r, fa) = (root.clone(), st.files.clone());
         let refused = tokio::task::spawn_blocking(move || {
+            // the project folder of a lock file (its directory entry, not where a symlink leads)
+            let lck_key = |rel: &Vec<String>| {
+                let full = r.join(rel.iter().collect::<PathBuf>());
+                let entry = real_of(full.parent()?)?.join(full.file_name()?);
+                // a lock file directly in a writable folder belongs to no project folder
+                crate::domain::folderlocks::key(&fa, &entry).filter(|k| *k != entry)
+            };
+            let lck_keys = |list: &[Vec<String>]| {
+                let mut out: Vec<PathBuf> = Vec::new();
+                for k in list.iter().filter_map(lck_key) {
+                    if !out.contains(&k) {
+                        out.push(k);
+                    }
+                }
+                out
+            };
+            let lck_new_keys = lck_keys(&lck_new);
+            let lck_gone_keys = lck_keys(&lck_gone);
+            let mut keys: Vec<PathBuf> = Vec::new();
             for (rel, op) in &written {
                 let p: PathBuf = rel.iter().collect();
-                if confine(&fa, &r, &p, *op).is_err() {
+                if confine(&fa, &r, &p, *op).is_ok() {
+                    // the entry that changes and where it leads (a symlink into a locked folder)
+                    if let Ok((full, real)) = locate(&fa, &r, &p, *op) {
+                        let entry = match (full.parent(), full.file_name()) {
+                            (Some(parent), Some(name)) => real_of(parent).map(|e| e.join(name)),
+                            _ => None,
+                        };
+                        for k in std::iter::once(real).chain(entry).flat_map(|x| crate::domain::folderlocks::keys(&fa, &x)) {
+                            if !keys.contains(&k) {
+                                keys.push(k);
+                            }
+                        }
+                    }
+                } else {
                     let real = locate(&fa, &r, &p, *op).ok().map(|(_, real)| real);
                     let readonly = real.as_ref().is_some_and(|real| !writable(&fa, real));
                     let itself = *op == Op::Remove && real.as_ref().is_some_and(|real| fa.dav_writable.contains(real));
-                    return Some((
+                    return Err((
                         StatusCode::FORBIDDEN,
                         if itself {
                             "Ein beschreibbarer Ordner (DavSchreibbar) selbst kann über WebDAV nicht gelöscht oder verschoben werden"
@@ -840,18 +920,96 @@ async fn serve(st: Shared, req: Request) -> Response {
                     ));
                 }
             }
-            removed.iter().find_map(|(rel, how)| refuse_recursive(&fa, &r, rel, *how))
+            if let Some(x) = removed.iter().find_map(|(rel, how)| refuse_recursive(&fa, &r, rel, *how)) {
+                return Err(x);
+            }
+            // what a recursive removal takes away as a whole: also locked folders deeper inside
+            let gone: Vec<PathBuf> = removed
+                .iter()
+                .filter_map(|(rel, _)| locate(&fa, &r, &rel.iter().collect::<PathBuf>(), Op::Remove).ok().map(|(_, real)| real))
+                .collect();
+            Ok((keys, gone, lck_new_keys, lck_gone_keys))
         })
         .await
-        .unwrap_or(Some((StatusCode::FORBIDDEN, "Prüfung fehlgeschlagen")));
-        if let Some((status, msg)) = refused {
-            tracing::warn!("WebDAV {method} {path} von {} ({}) abgelehnt: {msg}", user.name, user.via);
-            return text(status, msg);
+        .unwrap_or(Err((StatusCode::FORBIDDEN, "Prüfung fehlgeschlagen")));
+        match refused {
+            Ok((k, g, n, o)) => {
+                lock_keys = k;
+                removed_dirs = g;
+                lck_new_keys = n;
+                lck_gone_keys = o;
+            }
+            Err((status, msg)) => {
+                tracing::warn!("WebDAV {method} {path} von {} ({}) abgelehnt: {msg}", user.name, user.via);
+                return text(status, msg);
+            }
+        }
+    }
+    // a project folder locked by someone else: nothing is written into it (UNLOCK changes nothing)
+    if (!lock_keys.is_empty() || !removed_dirs.is_empty()) && method.as_str() != "UNLOCK" {
+        use crate::domain::folderlocks as fl;
+        let checked = match fl::check_write(&st.db, &st.files, &lock_keys, user.writer()).await {
+            Ok(()) => fl::check_remove(&st.db, &st.files, &removed_dirs, user.writer()).await,
+            e => e,
+        };
+        if let Err(e) = checked {
+            return match e.downcast_ref::<crate::domain::DomainError>() {
+                Some(crate::domain::DomainError::Locked(msg)) => {
+                    tracing::warn!("WebDAV {method} {path} von {} ({}) abgelehnt: {msg}", user.name, user.via);
+                    text(StatusCode::LOCKED, msg)
+                }
+                _ => {
+                    tracing::error!("WebDAV {method} {path}: Ordnersperre nicht prüfbar: {e:#}");
+                    text(StatusCode::SERVICE_UNAVAILABLE, "Die Sperre des Projektordners lässt sich gerade nicht prüfen (Datenbank) – bitte später erneut versuchen")
+                }
+            };
+        }
+    }
+    // a KiCad lock file locks its project folder for the user, before it is
+    // written: of two users opening the same project only one gets it. Taking,
+    // writing and the check after a removal run one at a time per folder.
+    let _lck_guard = if lck_new_keys.is_empty() && lck_gone_keys.is_empty() || user.writer().is_none() {
+        Vec::new()
+    } else {
+        let mut all = lck_new_keys.clone();
+        all.extend(lck_gone_keys.iter().cloned());
+        crate::domain::folderlocks::guard(&all).await
+    };
+    let mut taken: Vec<PathBuf> = Vec::new();
+    if let Some(holder) = user.writer().filter(|_| !lck_new_keys.is_empty()) {
+        use crate::domain::folderlocks as fl;
+        if fl::usable(&st.db).await {
+            for k in &lck_new_keys {
+                match fl::acquire(&st.db, &st.files, k, holder, user.id).await {
+                    Ok((_, new)) => {
+                        if new {
+                            tracing::info!("WebDAV {method} {path}: KiCad-Sperrdatei sperrt den Projektordner für {holder}");
+                            taken.push(k.clone());
+                        }
+                    }
+                    Err(e) => {
+                        release_taken(&st, &taken, holder).await;
+                        return match e.downcast_ref::<crate::domain::DomainError>() {
+                            Some(crate::domain::DomainError::Locked(msg)) => {
+                                tracing::warn!("WebDAV {method} {path} von {} ({}) abgelehnt: {msg}", user.name, user.via);
+                                text(StatusCode::LOCKED, msg)
+                            }
+                            _ => {
+                                tracing::error!("WebDAV {method} {path}: Ordnersperre nicht setzbar: {e:#}");
+                                text(StatusCode::SERVICE_UNAVAILABLE, "Der Projektordner lässt sich gerade nicht sperren (Datenbank) – bitte später erneut versuchen")
+                            }
+                        };
+                    }
+                }
+            }
         }
     }
     if method == Method::PUT {
         let len = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
         if len.is_some_and(|l| l > PUT_MAX) {
+            if let Some(holder) = user.writer() {
+                release_taken(&st, &taken, holder).await;
+            }
             return text(StatusCode::PAYLOAD_TOO_LARGE, &format!("Datei zu groß (höchstens {} MB)", PUT_MAX / 1_048_576));
         }
     }
@@ -865,6 +1023,14 @@ async fn serve(st: Shared, req: Request) -> Response {
         .build_handler();
     let resp = handler.handle_with(DavConfig::new().principal(user.name.clone()), req).await;
     let status = resp.status();
+    if let Some(holder) = user.writer() {
+        if !status.is_success() {
+            // the lock file was not created: no lock from it
+            release_taken(&st, &taken, holder).await;
+        } else if !lck_gone_keys.is_empty() {
+            release_without_lock_files(&st, &lck_gone_keys, holder).await;
+        }
+    }
     if write {
         // files are not in the database journal: the log says who changed what
         let dest = dest_shown.map(|d| format!(" → {d}")).unwrap_or_default();
@@ -875,6 +1041,215 @@ async fn serve(st: Shared, req: Request) -> Response {
         }
     }
     resp.map(axum::body::Body::new)
+}
+
+// ---------------------------------------------------------------- folder locks
+
+/// Gives back the locks a KiCad lock file took in this request when it was not
+/// created after all.
+async fn release_taken(st: &Shared, taken: &[PathBuf], holder: &str) {
+    use crate::domain::folderlocks as fl;
+    for k in taken {
+        if let Err(e) = fl::release(&st.db, &st.files, k, &fl::Releaser::User(holder.to_string()), false).await {
+            tracing::error!("Ordnersperre {} nicht zurückgenommen: {e:#}", k.display());
+        }
+    }
+}
+
+/// After `holder` removed a KiCad lock file: releases their lock on each folder
+/// in `keys` that has no KiCad lock file left (KiCad closed the project).
+async fn release_without_lock_files(st: &Shared, keys: &[PathBuf], holder: &str) {
+    use crate::domain::folderlocks as fl;
+    for k in keys {
+        match fl::find(&st.db, &st.files, std::slice::from_ref(k)).await {
+            Ok(Some(l)) if l.held_by(holder) => {}
+            Ok(_) => continue,
+            Err(e) => {
+                tracing::error!("Ordnersperre {} nicht lesbar: {e:#}", k.display());
+                continue;
+            }
+        }
+        let dir = k.clone();
+        let fa = st.files.clone();
+        // an incomplete scan counts as lock files left: the lock stays
+        let left = tokio::task::spawn_blocking(move || fl::lock_files(&fa, &dir).is_none_or(|v| !v.is_empty())).await.unwrap_or(true);
+        if left {
+            continue;
+        }
+        match fl::release(&st.db, &st.files, k, &fl::Releaser::User(holder.to_string()), false).await {
+            Ok(Some(_)) => tracing::info!("Projektordner {} freigegeben: letzte KiCad-Sperrdatei von {holder} gelöscht", k.display()),
+            Ok(None) => {}
+            Err(e) => tracing::error!("Ordnersperre {} nicht freigegeben: {e:#}", k.display()),
+        }
+    }
+}
+
+fn json_answer(status: StatusCode, body: serde_json::Value) -> Response {
+    (status, axum::Json(body)).into_response()
+}
+
+fn json_error(status: StatusCode, msg: &str) -> Response {
+    json_answer(status, serde_json::json!({ "error": msg }))
+}
+
+/// A refusal of [`authorize`] (plain text) as JSON, keeping status and the
+/// headers a client acts on (`WWW-Authenticate`, `Retry-After`).
+async fn as_json(r: Response) -> Response {
+    let (parts, body) = r.into_parts();
+    let msg = axum::body::to_bytes(body, 64 * 1024).await.map(|b| String::from_utf8_lossy(&b).trim().to_string()).unwrap_or_default();
+    let mut out = json_error(parts.status, &msg);
+    for h in [header::WWW_AUTHENTICATE, header::RETRY_AFTER] {
+        if let Some(v) = parts.headers.get(&h) {
+            out.headers_mut().insert(h, v.clone());
+        }
+    }
+    out
+}
+
+/// The project folder (canonical, a [`crate::domain::folderlocks::key`]) that a
+/// decoded `/dav/…` path lies in; it must exist and be reachable over DAV. A full
+/// URL is taken by its (percent-decoded) path.
+fn lock_folder(fa: &crate::files::FileAccess, raw: &str) -> Result<PathBuf, (StatusCode, &'static str)> {
+    const NOT_FOUND: (StatusCode, &str) = (StatusCode::NOT_FOUND, "Ordner über WebDAV nicht gefunden");
+    const BAD_URL: (StatusCode, &str) = (StatusCode::BAD_REQUEST, "Ungültige Adresse im Parameter path");
+    let raw = raw.trim();
+    let path = if raw.starts_with("http://") || raw.starts_with("https://") {
+        let u = raw.parse::<url::Url>().map_err(|_| BAD_URL)?;
+        percent_decode_str(u.path()).decode_utf8().map_err(|_| BAD_URL)?.into_owned()
+    } else {
+        raw.to_string()
+    };
+    let Some(rest) = path.strip_prefix("/dav").filter(|r| r.is_empty() || r.starts_with('/')) else {
+        return Err((StatusCode::BAD_REQUEST, "Der Parameter path muss ein Pfad unter /dav/ sein (z. B. /dav/projects/Verstärker/)"));
+    };
+    let segs: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    if segs.iter().any(|s| bad_segment(s)) {
+        return Err(NOT_FOUND);
+    }
+    let Some((first, rel)) = segs.split_first() else {
+        return Err((StatusCode::CONFLICT, "Die oberste Ebene von /dav/ lässt sich nicht sperren – einen Projektordner wählen"));
+    };
+    let Some((_, root)) = roots(fa).into_iter().find(|(n, _)| n == first) else { return Err(NOT_FOUND) };
+    let rel: PathBuf = rel.iter().collect();
+    let (full, real) = locate(fa, &root, &rel, Op::Read).map_err(|_| NOT_FOUND)?;
+    if std::fs::symlink_metadata(&full).is_err() {
+        return Err(NOT_FOUND);
+    }
+    match crate::domain::folderlocks::key(fa, &real) {
+        Some(k) => Ok(k),
+        None if writable(fa, &real) => Err((StatusCode::CONFLICT, "Der beschreibbare Ordner (DavSchreibbar) selbst lässt sich nicht sperren – einen Projektordner darin wählen")),
+        None => Err((StatusCode::CONFLICT, "Sperren lassen sich nur Projektordner unter [Dateien] DavSchreibbar (--dav-writable)")),
+    }
+}
+
+/// `/api/folder-lock?path=/dav/<root>/<folder>/…`: the lock of the project folder
+/// the path lies in. GET shows it, POST takes it for the user (idempotent; 423 with
+/// the holder when someone else has it), DELETE releases it (the holder, an
+/// administrator, the token or this computer).
+///
+/// Authenticates like `/dav` itself ([`authorize`]): HTTP Basic with an ElageR
+/// user (only over HTTPS or on this machine, with the login lockout), else the
+/// session cookie, the token, or this computer. Only users take locks: the token
+/// and this computer have no user to hold one. Answers JSON (`error` on failure).
+pub async fn folder_lock(State(st): State<Shared>, req: Request) -> Response {
+    use crate::domain::folderlocks as fl;
+    use crate::domain::DomainError;
+    let method = req.method().clone();
+    let write = !matches!(method, Method::GET | Method::HEAD);
+    if !matches!(method, Method::GET | Method::HEAD | Method::POST | Method::DELETE) {
+        let mut r = json_error(StatusCode::METHOD_NOT_ALLOWED, "Erlaubt sind GET, POST und DELETE");
+        r.headers_mut().insert(header::ALLOW, HeaderValue::from_static("GET, HEAD, POST, DELETE"));
+        return r;
+    }
+    if !crate::api::origin_allowed(req.headers(), st.loopback_only) {
+        return json_error(StatusCode::FORBIDDEN, "Zugriff von fremder Herkunft (Host/Origin) abgelehnt");
+    }
+    if write && req.headers().contains_key(header::ORIGIN) && !crate::api::same_origin(req.headers()) {
+        return json_error(StatusCode::FORBIDDEN, "Änderung von fremder Herkunft (Origin) abgelehnt");
+    }
+    let peer = req.extensions().get::<ConnectInfo<Peer>>().map(|c| c.0 .0);
+    let user = match authorize(&st, req.headers(), peer).await {
+        Ok(u) => u,
+        Err(r) => return as_json(r).await,
+    };
+    // a cookie comes along by itself: a change needs our own page as origin
+    if write && user.via == "session" && !req.headers().contains_key(header::ORIGIN) {
+        return json_error(StatusCode::FORBIDDEN, "Änderung ohne passende Herkunft (Origin) abgelehnt");
+    }
+    let raw = req.uri().query().and_then(|q| url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "path").map(|(_, v)| v.into_owned()));
+    let Some(raw) = raw else {
+        return json_error(StatusCode::BAD_REQUEST, "Parameter path fehlt (Pfad des Projektordners unter /dav/)");
+    };
+    let fa = st.files.clone();
+    let folder = match tokio::task::spawn_blocking(move || lock_folder(&fa, &raw)).await {
+        Ok(Ok(f)) => f,
+        Ok(Err((status, msg))) => return json_error(status, msg),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Prüfung fehlgeschlagen"),
+    };
+    let db_error = |e: anyhow::Error| match e.downcast_ref::<DomainError>() {
+        Some(DomainError::Forbidden(m)) => json_error(StatusCode::FORBIDDEN, m),
+        Some(DomainError::Conflict(m)) => json_error(StatusCode::CONFLICT, m),
+        _ => {
+            tracing::error!("Ordnersperre {}: {e:#}", folder.display());
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Ordnersperre: Datenbankfehler")
+        }
+    };
+    match method {
+        Method::POST => {
+            let Some(holder) = user.writer() else {
+                return json_error(
+                    StatusCode::FORBIDDEN,
+                    "Sperren kann nur ein angemeldeter ElageR-Benutzer (Benutzername und Passwort) – Token und dieser Rechner haben keinen Benutzer",
+                );
+            };
+            if !user.write {
+                return json_error(StatusCode::FORBIDDEN, &format!("Keine Berechtigung: zum Sperren fehlt das Recht „{}“", Right::Projekte.label()));
+            }
+            match fl::acquire(&st.db, &st.files, &folder, holder, user.id).await {
+                Ok((l, new)) => json_answer(StatusCode::OK, serde_json::json!({ "ok": true, "new": new, "lock": l, "mine": true })),
+                Err(e) => match e.downcast_ref::<DomainError>() {
+                    Some(DomainError::Locked(m)) => {
+                        let lock = fl::find(&st.db, &st.files, std::slice::from_ref(&folder)).await.ok().flatten();
+                        json_answer(StatusCode::LOCKED, serde_json::json!({ "error": m, "lock": lock }))
+                    }
+                    _ => db_error(e),
+                },
+            }
+        }
+        Method::DELETE => {
+            let by = if user.admin {
+                fl::Releaser::Admin(user.name.clone())
+            } else if let Some(n) = user.writer() {
+                fl::Releaser::User(n.to_string())
+            } else {
+                return json_error(StatusCode::FORBIDDEN, "Sperren aufheben nur mit Anmeldung");
+            };
+            match fl::release(&st.db, &st.files, &folder, &by, true).await {
+                Ok(l) => json_answer(StatusCode::OK, serde_json::json!({ "ok": true, "released": l.is_some(), "lock": l })),
+                Err(e) => db_error(e),
+            }
+        }
+        _ => match fl::find(&st.db, &st.files, std::slice::from_ref(&folder)).await {
+            Ok(l) => {
+                let mine = l.as_ref().is_some_and(|l| user.writer().is_some_and(|w| l.held_by(w)));
+                let may_release = l.is_some() && (mine || user.admin);
+                let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                json_answer(
+                    StatusCode::OK,
+                    serde_json::json!({
+                        "path": dav_path(&st.files, &folder),
+                        "name": name,
+                        "locked": l.is_some(),
+                        "lock": l,
+                        "mine": mine,
+                        "may_release": may_release,
+                        "user": user.writer(),
+                    }),
+                )
+            }
+            Err(e) => db_error(e),
+        },
+    }
 }
 
 /// `/dav/` itself: a read-only collection of the document roots.

@@ -104,6 +104,27 @@ pub struct Options {
     /// The project already has a folder with content: link the new one anyway
     /// (the old folder stays untouched).
     pub replace_link: bool,
+    /// The logged-in ElageR user uploading (None: token or this computer, no
+    /// user): a project folder locked by anyone else refuses the upload.
+    pub writer: Option<String>,
+}
+
+/// Refuses the upload while someone other than `writer` holds the lock of the
+/// project's current folder or of the folder the ZIP would be unpacked into
+/// (`target`, when known) – see [`super::folderlocks`].
+pub async fn check_locks(db: &Db, fa: &FileAccess, id: i64, target: Option<&Path>, writer: Option<&str>) -> Result<()> {
+    use super::folderlocks as fl;
+    if fa.dav_writable.is_empty() || !fl::available(&*db.schema().await) {
+        return Ok(());
+    }
+    fl::check_project(db, fa, id, writer).await?;
+    if let Some(t) = target {
+        // where it really lands (an existing empty folder may be a symlink)
+        let t = t.to_path_buf();
+        let real = tokio::task::spawn_blocking(move || std::fs::canonicalize(&t).unwrap_or(t)).await?;
+        fl::check_write(db, fa, &fl::keys(fa, &real), writer).await?;
+    }
+    Ok(())
 }
 
 /// Checks that can run before the archive is read: configured, writable, the
@@ -190,6 +211,8 @@ pub async fn store<R: Read + Seek + Send + 'static>(db: &Db, fa: &FileAccess, ac
     let raw = opts.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).or_else(|| p.text("bezeichnung")).unwrap_or_default();
     let name = folder_name(&raw).ok_or_else(|| invalid(format!("„{raw}“ ergibt keinen gültigen Ordnernamen – einen Namen angeben")))?;
     let dir = root.join(&name);
+    // the project's folder and the target are not locked by someone else
+    check_locks(db, fa, id, Some(&dir), opts.writer.as_deref()).await?;
     // before anything is unpacked: the value fits EleLa's column, no other project links it
     let ph = projects::placeholders(db).await?;
     let value = handbuch_value(fa, &ph, &dir);
@@ -900,9 +923,9 @@ mod tests {
         assert_eq!(names, ["a.kicad_pro", "a.kicad_sch"]);
 
         // a folder with content is linked already: only with replace_link, old folder stays
-        let e = store(&db, &fa, &a, p, Cursor::new(z.clone()), &Options { name: Some("Neu".into()), replace_link: false }).await.unwrap_err();
+        let e = store(&db, &fa, &a, p, Cursor::new(z.clone()), &Options { name: Some("Neu".into()), replace_link: false, writer: None }).await.unwrap_err();
         assert!(e.to_string().contains("schon einen Projektordner"), "{e}");
-        let s2 = store(&db, &fa, &a, p, Cursor::new(z.clone()), &Options { name: Some("Neu".into()), replace_link: true }).await.unwrap();
+        let s2 = store(&db, &fa, &a, p, Cursor::new(z.clone()), &Options { name: Some("Neu".into()), replace_link: true, writer: None }).await.unwrap();
         assert!(s2.handbuch.ends_with("Neu"));
         assert!(target.join("a.kicad_sch").is_file(), "old folder untouched");
 

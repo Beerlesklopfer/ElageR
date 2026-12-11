@@ -227,7 +227,7 @@ Die Benutzerbefehle laufen über die laufende ElageR-Instanz der Datenbank (IPC,
 .BR "sudo \-u elager elager user list \-\-config /var/lib/elager/ElageR.ini" );
 läuft keine, öffnen sie die Datenbank selbst, wie
 .BR "db install" ,
-und heben eine ältere ElageR-Erweiterung vorher auf v14.
+und heben eine ältere ElageR-Erweiterung vorher auf v15.
 Das Kennwort verschlüsselt der Befehl selbst (argon2id); im Klartext wird es nicht weitergegeben.
 Benutzer melden sich an der Oberfläche mit Name und Kennwort an und bekommen ein Sitzungs-Cookie; MCP-Clients und Skripte behalten den Bearer-Token
 .RB ( \-\-token ).
@@ -340,6 +340,10 @@ unterhalb dessen WebDAV
 schreiben darf; mehrfach möglich.
 Ohne ihn ist WebDAV nur lesbar.
 Ordner außerhalb der freigegebenen Ordner oder versteckte werden mit Warnung ignoriert.
+Jeder Ordner direkt darunter ist ein Projektordner, den ein Benutzer sperren kann
+.RB ( /api/folder\-lock ,
+oder durch KiCad: Öffnen des Projekts im eingebundenen Ordner legt seine Sperrdateien ~*.lck an, Schließen löscht sie); solange er gesperrt ist,
+lehnt ElageR das Schreiben aller anderen mit 423 Locked ab.
 ElageR.ini:
 .BR "[Dateien] DavSchreibbar" .
 .TP

@@ -5,7 +5,8 @@
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { ask, askDelete } from '../lib/confirm.svelte.js';
-  import { qty, date, pic } from '../lib/format.js';
+  import { qty, date, dateTime, pic } from '../lib/format.js';
+  import { can, loginName } from '../lib/auth.svelte.js';
   import { route, go } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups, opts } from '../lib/lookups.svelte.js';
@@ -254,6 +255,15 @@
   const tabs = ['bom', 'sum', 'revisions', 'docs', 'pictures', 'board3d', 'gerber', 'folder'];
   // frozen as a version: project and BOM cannot change (EleLa)
   const locked = $derived(!!d?.frozen);
+  // the folder lock (taken by KiCad lock files ~*.lck over WebDAV): the holder or an administrator lifts it
+  const folderLock = $derived(d?.lock ?? null);
+  const mayUnlock = $derived(!!folderLock && (can('benutzer') || (loginName() ?? '').toLowerCase() === folderLock.user.toLowerCase()));
+  async function releaseLock() {
+    const l = folderLock;
+    if (!l?.path) return;
+    if (!(await ask({ title: t('projects.lock_release'), text: t('projects.lock_release_q', { user: l.user, name: l.name }), ok: t('projects.lock_release'), danger: true }))) return;
+    try { await api.del(`/folder-lock${qs({ path: l.path })}`); toast(t('projects.lock_released')); loadDetail(); } catch (e) { fail(e); }
+  }
   const count = (k) => (k === 'bom' ? d?.positionen.length : k === 'docs' ? d?.dokumente.length : k === 'pictures' ? fotos.length : 0);
   const short = $derived(avail ? avail.lines.filter((l) => l.missing > 0).length : 0);
 </script>
@@ -300,6 +310,12 @@
           <h1>{d.projekt.bezeichnung}</h1>
           {#if d.projekt.beschreibung}<p class="desc">{d.projekt.beschreibung}</p>{/if}
           {#if d.frozen}<p class="frozen small">{t('revisions.frozen', { v: d.frozen.label })}</p>{/if}
+          {#if folderLock}
+            <p class="frozen small folderlock" title={folderLock.path ?? ''}>
+              🔒 {t('projects.locked_by', { user: folderLock.user, since: dateTime(folderLock.since) })}
+              {#if mayUnlock && folderLock.path}<button class="btn small quiet" onclick={releaseLock}>{t('projects.lock_release')}</button>{/if}
+            </p>
+          {/if}
         </div>
         {#if tagged.length}
           <label class="row small vsel">{t('revisions.version')}
@@ -517,6 +533,7 @@
   .pre { white-space: pre-line; }
   .withpic { display: flex; gap: var(--s2); align-items: center; }
   .frozen { display: inline-block; margin-top: var(--s2); padding: 2px var(--s2); border-left: 3px solid var(--copper); background: var(--copper-tint); }
+  .folderlock { display: flex; align-items: center; gap: var(--s2); width: fit-content; }
   .lock { font-weight: 400; font-size: 0.85em; }
   .vsel { gap: var(--s2); align-self: center; }
   .zipfield { display: grid; gap: 2px; margin-top: var(--s3); color: var(--ink-2); }

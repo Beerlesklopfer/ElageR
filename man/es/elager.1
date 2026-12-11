@@ -226,7 +226,7 @@ Las órdenes de usuario pasan por la instancia de ElageR en ejecución de la bas
 .BR "sudo \-u elager elager user list \-\-config /var/lib/elager/ElageR.ini" );
 sin instancia en ejecución abren la base de datos ellas mismas, como
 .BR "db install" ,
-y antes actualizan una extensión de ElageR más antigua a la v14.
+y antes actualizan una extensión de ElageR más antigua a la v15.
 La orden cifra la contraseña ella misma (argon2id); nunca se transmite en claro.
 Los usuarios inician sesión en la interfaz con nombre y contraseña y reciben una cookie de sesión; los clientes MCP y los scripts conservan el token Bearer
 .RB ( \-\-token ).
@@ -329,6 +329,10 @@ en la que WebDAV
 puede escribir; repetible.
 Sin ella WebDAV es de solo lectura.
 Las carpetas fuera de las carpetas compartidas u ocultas se ignoran con un aviso.
+Cada carpeta justo debajo es una carpeta de proyecto que un usuario puede bloquear
+.RB ( /api/folder\-lock ,
+o KiCad: abrir el proyecto desde la carpeta montada crea sus archivos de bloqueo ~*.lck, cerrarlo los borra); mientras está bloqueada,
+las escrituras de cualquier otro se rechazan con 423 Locked.
 ElageR.ini:
 .BR "[Dateien] DavSchreibbar" .
 .TP
