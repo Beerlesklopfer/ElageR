@@ -740,6 +740,7 @@ export default {
   'ai.scope.local_hint': "Disponible uniquement quand Claude Code tourne dans le dossier actuel. Enregistré pour vous seul.",
   'ai.scope.user_hint': "Disponible dans tous vos dossiers et projets.",
   'ai.scope.project_hint': "Écrit dans .mcp.json du dossier projet : tous ceux qui travaillent sur le dépôt l’obtiennent. Les chemins du programme et d’EleLa.ini doivent alors être valables pour tous.",
+  'ai.token_missing': "Ce serveur exige un jeton que ce navigateur ne connaît pas encore : saisissez-le sous Paramètres → Général. En attendant, les commandes utilisent ${ELAGER_TOKEN} (variable d’environnement contenant le jeton) et la liste des outils reste vide.",
   'ai.scope.project_token': "Le jeton n’est pas écrit dans .mcp.json : définissez la variable d’environnement ELAGER_TOKEN avant de lancer Claude Code.",
   'ai.scope.project_json': "Ou placez ce contenu dans .mcp.json du dossier projet (indépendant du shell). Claude Code demande une fois l’autorisation pour les serveurs de projet.",
 

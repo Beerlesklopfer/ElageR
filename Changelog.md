@@ -4,6 +4,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – MCP-Seite: Token-Platzhalter im Netzwerk (PR `fix/mcp-snippet-token`)
+
+- **Bearer-Token in den MCP-Befehlen auch ohne Token im Browser:** Läuft die Seite nicht am eigenen ElageR (im Netzwerk, hinter nginx, oder `/api/info` ohne Token abgewiesen), enthalten `claude mcp add --transport http …` und die `.mcp.json` immer `Authorization: Bearer ${ELAGER_TOKEN}`. Bisher fehlte die Kopfzeile, wenn im Browser kein Token eingetragen war, und der kopierte Befehl scheiterte am Server. Dazu ein Hinweis, den Token unter Einstellungen → Allgemein einzutragen (bis dahin bleibt die Werkzeugliste leer). Neue Texte in allen fünf Sprachen.
+- **Kein „Lokal (stdio)“ mehr für einen entfernten Server:** Ein stdio-Server auf dem Rechner des Browsers wäre ein zweites ElageR auf derselben Datenbank. Der Abschnitt erscheint nur noch am eigenen ElageR.
+
 ### 2026-12-11 – Server-Konfiguration nach /etc/elager (PR `fix/server-config-etc`)
 
 - **Konfiguration des System-Diensts in `/etc/elager`** statt in `/var/lib/elager`, Dateinamen klein: `elager.ini` (Start mit `--config /etc/elager/elager.ini`) und `elela.ini` (Datenbankverbindung, `Ini=elela.ini`). Beide gehören `root:elager`, Modus 0640: Der Dienst liest sie, ändern kann er sie nicht. Die Einstellungsseite zeigt sie deshalb gesperrt und nennt den Grund. Geändert wird per `sudoedit`, die sudoers-Vorlage erlaubt genau diese beiden Dateien. `/etc/elager` gehört Root, weil dort auch der Signaturschlüssel von `elager-install-deb` liegt: Ein Ordner, in den der Dienst schreiben darf, hätte ihm erlaubt, den Schlüssel auszutauschen.
