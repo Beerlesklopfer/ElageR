@@ -4,6 +4,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Lagertabelle: Knöpfe bleiben in der Spalte (PR `fix/storage-table`)
+
+- **Gleiche Knopfreihe in jeder Zeile:** „Entfernen“ steht jetzt immer da, bei Lagerplätzen mit Bestand ausgegraut mit Hinweis („erst ausbuchen oder umlagern“). Vorher fehlte der Knopf dort, und +, −, Inventur und Umlagern rückten nach rechts.
+- **Zahlenspalten:** Die Überschriften von Menge und Mindestmenge stehen rechtsbündig über den Zahlen (gilt für alle Tabellen).
+
 ### 2026-12-11 – KI-Chat einrichten: KI-Server in den Einstellungen, KI-Schnittstelle zieht in die Einstellungen (PR `feat/ki-einstellungen`)
 
 - **Neuer Reiter „KI“ in den Einstellungen** mit zwei Teilen: „KI-Chat (lokale KI)“ und „KI-Schnittstelle (MCP)“. Der Menüpunkt „KI-Schnittstelle“ in der Seitenleiste entfällt; seine Seite steht unverändert im zweiten Teil. Alte Verweise auf `#/ai` (auch `ui_navigate` mit `ai`) führen dorthin (`#/settings?tab=ai&part=mcp`).

@@ -213,6 +213,7 @@ export default {
   'storage.remove_place_title': "Remove empty storage place",
   'storage.remove_place_q': "Remove the empty storage place {name}? The bookings in the journal are kept.",
   'storage.remove_place_hint': "Remove empty storage place",
+  'storage.remove_place_blocked': "Only empty storage places can be removed: book out or transfer first",
   'aichat.title': "AI chat",
   'aichat.endpoint': "AI",
   'aichat.reset': "New conversation",

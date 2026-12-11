@@ -90,6 +90,7 @@ table.data th {
   background: var(--silk); border-bottom: 1px solid var(--line-2);
   padding: var(--s2) var(--s3);
 }
+table.data th.num { text-align: right; }
 table.data td { padding: 6px var(--s3); border-bottom: 1px solid var(--line); vertical-align: top; }
 table.data tr.sel td { background: var(--copper-tint); }
 table.data tbody tr:hover td { background: #eef2f0; }

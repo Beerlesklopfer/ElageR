@@ -464,7 +464,7 @@
                   <button class="btn small" onclick={() => stock('out', e)} title={t('storage.book_out')}>−</button>
                   <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
                   <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
-                  {#if removable(e)}<button class="btn small quiet danger" onclick={() => askRemove(e)} title={t('storage.remove_place_hint')}>{t('storage.remove_place')}</button>{/if}
+                  <button class="btn small quiet danger" onclick={() => askRemove(e)} disabled={!removable(e)} title={removable(e) ? t('storage.remove_place_hint') : t('storage.remove_place_blocked')}>{t('storage.remove_place')}</button>
                 </td>
               </tr>
             {/each}
@@ -515,7 +515,7 @@
                 <button class="btn small" onclick={() => stock('out', e)} title={t('storage.book_out')}>−</button>
                 <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
                 <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
-                {#if removable(e)}<button class="btn small quiet danger" onclick={() => askRemove(e)} title={t('storage.remove_place_hint')}>{t('storage.remove_place')}</button>{/if}
+                <button class="btn small quiet danger" onclick={() => askRemove(e)} disabled={!removable(e)} title={removable(e) ? t('storage.remove_place_hint') : t('storage.remove_place_blocked')}>{t('storage.remove_place')}</button>
               </td>
             </tr>
           {/each}

@@ -213,6 +213,7 @@ export default {
   'storage.remove_place_title': "Remover local de armazenamento vazio",
   'storage.remove_place_q': "Remover o local vazio {name}? Os movimentos do diário são mantidos.",
   'storage.remove_place_hint': "Remover local de armazenamento vazio",
+  'storage.remove_place_blocked': "Só é possível remover locais vazios: primeiro dar baixa ou transferir",
   'aichat.title': "Chat IA",
   'aichat.endpoint': "IA",
   'aichat.reset': "Nova conversa",

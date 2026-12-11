@@ -213,6 +213,7 @@ export default {
   'storage.remove_place_title': "Retirer l'emplacement vide",
   'storage.remove_place_q': "Retirer l'emplacement vide {name} ? Les mouvements du journal sont conservés.",
   'storage.remove_place_hint': "Retirer l'emplacement vide",
+  'storage.remove_place_blocked': "Seuls les emplacements vides peuvent être supprimés : sortir ou transférer d'abord",
   'aichat.title': "Chat IA",
   'aichat.endpoint': "IA",
   'aichat.reset': "Nouvelle conversation",
