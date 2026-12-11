@@ -851,7 +851,7 @@ export default {
   'print.copies': "Exemplaires",
   'print.remember_printer': "Mémoriser l'imprimante de cette étiquette",
   'print.reset': "Réinitialiser",
-  'print.reset_hint': "Oublier les réglages mémorisés de cette étiquette (et la sélection de cases de cette boîte) et reprendre les valeurs par défaut",
+  'print.reset_hint': "Oublier les réglages mémorisés de ce type d'étiquette (et la sélection de cases de cette boîte) et reprendre les valeurs par défaut. Une imprimante ou un support enregistré avec l'étiquette reste prioritaire.",
   'print.choose_printer': "– choisir une imprimante –",
   'print.no_target': "Aucune imprimante n'est définie pour ce type d'étiquette : choisissez-en une et mémorisez-la, ou cochez-la sous Utilisation d'une imprimante dans Paramètres → Étiquettes.",
   'print.remember': "Mémoriser l'imprimante, le support et les réglages de cette étiquette",
