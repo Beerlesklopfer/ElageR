@@ -1570,6 +1570,10 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 ohne_tag: arg_b(a, "without_tag").unwrap_or(false),
             };
             let dir = if r.ohne_tag { None } else { crate::api::project_folder(st, id).await.map_err(|e| e.into_inner())? };
+            if dir.is_some() {
+                // the token has no user: a locked project folder gets no tag
+                domain::folderlocks::check_project(db, &st.files, id, None).await?;
+            }
             serde_json::to_value(domain::revisions::release(db, &actor, id, &r, dir).await?)?
         }
         "start_new_revision" => {
@@ -1608,6 +1612,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 .map_err(|e| e.into_inner())?
                 .ok_or_else(|| domain::invalid("Für dieses Projekt ist kein Projektordner eingetragen"))?;
             crate::api::refuse_doc_root(st, &dir).map_err(|e| e.into_inner())?;
+            domain::folderlocks::check_project(db, &st.files, id, None).await?;
             json!({"commit": domain::revisions::init_repo(db, &actor, id, &dir).await?, "folder": dir.display().to_string()})
         }
         "project_summary" => serde_json::to_value(projects::summary(db, need_i(a, "project_id")?, arg_f(a, "quantity").unwrap_or(1.0)).await?)?,
@@ -2075,6 +2080,12 @@ mod tests {
         let (err, r) = call(&st, "upload_project_zip", json!({"project_id": id, "zip_base64": b64, "name": "Neu", "replace_link": true})).await;
         assert!(err && r.to_string().contains("Anna"), "{r}");
         assert!(!docs.join("projekte/Neu").exists());
+        // no repository or release tag in a folder someone else locked
+        let (err, r) = call(&st, "init_project_repo", json!({"project_id": id})).await;
+        assert!(err && r.to_string().contains("Anna"), "{r}");
+        assert!(!mini.join(".git").exists());
+        let (err, r) = call(&st, "release_project_revision", json!({"project_id": id, "version": "1.0", "revision": "A"})).await;
+        assert!(err && r.to_string().contains("Anna"), "{r}");
         // read-only AI: no release
         let mut ro = (*st).clone();
         ro.ai_readonly = true;

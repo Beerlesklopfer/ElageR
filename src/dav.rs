@@ -843,6 +843,7 @@ async fn serve(st: Shared, req: Request) -> Response {
     }
     // the project folders a write reaches (their locks are checked below)
     let mut lock_keys: Vec<PathBuf> = Vec::new();
+    let mut removed_dirs: Vec<PathBuf> = Vec::new();
     if !removed.is_empty() || !written.is_empty() {
         let (r, fa) = (root.clone(), st.files.clone());
         let refused = tokio::task::spawn_blocking(move || {
@@ -883,12 +884,20 @@ async fn serve(st: Shared, req: Request) -> Response {
             if let Some(x) = removed.iter().find_map(|(rel, how)| refuse_recursive(&fa, &r, rel, *how)) {
                 return Err(x);
             }
-            Ok(keys)
+            // what a recursive removal takes away as a whole: also locked folders deeper inside
+            let gone: Vec<PathBuf> = removed
+                .iter()
+                .filter_map(|(rel, _)| locate(&fa, &r, &rel.iter().collect::<PathBuf>(), Op::Remove).ok().map(|(_, real)| real))
+                .collect();
+            Ok((keys, gone))
         })
         .await
         .unwrap_or(Err((StatusCode::FORBIDDEN, "Prüfung fehlgeschlagen")));
         match refused {
-            Ok(k) => lock_keys = k,
+            Ok((k, g)) => {
+                lock_keys = k;
+                removed_dirs = g;
+            }
             Err((status, msg)) => {
                 tracing::warn!("WebDAV {method} {path} von {} ({}) abgelehnt: {msg}", user.name, user.via);
                 return text(status, msg);
@@ -896,8 +905,13 @@ async fn serve(st: Shared, req: Request) -> Response {
         }
     }
     // a project folder locked by someone else: nothing is written into it (UNLOCK changes nothing)
-    if !lock_keys.is_empty() && method.as_str() != "UNLOCK" {
-        if let Err(e) = crate::domain::folderlocks::check_write(&st.db, &st.files, &lock_keys, user.writer()).await {
+    if (!lock_keys.is_empty() || !removed_dirs.is_empty()) && method.as_str() != "UNLOCK" {
+        use crate::domain::folderlocks as fl;
+        let checked = match fl::check_write(&st.db, &st.files, &lock_keys, user.writer()).await {
+            Ok(()) => fl::check_remove(&st.db, &st.files, &removed_dirs, user.writer()).await,
+            e => e,
+        };
+        if let Err(e) = checked {
             return match e.downcast_ref::<crate::domain::DomainError>() {
                 Some(crate::domain::DomainError::Locked(msg)) => {
                     tracing::warn!("WebDAV {method} {path} von {} ({}) abgelehnt: {msg}", user.name, user.via);

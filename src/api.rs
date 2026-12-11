@@ -1994,11 +1994,16 @@ async fn project_revisions(State(st): State<Shared>, Path(id): Path<i64>) -> R<d
 
 async fn project_release(
     State(st): State<Shared>,
+    access: Access,
     User(a): User,
     Path(id): Path<i64>,
     Json(b): Json<domain::revisions::NewRevision>,
 ) -> R<domain::revisions::Released> {
     let dir = if b.ohne_tag { None } else { project_folder(&st, id).await? };
+    if dir.is_some() {
+        // the tag is written into the folder's repository
+        domain::folderlocks::check_project(&st.db, &st.files, id, lock_writer(&access).as_deref()).await?;
+    }
     Ok(Json(domain::revisions::release(&st.db, &a, id, &b, dir).await?))
 }
 
@@ -2156,11 +2161,12 @@ pub fn refuse_doc_root(st: &AppState, dir: &std::path::Path) -> Result<(), ApiEr
     Ok(())
 }
 
-async fn project_repo_init(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+async fn project_repo_init(State(st): State<Shared>, access: Access, User(a): User, Path(id): Path<i64>) -> R<J> {
     let dir = project_folder(&st, id)
         .await?
         .ok_or_else(|| DomainError::Conflict("Für dieses Projekt ist kein Projektordner eingetragen".into()))?;
     refuse_doc_root(&st, &dir)?;
+    domain::folderlocks::check_project(&st.db, &st.files, id, lock_writer(&access).as_deref()).await?;
     let commit = domain::revisions::init_repo(&st.db, &a, id, &dir).await?;
     Ok(Json(json!({"ok": true, "commit": commit, "folder": dir.display().to_string()})))
 }

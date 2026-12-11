@@ -712,6 +712,45 @@ async fn folder_locks_over_api_and_dav() {
     assert_eq!(call(addr, "PUT", &url, &[basic("Anna")], b"").await.status, 405);
 }
 
+/// A locked folder below a nested writable folder is not removed or moved with a
+/// parent, nor written through a symlink from a free folder; Basic over plain
+/// HTTP from the network is refused for the lock API too.
+#[tokio::test]
+async fn folder_lock_nested_symlink_and_transport() {
+    let f = fixture().await;
+    std::fs::create_dir_all(f.root.join("x/y/P")).unwrap();
+    std::fs::write(f.root.join("x/y/P/a.txt"), "alt").unwrap();
+    std::fs::create_dir_all(f.root.join("Frei")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(f.root.join("x/y/P"), f.root.join("Frei/link")).unwrap();
+    let (files, w) = f.files.clone().with_dav_writable(&[f.root.join("x/y")]);
+    assert!(w.is_empty(), "{w:?}");
+    let st = state(f.db.clone(), files, false);
+    add_user(&f.db, "Root", "admin").await;
+    add_user(&f.db, "Anna", "entwickler").await;
+    add_user(&f.db, "Ben", "entwickler").await;
+    let addr = serve(st.clone()).await;
+    let r = call(addr, "POST", &lock_url("/dav/proj/x/y/P"), &[basic("Anna")], b"").await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(json(&r)["lock"]["path"].as_str(), Some("/dav/proj/x/y/P/"));
+    let r = call(addr, "DELETE", "/dav/proj/x", &[basic("Ben")], b"").await;
+    assert_eq!(r.status, 423, "{}", r.text());
+    let r = call(addr, "MOVE", "/dav/proj/x", &[basic("Ben"), ("destination", format!("http://{addr}/dav/proj/Frei/x"))], b"").await;
+    assert_eq!(r.status, 423, "{}", r.text());
+    #[cfg(unix)]
+    {
+        let r = call(addr, "PUT", "/dav/proj/Frei/link/neu.txt", &[basic("Ben")], b"x").await;
+        assert_eq!(r.status, 423, "{}", r.text());
+        assert!(!f.root.join("x/y/P/neu.txt").exists());
+    }
+    assert!(f.root.join("x/y/P/a.txt").exists());
+    // Basic over plain HTTP from the network: refused before anything else
+    let far = serve_remote(st).await;
+    let r = call(far, "POST", &lock_url("/dav/proj/x/y/P"), &[basic("Ben")], b"").await;
+    assert_eq!(r.status, 403, "{}", r.text());
+    assert!(json(&r)["error"].as_str().unwrap().contains("HTTPS"), "{}", r.text());
+}
+
 /// The lock API with a session: a change needs the page's own Origin (CSRF).
 #[tokio::test]
 async fn folder_lock_session_needs_origin() {
@@ -728,6 +767,10 @@ async fn folder_lock_session_needs_origin() {
     assert_eq!(call(addr, "POST", &url, &[("cookie", cookie.clone()), ("origin", "https://evil.example".into())], b"").await.status, 403);
     let r = call(addr, "POST", &url, &[("cookie", cookie.clone()), ("origin", format!("http://{addr}"))], b"").await;
     assert_eq!(r.status, 200, "{}", r.text());
-    let r = call(addr, "GET", &url, &[("cookie", cookie)], b"").await;
+    let r = call(addr, "GET", &url, &[("cookie", cookie.clone())], b"").await;
     assert_eq!((json(&r)["mine"].as_bool(), json(&r)["may_release"].as_bool()), (Some(true), Some(true)));
+    // released from the GUI (session with its own Origin)
+    assert_eq!(call(addr, "DELETE", &url, &[("cookie", cookie.clone())], b"").await.status, 403);
+    let r = call(addr, "DELETE", &url, &[("cookie", cookie), ("origin", format!("http://{addr}"))], b"").await;
+    assert_eq!((r.status, json(&r)["released"].as_bool()), (200, Some(true)), "{}", r.text());
 }

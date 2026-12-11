@@ -12,6 +12,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Oberfläche:** Die Projektansicht zeigt „Gesperrt von <Benutzer> seit <Zeit>“ und für den Inhaber und Administratoren die Schaltfläche „Sperre aufheben“ (mit Rückfrage).
 - **MCP:** `get_project` enthält die Sperre (`lock`), neues Werkzeug `release_project_lock` hebt sie auf.
 - Neue Tabelle `elager_ordnersperre` (Ordner, Benutzer, seit, Projekt; eindeutig über einen SHA-256 des Ordners), ElageR-Erweiterung **v15**; eine ältere Datenbank wird beim Start wie gewohnt gehoben. Ohne die Tabelle (schreibgeschützt geöffnet, Erweiterung nicht installiert) ist nichts gesperrt.
+- Nach dem Review:
+  - Löschen oder Verschieben eines Oberordners wird auch abgelehnt, wenn darin (bei verschachtelten `DavSchreibbar`-Ordnern) ein fremd gesperrter Projektordner liegt.
+  - Auch „Repository anlegen“ (`init_project_repo`) und das Freigeben einer Revision mit Tag (`release_project_revision`) schreiben nicht in einen fremd gesperrten Projektordner.
+  - Der Zielordner des ZIP-Uploads wird über seinen echten Pfad geprüft (Symlink).
 
 ### 2026-12-11 – Rechte im Browser mit Token (PR `fix/me-token`)
 

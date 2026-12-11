@@ -168,6 +168,30 @@ pub async fn check_write(db: &Db, fa: &FileAccess, folders: &[PathBuf], writer: 
     }
 }
 
+/// Refuses removing or moving away `dirs` (canonical) while someone other than
+/// `writer` holds a lock on a folder inside one of them (with nested
+/// `DavSchreibbar` folders a project folder can lie deeper than the key of the
+/// path removed).
+pub async fn check_remove(db: &Db, fa: &FileAccess, dirs: &[PathBuf], writer: Option<&str>) -> Result<()> {
+    if dirs.is_empty() || !available(&*db.schema().await) {
+        return Ok(());
+    }
+    let held = list(db, fa).await?.into_iter().find(|l| dirs.iter().any(|d| l.folder.starts_with(d)) && !writer.is_some_and(|w| l.held_by(w)));
+    match held {
+        Some(l) => Err(locked_error(&l)),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a server-side write into the folder of project `id` (ZIP upload,
+/// repository, release tag) while someone other than `writer` holds its lock.
+pub async fn check_project(db: &Db, fa: &FileAccess, id: i64, writer: Option<&str>) -> Result<()> {
+    match of_project(db, fa, id).await? {
+        Some(l) if !writer.is_some_and(|w| l.held_by(w)) => Err(locked_error(&l)),
+        _ => Ok(()),
+    }
+}
+
 /// The project whose folder (`projekt.Handbuch`) is `folder` itself; the current
 /// working copy before older version rows.
 pub async fn project_of(db: &Db, fa: &FileAccess, folder: &Path) -> Result<Option<i64>> {

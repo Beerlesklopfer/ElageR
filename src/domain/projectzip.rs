@@ -117,13 +117,12 @@ pub async fn check_locks(db: &Db, fa: &FileAccess, id: i64, target: Option<&Path
     if fa.dav_writable.is_empty() || !fl::available(&*db.schema().await) {
         return Ok(());
     }
-    if let Some(l) = fl::of_project(db, fa, id).await? {
-        if !writer.is_some_and(|w| l.held_by(w)) {
-            return Err(fl::locked_error(&l));
-        }
-    }
+    fl::check_project(db, fa, id, writer).await?;
     if let Some(t) = target {
-        fl::check_write(db, fa, &fl::keys(fa, t), writer).await?;
+        // where it really lands (an existing empty folder may be a symlink)
+        let t = t.to_path_buf();
+        let real = tokio::task::spawn_blocking(move || std::fs::canonicalize(&t).unwrap_or(t)).await?;
+        fl::check_write(db, fa, &fl::keys(fa, &real), writer).await?;
     }
     Ok(())
 }
