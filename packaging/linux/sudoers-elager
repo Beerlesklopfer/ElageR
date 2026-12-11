@@ -7,19 +7,17 @@
 #   sudo groupadd --system elager-admin && sudo usermod -aG elager-admin <user>
 #   sudo install -m 0440 -o root -g root sudoers-elager /etc/sudoers.d/elager
 #   sudo visudo -cf /etc/sudoers.d/elager
-# Installing the package (ELAGER_DEB) runs its maintainer scripts as root:
-# whoever can choose the .deb has root. Hence one fixed file only, in a folder
-# that only root and trusted admins can write:
-#   sudo install -d -m 2775 -o root -g elager-admin /var/cache/elager
-#   cp elager_<version>_amd64.deb /var/cache/elager/elager.deb
-#   sudo dpkg --force-confdef --force-confold -i /var/cache/elager/elager.deb
-# No wildcard (a "*" in sudoers also matches further arguments); confdef/confold
-# keep a changed nginx site without the conffile prompt (it offers a shell).
+# Packages: only ElageR packages signed with a key root put into
+# /etc/elager/deb-signing.gpg (elager-install-deb checks signature and name on
+# a root-owned copy, then runs dpkg). Plain dpkg/apt would be root for anything.
 # Deliberately left out:
-#   - apt and dpkg with other files or options
+#   - editing the nginx site: nginx writes its log files as root, so whoever
+#     edits a site can write any file as root (e.g. access_log into
+#     /root/.ssh/authorized_keys). The site stays with root.
 #   - systemctl status / journalctl: their pager (less) can start a shell;
 #     both work without sudo, the journal for members of "adm" or "systemd-journal"
-#   - an editor run as root: sudoedit edits a copy with the user's own editor
+#   - an editor run as root: sudoedit edits a copy with the user's own editor;
+#     the two ini files only give the rights of the "elager" user
 
 Cmnd_Alias ELAGER_SERVICE = \
     /usr/bin/systemctl start elager-server.service, \
@@ -33,15 +31,14 @@ Cmnd_Alias ELAGER_NGINX = \
     /usr/sbin/nginx -t, \
     /usr/bin/systemctl reload nginx.service
 
-Cmnd_Alias ELAGER_DEB = \
-    /usr/bin/dpkg --force-confdef --force-confold -i /var/cache/elager/elager.deb
+# one argument, checked by the script itself
+Cmnd_Alias ELAGER_DEB = /usr/sbin/elager-install-deb
 
 Cmnd_Alias ELAGER_EDIT = \
     sudoedit /var/lib/elager/ElageR.ini, \
-    sudoedit /var/lib/elager/EleLa.ini, \
-    sudoedit /etc/nginx/sites-available/elager.conf
+    sudoedit /var/lib/elager/EleLa.ini
 
-# no shell escapes from the allowed programs
+# no shell escapes from the allowed programs (not for the installer: dpkg runs scripts)
 Defaults!ELAGER_SERVICE, ELAGER_NGINX noexec
 
 %elager-admin ALL = (root) ELAGER_SERVICE, ELAGER_NGINX, ELAGER_DEB, ELAGER_EDIT

@@ -137,23 +137,39 @@ In `dist/` entstehen `elager-<version>-linux-x86_64.tar.gz` (Programm, README, L
 
 Für einen zentralen Server (z. B. den PDC) bringt das Debian-Paket alles mit, eingeschaltet wird nichts davon automatisch:
 
-- `/usr/lib/systemd/system/elager-server.service`: System-Dienst unter dem Benutzer `elager` (angelegt über `/usr/lib/sysusers.d/elager.conf`), startet `elager serve --behind-proxy --config /var/lib/elager/ElageR.ini` auf 127.0.0.1:8484.
+- `/usr/lib/systemd/system/elager-server.service`: System-Dienst unter dem Benutzer `elager` (angelegt über `/usr/lib/sysusers.d/elager.conf`), startet `elager serve --behind-proxy --config /var/lib/elager/ElageR.ini` auf 127.0.0.1:8484. Ein Paket-Update startet den laufenden Dienst neu.
 - `/var/lib/elager`: Daten des Dienstes: `ElageR.ini`, `EleLa.ini` und die Ordner der alten EleLa-Freigabe mit englischen Namen: `datasheets` (Bauteile), `pictures` (Bilder), `docs` (Doku), `devices` (Geräte), `manuals` (Handbuch), `library` (Library), `projects` (Projekte), `templates` (Vorlagen). systemd legt sie beim Start an.
-- `/etc/nginx/sites-available/elager.conf`: nginx-Site (HTTPS, Weiterleitung von HTTP, WebSocket für die Oberfläche, `proxy_buffering off` für MCP, 660 s Zeitgrenze für den KI-Chat, Uploads bis 80 MB). Konfigurationsdatei des Pakets: eigene Änderungen bleiben bei Updates erhalten.
-- `/usr/share/doc/elager/examples/sudoers-elager`: sudo-Rechte nur für den Betrieb (Dienst starten/stoppen, nginx prüfen und neu laden, das Paket aus der festen Datei `/var/cache/elager/elager.deb` installieren, `sudoedit` der beiden Ini-Dateien und der nginx-Site) für die Gruppe `elager-admin`, kein `ALL`. Achtung: Wer `/var/cache/elager/elager.deb` schreiben darf, kann über die Paketskripte Root werden – den Ordner nur vertrauenswürdigen Admins öffnen. `journalctl` und `systemctl status` bleiben außen vor (Shell-Ausbruch über den Pager). Wird nicht installiert: `sudo install -m 0440 …/sudoers-elager /etc/sudoers.d/elager && sudo visudo -cf /etc/sudoers.d/elager`.
+- `/etc/nginx/sites-available/elager.conf`: nginx-Site (HTTPS, Weiterleitung von HTTP, WebSocket für Oberfläche und MCP, `proxy_buffering off`, 660 s Zeitgrenze für den KI-Chat, Uploads bis 80 MB, Zugriffslog ohne Query-Strings, damit kein Lese-Schlüssel darin landet). Konfigurationsdatei des Pakets: eigene Änderungen bleiben bei Updates erhalten.
+- `/usr/sbin/elager-install-deb`: installiert nur ElageR-Pakete mit gültiger Signatur (`<paket>.deb.asc`) von einem Schlüssel in `/etc/elager/deb-signing.gpg`. Geprüft und installiert wird eine Kopie, die nur Root gehört.
 - `/usr/share/doc/elager/examples/ElageR-server.ini`: Vorlage für `/var/lib/elager/ElageR.ini` mit `Proxy=1`, Handbuch-Ordner, Dateiordnern und Pfad-Zuordnungen für die alten `\\PDC\…`-Pfade.
+- `/usr/share/doc/elager/examples/sudoers-elager`: sudo-Rechte für die Gruppe `elager-admin`, kein `ALL`: Dienst starten/stoppen/einschalten, `nginx -t` und nginx neu laden, signierte Pakete über `elager-install-deb` installieren, `sudoedit` der beiden Ini-Dateien. Nicht enthalten sind die nginx-Site (nginx schreibt Logs als Root, wer eine Site bearbeitet, kann so jede Datei als Root schreiben), `dpkg`/`apt` direkt, `journalctl` und `systemctl status` (Shell über den Pager; beide gehen ohne sudo).
+
+Einrichten (als Root bzw. mit `sudo`):
 
 ```sh
 sudo cp /usr/share/doc/elager/examples/ElageR-server.ini /var/lib/elager/ElageR.ini
 sudo chown elager:elager /var/lib/elager/ElageR.ini && sudo chmod 600 /var/lib/elager/ElageR.ini
 sudoedit /var/lib/elager/ElageR.ini            # EleLa.ini bzw. Datenbank, Token setzen
-sudo systemctl enable --now elager-server
+# Dateien der alten Freigabe kopieren, danach dem Dienst übergeben:
+sudo rsync -a /pfad/zur/freigabe/Bauteile/ /var/lib/elager/datasheets/
+sudo chown -R elager:elager /var/lib/elager
+sudo systemctl enable --now elager-server.service
 sudoedit /etc/nginx/sites-available/elager.conf # server_name und Zertifikat
 sudo ln -s /etc/nginx/sites-available/elager.conf /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
+sudo nginx -t && sudo systemctl reload nginx.service
+# sudo-Rechte für die Gruppe elager-admin
+sudo groupadd --system elager-admin && sudo usermod -aG elager-admin <benutzer>
+sudo install -m 0440 -o root -g root /usr/share/doc/elager/examples/sudoers-elager /etc/sudoers.d/elager
+sudo visudo -cf /etc/sudoers.d/elager
+# Signaturschlüssel für Updates hinterlegen (öffentlicher Schlüssel, binär)
+sudo install -d -m 755 /etc/elager
+gpg --export <schlüssel-id> | sudo tee /etc/elager/deb-signing.gpg >/dev/null
+sudo chmod 644 /etc/elager/deb-signing.gpg
 ```
 
-ElageR prüft, dass die Origin eines Browsers zum Host passt: ElageR unter einem eigenen Hostnamen ausliefern, nicht unter einem Unterpfad. Es darf nur ein ElageR je Datenbank laufen: die Instanzen auf den Arbeitsplätzen beenden (`systemctl --user mask --now elager`) und auf dem Server den Benutzerdienst für Anmeldungen abschalten (`sudo systemctl --global disable elager`). Ohne `[Server] Token` kann jeder, den nginx durchlässt, lesen und buchen.
+Updates: auf dem Build-Rechner mit `ELAGER_SIGN_KEY=<schlüssel-id> ./deploy.sh --no-install` bauen (legt `dist/elager_<version>_amd64.deb.asc` dazu), beide Dateien auf den Server kopieren, dort `sudo elager-install-deb elager_<version>_amd64.deb`.
+
+Hinweise: ElageR prüft, dass die Origin eines Browsers zum Host passt. Deshalb ElageR unter einem eigenen Hostnamen ausliefern, nicht unter einem Unterpfad, und ohne ausdrücklichen Port aufrufen (`https://elager.lan/`). `listen … http2` in der Site funktioniert auch vor nginx 1.25.1; neuere Versionen warnen und bevorzugen `http2 on;`. USB-Etikettendrucker am Server gehen mit dem abgeschotteten Dienst nicht (kein Gerätezugriff), Netzwerkdrucker und CUPS schon; für USB per `systemctl edit elager-server` `PrivateDevices=no`, `DeviceAllow=char-usb_device rw` und `SupplementaryGroups=lp` setzen. Es darf nur ein ElageR je Datenbank laufen: die Instanzen auf den Arbeitsplätzen beenden (`systemctl --user mask --now elager`) und auf dem Server den Benutzerdienst für Anmeldungen abschalten (`sudo systemctl --global disable elager`). Ohne `[Server] Token` kann jeder, den nginx durchlässt, lesen und buchen.
 
 ## Entwicklung
 

@@ -43,6 +43,10 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+# no device access: USB label printers (/dev/usb/lp*) do not work from the
+# server; network printers and CUPS queues do. For a USB printer on the server
+# use a drop-in (systemctl edit elager-server) with PrivateDevices=no,
+# DeviceAllow=char-usb_device rw and SupplementaryGroups=lp.
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

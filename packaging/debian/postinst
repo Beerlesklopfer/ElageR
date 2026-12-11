@@ -11,6 +11,10 @@ if [ "$1" = configure ] && command -v systemd-sysusers >/dev/null 2>&1; then
 fi
 if [ "$1" = configure ] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
+    # an upgrade: a running server service picks up the new program
+    if [ -n "$2" ]; then
+        systemctl try-restart elager-server.service >/dev/null 2>&1 || true
+    fi
 fi
 if [ "$1" = configure ] && [ -z "$2" ] && command -v systemctl >/dev/null 2>&1; then
     systemctl --global enable elager.service >/dev/null 2>&1 || true

@@ -83,6 +83,7 @@ function install_server
     and install -Dm644 packaging/linux/nginx-elager.conf $root/etc/nginx/sites-available/elager.conf
     and install -Dm644 packaging/linux/ElageR-server.ini $root/usr/share/doc/elager/examples/ElageR-server.ini
     and install -Dm644 packaging/linux/sudoers-elager $root/usr/share/doc/elager/examples/sudoers-elager
+    and install -Dm755 packaging/linux/elager-install-deb $root/usr/sbin/elager-install-deb
 end
 
 # Write the gzipped man pages that exist below $argv[1]; prints their relative paths.
@@ -208,6 +209,7 @@ if test $build -eq 1
     and install -m644 packaging/linux/elager.desktop packaging/linux/elager.svg packaging/linux/elager.service $work/$tarname/linux/
     # server: system service, system user, nginx site, example ElageR.ini
     and install -m644 packaging/linux/elager-server.service packaging/linux/elager.sysusers packaging/linux/nginx-elager.conf packaging/linux/ElageR-server.ini packaging/linux/sudoers-elager $work/$tarname/linux/
+    and install -m755 packaging/linux/elager-install-deb $work/$tarname/linux/
     or die "Starter können nicht kopiert werden"
     tar -C $work --owner=0 --group=0 --numeric-owner -czf $dist/$tarname.tar.gz $tarname
     or die "tar fehlgeschlagen"
@@ -264,6 +266,13 @@ if test $build -eq 1
         or die "Paketskripte können nicht ins Paket"
         dpkg-deb --build --root-owner-group $pkg $debfile >/dev/null; or die "dpkg-deb fehlgeschlagen"
         echo "  $debfile"
+        # signature for elager-install-deb on the server (gpg key from ELAGER_SIGN_KEY)
+        rm -f $debfile.asc
+        if set -q ELAGER_SIGN_KEY; and test -n "$ELAGER_SIGN_KEY"
+            gpg --batch --yes --armor --local-user $ELAGER_SIGN_KEY --detach-sign -o $debfile.asc $debfile
+            or die "Paket kann nicht signiert werden (ELAGER_SIGN_KEY=$ELAGER_SIGN_KEY)"
+            echo "  $debfile.asc"
+        end
     else
         echo "Hinweis: dpkg-deb nicht gefunden – das Debian-Paket wird übersprungen."
         rm -f $debfile

@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Installs an ElageR Debian package, and only that: run through sudo by the
+# group elager-admin (see /usr/share/doc/elager/examples/sudoers-elager).
+#   elager-install-deb elager_<version>_amd64.deb
+# The package needs a detached signature next to it (<file>.asc, made by
+# deploy.sh with ELAGER_SIGN_KEY) from a key in /etc/elager/deb-signing.gpg
+# (root-owned; set up by root, never by this script). The file is copied to a
+# root-only folder first and only that copy is checked and installed, so it
+# cannot be swapped between check and install.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+keyring=/etc/elager/deb-signing.gpg
+
+die() { echo "elager-install-deb: $*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "nur als root (über sudo) aufrufen"
+[ $# -eq 1 ] || die "Aufruf: elager-install-deb elager_<version>_amd64.deb"
+src=$1
+case $src in
+    *.deb) ;;
+    *) die "keine .deb-Datei: $src" ;;
+esac
+[ -f "$src" ] && [ ! -L "$src" ] || die "keine reguläre Datei: $src"
+[ -f "$src.asc" ] && [ ! -L "$src.asc" ] || die "Signatur fehlt: $src.asc"
+[ -f "$keyring" ] || die "kein Signaturschlüssel hinterlegt ($keyring)"
+owner=$(stat -c %u "$keyring"); mode=$(stat -c %a "$keyring")
+[ "$owner" = 0 ] || die "$keyring gehört nicht root"
+case $mode in
+    *[2367]?|*?[2367]) die "$keyring ist für Gruppe oder andere beschreibbar" ;;
+esac
+
+work=$(mktemp -d /run/elager-install.XXXXXX)
+trap 'rm -rf "$work"' EXIT INT TERM
+cat -- "$src" >"$work/elager.deb"
+cat -- "$src.asc" >"$work/elager.deb.asc"
+
+gpgv --keyring "$keyring" "$work/elager.deb.asc" "$work/elager.deb" >/dev/null 2>&1 \
+    || die "Signatur ungültig oder nicht von einem hinterlegten Schlüssel"
+pkg=$(dpkg-deb -f "$work/elager.deb" Package)
+[ "$pkg" = elager ] || die "Paket heißt „$pkg“, nicht „elager“"
+
+# a changed nginx site is kept without asking (the conffile prompt offers a shell)
+DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold -i "$work/elager.deb"
+echo "ElageR $(dpkg-deb -f "$work/elager.deb" Version) installiert. Neu starten: systemctl restart elager-server.service"
