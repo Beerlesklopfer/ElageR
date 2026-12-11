@@ -1168,7 +1168,7 @@ pub(crate) fn target(printers: &[Row], art: &str, saved: Option<i64>, medium: Op
                 _ => {
                     let names: Vec<String> = many.iter().map(|p| format!("„{}“ (#{})", p.text("bezeichnung").unwrap_or_default(), p.int("id").unwrap_or(0))).collect();
                     return Err(invalid(format!(
-                        "Für {} sind mehrere Drucker eingetragen ({}): Drucker wählen (im Druckdialog oder printer_id) oder beim Etikett merken",
+                        "Für {} sind mehrere Drucker eingetragen ({}): Drucker wählen (im Druckdialog oder printer_id), das Medium angeben (medium_id), das bei genau einem davon eingerichtet ist, oder den Drucker beim Etikett merken",
                         kind_name(art),
                         names.join(", ")
                     )));
@@ -1951,6 +1951,11 @@ mod tests {
         assert!(target(&all, "kanban", None, Some(9999)).is_err());
         assert_eq!(target(&all, "kanban", Some(ql), None).unwrap(), ql);
         assert!(target(&all, "fach", None, None).is_err());
+        // both with the same medium: still not unique, an error
+        save(Some(ql), serde_json::json!({"medium_id": tze})).await.unwrap();
+        let all = printers(&db).await.unwrap();
+        assert!(target(&all, "kanban", None, Some(tze)).err().is_some_and(|e| e.to_string().contains("mehrere Drucker")));
+        save(Some(ql), serde_json::json!({"medium_id": null})).await.unwrap();
         save(Some(pt), serde_json::json!({"verwendung": "fach"})).await.unwrap();
         // switched off: not taken, a saved one falls back to the one meant for the kind
         save(Some(ql), serde_json::json!({"aktiv": 0})).await.unwrap();

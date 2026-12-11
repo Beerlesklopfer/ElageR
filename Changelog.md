@@ -7,9 +7,9 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 ### 2026-12-11 – Eine Etikettenart auf mehreren Druckern (PR `feat/drucker-mehrfach-verwendung`)
 
 - **Verwendung nicht mehr exklusiv:** Eine Etikettenart (Kanban-Karte, Fachetiketten, Kistenetikett …) darf bei mehreren Druckern eingetragen sein, z. B. Kanban auf dem QL-720NW und auf dem PT-P750W. Bisher lehnte das Speichern das ab („dort zuerst abwählen“).
-- **Welcher Drucker ohne eigene Wahl druckt:** der beim Etikett gemerkte, sonst der einzige für die Art eingetragene. Stehen mehrere da, der mit dem Medium des Etiketts (gemerkt oder angegeben) eingerichtet. Passt keiner eindeutig, gibt es eine Fehlermeldung mit den Druckern zur Auswahl, nie einen geratenen Drucker. Gilt für Druckdialog, REST und MCP (`print_kanban`, `print_box_label` …).
-- **Druckdialog:** schlägt bei mehreren Druckern den mit dem gewählten Medium vor. Den gewählten Drucker merkt sich das Etikett, sobald die Art bei mehreren Druckern steht.
-- Hinweistext der Verwendung in allen fünf Sprachen, Beschreibung der MCP-Werkzeuge angepasst.
+- **Welcher Drucker ohne eigene Wahl druckt:** der beim Etikett gemerkte, sonst der einzige für die Art eingetragene. Stehen mehrere da, der mit dem Medium des Etiketts (angegeben oder gemerkt) eingerichtet. Passt keiner eindeutig, gibt es eine Fehlermeldung mit den Druckern zur Auswahl (und dem Hinweis auf `printer_id`/`medium_id`), nie einen geratenen Drucker. Gilt für die serverseitigen Ausdrucke (MCP `print_kanban`, `print_box_label`, Kanban nach dem Anlegen); `print_label` und `/printers/print` nennen den Drucker ohnehin ausdrücklich.
+- **Druckdialog:** schlägt den gemerkten, sonst den zuletzt für die Art benutzten Drucker vor, sonst den einzigen eingetragenen bzw. den mit dem gewählten Medium. Ist das nicht eindeutig, wählt der Benutzer, statt dass der erste Drucker vorausgewählt wird. Beim Etikett gemerkt wird nur ein Drucker, den der Benutzer gewählt hat (oder den das Etikett schon hatte), nie eine Vorauswahl.
+- Hinweistext der Verwendung in allen fünf Sprachen; Beschreibungen von `create_printer`/`update_printer`, `print_kanban` und `print_box_label` nennen die Auswahl über das Medium.
 - Test: mehrere Drucker für eine Art, Auswahl über das Medium, Fehlermeldung mit Namen, gemerkter Drucker hat Vorrang.
 
 ### 2026-12-11 – Server-Konfiguration nach /etc/elager (PR `fix/server-config-etc`)

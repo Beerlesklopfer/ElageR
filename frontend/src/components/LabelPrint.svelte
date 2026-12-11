@@ -237,9 +237,23 @@
   const meant = (p) => String(p.verwendung ?? '').split(/[,; ]/).map((k) => k.trim().toLowerCase()).includes(kind);
   // the printer is kept with the label only where it differs from the one
   // meant for its kind: moving a kind in the settings then moves its labels
-  // several printers for this kind: the one with the chosen medium set up comes first
-  const bestMeant = () => { const m = printers.filter(meant); return m.find((p) => mediumSel != null && p.medium_id === mediumSel) ?? m[0]; };
-  const keptPrinter = () => { const m = printers.filter(meant); return m.length === 1 && m[0].id === printerId ? null : printerId; };
+  // several printers for this kind: the one with the chosen medium set up, else
+  // none (the user chooses; never the first by chance)
+  const bestMeant = () => {
+    const m = printers.filter(meant);
+    if (m.length === 1) return m[0];
+    const fit = m.filter((p) => mediumSel != null && p.medium_id === mediumSel);
+    return fit.length === 1 ? fit[0] : null;
+  };
+  // kept with the label: a printer other than the only one meant for the kind;
+  // with several meant, only one the user chose (or the label had already), so a
+  // preselection is never pinned and moving a kind in the settings moves its labels
+  const keptPrinter = () => {
+    const m = printers.filter(meant);
+    if (m.length === 1) return m[0].id === printerId ? null : printerId;
+    if (m.length > 1 && m.some((p) => p.id === printerId)) return changed.has('printer') || label?.drucker_id === printerId ? printerId : null;
+    return printerId;
+  };
 
   async function init() {
     const n = ++seq;
@@ -271,7 +285,7 @@
       // still exists), else the one meant for its kind; no guess: an office printer
       // picked by chance would print a sheet
       const pref = label
-        ? (printers.find((p) => label.drucker_id && p.id === label.drucker_id) ?? bestMeant())
+        ? (printers.find((p) => label.drucker_id && p.id === label.drucker_id) ?? printers.find((p) => mem.printer != null && p.id === mem.printer) ?? bestMeant())
         : (printers.find((p) => mem.printer != null && p.id === mem.printer) ?? bestMeant());
       printerId = pref?.id ?? null;
       if (printerId) await ask();
