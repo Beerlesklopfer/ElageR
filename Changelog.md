@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Website: Eliezer als lokale KI verlinkt (PR `feat/site-eliezer`)
+
+- Funktion „Kamera und KI-Chat“ auf der Website und README nennen [Eliezer](https://github.com/Beerlesklopfer/eliezer) als lokale KI neben LM Studio. Die Funktionstexte (`site/data/funktionen.toml`) dürfen dafür Markdown enthalten.
+
 ### 2026-12-11 – Website: Impressum und Datenschutz (PR `feat/site-rechtliches`)
 
 - Neue Seite `/impressum/` mit Anbieterangaben (§ 5 DDG, § 18 Abs. 2 MStV) und Datenschutzerklärung (GitHub Pages, Matomo nur mit Einwilligung, Downloads, Programm ohne Nutzungsdaten, Betroffenenrechte), angelehnt an baruch.bernau.family. Links im Fuß jeder Seite; eigene Vorlage `layouts/page.html` für Textseiten.
