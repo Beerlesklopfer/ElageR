@@ -202,7 +202,7 @@ pub async fn upgrade(db: &Db) -> Result<Option<i64>> {
 /// connection: a pooled connection with an older schema cache would treat
 /// `DROP TRIGGER IF EXISTS` of a trigger created on another connection as a no-op.
 pub async fn run(db: &Db, statements: &[String]) -> Result<()> {
-    if statements.iter().any(|s| s == FILL_PATH_HASH || s.starts_with(TRY)) {
+    if statements.iter().any(|s| s == FILL_PATH_HASH || s.starts_with(TRY) || s.starts_with(CHECK)) {
         bail!("DDL mit ElageR-Markern nur über Db::locked_ddl ausführen");
     }
     if db.backend == Backend::Sqlite {
@@ -220,6 +220,7 @@ pub fn upgrade_statements(backend: Backend) -> Vec<String> {
     v.extend(label_statements(backend));
     v.extend(raster_statements(backend));
     v.extend(datasheet_statements(backend));
+    v.push(KINDS_COLUMNS_CHECK.to_string());
     v.push(meta_upsert(backend, DDL_VERSION));
     v
 }
@@ -454,6 +455,11 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
     v
 }
 
+/// After the TRY `ADD COLUMN`s of `elager_kistenart` (MySQL, SQLite): all of
+/// them must exist, else the version stays where it was (see [`CHECK`]).
+pub const KINDS_COLUMNS_CHECK: &str = "-- elager:check Spalten von elager_kistenart fehlen nach dem Upgrade (ALTER TABLE fehlgeschlagen?), Version nicht erhöht\n\
+    SELECT Gesperrt, Verbunden, Geteilt, Lieferant_ID, Bestellnr, Url, Preis, Produkttyp, Hersteller_ID, Hersteller_Url, Foto_ID FROM elager_kistenart WHERE 1 = 0";
+
 /// Name of the `elager_meta` row set once the single procurement fields of the
 /// templates were taken over into `elager_kistenart_angebot` (v12).
 pub const BOX_OFFERS_MIGRATED: &str = "kistenart_angebot";
@@ -609,6 +615,12 @@ pub const FILL_PATH_HASH: &str = "-- elager:fill_path_hash";
 /// or is already gone (MySQL lacks `IF [NOT] EXISTS` there; SQLite for ADD
 /// COLUMN). Never used for PostgreSQL, whose failed statement ends the transaction.
 pub const TRY: &str = "-- elager:try\n";
+
+/// Prefix of a check after [`TRY`] steps: `CHECK` + message + newline + a query
+/// that fails if what the TRY steps should have created is missing (e.g. an
+/// `ADD COLUMN` that failed for another reason than "exists"). On failure the
+/// message is logged and the upgrade stops before the version is raised.
+pub const CHECK: &str = "-- elager:check ";
 
 /// Table `elager_cad` with its triggers. Like at the EleLa tables, the triggers
 /// fill the maintenance columns (`ts`, `username`) and write `elager_audit`

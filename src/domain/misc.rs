@@ -146,6 +146,10 @@ pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
                 cols.push_str(", h.Bezeichnung AS bezug_hersteller");
                 join.push_str(" LEFT JOIN adr h ON h.ID = a.Hersteller_ID");
             }
+            // the template's main picture (v13), shown for a box without its own
+            if schema.has_col(super::fachraster::KINDS, "Foto_ID") {
+                cols.push_str(", a.Foto_ID AS vorlage_foto_id");
+            }
         }
     }
     let mut rows = db.query(
@@ -167,8 +171,25 @@ pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
         r.insert("wert".into(), Value::Float(t.wert));
         r.insert("plaetze_bestand".into(), Value::Int(t.plaetze));
         r.insert("plaetze_bepreist".into(), Value::Int(t.plaetze_bepreist));
+        effective_photo(r);
     }
     Ok(rows)
+}
+
+/// The picture a box shows: its own main picture, else its template's (shown
+/// only: nothing is copied, `Foto_ID` of the box stays empty, so EleLa sees no
+/// change and a new template picture shows at once on all its boxes).
+/// `foto_id_effektiv` and `foto_herkunft` (`kiste` | `vorlage`), both null
+/// without a picture.
+fn effective_photo(r: &mut Row) {
+    let pos = |k: &str| r.int(k).filter(|f| *f > 0);
+    let (id, from) = match (pos("foto_id"), pos("vorlage_foto_id")) {
+        (Some(f), _) => (Value::Int(f), Value::Text("kiste".into())),
+        (None, Some(f)) => (Value::Int(f), Value::Text("vorlage".into())),
+        (None, None) => (Value::Null, Value::Null),
+    };
+    r.insert("foto_id_effektiv".into(), id);
+    r.insert("foto_herkunft".into(), from);
 }
 
 /// Contents of one box (or of entries without a box when `id` is None), each
@@ -521,6 +542,12 @@ pub fn prepare_generic(table: &str, id: Option<i64>, data: &mut Data) -> Result<
 /// [`prepare_generic`].
 pub async fn generic_save_tx(tx: &mut crate::db::Tx, table: &str, id: Option<i64>, data: &mut Data) -> Result<i64> {
     let required = check_generic(table)?;
+    // the main picture only through the picture groups (photos::assign): a raw
+    // Foto_ID could name another row's picture, which that row's change or
+    // delete would then move or remove (MCP strips it before and assigns it)
+    if data.contains_key("foto_id") {
+        return Err(invalid("Feld foto_id: das Hauptbild wird über die Bilder gesetzt (/api/photos/…/main bzw. set_photo)"));
+    }
     if let Some(col) = data.iter().find_map(|(k, v)| too_long(&tx.schema, table, k, v)) {
         return Err(invalid(format!("Feld {}: höchstens {} Zeichen", col.0, col.1)));
     }
@@ -761,17 +788,10 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
     if table == super::fachraster::KINDS && tx.schema.has_table(super::boxoffers::TABLE) {
         tx.execute("DELETE FROM elager_kistenart_angebot WHERE Kistenart_ID = ?", &[Value::Int(id)]).await?;
     }
-    // its pictures (v13) go with it: EleLa knows nothing of them, and pictures
-    // are never shared between rows (photos::assign copies)
-    if table == super::fachraster::KINDS && tx.schema.has_col(table, "Foto_ID") {
-        let main = tx.query_one("SELECT Foto_ID FROM elager_kistenart WHERE ID = ?", &[Value::Int(id)]).await?;
-        if let Some(f) = main.and_then(|r| r.int("foto_id")).filter(|f| *f > 0) {
-            tx.execute(
-                "DELETE FROM foto WHERE (ID = ? OR ID_ID = ?) AND LOWER(Tabelle) = 'elager_kistenart'",
-                &[Value::Int(f), Value::Int(f)],
-            )
-            .await?;
-        }
+    // its pictures (v13) go with it: EleLa knows nothing of them; only the
+    // group the template owns, nothing another row uses
+    if table == super::fachraster::KINDS {
+        super::photos::remove_owned(&mut tx, table, id).await?;
     }
     // Project documents carry EleLa's "Geloescht" flag: mark instead of removing.
     let n = if table == "projektdoku" {

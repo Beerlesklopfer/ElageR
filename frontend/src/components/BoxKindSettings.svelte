@@ -39,8 +39,13 @@
   let seq = 0;
   let offersBefore = new Map();
 
+  // pictures need extension v13: without it the list has no foto_id
+  let photosOk = $state(true);
   async function load() {
-    try { kinds = await api.get('/boxes/kinds'); } catch (e) { fail(e); } finally { loaded = true; }
+    try {
+      kinds = await api.get('/boxes/kinds');
+      if (kinds.length) photosOk = 'foto_id' in kinds[0];
+    } catch (e) { fail(e); } finally { loaded = true; }
   }
   load();
   if (!lookups.addresses.length) loadLookups().catch(() => {});
@@ -109,13 +114,19 @@
       // what the editor shows: cut to the grid, nothing without one
       ...layoutTexts(gridOk(data0()) ? fitLayout(layout, Number(v.spalten), Number(v.zeilen)) : parseLayout(null)),
     };
+    // a new template stays open after its first save: pictures need its id
+    const created = !editId;
     try {
       if (editId) await api.put(`/t/elager_kistenart/${editId}`, data);
       // a new template is kept as being edited: its offers need its id, and a
       // failing offer must not create the template a second time
       else editId = (await api.post('/t/elager_kistenart', data)).id;
       await saveOffers(editId);
-      toast(t('common.saved')); error = null; open = false; await load();
+      error = null;
+      await load();
+      const stay = created && photosOk;
+      toast(t(stay ? 'boxkind.photos_now' : 'common.saved'));
+      if (!stay) open = false;
     } catch (err) { error = err.message; } finally { busy = false; }
   }
   async function del() {
@@ -243,7 +254,9 @@
     <label class="field wide">{t('common.note')}<input type="text" bind:value={v.info} maxlength="255" /></label>
     <fieldset class="wide">
       <legend>{t('boxkind.photos')}</legend>
-      {#if editId}
+      {#if !photosOk}
+        <p class="muted small">{t('boxkind.photos_need_v13')}</p>
+      {:else if editId}
         <!-- stored right away, independent of Save: the list follows -->
         <PhotoManager kind="box_kind" id={editId} label={v.bezeichnung || t('photos.box_kind')} onchange={load} />
       {:else}

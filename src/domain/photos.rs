@@ -78,6 +78,23 @@ pub struct NewPhoto {
     pub main: Option<bool>,
 }
 
+/// The `Tabelle` value a picture group is restricted to: only for ElageR's own
+/// kinds (`elager_…`). EleLa's own pictures are not filtered: older EleLa data
+/// is not known to write `Tabelle` the same way everywhere (e.g. `tree_Typ`,
+/// empty values), a filter there could hide existing pictures.
+fn scope(tabelle: &str) -> Option<String> {
+    let t = tabelle.to_ascii_lowercase();
+    t.starts_with("elager_").then_some(t)
+}
+
+/// SQL condition (with leading AND) for [`scope`]: a constant, never user input.
+fn scope_sql(scope: Option<&str>) -> String {
+    match scope {
+        Some(t) => format!(" AND LOWER(Tabelle) = '{}'", t.replace('\'', "")),
+        None => String::new(),
+    }
+}
+
 /// Main picture of a row, if any.
 fn main_of(row: &crate::db::Row) -> Option<i64> {
     row.int("foto_id").filter(|f| *f > 0)
@@ -87,9 +104,17 @@ fn main_of(row: &crate::db::Row) -> Option<i64> {
 /// pictures point to the main picture): `old` and its other pictures then
 /// point to `new`, `new` itself to nothing.
 pub(crate) async fn rehang(tx: &mut crate::db::Tx, old: Option<i64>, new: i64) -> Result<()> {
+    rehang_in(tx, old, new, None).await
+}
+
+/// [`rehang`] limited to the pictures of one ElageR kind ([`scope`]).
+async fn rehang_in(tx: &mut crate::db::Tx, old: Option<i64>, new: i64, only: Option<&str>) -> Result<()> {
     if let Some(old) = old.filter(|o| *o != new) {
         let ids: Vec<i64> = tx
-            .query("SELECT ID FROM foto WHERE (ID_ID = ? OR ID = ?) AND ID <> ?", &[Value::Int(old), Value::Int(old), Value::Int(new)])
+            .query(
+                &format!("SELECT ID FROM foto WHERE (ID_ID = ? OR ID = ?) AND ID <> ?{}", scope_sql(only)),
+                &[Value::Int(old), Value::Int(old), Value::Int(new)],
+            )
             .await?
             .iter()
             .filter_map(|r| r.int("id"))
@@ -138,7 +163,7 @@ pub async fn add(db: &Db, actor: &Actor, kind_name: &str, id: i64, p: NewPhoto) 
     }
     let fid = crud::insert(&mut tx, "foto", &d).await?;
     if main {
-        rehang(&mut tx, current, fid).await?;
+        rehang_in(&mut tx, current, fid, scope(tabelle).as_deref()).await?;
         crud::update(&mut tx, table, id, &crate::data! {"foto_id" => fid}).await?;
     }
     tx.commit().await?;
@@ -171,7 +196,9 @@ async fn assign_in_tx(tx: &mut crate::db::Tx, table: &str, tabelle: &str, label:
                 .query_one("SELECT ID, ID_ID, Tabelle FROM foto WHERE ID = ?", &[Value::Int(f)])
                 .await?
                 .ok_or_else(|| not_found(format!("Bild #{f} nicht gefunden")))?;
-            let own = (current.is_some() && r.int("id_id") == current) || orphan(tx, &r, tabelle).await?;
+            // ElageR's own kinds: a further picture of this row also carries its Tabelle
+            let same_kind = scope(tabelle).is_none_or(|t| r.text("tabelle").is_some_and(|x| x.eq_ignore_ascii_case(&t)));
+            let own = (current.is_some() && r.int("id_id") == current && same_kind) || orphan(tx, &r, tabelle).await?;
             let new = if own {
                 f
             } else {
@@ -185,12 +212,12 @@ async fn assign_in_tx(tx: &mut crate::db::Tx, table: &str, tabelle: &str, label:
                 }
                 crud::insert(tx, "foto", &d).await?
             };
-            rehang(tx, current, new).await?;
+            rehang_in(tx, current, new, scope(tabelle).as_deref()).await?;
             Value::Int(new)
         }
         None => {
             if let Some(c) = current {
-                let n = tx.scalar("SELECT COUNT(*) AS n FROM foto WHERE ID_ID = ?", &[Value::Int(c)]).await?.as_i64().unwrap_or(0);
+                let n = tx.scalar(&format!("SELECT COUNT(*) AS n FROM foto WHERE ID_ID = ?{}", scope_sql(scope(tabelle).as_deref())), &[Value::Int(c)]).await?.as_i64().unwrap_or(0);
                 if n > 0 {
                     return Err(invalid(format!(
                         "{label} hat noch {n} weitere(s) Bild(er) – erst ein anderes Hauptbild wählen oder das Bild löschen"
@@ -209,7 +236,7 @@ async fn assign_in_tx(tx: &mut crate::db::Tx, table: &str, tabelle: &str, label:
 /// exists, and removing the main picture is refused while further ones hang on it.
 /// `id` None: a row about to be created.
 pub async fn precheck(db: &Db, kind_name: &str, id: Option<i64>, photo: Option<i64>) -> Result<()> {
-    let (table, _, label) = kind(kind_name)?;
+    let (table, tabelle, label) = kind(kind_name)?;
     check_table(&*db.schema().await, table, label)?;
     match (photo, id) {
         (Some(f), _) => {
@@ -220,7 +247,7 @@ pub async fn precheck(db: &Db, kind_name: &str, id: Option<i64>, photo: Option<i
         (None, Some(id)) => {
             let row = crud::get(db, table, id).await?.ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
             if let Some(c) = main_of(&row) {
-                let n = db.scalar("SELECT COUNT(*) AS n FROM foto WHERE ID_ID = ?", &[Value::Int(c)]).await?.as_i64().unwrap_or(0);
+                let n = db.scalar(&format!("SELECT COUNT(*) AS n FROM foto WHERE ID_ID = ?{}", scope_sql(scope(tabelle).as_deref())), &[Value::Int(c)]).await?.as_i64().unwrap_or(0);
                 if n > 0 {
                     return Err(invalid(format!(
                         "{label} hat noch {n} weitere(s) Bild(er) – erst ein anderes Hauptbild wählen oder das Bild löschen"
@@ -256,49 +283,101 @@ pub async fn delete(db: &Db, actor: &Actor, photo: i64) -> Result<()> {
     if tx.query_one("SELECT ID FROM foto WHERE ID = ?", &[Value::Int(photo)]).await?.is_none() {
         return Err(not_found(format!("Bild #{photo} nicht gefunden")));
     }
-    crud::lock_row(&mut tx, "foto", photo).await?;
+    let row = crud::lock_row(&mut tx, "foto", photo).await?;
+    let only = row.and_then(|r| r.text("tabelle")).and_then(|t| scope(&t));
     let next = tx
-        .query_one("SELECT MIN(ID) AS id FROM foto WHERE ID_ID = ?", &[Value::Int(photo)])
+        .query_one(&format!("SELECT MIN(ID) AS id FROM foto WHERE ID_ID = ?{}", scope_sql(only.as_deref())), &[Value::Int(photo)])
         .await?
         .and_then(|r| r.int("id"));
     if let Some(n) = next {
-        rehang(&mut tx, Some(photo), n).await?;
+        rehang_in(&mut tx, Some(photo), n, only.as_deref()).await?;
     }
-    // every table with a Foto_ID column (EleLa has more than the photo kinds)
-    let tables: Vec<String> = tx.schema.tables.iter().filter(|(_, ti)| ti.has("foto_id")).map(|(n, _)| n.clone()).collect();
-    for t in &tables {
-        let t = t.as_str();
-        let ids: Vec<i64> = tx
-            .query(&format!("SELECT ID FROM {t} WHERE Foto_ID = ?"), &[Value::Int(photo)])
-            .await?
-            .iter()
-            .filter_map(|r| r.int("id"))
-            .collect();
-        let v = match next {
-            Some(n) => Value::Int(n),
-            None => tx.schema.coerce(t, "foto_id", Value::Null),
-        };
-        for i in ids {
-            // crud::update stamps AendDatum/IDGUIDT like every other change
-            crud::update(&mut tx, t, i, &crate::data! {"foto_id" => v.clone()}).await?;
-        }
-    }
+    repoint(&mut tx, photo, next).await?;
     crud::delete(&mut tx, "foto", photo).await?;
     tx.commit().await?;
     Ok(())
 }
 
+/// Rows of every table with a `Foto_ID` column (EleLa has more than the photo
+/// kinds) that use `photo` get `next` instead (or none).
+async fn repoint(tx: &mut crate::db::Tx, photo: i64, next: Option<i64>) -> Result<()> {
+    for (t, i) in users(tx, photo).await? {
+        let v = match next {
+            Some(n) => Value::Int(n),
+            None => tx.schema.coerce(&t, "foto_id", Value::Null),
+        };
+        // crud::update stamps AendDatum/IDGUIDT like every other change
+        crud::update(tx, &t, i, &crate::data! {"foto_id" => v}).await?;
+    }
+    Ok(())
+}
+
+/// Rows (table, id) of every table with a `Foto_ID` column that use `photo`.
+async fn users(tx: &mut crate::db::Tx, photo: i64) -> Result<Vec<(String, i64)>> {
+    let tables: Vec<String> = tx.schema.tables.iter().filter(|(_, ti)| ti.has("foto_id")).map(|(n, _)| n.clone()).collect();
+    let mut out = Vec::new();
+    for t in tables {
+        for r in tx.query(&format!("SELECT ID FROM {t} WHERE Foto_ID = ?"), &[Value::Int(photo)]).await? {
+            if let Some(i) = r.int("id") {
+                out.push((t.clone(), i));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Removes the pictures of a row of an ElageR kind ([`scope`], e.g. a box
+/// template) that is about to be deleted, inside the caller's transaction.
+/// Only a group the row really owns goes: its main picture heads a group
+/// (`ID_ID` NULL), carries the kind's `Tabelle`, and no other row uses it.
+/// Within it, a picture another row uses stays. References to a removed
+/// picture are cleared as in [`delete`].
+///
+/// Pictures that only carry the kind's `Tabelle` but hang on no main picture
+/// of this row are not touched: EleLa's `ID_ID` points to the main picture,
+/// not to the row, so nothing ties such a picture to this very row.
+pub(crate) async fn remove_owned(tx: &mut crate::db::Tx, table: &str, id: i64) -> Result<()> {
+    let Some(&(_, _, tabelle, _)) = KINDS.iter().find(|k| k.1 == table) else { return Ok(()) };
+    let Some(only) = scope(tabelle) else { return Ok(()) };
+    if !tx.schema.has_col(table, "foto_id") {
+        return Ok(());
+    }
+    let Some(main) = crud::get_tx(tx, table, id).await?.as_ref().and_then(main_of) else { return Ok(()) };
+    let Some(head) = tx.query_one("SELECT ID, ID_ID, Tabelle FROM foto WHERE ID = ?", &[Value::Int(main)]).await? else { return Ok(()) };
+    let owned = head.int("id_id").is_none() && head.text("tabelle").is_some_and(|t| t.eq_ignore_ascii_case(&only));
+    let others = |u: &Vec<(String, i64)>| u.iter().any(|(t, i)| !(t.eq_ignore_ascii_case(table) && *i == id));
+    if !owned || others(&users(tx, main).await?) {
+        return Ok(());
+    }
+    let group: Vec<i64> = tx
+        .query(&format!("SELECT ID FROM foto WHERE (ID = ? OR ID_ID = ?){} ORDER BY ID", scope_sql(Some(&only))), &[Value::Int(main), Value::Int(main)])
+        .await?
+        .iter()
+        .filter_map(|r| r.int("id"))
+        .collect();
+    for f in group {
+        if f != main && others(&users(tx, f).await?) {
+            continue;
+        }
+        repoint(tx, f, None).await?;
+        crud::delete(tx, "foto", f).await?;
+    }
+    Ok(())
+}
+
 /// Pictures of a row (main picture first), without the image data.
 pub async fn list(db: &Db, kind_name: &str, id: i64) -> Result<Vec<crate::db::Row>> {
-    let (table, _, label) = kind(kind_name)?;
+    let (table, tabelle, label) = kind(kind_name)?;
     check_table(&*db.schema().await, table, label)?;
     let row = crud::get(db, table, id)
         .await?
         .ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
     let Some(main) = main_of(&row) else { return Ok(vec![]) };
+    // ElageR's own kinds: only pictures of that kind (the main picture always)
+    let only = scope_sql(scope(tabelle).as_deref());
     let mut rows = db
         .query(
-            "SELECT ID, Bezeichnung, BildTyp, BildDatei FROM foto WHERE ID = ? OR ID_ID = ? ORDER BY ID",
+            &format!("SELECT ID, Bezeichnung, BildTyp, BildDatei FROM foto WHERE ID = ? OR (ID_ID = ?{only}) ORDER BY ID"),
             &[Value::Int(main), Value::Int(main)],
         )
         .await?;
@@ -507,5 +586,116 @@ mod tests {
         let f = add(&db, &actor, "box_kind", tpl, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
         assert_eq!(crud::get(&db, super::super::fachraster::KINDS, tpl).await.unwrap().unwrap().int("foto_id"), Some(f));
         assert_eq!(crud::get(&db, super::super::fachraster::KINDS, tpl).await.unwrap().unwrap().text("bezeichnung").as_deref(), Some("Alt"));
+    }
+
+    /// Review of PR #85: a raw Foto_ID naming another template's picture is
+    /// refused; should one be there anyway (older data, other programs),
+    /// deleting the template leaves the other template's pictures alone.
+    #[tokio::test]
+    async fn template_delete_spares_foreign_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("tester");
+        let kinds = super::super::fachraster::KINDS;
+        let save = |name: &'static str| {
+            let (db, actor) = (db.clone(), actor.clone());
+            async move { super::super::misc::generic_save(&db, &actor, kinds, None, crate::data! {"bezeichnung" => name}).await.unwrap() }
+        };
+        let (a, b) = (save("A").await, save("B").await);
+        let b1 = add(&db, &actor, "box_kind", b, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        let b2 = add(&db, &actor, "box_kind", b, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        // the raw PUT of the review: refused, for every generic table
+        let e = super::super::misc::generic_save(&db, &actor, kinds, Some(a), crate::data! {"foto_id" => b1}).await.unwrap_err().to_string();
+        assert!(e.contains("foto_id"), "{e}");
+        assert!(super::super::misc::generic_save(&db, &actor, "kiste", None, crate::data! {"bezeichnung" => "K", "foto_id" => b1}).await.is_err());
+        assert_eq!(crud::get(&db, kinds, a).await.unwrap().unwrap().int("foto_id"), None);
+        // written anyway (outside ElageR): B's main picture, then B's further one
+        for f in [b1, b2] {
+            db.execute_raw(&format!("UPDATE elager_kistenart SET Foto_ID = {f} WHERE ID = {a}")).await.unwrap();
+            let c = save(if f == b1 { "C1" } else { "C2" }).await;
+            db.execute_raw(&format!("UPDATE elager_kistenart SET Foto_ID = {f} WHERE ID = {c}")).await.unwrap();
+            super::super::misc::generic_delete(&db, &actor, kinds, c).await.unwrap();
+            for g in [b1, b2] {
+                assert!(crud::get(&db, "foto", g).await.unwrap().is_some(), "picture {g} of B removed");
+            }
+        }
+        super::super::misc::generic_delete(&db, &actor, kinds, a).await.unwrap();
+        assert_eq!(list(&db, "box_kind", b).await.unwrap().len(), 2, "B keeps both pictures");
+        assert_eq!(crud::get(&db, kinds, b).await.unwrap().unwrap().int("foto_id"), Some(b1));
+        // a picture of B that some other table also uses stays with the template's
+        // delete, the other row keeps it
+        db.execute_raw(&format!("INSERT INTO wissen (ID, Bezeichnung, Foto_ID) VALUES (5, 'Notiz', {b2})")).await.unwrap();
+        super::super::misc::generic_delete(&db, &actor, kinds, b).await.unwrap();
+        assert!(crud::get(&db, "foto", b1).await.unwrap().is_none());
+        assert!(crud::get(&db, "foto", b2).await.unwrap().is_some());
+        assert_eq!(crud::get(&db, "wissen", 5).await.unwrap().unwrap().int("foto_id"), Some(b2));
+    }
+
+    /// Pictures of a template are those of its kind: a picture of another kind
+    /// hanging on its main picture is neither listed nor re-hung.
+    #[tokio::test]
+    async fn template_pictures_scoped_by_tabelle() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("tester");
+        let kinds = super::super::fachraster::KINDS;
+        let a = super::super::misc::generic_save(&db, &actor, kinds, None, crate::data! {"bezeichnung" => "A"}).await.unwrap();
+        let f1 = add(&db, &actor, "box_kind", a, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        db.execute_raw(&format!("INSERT INTO foto (ID, BildTyp, Tabelle, ID_ID) VALUES (900, 'PNG', 'bauteil', {f1})")).await.unwrap();
+        assert_eq!(list(&db, "box_kind", a).await.unwrap().len(), 1);
+        // no further picture of its own: the main picture can be removed
+        assign(&db, &actor, "box_kind", a, None).await.unwrap();
+        let f2 = add(&db, &actor, "box_kind", a, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        let f3 = add(&db, &actor, "box_kind", a, NewPhoto { bytes: PNG.to_vec(), main: Some(true), ..Default::default() }).await.unwrap();
+        assert_eq!(crud::get(&db, "foto", f2).await.unwrap().unwrap().int("id_id"), Some(f3));
+        assert_eq!(crud::get(&db, "foto", 900).await.unwrap().unwrap().int("id_id"), Some(f1), "foreign picture untouched");
+    }
+
+    /// The upgrade stops before raising the version when a column the TRY steps
+    /// should have added is missing (MySQL: an ADD COLUMN failing for another reason).
+    #[tokio::test]
+    async fn upgrade_check_keeps_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        db.execute_raw("ALTER TABLE elager_kistenart DROP COLUMN Foto_ID; UPDATE elager_meta SET val = 12 WHERE name = 'ddl_version'").await.unwrap();
+        db.reload_schema().await.unwrap();
+        let st = vec![crate::db::ddl::KINDS_COLUMNS_CHECK.to_string(), "UPDATE elager_meta SET val = 13 WHERE name = 'ddl_version'".to_string()];
+        let e = db.locked_ddl(13, &st).await.unwrap_err().to_string();
+        assert!(e.contains("Version nicht erhöht"), "{e}");
+        db.reload_schema().await.unwrap();
+        assert_eq!(db.schema().await.elager_ddl_version, Some(12));
+    }
+
+    /// A box with a template and no picture of its own shows the template's
+    /// main picture (not copied); its own picture wins; no template, no picture.
+    #[tokio::test]
+    async fn box_shows_template_picture() {
+        use super::super::fachraster::{save as layout, LayoutInput, KINDS};
+        use super::super::misc::{boxes, generic_save};
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("tester");
+        let tpl = generic_save(&db, &actor, KINDS, None, crate::data! {"bezeichnung" => "Koffer"}).await.unwrap();
+        let tf = add(&db, &actor, "box_kind", tpl, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        let mut ids = Vec::new();
+        for name in ["Ohne eigenes", "Mit eigenem", "Ohne Vorlage"] {
+            ids.push(generic_save(&db, &actor, "kiste", None, crate::data! {"bezeichnung" => name}).await.unwrap());
+        }
+        for k in &ids[..2] {
+            layout(&db, &actor, *k, &LayoutInput { kistenart_id: Some(Some(tpl)), ..Default::default() }).await.unwrap();
+        }
+        let own = add(&db, &actor, "box", ids[1], NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        let fotos_before = db.scalar("SELECT COUNT(*) AS n FROM foto", &[]).await.unwrap().as_i64();
+        let list = boxes(&db).await.unwrap();
+        let get = |id: i64| list.iter().find(|r| r.int("id") == Some(id)).unwrap();
+        let b = get(ids[0]);
+        assert_eq!((b.int("foto_id"), b.int("foto_id_effektiv"), b.text("foto_herkunft").as_deref()), (None, Some(tf), Some("vorlage")));
+        let b = get(ids[1]);
+        assert_eq!((b.int("foto_id_effektiv"), b.text("foto_herkunft").as_deref()), (Some(own), Some("kiste")));
+        let b = get(ids[2]);
+        assert_eq!((b.int("foto_id_effektiv"), b.text("foto_herkunft")), (None, None));
+        // shown only: nothing copied, the box keeps no Foto_ID
+        assert_eq!(db.scalar("SELECT COUNT(*) AS n FROM foto", &[]).await.unwrap().as_i64(), fotos_before);
+        assert_eq!(crud::get(&db, "kiste", ids[0]).await.unwrap().unwrap().int("foto_id"), None);
     }
 }
