@@ -551,7 +551,7 @@ pub fn router(state: Shared) -> Router {
         .route("/labels/{table}/{id}/{art}", put(label_save).delete(label_delete))
         .route("/t/{table}", post(generic_create))
         .route("/t/{table}/{id}", get(generic_get).put(generic_update).delete(generic_delete))
-        .route("/photos/{id}", get(photo).delete(photo_delete))
+        .route("/photos/{id}", get(photo).put(photo_update).delete(photo_delete))
         .route(
             "/photos/{kind}/{id}",
             get(photo_list).post(photo_add).layer(axum::extract::DefaultBodyLimit::max(domain::photos::MAX_BYTES + 64 * 1024)),
@@ -1579,6 +1579,19 @@ struct PhotoMainB {
 async fn photo_main(State(st): State<Shared>, User(a): User, Path((kind, id)): Path<(String, i64)>, Json(b): Json<PhotoMainB>) -> R<J> {
     domain::photos::assign(&st.db, &a, &kind, id, b.photo_id).await?;
     Ok(Json(serde_json::to_value(domain::photos::list(&st.db, &kind, id).await?)?))
+}
+
+#[derive(Deserialize)]
+struct PhotoUpdateB {
+    /// New caption; empty or null clears it.
+    bezeichnung: Option<String>,
+}
+
+/// Changes the caption of a picture; answers with the picture's row (without image data).
+async fn photo_update(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<PhotoUpdateB>) -> R<J> {
+    domain::photos::set_caption(&st.db, &a, id, b.bezeichnung).await?;
+    let r = st.db.query_one("SELECT ID, Bezeichnung, BildTyp, BildDatei FROM foto WHERE ID = ?", &[crate::db::Value::Int(id)]).await?;
+    Ok(Json(serde_json::to_value(r)?))
 }
 
 async fn photo_delete(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
@@ -2628,6 +2641,26 @@ mod box_offer_tests {
         assert_eq!(serde_json::to_value(&k[0]).unwrap()["foto_id"].as_i64(), Some(fid));
         let Json(l) = photo_list(State(st.clone()), Path(("box_kind".into(), tpl))).await.unwrap_or_else(|e| panic!("{}", err(e)));
         assert_eq!(l[0]["main"], true);
+        // caption: set (trimmed), cleared; unknown picture 404, too long 400
+        let cap = |id: i64, v: J| photo_update(State(st.clone()), user(), Path(id), Json(serde_json::from_value::<PhotoUpdateB>(v).unwrap()));
+        let Json(r) = cap(fid, json!({"bezeichnung": "  Deckel  "})).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert_eq!(r["bezeichnung"], "Deckel");
+        let Json(l) = photo_list(State(st.clone()), Path(("box_kind".into(), tpl))).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert_eq!((l[0]["bezeichnung"].as_str(), l[0]["main"].as_bool()), (Some("Deckel"), Some(true)));
+        let Json(r) = cap(fid, json!({"bezeichnung": ""})).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert!(r["bezeichnung"].is_null(), "{r}");
+        let Json(r) = cap(fid, json!({"bezeichnung": "x"})).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert_eq!(r["bezeichnung"], "x");
+        let Json(r) = cap(fid, json!({})).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert!(r["bezeichnung"].is_null(), "{r}");
+        let e = cap(99999, json!({"bezeichnung": "x"})).await.err().unwrap();
+        assert_eq!(e.into_response().status(), StatusCode::NOT_FOUND);
+        let e = cap(fid, json!({"bezeichnung": "x".repeat(5000)})).await.err().unwrap();
+        assert_eq!(e.into_response().status(), StatusCode::BAD_REQUEST);
+        // the image data stays
+        assert_eq!(misc::photo(&st.db, fid).await.unwrap().unwrap().0, PNG);
+        // a caption is a change under the parts right
+        assert_eq!(route_right(&axum::http::Method::PUT, "/photos/12"), Some(crate::auth::Right::Teile));
 
         // unknown template, unknown offer: 404; a bad price: 400
         let e = box_offer_create(State(st.clone()), user(), Path(9999), Json(json!({}))).await.err().unwrap();

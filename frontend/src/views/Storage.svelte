@@ -9,7 +9,7 @@
   import { untrack } from 'svelte';
   import { route, go, setLeaveGuard, leaveAnyway } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
-  import { lookups, loadLookups } from '../lib/lookups.svelte.js';
+  import { lookups, opts, loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
   import Modal from '../components/Modal.svelte';
   import { askDelete } from '../lib/confirm.svelte.js';
@@ -490,6 +490,26 @@
   let removing = $state(false);
   const placeName = (e) => [box?.bezeichnung ?? t('storage.without_box'), e.lagernr ? `${t('storage.compartment')} ${e.lagernr}` : '', [e.bauteil, e.variante].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
   function askRemove(e) { removeEntry = e; removeOpen = true; }
+  // the whole storage place to another box / compartment: the same PUT /stock/{id} as the
+  // place settings in the part window (a split drawer's half is named 14v / 14h)
+  let moveEntry = $state(null);
+  let moveOpen = $state(false);
+  let moveError = $state(null);
+  const moveFields = $derived([
+    { key: 'kiste_id', label: t('storage.box'), type: 'select', options: opts(lookups.boxes), numeric: true },
+    { key: 'lagernr', label: t('storage.compartment'), hint: t('storage.move_place_fach_hint') },
+  ]);
+  let moveValues = $state({});
+  function askMove(e) { moveEntry = e; moveValues = { id: e.id, kiste_id: e.kiste_id ?? null, lagernr: e.lagernr ?? null }; moveError = null; moveOpen = true; }
+  async function movePlace(v) {
+    moveError = null;
+    if (!Object.keys(v).length) return;
+    try { await api.put(`/stock/${moveEntry.id}`, v); toast(t('storage.moved')); refresh(); } catch (e) { moveError = e.message ?? String(e); throw e; }
+  }
+  // pictures of a row's variant and part; the drawer reloads after a change
+  let picsEntry = $state(null);
+  let picsOpen = $state(false);
+  function openPics(e) { picsEntry = e; picsOpen = true; }
   async function removePlace() {
     if (!removeEntry || removing) return;
     removing = true;
@@ -707,6 +727,8 @@
                 <button class="btn small" onclick={() => stock('out', e)} title={t('storage.book_out')}>−</button>
                 <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
                 <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
+                <button class="btn small quiet" onclick={() => askMove(e)} title={t('storage.move_place_hint')}>{t('storage.move_place')}</button>
+                <button class="btn small quiet" onclick={() => openPics(e)}>{t('photos.title')}</button>
                 <button class="btn small quiet danger" onclick={() => askRemove(e)} disabled={!removable(e)} title={removable(e) ? t('storage.remove_place_hint') : t('storage.remove_place_blocked')}>{t('storage.remove_place')}</button>
               </td>
             </tr>
@@ -735,6 +757,15 @@
     <button class="btn" type="button" onclick={() => (removeOpen = false)}>{t('common.cancel')}</button>
     <button class="btn danger" type="button" onclick={removePlace} disabled={removing}>{t('storage.remove_place')}</button>
   {/snippet}
+</Modal>
+<FormDialog bind:open={moveOpen} title={moveEntry ? `${t('storage.move_place_title')}: ${placeName(moveEntry)}` : t('storage.move_place_title')} fields={moveFields} values={moveValues} onsave={movePlace} saveLabel={t('storage.move_place')} error={moveError} />
+<Modal bind:open={picsOpen} title={picsEntry ? t('photos.dialog_title', { name: [picsEntry.bauteil, picsEntry.variante].filter(Boolean).join(' · ') }) : t('photos.title')} width={640} name="drawer-photos">
+  {#if picsEntry}
+    {#if picsEntry.bauteilvariante_id}
+      <PhotoManager kind="variant" id={picsEntry.bauteilvariante_id} label={t('photos.variant', { name: [picsEntry.variante, picsEntry.gehause].filter(Boolean).join(' · ') || `#${picsEntry.bauteilvariante_id}` })} onchange={refresh} note={picsEntry.gehause_foto_id ? t('photos.package_used', { name: picsEntry.gehause ?? '' }) : ''} />
+    {/if}
+    {#if picsEntry.bauteil_id}<PhotoManager kind="part" id={picsEntry.bauteil_id} label={t('photos.part')} onchange={refresh} />{/if}
+  {/if}
 </Modal>
 
 <style>

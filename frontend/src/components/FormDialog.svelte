@@ -3,11 +3,13 @@
 <script>
   // Generic edit dialog driven by a field list.
   // A select field may carry `add: async () => id | null` (e.g. "new address"):
-  // a "+" next to it creates the entry and selects it.
+  // a "+" next to it creates the entry and selects it, and `preview: (value) => foto id`
+  // (e.g. a package): a thumbnail of the chosen entry's picture next to it.
   import { tick, untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import PathField from './PathField.svelte';
   import MarkdownField from './MarkdownField.svelte';
+  import Photo from './Photo.svelte';
   import { storedPath, localPath } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   // `error`: message shown inside the dialog (toasts sit behind the modal backdrop).
@@ -146,6 +148,7 @@
                 {#if f.required}<option value={null} disabled>{t('common.choose')}</option>{:else}<option value={null}>—</option>{/if}
                 {#each f.options as o}<option value={o.value}>{o.label}</option>{/each}
               </select>
+              {#if f.preview}<Photo id={f.preview(v[f.key])} size={34} preview={260} alt={f.options.find((o) => o.value === v[f.key])?.label ?? ''} />{/if}
               {#if f.add}<button class="btn small" type="button" title={f.addLabel} aria-label={f.addLabel} onclick={() => addEntry(f)}>+</button>{/if}
             </span>
           {:else if f.type === 'number'}

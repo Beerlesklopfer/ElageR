@@ -4,6 +4,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Bilder und Gehäuse im Fachfenster (PR `feat/fach-bilder-gehaeuse`)
+
+- **Bilder im Fachfenster:** Jede Zeile im Fenster eines Fachs hat einen Knopf „Bilder“. Er öffnet den Bildverwalter der Variante und darunter den des Bauteils: Bild hinzufügen (Datei, Ziehen, Strg+V), zum Hauptbild machen, löschen – wie im Reiter „Fotos“ des Bauteilfensters. Hat die Variante kein eigenes Bild, sagt ein Hinweis, dass das Bild des Gehäuses gezeigt wird. Danach lädt das Fach neu.
+- **Lagerplatz verschieben im Fachfenster:** Neuer Knopf „Verschieben“ je Zeile: den ganzen Lagerplatz in eine andere Kiste oder ein anderes Fach legen (geteilte Schublade mit „14v“/„14h“). Derselbe Weg wie „⋯“ bei einem Lagerplatz im Bauteilfenster (`PUT /api/stock/{id}`); „Umlagern“ bewegt weiterhin nur Stückzahlen.
+- **Bildunterschrift ändern:** Im Bildverwalter steht unter jedem Bild seine Unterschrift als Feld; Verlassen des Felds oder Enter speichert. Neuer Endpunkt `PUT /api/photos/{id}` mit `{"bezeichnung": …}` (leer entfernt die Unterschrift), geschrieben wie jede Änderung (AendDatum, Audit). Das Bild selbst bleibt unverändert.
+- **Gehäusebild setzt das Variantenbild:** Bekommt eine Variante ein Gehäuse (beim Anlegen oder wenn sich das Gehäuse ändert – Variantenzeile im Bauteilfenster, Dialog „Variante bearbeiten“, `POST/PUT /api/variants`, MCP `create_variant`/`update_variant`) und hat das Gehäuse ein Hauptbild, wird eine Kopie davon das Hauptbild der Variante. Ein bisheriges eigenes Bild der Variante wird **nicht gelöscht**, es bleibt als weiteres Bild der Variante erhalten (Hauptbild zurückholen per „Als Hauptbild“). Wechselt das Gehäuse zurück, wird die frühere Kopie wieder Hauptbild statt einer zweiten Kopie. Hat das Gehäuse kein Bild, bleibt das Variantenbild unverändert; gleiches Gehäuse erneut gespeichert ändert nichts. Gibt der MCP-Aufruf selbst ein `photo_id` an, gilt dieses.
+- **Gehäusebild bei der Auswahl:** Neben dem Gehäuse-Auswahlfeld (Variantenzeile und Dialog „Variante bearbeiten“) zeigt ein kleines Vorschaubild das Bild des gewählten Gehäuses.
+- Nicht enthalten: „Bild ersetzen“ (neue Datei unter derselben Bild-ID). Bilder werden im Browser 5 Minuten zwischengespeichert, ein ersetztes Bild wäre unter derselben Adresse bis dahin noch alt zu sehen; bis das sauber gelöst ist: neues Bild hinzufügen, zum Hauptbild machen, altes löschen.
+
 ### 2026-12-11 – Ein Fachetikett je Schublade, auch geteilt (PR `fix/fach-label-one-per-drawer`)
 
 - **Geteilte Schublade = ein Etikett:** Eine vorne/hinten geteilte Schublade hat vorne nur Platz für ein Fachetikett. „Fachetiketten“ und „Fachetikett drucken“ geben ihr deshalb ein Etikett mit der Schubladennummer (z. B. „13“, nicht „13v“ und „13h“) und dem Inhalt beider Hälften bzw. ihrer Fachbeschriftung. Gilt auch für `print_box_label` (MCP); „13v“ in `drawers` meint Schublade 13.

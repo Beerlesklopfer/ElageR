@@ -296,7 +296,7 @@ const PROJECT_FIELDS: &[Field] = &[
 
 const VARIANT_FIELDS: &[Field] = &[
     ("name", "bezeichnung", F::Text, "variant name, e.g. value or package"),
-    ("package_id", "gehause_id", F::Ref("gehause", "Gehäuse"), "package (list_packages, create_package)"),
+    ("package_id", "gehause_id", F::Ref("gehause", "Gehäuse"), "package (list_packages, create_package); a new package with a picture also sets the variant's main picture (a copy; the previous one stays as a further picture) unless photo_id is given"),
     ("manufacturer_id", "adr_id", F::Ref("adr", "Hersteller"), "manufacturer address (list_addresses role hersteller)"),
     ("article_no", "artikelnr", F::Text, "manufacturer part number (MPN)"),
     ("article_no2", "artikelnr2", F::Text, "second article number"),
@@ -1170,7 +1170,8 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 }
             }
             check_photo(db, "variant", None, &photo).await?;
-            let id = parts::create_variant(db, &actor, d).await?;
+            // the package's picture becomes the variant's, unless a picture is given here
+            let id = parts::create_variant_with(db, &actor, d, photo_arg(&photo).is_none()).await?;
             apply_photo_created(db, &actor, "variant", id, photo).await?;
             json!({"id": id})
         }
@@ -1187,7 +1188,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             }
             check_photo(db, "variant", Some(id), &photo).await?;
             if !d.is_empty() {
-                parts::update_variant(db, &actor, id, d).await?;
+                parts::update_variant_with(db, &actor, id, d, photo_arg(&photo).is_none()).await?;
             }
             apply_photo(db, &actor, "variant", id, photo).await?;
             json!({"id": id, "variant": crate::db::crud::get(db, "bauteilvariante", id).await?})
