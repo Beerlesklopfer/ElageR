@@ -217,17 +217,35 @@ static PROBED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(Ha
 
 /// Context windows (tokens) known in this session: from the model list or learned
 /// from a refusal ("does not fit the context window").
-static CONTEXT: LazyLock<Mutex<HashMap<(String, String), usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// A learned (halved) value carries its time and is forgotten after `FORGET_NO_IMAGES`
+/// (a misjudged refusal or a model reloaded with a larger window).
+static CONTEXT: LazyLock<Mutex<HashMap<(String, String), (usize, Option<Instant>)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Models that refused the `temperature` parameter (e.g. OpenAI reasoning models).
 static NO_TEMPERATURE: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// Known context window: the learned one while fresh, else the one from the model list.
 fn known_context(url: &str, model: &str) -> Option<usize> {
-    CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).get(&known_key(url, model)).copied()
+    let key = known_key(url, model);
+    let c = CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+    let listed = c.get(&(key.0.clone(), format!("{}#list", key.1))).map(|v| v.0);
+    match c.get(&key) {
+        Some((n, Some(at))) if at.elapsed() < FORGET_NO_IMAGES => Some(*n),
+        _ => listed,
+    }
 }
 
+/// The window named by the server's model list.
 fn remember_context(url: &str, model: &str, tokens: usize) {
     if !model.trim().is_empty() {
-        CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).insert(known_key(url, model), tokens);
+        let (u, m) = known_key(url, model);
+        CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).insert((u, format!("{m}#list")), (tokens, None));
+    }
+}
+
+/// A smaller window learned from a refusal (for a while).
+fn learn_context(url: &str, model: &str, tokens: usize) {
+    if !model.trim().is_empty() {
+        CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).insert(known_key(url, model), (tokens, Some(Instant::now())));
     }
 }
 
@@ -276,7 +294,9 @@ impl Endpoint {
         if !self.model.is_empty() && !self.models.iter().any(|m| m.id.eq_ignore_ascii_case(&self.model)) {
             wanted.push(self.model.clone());
         }
-        if wanted.iter().all(|m| known_vision(&self.url, m).is_some() && known_context(&self.url, m).is_some()) {
+        // the chat model's context window is wanted even when its capabilities are set by hand
+        let ctx_known = self.model.is_empty() || known_context(&self.url, &self.model).is_some();
+        if ctx_known && wanted.iter().all(|m| known_vision(&self.url, m).is_some()) {
             return;
         }
         if PROBED.lock().unwrap_or_else(|e| e.into_inner()).contains(&self.url.to_lowercase()) {
@@ -307,8 +327,8 @@ struct ListedCaps {
 }
 
 /// The context window an entry of a model list names: LM Studio `loaded_context_length`
-/// (or `loaded_instances[0].config.context_length`) before `max_context_length`, else
-/// `context_length`, `context_window` or `n_ctx`.
+/// (or `loaded_instances[0].config.context_length`), `context_length`, `context_window`
+/// or `n_ctx`; `max_context_length` only up to `DEFAULT_CONTEXT`.
 fn listed_context(m: &J) -> Option<usize> {
     let num = |v: Option<&J>| v.and_then(J::as_u64).filter(|n| *n >= 256).map(|n| n as usize);
     num(m.get("loaded_context_length"))
@@ -316,7 +336,8 @@ fn listed_context(m: &J) -> Option<usize> {
         .or_else(|| num(m.get("context_length")))
         .or_else(|| num(m.get("context_window")))
         .or_else(|| num(m.get("n_ctx")))
-        .or_else(|| num(m.get("max_context_length")))
+        // not loaded: the largest possible window, but it may load with a much smaller one
+        .or_else(|| num(m.get("max_context_length")).map(|n| n.min(DEFAULT_CONTEXT)))
 }
 
 /// Reads a model list of LM Studio (`GET /api/v0/models`: `data`, `type` vlm/llm,
@@ -827,9 +848,14 @@ fn est_tokens(v: &J) -> usize {
         J::String(s) => s.chars().count() / 3 + 1,
         J::Array(a) => a.iter().map(est_tokens).sum(),
         J::Object(o) if o.get("type").and_then(J::as_str) == Some("image_url") => IMAGE_TOKENS,
-        J::Object(o) => o.values().map(est_tokens).sum::<usize>() + if o.contains_key("role") { 4 } else { 0 },
+        J::Object(o) => o.iter().map(|(k, v)| k.chars().count() / 3 + 1 + est_tokens(v)).sum::<usize>() + if o.contains_key("role") { 4 } else { 0 },
         _ => 1,
     }
+}
+
+/// Longer than `n` by more than the "… (gekürzt)" a clipped text carries.
+fn too_long(s: &str, n: usize) -> bool {
+    s.chars().count() > n + 20
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -850,7 +876,7 @@ fn fit(messages: &mut Vec<J>, budget: usize) -> Option<String> {
     let lu = last_user(messages);
     let mut cut_answers = false;
     for m in messages[1..lu].iter_mut().filter(|m| m["role"] == "assistant") {
-        if let Some(t) = m["content"].as_str().filter(|t| t.chars().count() > OLD_ANSWER_CHARS) {
+        if let Some(t) = m["content"].as_str().filter(|t| too_long(t, OLD_ANSWER_CHARS)) {
             m["content"] = json!(clip(t, OLD_ANSWER_CHARS));
             cut_answers = true;
         }
@@ -864,6 +890,11 @@ fn fit(messages: &mut Vec<J>, budget: usize) -> Option<String> {
         messages.remove(1);
         dropped += 1;
     }
+    // the conversation must start with a question (strict templates: roles alternate)
+    while messages.len() > 2 && messages[1]["role"] == "assistant" && last_user(messages) > 1 {
+        messages.remove(1);
+        dropped += 1;
+    }
     if dropped > 0 {
         done.push(format!("{dropped} ältere Nachricht(en) weggelassen"));
     }
@@ -874,7 +905,7 @@ fn fit(messages: &mut Vec<J>, budget: usize) -> Option<String> {
         }
         let mut any = false;
         for m in messages.iter_mut().filter(|m| m["role"] == "tool") {
-            if let Some(t) = m["content"].as_str().filter(|t| t.chars().count() > cap) {
+            if let Some(t) = m["content"].as_str().filter(|t| too_long(t, cap)) {
                 m["content"] = json!(clip(t, cap));
                 any = true;
             }
@@ -1239,15 +1270,22 @@ async fn model_turn(st: &Shared, ini: &ElagerIni, ep: &Endpoint, model: &str, mu
     let mut steps = Vec::new();
     let mut proposals = Vec::new();
     let tools_tokens = est_tokens(&J::Array(tools.clone()));
-    let mut trimmed: Option<String> = None;
+    let mut trimmed: Vec<String> = Vec::new();
+    let mut trim_ctx = (0, false);
     let mut ctx_retries = 0;
     let mut round = 0;
     while round <= MAX_ROUNDS {
-        let ctx = known_context(&ep.url, model).unwrap_or(DEFAULT_CONTEXT);
+        let known = known_context(&ep.url, model);
+        let ctx = known.unwrap_or(DEFAULT_CONTEXT);
         // room for the answer: a quarter of the window, at most 2048 tokens
         let budget = ctx.saturating_sub(tools_tokens).saturating_sub((ctx / 4).min(2048)).max(512);
         if let Some(d) = fit(&mut messages, budget) {
-            trimmed = Some(format!("Gespräch gekürzt, damit es ins Kontextfenster von „{model}“ (etwa {ctx} Tokens) passt: {d}. Für ein neues Thema „Neues Gespräch“ beginnen."));
+            for part in d.split(", ") {
+                if !trimmed.iter().any(|t| t == part) {
+                    trimmed.push(part.to_string());
+                }
+            }
+            trim_ctx = (ctx, known.is_some());
         }
         // last round: no tools, the model must answer
         // (the tools stay listed: some servers refuse earlier tool messages without them)
@@ -1268,7 +1306,7 @@ async fn model_turn(st: &Shared, ini: &ElagerIni, ep: &Endpoint, model: &str, mu
             Err(e) if is_context_refusal(&e) && ctx_retries < 5 && ctx > MIN_CONTEXT => {
                 // the window is smaller than assumed (or the estimate too low): halve it
                 ctx_retries += 1;
-                remember_context(&ep.url, model, (ctx / 2).max(MIN_CONTEXT));
+                learn_context(&ep.url, model, (ctx / 2).max(MIN_CONTEXT));
                 continue;
             }
             Err(e) => {
@@ -1282,11 +1320,15 @@ async fn model_turn(st: &Shared, ini: &ElagerIni, ep: &Endpoint, model: &str, mu
         round += 1;
         let msg = r.pointer("/choices/0/message").cloned().ok_or_else(|| anyhow!("KI „{}“: Antwort ohne Nachricht", ep.name))?;
         let calls = msg.get("tool_calls").and_then(J::as_array).cloned().unwrap_or_default();
+        let notice = (!trimmed.is_empty()).then(|| {
+            let size = if trim_ctx.1 { format!("etwa {} Tokens", trim_ctx.0) } else { format!("angenommen {} Tokens", trim_ctx.0) };
+            format!("Gespräch gekürzt, damit es ins Kontextfenster von „{model}“ ({size}) passt: {}. Für ein neues Thema „Neues Gespräch“ beginnen.", trimmed.join(", "))
+        });
         if calls.is_empty() {
             let reply = msg.get("content").and_then(J::as_str).unwrap_or("").trim().to_string();
             // small models often ask back in plain text instead of calling ask_user
             let question = reply.ends_with('?');
-            return Ok(ChatReply { reply, question, putaway: proposals, steps, endpoint: ep.name.clone(), model: model.to_string(), image_dropped: false, notice: trimmed });
+            return Ok(ChatReply { reply, question, putaway: proposals, steps, endpoint: ep.name.clone(), model: model.to_string(), image_dropped: false, notice });
         }
         messages.push(json!({"role": "assistant", "content": msg.get("content").cloned().unwrap_or(J::Null), "tool_calls": calls}));
         for c in &calls {
@@ -1307,7 +1349,7 @@ async fn model_turn(st: &Shared, ini: &ElagerIni, ep: &Endpoint, model: &str, mu
                     Some(t) => t.to_string(),
                     None => q,
                 };
-                return Ok(ChatReply { reply, question: true, putaway: proposals, steps, endpoint: ep.name.clone(), model: model.to_string(), image_dropped: false, notice: trimmed });
+                return Ok(ChatReply { reply, question: true, putaway: proposals, steps, endpoint: ep.name.clone(), model: model.to_string(), image_dropped: false, notice });
             }
             let result = match name.as_str() {
                 "web_search" => web_search(ini, args.get("query").and_then(J::as_str).unwrap_or("")).await,
@@ -1685,6 +1727,34 @@ mod tests {
         assert_eq!(m[1]["content"], "letzte Frage", "the question stays, everything before it is gone");
         assert!(m.iter().map(est_tokens).sum::<usize>() <= 1000);
         assert_eq!(m.last().unwrap()["role"], "tool", "the tool round stays whole");
+    }
+
+    #[test]
+    fn fit_never_starts_with_an_answer() {
+        let mut m = vec![json!({"role": "system", "content": "s"})];
+        for i in 0..8 {
+            m.push(json!({"role": "user", "content": format!("F{i} {}", "x".repeat(30))}));
+            m.push(json!({"role": "assistant", "content": "y".repeat(300)}));
+        }
+        m.push(json!({"role": "user", "content": "jetzt"}));
+        for budget in [100, 150, 200, 260, 330, 400] {
+            let mut t = m.clone();
+            fit(&mut t, budget);
+            assert_eq!(t[1]["role"], "user", "budget {budget}: {t:?}");
+            let again = fit(&mut t.clone(), budget);
+            assert!(again.as_deref().map_or(true, |d| !d.contains("Antworten")), "clipped answers are not clipped again: {again:?}");
+        }
+    }
+
+    #[test]
+    fn a_learned_window_is_forgotten_but_the_listed_one_stays() {
+        remember_context("http://ctx-test/v1", "m", 8192);
+        assert_eq!(known_context("http://ctx-test/v1", "m"), Some(8192));
+        learn_context("http://ctx-test/v1", "m", 4096);
+        assert_eq!(known_context("http://ctx-test/v1", "m"), Some(4096));
+        CONTEXT.lock().unwrap().get_mut(&known_key("http://ctx-test/v1", "m")).unwrap().1 = Instant::now().checked_sub(FORGET_NO_IMAGES + Duration::from_secs(1));
+        assert_eq!(known_context("http://ctx-test/v1", "m"), Some(8192), "after a while the server's value counts again");
+        assert_eq!(listed_context(&json!({"id": "a", "max_context_length": 131072})), Some(DEFAULT_CONTEXT), "the largest window only up to the default");
     }
 
     #[test]
