@@ -127,6 +127,17 @@
   async function makeMain(f) {
     try { photos = await api.put(`/photos/${kind}/${id}/main`, { photo_id: f.id }); onchange?.(); } catch (e) { fail(e); }
   }
+  // caption (foto.Bezeichnung), saved when the field is left or Enter pressed
+  async function setCaption(f, el) {
+    const v = el.value.trim();
+    if (v === (f.bezeichnung ?? '')) { el.value = v; return; }
+    try {
+      const r = await api.put(`/photos/${f.id}`, { bezeichnung: v });
+      photos = photos.map((x) => (x.id === f.id ? { ...x, bezeichnung: r?.bezeichnung ?? null } : x));
+      toast(t('photos.caption_saved'));
+      onchange?.();
+    } catch (e) { el.value = f.bezeichnung ?? ''; fail(e); }
+  }
   async function remove(f) {
     if (!(await askDelete(f.bezeichnung || label || `#${f.id}`, t('photos.delete_confirm', { name: f.bezeichnung || label || `#${f.id}` })))) return;
     try { await api.del(`/photos/${f.id}`); toast(t('common.deleted')); await load(); onchange?.(); } catch (e) { fail(e); }
@@ -158,7 +169,7 @@
           {:else}<button class="btn small quiet" type="button" onclick={() => makeMain(f)}>{t('photos.make_main')}</button>{/if}
           <button class="btn small quiet danger" type="button" onclick={() => remove(f)} aria-label={t('common.delete')} title={t('common.delete')}>✕</button>
         </div>
-        {#if f.bezeichnung}<figcaption class="cap small muted">{f.bezeichnung}</figcaption>{/if}
+        <figcaption><input class="cap small" type="text" value={f.bezeichnung ?? ''} placeholder={t('photos.caption')} aria-label={`${t('photos.caption')} #${f.id}`} title={t('photos.caption')} maxlength="100" onchange={(e) => setCaption(f, e.currentTarget)} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }} /></figcaption>
       </figure>
     {/each}
     <div class="add">
@@ -180,6 +191,9 @@
   figure { margin: 0; display: grid; justify-items: center; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-s); }
   figure.main { border-color: var(--ok, #3a7); }
   .btns { display: flex; gap: 4px; align-items: center; }
-  .cap { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  figcaption { display: contents; }
+  .cap { width: 110px; padding: 1px 4px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--ink-2); text-overflow: ellipsis; }
+  .cap:hover, .cap:focus { border-color: var(--line); background: #fff; color: var(--ink); }
+  .cap::placeholder { color: var(--ink-3); font-style: italic; }
   .add { display: flex; flex-direction: column; gap: 4px; align-self: center; max-width: 220px; }
 </style>

@@ -296,7 +296,7 @@ const PROJECT_FIELDS: &[Field] = &[
 
 const VARIANT_FIELDS: &[Field] = &[
     ("name", "bezeichnung", F::Text, "variant name, e.g. value or package"),
-    ("package_id", "gehause_id", F::Ref("gehause", "Gehäuse"), "package (list_packages, create_package)"),
+    ("package_id", "gehause_id", F::Ref("gehause", "Gehäuse"), "package (list_packages, create_package); a new package with a picture also sets the variant's main picture (a copy; the previous one stays as a further picture) unless a photo_id is given; photo_id null next to package_id (and in create_variant) counts as not given"),
     ("manufacturer_id", "adr_id", F::Ref("adr", "Hersteller"), "manufacturer address (list_addresses role hersteller)"),
     ("article_no", "artikelnr", F::Text, "manufacturer part number (MPN)"),
     ("article_no2", "artikelnr2", F::Text, "second article number"),
@@ -1159,7 +1159,8 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         "create_variant" => {
             let mut d = field_data(db, "bauteilvariante", VARIANT_FIELDS, a).await?;
             symbol_data(db, a, &mut d).await?;
-            let photo = d.shift_remove("foto_id");
+            // a new variant has no picture to remove: photo_id null = not given
+            let photo = d.shift_remove("foto_id").filter(|p| !matches!(p, Value::Null | Value::NullOf(_)));
             d.insert("bauteil_id".into(), Value::Int(need_i(a, "part_id")?));
             if let Some(i) = arg_i(a, "box_id") {
                 d.insert("kiste_id".into(), Value::Int(i));
@@ -1170,7 +1171,8 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 }
             }
             check_photo(db, "variant", None, &photo).await?;
-            let id = parts::create_variant(db, &actor, d).await?;
+            // the package's picture becomes the variant's, unless a picture is given here
+            let id = parts::create_variant_with(db, &actor, d, photo_arg(&photo).is_none()).await?;
             apply_photo_created(db, &actor, "variant", id, photo).await?;
             json!({"id": id})
         }
@@ -1182,12 +1184,16 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             if d.is_empty() && photo.is_none() {
                 return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
             }
+            // photo_id null next to a package: the package decides about the picture
+            // (null only removes the main picture in a call without package_id)
+            let with_pkg = d.get("gehause_id").is_some_and(|g| !matches!(g, Value::Null | Value::NullOf(_)));
+            let photo = photo.filter(|p| !(with_pkg && matches!(p, Value::Null | Value::NullOf(_))));
             if crate::db::crud::get(db, "bauteilvariante", id).await?.is_none() {
                 return Err(domain::not_found(format!("Variante #{id} nicht gefunden")));
             }
             check_photo(db, "variant", Some(id), &photo).await?;
             if !d.is_empty() {
-                parts::update_variant(db, &actor, id, d).await?;
+                parts::update_variant_with(db, &actor, id, d, photo_arg(&photo).is_none()).await?;
             }
             apply_photo(db, &actor, "variant", id, photo).await?;
             json!({"id": id, "variant": crate::db::crud::get(db, "bauteilvariante", id).await?})
@@ -2527,6 +2533,19 @@ mod tests {
         assert!(!err, "{v}");
         let f1 = v["photo_id"].as_i64().unwrap();
         assert_eq!(v["photos"][0]["main"], true);
+        // the package picture sets the variant picture; photo_id null next to the
+        // package (or on create) counts as not given, alone it removes the picture
+        let (err, v) = call(&st, "create_variant", json!({"part_id": part, "name": "DIP 8 B", "package_id": pkg, "photo_id": null})).await;
+        assert!(!err, "{v}");
+        let vb = v["id"].as_i64().unwrap();
+        let vbf = crate::db::crud::get(&st.db, "bauteilvariante", vb).await.unwrap().unwrap().int("foto_id");
+        assert!(vbf.is_some_and(|f| f != f1), "a copy of the package picture: {vbf:?}");
+        let (err, v) = call(&st, "update_variant", json!({"variant_id": vb, "package_id": pkg, "photo_id": null})).await;
+        assert!(!err, "{v}");
+        assert_eq!(v["variant"]["foto_id"].as_i64(), vbf);
+        let (err, v) = call(&st, "update_variant", json!({"variant_id": vb, "photo_id": null})).await;
+        assert!(!err, "{v}");
+        assert!(v["variant"]["foto_id"].is_null(), "{v}");
         let (err, v) = call(&st, "add_photo", json!({"kind": "package", "id": pkg})).await;
         assert!(err && v.as_str().unwrap().contains("Bildquelle"), "{v}");
         let (err, v) = call(&st, "add_photo", json!({"kind": "package", "id": pkg, "data": b64, "clipboard": true})).await;

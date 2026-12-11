@@ -561,11 +561,18 @@ async fn delete_part_once(db: &Db, actor: &Actor, id: i64) -> Result<()> {
 
 /// Legt eine Variante an. Pflicht: `bauteil_id`. Optional `menge` + `kiste_id`
 /// erzeugt direkt einen Lagereintrag mit Lagerbewegung (wie EleLa).
+/// The package's picture becomes the variant's ([`package_photo`]).
 pub async fn create_variant(db: &Db, actor: &Actor, data: Data) -> Result<i64> {
-    super::stock::retrying(|| create_variant_once(db, actor, data.clone())).await
+    create_variant_with(db, actor, data, true).await
 }
 
-async fn create_variant_once(db: &Db, actor: &Actor, mut data: Data) -> Result<i64> {
+/// [`create_variant`]; `pkg_photo` false: the caller sets a picture of its own
+/// right after (MCP `photo_id`), the package's is not copied first.
+pub async fn create_variant_with(db: &Db, actor: &Actor, data: Data, pkg_photo: bool) -> Result<i64> {
+    super::stock::retrying(|| create_variant_once(db, actor, data.clone(), pkg_photo)).await
+}
+
+async fn create_variant_once(db: &Db, actor: &Actor, mut data: Data, pkg_photo: bool) -> Result<i64> {
     let bauteil_id = data
         .get("bauteil_id")
         .and_then(Value::as_i64)
@@ -587,6 +594,9 @@ async fn create_variant_once(db: &Db, actor: &Actor, mut data: Data) -> Result<i
         crud::lock_box(&mut tx, kid).await?;
     }
     let id = crud::insert(&mut tx, "bauteilvariante", &data).await?;
+    if pkg_photo {
+        package_photo(&mut tx, id, None, &data).await?;
+    }
     if menge > 0.0 || kiste_id.is_some() || menge_min.is_some() {
         let mut k = crate::data! {
             "bauteil_id" => bauteil_id,
@@ -619,7 +629,14 @@ async fn create_variant_once(db: &Db, actor: &Actor, mut data: Data) -> Result<i
     Ok(id)
 }
 
+/// A package new to the variant hands over its picture ([`package_photo`]).
 pub async fn update_variant(db: &Db, actor: &Actor, id: i64, data: Data) -> Result<()> {
+    update_variant_with(db, actor, id, data, true).await
+}
+
+/// [`update_variant`]; `pkg_photo` false: the caller sets a picture of its own
+/// right after (MCP `photo_id`), the package's is not copied first.
+pub async fn update_variant_with(db: &Db, actor: &Actor, id: i64, data: Data, pkg_photo: bool) -> Result<()> {
     // Storage places, journal, orders and projects keep their own Bauteil_ID:
     // changing it here alone would leave them at the old part.
     if data.contains_key("bauteil_id") {
@@ -628,9 +645,32 @@ pub async fn update_variant(db: &Db, actor: &Actor, id: i64, data: Data) -> Resu
         ));
     }
     let mut tx = db.begin(&actor.user).await?;
+    // a package given: its picture becomes the variant's (when it changes, see below)
+    let old_pkg = match pkg_photo && data.contains_key("gehause_id") {
+        true => Some(crud::lock_row(&mut tx, "bauteilvariante", id).await?.and_then(|r| r.int("gehause_id"))),
+        false => None,
+    };
     crud::update(&mut tx, "bauteilvariante", id, &data).await?;
+    if let Some(old) = old_pkg {
+        package_photo(&mut tx, id, old, &data).await?;
+    }
     tx.commit().await?;
     Ok(())
+}
+
+/// "The package picture sets the variant picture, if there is one": after the
+/// variant `id` was written with `data`, a package new to it (`old` = the package
+/// before) hands its picture over ([`super::photos::take_package_photo`]).
+/// A picture given in the same change (`foto_id`) wins.
+async fn package_photo(tx: &mut crate::db::Tx, id: i64, old: Option<i64>, data: &Data) -> Result<()> {
+    if data.contains_key("foto_id") {
+        return Ok(());
+    }
+    let new = crud::get_tx(tx, "bauteilvariante", id).await?.and_then(|r| r.int("gehause_id")).filter(|g| *g > 0);
+    match new {
+        Some(g) if Some(g) != old => super::photos::take_package_photo(tx, id, g).await,
+        _ => Ok(()),
+    }
 }
 
 /// EleLa tables whose rows of a variant also carry its part (`Bauteil_ID`).

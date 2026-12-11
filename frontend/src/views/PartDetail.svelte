@@ -182,6 +182,8 @@
 
   const statusOpts = Array.from({ length: 8 }, (_, i) => ({ value: i, label: codeText('variante_status', i) }));
   const packageOpts = $derived(opts(lookups.packages));
+  // main picture of a package (lookup list), shown next to its select
+  const packagePhoto = (gid) => (gid == null ? null : (lookups.packages.find((g) => g.id === Number(gid))?.foto_id ?? null));
   const manufacturers = $derived(opts(lookups.addresses.filter((a) => a.hersteller)));
   const suppliers = $derived(opts(lookups.addresses.filter((a) => a.lieferant)));
   // a variant without a name is known by its package or article number
@@ -194,7 +196,7 @@
 
   const variantFields = $derived([
     { key: 'bezeichnung', label: t('variant.name'), wide: true },
-    { key: 'gehause_id', label: t('variant.package'), type: 'select', options: opts(lookups.packages), numeric: true },
+    { key: 'gehause_id', label: t('variant.package'), type: 'select', options: opts(lookups.packages), numeric: true, preview: packagePhoto, hint: t('variant.package_photo_hint') },
     { key: 'adr_id', label: t('variant.manufacturer'), type: 'select', options: manufacturers, numeric: true, add: () => createAddress({ hersteller: 1 }), addLabel: t('addresses.new') },
     { key: 'artikelnr', label: t('variant.article_no') },
     { key: 'artikelnr2', label: t('variant.article_no2') },
@@ -453,6 +455,7 @@
                           {#if vf.gehause_id != null && !packageOpts.some((o) => o.value === vf.gehause_id)}<option value={vf.gehause_id}>{v.gehause ?? `#${vf.gehause_id}`}</option>{/if}
                           {#each packageOpts as o}<option value={o.value}>{o.label}</option>{/each}
                         </select>
+                        <span title={t('variant.package_photo_hint')}><Photo id={packagePhoto(vf.gehause_id)} size={24} alt={packageOpts.find((o) => o.value === vf.gehause_id)?.label ?? ''} /></span>
                       </div>
                       <input id={`${uid}-v${v.id}-info`} class="ie small muted" type="text" form={`${uid}-form`} bind:value={vf.info} aria-label={`${t('common.info')} – ${vlabel(v)}`} placeholder={t('common.info')} />
                       <input id={`${uid}-v${v.id}-art`} class="ie mono muted" type="text" form={`${uid}-form`} bind:value={vf.artikelnr} aria-label={`${t('variant.article_no')} – ${vlabel(v)}`} placeholder={t('variant.article_no')} />
