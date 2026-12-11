@@ -6,7 +6,8 @@
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { qty, pic } from '../lib/format.js';
-  import { route, go } from '../lib/router.svelte.js';
+  import { untrack } from 'svelte';
+  import { route, go, setLeaveGuard, leaveAnyway } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
@@ -19,6 +20,7 @@
   import LabelPrint from '../components/LabelPrint.svelte';
   import { parseLayout, layoutTexts, drawers, fachOf, members, growRect, joinOf, fitLayout } from '../lib/fachraster.js';
   import { boxFromTemplate } from '../lib/boxtemplate.svelte.js';
+  import { rowEdits, norm } from '../lib/rowedits.svelte.js';
 
   let boxes = $state([]);
   let filter = $state('');
@@ -64,12 +66,120 @@
   async function loadBoxes() {
     try { boxes = await api.get('/boxes'); } catch (e) { fail(e); }
   }
+  // the box the loaded contents belong to (a reload of the same box keeps unsaved labels)
+  let contentsFor = $state(null);
+  // only the newest request counts: an older answer arriving late would undo a newer one
+  let contentsReq = 0;
   async function loadContents() {
-    if (sel === null) { contents = []; return; }
-    try { contents = await api.get(`/boxes/${sel}/contents`); } catch (e) { fail(e); }
+    const want = sel;
+    const n = ++contentsReq;
+    if (want === null) { contents = []; contentsFor = null; return; }
+    try { const r = await api.get(`/boxes/${want}/contents`); if (n !== contentsReq || want !== sel) return; contentsFor = want; contents = r; } catch (e) { if (n === contentsReq) fail(e); }
   }
   $effect(() => { loadBoxes(); if (!lookups.boxes.length) loadLookups().catch(() => {}); });
-  $effect(() => { sel; loadContents(); });
+  $effect(() => { sel; untrack(() => { loadContents(); loadKiste(); }); });
+
+  // The box's own text fields are edited right in its header, the compartment labels
+  // (bauteilkiste.bezeichnung) right in the tables; Save/Discard appear once changed.
+  // Size, grid and template stay in the "Edit" dialog.
+  const uid = $props.id();
+  const formId = `${uid}-form`;
+  const BOX_KEYS = ['bezeichnung', 'lagerort', 'nummer', 'info', 'bemerkung'];
+  let form = $state({});
+  let base = $state.raw({});
+  let formFor = $state(null); // the box the form shows (null = not loaded yet)
+  function applyKiste(r, reset) {
+    const fresh = Object.fromEntries(BOX_KEYS.map((k) => [k, r[k] ?? null]));
+    const next = { ...fresh };
+    // a reload of the same box keeps the fields changed but not saved yet
+    if (!reset && formFor === r.id) for (const k of BOX_KEYS) if (norm(form[k]) !== norm(base[k])) next[k] = form[k];
+    base = fresh;
+    form = next;
+    formFor = r.id;
+  }
+  async function loadKiste(reset = false) {
+    const want = sel;
+    if (formFor !== want) { formFor = null; form = {}; base = {}; }
+    if (!(want > 0)) return;
+    try { const r = await api.get(`/t/kiste/${want}`); if (want === sel) applyKiste({ ...r, id: want }, reset); } catch (e) { fail(e); }
+  }
+  // compartment labels; reloaded after a booking, PutAway or the "Edit" dialog, unsaved ones stay
+  const labels = rowEdits(['bezeichnung']);
+  $effect.pre(() => {
+    const rows = contents, who = contentsFor;
+    untrack(() => { const lost = labels.sync(rows, who); if (lost) toast(t('common.edit_rows_gone', { n: lost }), 'error', 7000); });
+  });
+  const boxDirty = $derived(sel > 0 && formFor === sel && BOX_KEYS.some((k) => norm(form[k]) !== norm(base[k])));
+  const labelsDirty = $derived(labels.dirty);
+  const dirty = $derived(boxDirty || labelsDirty);
+  // a changed name must not be empty; an old box without a name still saves its other fields
+  const nameChanged = $derived(boxDirty && norm(form.bezeichnung) !== norm(base.bezeichnung));
+  const nameBlank = $derived(nameChanged && !String(form.bezeichnung ?? '').trim());
+  let savingEdit = $state(false);
+  async function saveEdit(e) {
+    e?.preventDefault();
+    if (!dirty || savingEdit) return;
+    if (nameBlank) return fail(t('storage.name_required'));
+    const boxId = sel;
+    const changes = {};
+    for (const k of BOX_KEYS) if (norm(form[k]) !== norm(base[k])) changes[k] = norm(form[k]);
+    const changedLabels = labels.changes();
+    const boxChanged = boxDirty && Object.keys(changes).length > 0;
+    savingEdit = true;
+    try {
+      if (boxChanged) {
+        await api.put(`/t/kiste/${boxId}`, changes);
+        // what was sent counts as saved, even if a label below fails
+        if (sel === boxId) base = { ...base, ...changes };
+      }
+      for (const [id, c] of changedLabels) {
+        await api.put(`/stock/${id}`, c);
+        labels.saved(id, c);
+      }
+      toast(t('common.saved'));
+    } catch (err) { fail(err); } finally {
+      savingEdit = false;
+      loadBoxes(); loadContents();
+      if (boxChanged) { loadKiste(); loadLookups().catch(() => {}); }
+    }
+  }
+  function discard() { form = { ...base }; labels.discard(); }
+  // Leaving the box (another box, another page, back button) or starting a new box with
+  // unsaved changes asks in the app's own dialog; "Discard" then does what was held back.
+  // The router asks every guard on a change of the address; a call without one may go on.
+  let leaveOpen = $state(false);
+  let pendingLeave = null; // what to do once the changes are discarded
+  function askLeave(then) { pendingLeave = then; leaveOpen = true; }
+  function guardLeave() {
+    if (!dirty) return true;
+    const [view, id] = location.hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean);
+    if (view === 'storage' && id !== undefined && Number(id) === sel) return true;
+    // guards above this one (a part window) have agreed already: go on without asking them again
+    const to = location.hash;
+    askLeave(() => leaveAnyway(to));
+    return false;
+  }
+  $effect(() => {
+    if (!dirty) return;
+    const h = (ev) => { ev.preventDefault(); ev.returnValue = ''; };
+    window.addEventListener('beforeunload', h);
+    const unguard = setLeaveGuard(guardLeave);
+    return () => { window.removeEventListener('beforeunload', h); unguard(); };
+  });
+  function confirmLeave() {
+    const then = pendingLeave;
+    pendingLeave = null;
+    leaveOpen = false;
+    discard();
+    then?.();
+  }
+  function cancelLeave() { pendingLeave = null; leaveOpen = false; }
+  // a box in the list: ask before the address changes at all
+  function pickBox(id) {
+    if (id === sel) return;
+    if (dirty) { askLeave(() => leaveAnyway(`#/storage/${id}`)); return; }
+    go('storage', id);
+  }
   const refresh = () => { loadBoxes(); loadContents(); };
   // stock changed elsewhere (e.g. put away from the AI chat of the camera window)
   $effect(() => { const on = () => refresh(); window.addEventListener('elager:stock', on); return () => window.removeEventListener('elager:stock', on); });
@@ -179,14 +289,25 @@
     const p = parseSize(k.groesse);
     return { ...k, g_w: p.w, g_h: p.h, g_cols: p.cols, g_rows: p.rows, g_text: p.text };
   };
-  function newBox() { editId = null; boxValues = {}; boxError = null; boxOpen = true; }
+  // a new box is shown right after saving: unsaved changes of this one are asked about first
+  function newBox() {
+    if (dirty) { askLeave(newBox); return; }
+    editId = null; boxValues = {}; boxError = null; boxOpen = true;
+  }
   async function editBox() {
-    try { boxValues = { ...withSize(await api.get(`/t/kiste/${sel}`)), kistenart_id: box?.kistenart_id ?? null }; editId = sel; boxError = null; boxOpen = true; } catch (e) { fail(e); }
+    try {
+      const r = await api.get(`/t/kiste/${sel}`);
+      // unsaved inline edits of the header show in the dialog and are saved with it
+      if (boxDirty) for (const k of BOX_KEYS) if (norm(form[k]) !== norm(base[k])) r[k] = norm(form[k]);
+      boxValues = { ...withSize(r), kistenart_id: box?.kistenart_id ?? null }; editId = sel; boxError = null; boxOpen = true;
+    } catch (e) { fail(e); }
   }
   async function saveBox(input) {
     const v = { ...input };
     // the template lives in ElageR's own table; one with a grid sets the box's
     // columns × rows (the server copies its layout as well)
+    // inline edits shown in the dialog and left as they were: still to be saved
+    if (editId && editId === formFor) for (const k of BOX_KEYS) if (!(k in v) && norm(boxValues[k]) !== norm(base[k])) v[k] = norm(boxValues[k]);
     const kindGiven = 'kistenart_id' in v;
     const kindId = v.kistenart_id ?? null;
     delete v.kistenart_id;
@@ -219,6 +340,8 @@
         if (kindChanged) await api.put(`/boxes/${id}/raster`, { kistenart_id: kindId });
       }
       toast(t('common.saved')); loadBoxes(); loadLookups().catch(() => {});
+      // the dialog saved the header's fields too: the header shows them as stored now
+      if (editId && editId === sel) loadKiste(true);
     } catch (e) {
       // a new box saved without its kind: shown as it is now
       if (saved) loadBoxes();
@@ -227,7 +350,8 @@
   }
   async function deleteBox() {
     if (!confirm(t('common.confirm_delete', { name: box?.bezeichnung }))) return;
-    try { await api.del(`/t/kiste/${sel}`); toast(t('common.deleted')); go('storage'); loadBoxes(); } catch (e) { fail(e); }
+    // the box is gone: its unsaved header input goes with it, no question about leaving
+    try { await api.del(`/t/kiste/${sel}`); toast(t('common.deleted')); discard(); go('storage'); loadBoxes(); } catch (e) { fail(e); }
   }
   // A drawer opened as a window: box / drawer, and a part from it opens on top as box / drawer / part.
   const drawer = $derived(sorter && drawerNr ? (sorter.cells.find((c) => c.nr === drawerNr) ?? null) : null);
@@ -358,13 +482,13 @@
       <button class="btn" onclick={newBox}>{t('storage.new_box')}</button>
     </div>
     <div class="scroll">
-      <button class="boxrow" class:sel={sel === 0} onclick={() => go('storage', 0)}>
+      <button class="boxrow" class:sel={sel === 0} onclick={() => pickBox(0)}>
         <span class="grow muted">{t('storage.without_box')}</span>
       </button>
       {#each groups as [loc, list]}
         {#if loc}<h3 class="loc">{loc}</h3>{/if}
         {#each list as b (b.id)}
-          <button class="boxrow" class:sel={sel === b.id} onclick={() => go('storage', b.id)}>
+          <button class="boxrow" class:sel={sel === b.id} onclick={() => pickBox(b.id)}>
             <span class="grow"><strong>{b.bezeichnung}</strong>{#if b.nummer} <span class="mono muted">{b.nummer}</span>{/if}</span>
             <span class="num muted small">{b.eintraege}</span>
           </button>
@@ -379,15 +503,30 @@
     {:else}
       <header class="head">
         {#if box?.foto_id}<Photo id={box.foto_id} size={96} preview={900} alt={box.bezeichnung} />{/if}
-        <div class="grow">
-          {#if box?.lagerort}<p class="muted small">{box.lagerort}</p>{/if}
-          <h1>{sel === 0 ? t('storage.without_box') : (box?.bezeichnung ?? '')}</h1>
+        <form id={formId} class="grow edit" onsubmit={saveEdit}>
+          {#if sel > 0 && formFor === sel}
+            <h1 class="sr-only">{box?.bezeichnung ?? form.bezeichnung ?? ''}</h1>
+            <input id={`${uid}-lagerort`} class="loc" type="text" bind:value={form.lagerort} aria-label={t('storage.location')} placeholder={t('storage.location')} title={t('storage.inline_hint')} />
+            <div class="namerow">
+              <input id={`${uid}-name`} class="name" type="text" bind:value={form.bezeichnung} required={nameChanged} aria-label={t('common.name')} placeholder={t('common.name')} title={t('storage.inline_hint')} />
+              <input id={`${uid}-nummer`} class="nummer mono" type="number" step="1" bind:value={form.nummer} aria-label={t('storage.number')} placeholder={t('storage.number')} />
+            </div>
+            <input id={`${uid}-info`} class="info" type="text" bind:value={form.info} aria-label={t('common.info')} placeholder={t('common.info')} />
+            <textarea id={`${uid}-bemerkung`} class="note" rows="1" bind:value={form.bemerkung} aria-label={t('common.note')} placeholder={t('common.note')}></textarea>
+          {:else}
+            {#if box?.lagerort}<p class="muted small">{box.lagerort}</p>{/if}
+            <h1>{sel === 0 ? t('storage.without_box') : (box?.bezeichnung ?? '')}</h1>
+          {/if}
           <p class="muted">{t('storage.entries')}: {contents.length} · {t('storage.pieces')}: {qty(contents.reduce((s, e) => s + (e.menge ?? 0), 0))}</p>
           {#if box?.kistenart}
             <!-- the template and where to get another box like it -->
             <p class="muted small">{t('storage.box_kind')}: {box.kistenart}{#if box.bezug_lieferant || box.bezug_bestellnr || box.bezug_produkttyp} · {t('boxkind.source')}: {[box.bezug_lieferant, box.bezug_produkttyp, box.bezug_bestellnr, box.bezug_preis > 0 ? Number(box.bezug_preis).toLocaleString(undefined, { style: 'currency', currency: 'EUR' }) : ''].filter(Boolean).join(' – ')}{/if}{#if box.bezug_hersteller} · {t('boxkind.manufacturer')}: {box.bezug_hersteller}{/if}{#if /^https?:\/\//i.test(box.bezug_url ?? '')} <a href={box.bezug_url} target="_blank" rel="noopener noreferrer">{t('boxkind.shop')}</a>{/if}</p>
           {/if}
-        </div>
+        </form>
+        {#if dirty}
+          <button class="btn primary" type="submit" form={formId} disabled={savingEdit || nameBlank}>{t('common.save')}</button>
+          <button class="btn" type="button" onclick={discard}>{t('common.discard')}</button>
+        {/if}
         {#if sel > 0}
           <button class="btn" onclick={() => printLabel('kiste')}>{t('print.box_label')}</button>
           {#if sorter}<button class="btn" onclick={() => printLabel('inhalt')}>{t('print.contents')}</button>
@@ -454,7 +593,7 @@
           <tbody>
             {#each contents as e (e.id)}
               <tr class:low={low(e)} class:hl={e.id === hover} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)}>
-                <td><span class="mono">{e.lagernr ?? ''}</span>{#if e.lagerposx} <span class="muted mono">({e.lagerposx}/{e.lagerposy})</span>{/if}{#if e.bezeichnung}<div class="small muted">{e.bezeichnung}</div>{/if}</td>
+                <td><span class="mono">{e.lagernr ?? ''}</span>{#if e.lagerposx} <span class="muted mono">({e.lagerposx}/{e.lagerposy})</span>{/if}{#if labels.form[e.id]}<input id={`${uid}-label-${e.id}`} class="ie lbl small" type="text" form={formId} bind:value={labels.form[e.id].bezeichnung} aria-label={`${t('storage.content_label')} ${e.lagernr ?? ''}`} placeholder={t('storage.content_label')} title={t('storage.content_label_hint')} />{/if}</td>
                 <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(cellOf(e), e))}><strong>{e.bauteil}</strong></a></span></td>
                 <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
                 <td class="num mono strong">{qty(e.menge)}</td>
@@ -497,6 +636,11 @@
 <Window bind:open={drawerOpen} width={820} name="drawer" trail={drawer ? [{ label: box?.bezeichnung ?? '', onclick: () => (drawerOpen = false) }, { label: drawerTitle(drawer) }] : []}>
   {#if drawer}
     <div class="drawerbar">
+      {#if dirty}
+        <button class="btn small primary" type="submit" form={formId} disabled={savingEdit || nameBlank}>{t('common.save')}</button>
+        <button class="btn small" type="button" onclick={discard}>{t('common.discard')}</button>
+        <span class="grow"></span>
+      {/if}
       <button class="btn small primary" onclick={() => (putOpen = true)}>{t('putaway.title')}</button>
       <button class="btn small" onclick={() => printLabel('fach', drawerLabels(drawer))}>{t('print.drawer_label')}</button>
     </div>
@@ -506,7 +650,8 @@
         <tbody>
           {#each drawer.items as e (e.id)}
             <tr class:low={low(e)}>
-              <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(drawer, e))}><strong>{e.bauteil}</strong></a></span></td>
+              <td><span class="withpic"><Photo id={pic(e)} alt={e.bauteil} /><a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(drawer, e))}><strong>{e.bauteil}</strong></a></span>
+                {#if labels.form[e.id]}<input id={`${uid}-dlabel-${e.id}`} class="ie lbl small" type="text" form={formId} bind:value={labels.form[e.id].bezeichnung} aria-label={`${t('storage.content_label')} ${e.lagernr ?? ''}`} placeholder={t('storage.content_label')} title={t('storage.content_label_hint')} />{/if}</td>
               <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
               <td class="num mono strong">{qty(e.menge)}</td>
               <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
@@ -530,6 +675,13 @@
 {#if sel > 0}<LabelPrint bind:open={printOpen} kind={printKind} owner={{ tabelle: 'kiste', id: sel }} defaults={printDefaults} />{/if}
 {#if drawer}<PutAway bind:open={putOpen} box={box} places={drawer.halves ? drawer.halves.map((x) => x.nr) : [drawer.nr]} ondone={refresh} />{/if}
 <StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} ondone={refresh} />
+<Modal bind:open={leaveOpen} title={t('settings.leave_title')} width={440} name="storage-leave">
+  <p>{t('storage.leave_q')}</p>
+  {#snippet actions()}
+    <button class="btn" type="button" onclick={cancelLeave}>{t('common.cancel')}</button>
+    <button class="btn danger" type="button" onclick={confirmLeave}>{t('ini.discard')}</button>
+  {/snippet}
+</Modal>
 <Modal bind:open={removeOpen} title={t('storage.remove_place_title')} width={440} name="remove-place">
   {#if removeEntry}<p>{t('storage.remove_place_q', { name: placeName(removeEntry) })}</p>{/if}
   {#snippet actions()}
@@ -550,6 +702,24 @@
   .boxrow.sel { background: var(--copper-tint); border-left-color: var(--copper); }
   .content { padding: var(--s5); display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; gap: var(--s4); align-content: start; }
   .head { display: flex; gap: var(--s2); align-items: flex-start; }
+  /* inline editing like the part window: text until hovered, a field when focused */
+  .edit { display: grid; gap: 2px; max-width: 80ch; min-width: 0; }
+  .edit input, .edit textarea { border: 1px solid transparent; background: transparent; border-radius: var(--r-s); padding: 2px var(--s2); margin-left: calc(-1 * var(--s2)); font: inherit; color: inherit; min-width: 0; }
+  .edit input:hover, .edit textarea:hover { border-color: var(--line-2); background: var(--silk); }
+  .edit input:focus, .edit textarea:focus { border-color: var(--copper); background: #fff; outline: none; }
+  .edit .loc { font-size: 0.86rem; color: var(--ink-3); }
+  .namerow { display: flex; gap: var(--s2); align-items: baseline; min-width: 0; }
+  .edit .name { font-size: 1.6rem; font-weight: 700; flex: 1 1 auto; }
+  .edit .nummer { flex: 0 1 10ch; width: 10ch; color: var(--ink-3); }
+  .edit .info { font-weight: 700; color: var(--ink-2); }
+  .edit .note { resize: vertical; field-sizing: content; min-height: 1.6em; color: var(--ink-2); }
+  .edit ::placeholder { color: transparent; }
+  .edit :hover::placeholder, .edit :focus::placeholder { color: var(--ink-3); }
+  .edit .nummer { appearance: textfield; }
+  .edit .nummer::-webkit-inner-spin-button, .edit .nummer::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  .lbl { display: block; width: 100%; max-width: 28ch; margin-top: 2px; color: var(--ink-3); font-size: 0.86rem; }
+  .drawerbar .grow { flex: 1; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
   /* The compartment tray: a sorting box seen from above. */
   .tray {

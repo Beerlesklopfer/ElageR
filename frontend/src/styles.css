@@ -137,6 +137,18 @@ table.data tr.click { cursor: pointer; }
 .wiki-text .wiki.missing { color: var(--red); text-decoration-style: dashed; }
 .wiki-text span.wiki.missing { text-decoration: line-through; }
 
+/* Inline edit field in a table cell (variants, supplier offers, storage places): reads as
+   text, shows a border on hover and a copper one when focused, like the part window's head. */
+:is(input, select, textarea).ie { border: 1px solid transparent; background: transparent; border-radius: var(--r-s); padding: 1px 4px; margin-left: -5px; font: inherit; color: inherit; min-width: 0; max-width: 100%; height: auto; box-shadow: none; }
+:is(input, select, textarea).ie:hover { border-color: var(--line-2); background: var(--silk); }
+:is(input, select, textarea).ie:focus { border-color: var(--copper); background: #fff; outline: none; box-shadow: none; }
+.ie::placeholder { color: transparent; }
+.ie:hover::placeholder, .ie:focus::placeholder { color: var(--ink-3); }
+input.ie[type=number] { -moz-appearance: textfield; appearance: textfield; }
+input.ie[type=number]::-webkit-inner-spin-button, input.ie[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+select.ie { cursor: pointer; }
+.ie.num { text-align: right; }
+
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
