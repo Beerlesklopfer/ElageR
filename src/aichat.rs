@@ -1393,7 +1393,7 @@ mod tests {
     }
 
     /// A stand-in OpenAI server on 127.0.0.1: `text-*` models refuse pictures with
-    /// HTTP 400 like LM Studio, `ocr` reads "LM358", `ocr-fail` fails, every other
+    /// HTTP 400 like LM Studio, `ocr` reads "LM358", `ocr-fail` fails, `ocr-empty` reads nothing, every other
     /// model answers `<model>|img=<bool>|<last user text>`. Logs every chat request.
     async fn ai_server(kind: Kind) -> (String, Arc<std::sync::Mutex<Vec<J>>>) {
         use axum::{http::StatusCode, routing::{get, post}, Json, Router};
@@ -1416,6 +1416,7 @@ mod tests {
                     }
                     let content = match model.as_str() {
                         "ocr" => "LM358\nTI 23A".to_string(),
+                        "ocr-empty" => "  \n".to_string(),
                         "ocr-fail" => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": {"message": "OCR kaputt"}}))),
                         _ => format!("{model}|img={img}|{last}"),
                     };
@@ -1560,7 +1561,7 @@ mod tests {
     async fn the_ocr_button_reads_the_print_with_the_ocr_model_only() {
         let (url, log) = ai_server(Kind::Plain).await;
         let dir = tempfile::tempdir().unwrap();
-        let st = chat_state(dir.path(), &format!("[KI T]\nUrl={url}\nModell1=text-chat\nModell1.Rollen=chat\nModell2=ocr\nModell2.Rollen=ocr\n[KI Ohne]\nUrl={url}\nModell=text-chat\n[KI Kaputt]\nUrl={url}\nModell1=text-chat\nModell1.Rollen=chat\nModell2=ocr-fail\nModell2.Rollen=ocr\n")).await;
+        let st = chat_state(dir.path(), &format!("[KI T]\nUrl={url}\nModell1=text-chat\nModell1.Rollen=chat\nModell2=ocr\nModell2.Rollen=ocr\n[KI Ohne]\nUrl={url}\nModell=text-chat\n[KI Kaputt]\nUrl={url}\nModell1=text-chat\nModell1.Rollen=chat\nModell2=ocr-fail\nModell2.Rollen=ocr\n[KI Leer]\nUrl={url}\nModell1=text-chat\nModell1.Rollen=chat\nModell2=ocr-empty\nModell2.Rollen=ocr\n")).await;
         let r = ocr(&st, OcrReq { endpoint: None, image: tiny_png() }).await.unwrap();
         assert_eq!((r.text.as_str(), r.model.as_str(), r.endpoint.as_str()), ("LM358\nTI 23A", "ocr", "T"));
         {
@@ -1569,6 +1570,9 @@ mod tests {
             assert_eq!(l[0]["model"], "ocr");
             assert!(had_image(&l[0]));
         }
+        // nothing readable: an empty text, not an error (the browser then sends nothing)
+        let r = ocr(&st, OcrReq { endpoint: Some("Leer".into()), image: tiny_png() }).await.unwrap();
+        assert_eq!((r.text.as_str(), r.model.as_str()), ("", "ocr-empty"));
         let e = ocr(&st, OcrReq { endpoint: Some("Ohne".into()), image: tiny_png() }).await.unwrap_err().to_string();
         assert!(e.contains("kein OCR-Modell eingestellt"), "{e}");
         let e = ocr(&st, OcrReq { endpoint: Some("Kaputt".into()), image: tiny_png() }).await.unwrap_err().to_string();
@@ -1577,7 +1581,7 @@ mod tests {
         assert!(e.contains("Daten-URL"), "{e}");
         let e = ocr(&st, OcrReq { endpoint: Some("Fehlt".into()), image: tiny_png() }).await.unwrap_err().to_string();
         assert!(e.contains("„Fehlt“ ist nicht eingerichtet"), "{e}");
-        assert_eq!(log.lock().unwrap().len(), 2, "no request without an OCR model or with a bad picture");
+        assert_eq!(log.lock().unwrap().len(), 3, "no request without an OCR model or with a bad picture");
     }
 
     #[tokio::test]

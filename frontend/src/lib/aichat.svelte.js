@@ -112,24 +112,30 @@ const toDataUrl = (blob) => new Promise((ok, bad) => {
 /**
  * Reads the print on the picture `blob` with the OCR model of the chosen server and
  * sends the text to the chat as a question (`extra`: the user's own words, after it).
- * The picture shows with the question but does not go to the chat model.
- * Returns false when nothing was readable (nothing sent); errors are thrown.
+ * The picture shows with the question but does not go to the chat model. The chat
+ * stays busy from the OCR request to the answer. `onsend` runs once the text goes out.
+ * Returns null when the chat is busy (nothing done), false when nothing was readable
+ * (nothing sent), true when sent; OCR errors are thrown.
  */
-export async function readPrint(blob, extra = '') {
-  if (chat.busy) return false;
+export async function readPrint(blob, extra = '', onsend = null) {
+  if (chat.busy) return null;
   chat.busy = true;
-  chat.reading = true;
-  let r;
   try {
-    r = await api.post('/ai/ocr', { endpoint: chat.endpoint || null, image: await toDataUrl(blob) });
+    let r;
+    chat.reading = true;
+    try {
+      r = await api.post('/ai/ocr', { endpoint: chat.endpoint || null, image: await toDataUrl(blob) });
+    } finally {
+      chat.reading = false;
+    }
+    const read = (r?.text ?? '').trim();
+    if (!read) return false;
+    onsend?.();
+    await turn(`${t('aichat.ocr_text')}\n${read}${extra ? `\n\n${extra}` : ''}`, [], [blob]);
+    return true;
   } finally {
     chat.busy = false;
-    chat.reading = false;
   }
-  const read = (r?.text ?? '').trim();
-  if (!read) return false;
-  await send(`${t('aichat.ocr_text')}\n${read}${extra ? `\n\n${extra}` : ''}`, [], [blob]);
-  return true;
 }
 
 /**
@@ -139,6 +145,15 @@ export async function readPrint(blob, extra = '') {
 export async function send(text, blobs = [], shown = null) {
   if (chat.busy) return;
   chat.busy = true;
+  try {
+    await turn(text, blobs, shown);
+  } finally {
+    chat.busy = false;
+  }
+}
+
+/** One question and its answer (the caller holds `chat.busy`); errors land in the log. */
+async function turn(text, blobs, shown) {
   let last = -1;
   try {
     // the codes are read unless the model is known to read images (fallback text)
@@ -160,7 +175,5 @@ export async function send(text, blobs = [], shown = null) {
     if (r.image_dropped) loadEndpoints();
   } catch (e) {
     chat.messages.push({ role: 'assistant', content: e.message, error: true, about: last });
-  } finally {
-    chat.busy = false;
   }
 }

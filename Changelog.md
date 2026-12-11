@@ -10,6 +10,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **REST:** `POST /api/ai/ocr {endpoint?, image}` (Daten-URL JPEG/PNG/WebP, höchstens 12 MiB) → `{text, endpoint, model}`. Ohne OCR-Modell, bei einem unbekannten Server oder einem falschen Bild gibt es eine deutsche Fehlermeldung, ohne dass der KI-Server gefragt wird. Fehler des OCR-Modells kommen mit maskiertem Schlüssel zurück.
 - Die Auswahl des Servers ist mit dem Chat zusammengelegt (`pick_endpoint`). Neue Texte in allen fünf Sprachen.
 - Test: Der Knopf fragt nur das OCR-Modell; die Fehlerfälle (kein OCR-Modell, OCR-Fehler, falsches Bild, unbekannter Server) stellen keine Anfrage.
+- Nach dem Review:
+  - **Kein Fehlalarm bei Doppelklick:** Während das Kamerabild geholt wird, warten beide Knöpfe. Ist der Chat beschäftigt, macht der OCR-Knopf nichts, statt „kein Text erkannt“ zu melden.
+  - Der Chat bleibt von der OCR-Anfrage bis zur Antwort durchgehend beschäftigt. Das Eingabefeld wird geleert, sobald der Text abgeschickt ist, wie beim Senden.
+  - Test für ein OCR-Modell, das nichts liest: Das ergibt einen leeren Text, keinen Fehler.
 
 ### 2026-12-11 – Fotos für Kistenvorlagen (PR `feat/vorlagen-fotos`)
 

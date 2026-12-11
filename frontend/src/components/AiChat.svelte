@@ -65,14 +65,21 @@
     return (kept?.pics ?? (await takePictures(i, 1280))).map((p) => p.blob);
   }
 
+  // a picture is being taken (before the chat is busy): both buttons wait
+  let grabbing = $state(false);
+  async function grab() {
+    grabbing = true;
+    try { return await pictures(); } finally { grabbing = false; }
+  }
+
   async function submit(e) {
     e?.preventDefault();
     const q = text.trim();
-    if (chat.busy || (!q && !(withPics && canPics))) return;
+    if (chat.busy || grabbing || (!q && !(withPics && canPics))) return;
     error = '';
     let blobs = [];
     if (withPics && canPics) {
-      try { blobs = await pictures(); } catch (err) { error = err.message; return; }
+      try { blobs = await grab(); } catch (err) { error = err.message; return; }
     }
     text = '';
     await send(q || t('camera.ask_ai_default'), blobs);
@@ -82,14 +89,14 @@
   // (with what the user typed); the picture itself does not go to the chat model
   const canOcr = $derived(canPics && !!ep?.ocr_model);
   async function ocr() {
-    if (chat.busy || !canOcr) return;
+    if (chat.busy || grabbing || !canOcr) return;
     error = '';
     try {
-      const [blob] = await pictures();
+      const [blob] = await grab();
       if (!blob) throw new Error(t('aichat.ocr_no_picture'));
       const q = text.trim();
-      if (await readPrint(blob, q)) text = '';
-      else error = t('aichat.ocr_empty');
+      // null: the chat got busy meanwhile, nothing done
+      if ((await readPrint(blob, q, () => { text = ''; })) === false) error = t('aichat.ocr_empty');
     } catch (err) { error = err.message; }
   }
 
@@ -147,8 +154,8 @@
     {/if}
     <form class="ask" onsubmit={submit}>
       <input type="text" bind:this={input} bind:value={text} maxlength="1000" placeholder={t('aichat.placeholder')} aria-label={t('aichat.placeholder')} readonly={chat.busy} aria-busy={chat.busy} />
-      <button type="submit" class="btn primary" disabled={chat.busy || (!text.trim() && !(withPics && canPics))}>{t('aichat.send')}</button>
-      {#if canOcr}<button type="button" class="btn" disabled={chat.busy} aria-busy={chat.reading} title={t('aichat.ocr_hint', { model: ep.ocr_model })} onclick={ocr}>{t('aichat.ocr')}</button>{/if}
+      <button type="submit" class="btn primary" disabled={chat.busy || grabbing || (!text.trim() && !(withPics && canPics))}>{t('aichat.send')}</button>
+      {#if canOcr}<button type="button" class="btn" disabled={chat.busy || grabbing} aria-busy={chat.reading} title={t('aichat.ocr_hint', { model: ep.ocr_model })} onclick={ocr}>{t('aichat.ocr')}</button>{/if}
     </form>
     {#if canPics}
       <label class="check small" title={picHint}><input type="checkbox" bind:checked={withPics} /> {t('aichat.with_pictures')}</label>
