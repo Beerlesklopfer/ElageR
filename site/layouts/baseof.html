@@ -24,5 +24,8 @@
     {{ block "main" . }}{{ end }}
     {{ partial "footer.html" . }}
   </div>
+  {{- with resources.Get "js/kopieren.js" | minify | fingerprint }}
+  <script src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}" defer></script>
+  {{- end }}
 </body>
 </html>

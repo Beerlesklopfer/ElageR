@@ -106,6 +106,21 @@ strong { color: inherit; }
 .text ul { padding-left: 1.25rem; margin: 0 0 0.85rem; }
 .text li { margin-bottom: 0.3rem; }
 .text code { font-family: var(--mono); font-size: 0.95em; overflow-wrap: anywhere; }
+/* copy button as a small tab above the block, never over the code */
+.codeblock { display: flex; flex-direction: column; margin: 0 0 1rem; }
+.codeblock pre { margin: 0; }
+.kopieren {
+  align-self: flex-end;
+  font: 0.85rem var(--sans);
+  background: var(--box); color: var(--ink);
+  border: 1px solid var(--line); border-bottom: 0;
+  padding: 0.15rem 0.7rem; cursor: pointer;
+}
+.kopieren:hover { border-color: var(--red); color: var(--red-dark); }
+.sr-status {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
 .text pre {
   margin: 0 0 1rem;
   padding: 0.6rem 0.8rem;
