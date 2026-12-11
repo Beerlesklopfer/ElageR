@@ -1764,6 +1764,8 @@ mod tests {
         assert_eq!((flat.at[0].w, flat.at[0].h), (165, dots(12.0, 300)));
         let turned = render(&job(true), g(), 0).unwrap();
         assert_eq!((turned.at[0].w, turned.at[0].h), (dots(12.0, 300), dots(27.0, 300)));
+        // centred on the label
+        assert_eq!((turned.at[0].x, turned.at[0].y), ((165 - dots(12.0, 300)) / 2, (dots(54.0, 300) - dots(27.0, 300)) / 2));
         assert_eq!((turned.shown[0].w, turned.shown[0].h), (flat.shown[0].w, flat.shown[0].h));
         assert!(black(&turned.send[0]) > 100);
     }
