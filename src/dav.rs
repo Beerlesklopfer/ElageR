@@ -25,8 +25,12 @@
 //!   while another user holds the lock of a project folder, every write into it
 //!   (PUT, DELETE, MKCOL, PROPPATCH, LOCK, MOVE source and target, COPY target)
 //!   answers 423 Locked with the holder's name – also with the token or from this
-//!   computer (no user). They are taken and released over `/api/folder-lock`
-//!   ([`folder_lock`]), with the same credentials as `/dav` (HTTP Basic).
+//!   computer (no user). KiCad takes them: a user creating a KiCad lock file
+//!   `~<file>.lck` in a project folder (PUT, LOCK, COPY/MOVE target) locks the
+//!   folder before the file is written; when the holder removes the last of these
+//!   files (DELETE, MOVE away), the lock is released. Besides, they can be taken
+//!   and released over `/api/folder-lock` ([`folder_lock`]), with the same
+//!   credentials as `/dav` (HTTP Basic).
 
 use crate::api::{Access, Shared};
 use crate::auth::{LoginError, Peer, Right};
@@ -841,12 +845,46 @@ async fn serve(st: Shared, req: Request) -> Response {
         }
         dest_shown = Some(dest);
     }
+    // KiCad lock files `~<file>.lck` created (PUT, LOCK, COPY/MOVE target) and
+    // removed (DELETE, MOVE source): they take and release the folder lock
+    let lck = |rel: &[String]| rel.last().is_some_and(|n| crate::domain::folderlocks::is_lock_file(n));
+    let mut lck_new: Vec<Vec<String>> = Vec::new();
+    let mut lck_gone: Vec<Vec<String>> = Vec::new();
+    match method.as_str() {
+        "PUT" | "LOCK" if lck(&segs[1..]) => lck_new.push(segs[1..].to_vec()),
+        "DELETE" | "MOVE" if lck(&segs[1..]) => lck_gone.push(segs[1..].to_vec()),
+        _ => {}
+    }
+    if matches!(method.as_str(), "COPY" | "MOVE") {
+        if let Some((rel, _)) = written.last().filter(|(rel, _)| lck(rel)) {
+            lck_new.push(rel.clone());
+        }
+    }
     // the project folders a write reaches (their locks are checked below)
     let mut lock_keys: Vec<PathBuf> = Vec::new();
     let mut removed_dirs: Vec<PathBuf> = Vec::new();
+    let mut lck_new_keys: Vec<PathBuf> = Vec::new();
+    let mut lck_gone_keys: Vec<PathBuf> = Vec::new();
     if !removed.is_empty() || !written.is_empty() {
         let (r, fa) = (root.clone(), st.files.clone());
         let refused = tokio::task::spawn_blocking(move || {
+            // the project folder of a lock file (its directory entry, not where a symlink leads)
+            let lck_key = |rel: &Vec<String>| {
+                let full = r.join(rel.iter().collect::<PathBuf>());
+                let entry = real_of(full.parent()?)?.join(full.file_name()?);
+                crate::domain::folderlocks::key(&fa, &entry)
+            };
+            let lck_keys = |list: &[Vec<String>]| {
+                let mut out: Vec<PathBuf> = Vec::new();
+                for k in list.iter().filter_map(lck_key) {
+                    if !out.contains(&k) {
+                        out.push(k);
+                    }
+                }
+                out
+            };
+            let lck_new_keys = lck_keys(&lck_new);
+            let lck_gone_keys = lck_keys(&lck_gone);
             let mut keys: Vec<PathBuf> = Vec::new();
             for (rel, op) in &written {
                 let p: PathBuf = rel.iter().collect();
@@ -889,14 +927,16 @@ async fn serve(st: Shared, req: Request) -> Response {
                 .iter()
                 .filter_map(|(rel, _)| locate(&fa, &r, &rel.iter().collect::<PathBuf>(), Op::Remove).ok().map(|(_, real)| real))
                 .collect();
-            Ok((keys, gone))
+            Ok((keys, gone, lck_new_keys, lck_gone_keys))
         })
         .await
         .unwrap_or(Err((StatusCode::FORBIDDEN, "Prüfung fehlgeschlagen")));
         match refused {
-            Ok((k, g)) => {
+            Ok((k, g, n, o)) => {
                 lock_keys = k;
                 removed_dirs = g;
+                lck_new_keys = n;
+                lck_gone_keys = o;
             }
             Err((status, msg)) => {
                 tracing::warn!("WebDAV {method} {path} von {} ({}) abgelehnt: {msg}", user.name, user.via);
@@ -924,9 +964,43 @@ async fn serve(st: Shared, req: Request) -> Response {
             };
         }
     }
+    // a KiCad lock file locks its project folder for the user, before it is
+    // written: of two users opening the same project only one gets it
+    let mut taken: Vec<PathBuf> = Vec::new();
+    if let Some(holder) = user.writer().filter(|_| !lck_new_keys.is_empty()) {
+        use crate::domain::folderlocks as fl;
+        if fl::usable(&st.db).await {
+            for k in &lck_new_keys {
+                match fl::acquire(&st.db, &st.files, k, holder, user.id).await {
+                    Ok((_, new)) => {
+                        if new {
+                            tracing::info!("WebDAV {method} {path}: KiCad-Sperrdatei sperrt den Projektordner für {holder}");
+                            taken.push(k.clone());
+                        }
+                    }
+                    Err(e) => {
+                        release_taken(&st, &taken, holder).await;
+                        return match e.downcast_ref::<crate::domain::DomainError>() {
+                            Some(crate::domain::DomainError::Locked(msg)) => {
+                                tracing::warn!("WebDAV {method} {path} von {} ({}) abgelehnt: {msg}", user.name, user.via);
+                                text(StatusCode::LOCKED, msg)
+                            }
+                            _ => {
+                                tracing::error!("WebDAV {method} {path}: Ordnersperre nicht setzbar: {e:#}");
+                                text(StatusCode::SERVICE_UNAVAILABLE, "Der Projektordner lässt sich gerade nicht sperren (Datenbank) – bitte später erneut versuchen")
+                            }
+                        };
+                    }
+                }
+            }
+        }
+    }
     if method == Method::PUT {
         let len = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
         if len.is_some_and(|l| l > PUT_MAX) {
+            if let Some(holder) = user.writer() {
+                release_taken(&st, &taken, holder).await;
+            }
             return text(StatusCode::PAYLOAD_TOO_LARGE, &format!("Datei zu groß (höchstens {} MB)", PUT_MAX / 1_048_576));
         }
     }
@@ -940,6 +1014,14 @@ async fn serve(st: Shared, req: Request) -> Response {
         .build_handler();
     let resp = handler.handle_with(DavConfig::new().principal(user.name.clone()), req).await;
     let status = resp.status();
+    if let Some(holder) = user.writer() {
+        if !status.is_success() {
+            // the lock file was not created: no lock from it
+            release_taken(&st, &taken, holder).await;
+        } else if !lck_gone_keys.is_empty() {
+            release_without_lock_files(&st, &lck_gone_keys, holder).await;
+        }
+    }
     if write {
         // files are not in the database journal: the log says who changed what
         let dest = dest_shown.map(|d| format!(" → {d}")).unwrap_or_default();
@@ -953,6 +1035,43 @@ async fn serve(st: Shared, req: Request) -> Response {
 }
 
 // ---------------------------------------------------------------- folder locks
+
+/// Gives back the locks a KiCad lock file took in this request when it was not
+/// created after all.
+async fn release_taken(st: &Shared, taken: &[PathBuf], holder: &str) {
+    use crate::domain::folderlocks as fl;
+    for k in taken {
+        if let Err(e) = fl::release(&st.db, &st.files, k, &fl::Releaser::User(holder.to_string()), false).await {
+            tracing::error!("Ordnersperre {} nicht zurückgenommen: {e:#}", k.display());
+        }
+    }
+}
+
+/// After `holder` removed a KiCad lock file: releases their lock on each folder
+/// in `keys` that has no KiCad lock file left (KiCad closed the project).
+async fn release_without_lock_files(st: &Shared, keys: &[PathBuf], holder: &str) {
+    use crate::domain::folderlocks as fl;
+    for k in keys {
+        match fl::find(&st.db, &st.files, std::slice::from_ref(k)).await {
+            Ok(Some(l)) if l.held_by(holder) => {}
+            Ok(_) => continue,
+            Err(e) => {
+                tracing::error!("Ordnersperre {} nicht lesbar: {e:#}", k.display());
+                continue;
+            }
+        }
+        let dir = k.clone();
+        let left = tokio::task::spawn_blocking(move || !fl::lock_files(&dir).is_empty()).await.unwrap_or(true);
+        if left {
+            continue;
+        }
+        match fl::release(&st.db, &st.files, k, &fl::Releaser::User(holder.to_string()), false).await {
+            Ok(Some(_)) => tracing::info!("Projektordner {} freigegeben: letzte KiCad-Sperrdatei von {holder} gelöscht", k.display()),
+            Ok(None) => {}
+            Err(e) => tracing::error!("Ordnersperre {} nicht freigegeben: {e:#}", k.display()),
+        }
+    }
+}
 
 fn json_answer(status: StatusCode, body: serde_json::Value) -> Response {
     (status, axum::Json(body)).into_response()
@@ -1094,7 +1213,7 @@ pub async fn folder_lock(State(st): State<Shared>, req: Request) -> Response {
             } else {
                 return json_error(StatusCode::FORBIDDEN, "Sperren aufheben nur mit Anmeldung");
             };
-            match fl::release(&st.db, &st.files, &folder, &by).await {
+            match fl::release(&st.db, &st.files, &folder, &by, true).await {
                 Ok(l) => json_answer(StatusCode::OK, serde_json::json!({ "ok": true, "released": l.is_some(), "lock": l })),
                 Err(e) => db_error(e),
             }

@@ -336,7 +336,7 @@ Without it WebDAV is read-only.
 Folders outside the document roots or hidden ones are ignored with a warning.
 Each folder directly below is a project folder that one user can lock
 .RB ( /api/folder\-lock ,
-the KiCad plugin does so when fetching a project); while locked, writes by
+or by KiCad: opening the project from the mounted share creates its lock files ~*.lck, closing it removes them); while locked, writes by
 anyone else are refused with 423 Locked.
 ElageR.ini:
 .BR "[Dateien] DavSchreibbar" .

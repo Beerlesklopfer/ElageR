@@ -329,7 +329,7 @@ Sans lui, WebDAV est en lecture seule.
 Les dossiers hors des dossiers partagés ou cachés sont ignorés avec un avertissement.
 Chaque dossier situé juste en dessous est un dossier de projet qu'un utilisateur peut verrouiller
 .RB ( /api/folder\-lock ,
-le greffon KiCad le fait en récupérant un projet)\~; tant qu'il est verrouillé,
+ou par KiCad\~: ouvrir le projet depuis le partage monté crée ses fichiers de verrou ~*.lck, le fermer les supprime)\~; tant qu'il est verrouillé,
 les écritures de tous les autres sont refusées avec 423 Locked.
 ElageR.ini\~:
 .BR "[Dateien] DavSchreibbar" .

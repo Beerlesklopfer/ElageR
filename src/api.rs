@@ -591,7 +591,7 @@ pub fn router(state: Shared) -> Router {
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/me", get(me))
-        // project folder locks: own auth like /dav (HTTP Basic for the KiCad plugin, session, token)
+        // project folder locks: own auth like /dav (HTTP Basic, session, token)
         .route("/folder-lock", axum::routing::any(crate::dav::folder_lock));
     Router::new()
         .nest("/api", api)

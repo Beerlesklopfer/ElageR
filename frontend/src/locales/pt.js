@@ -1279,7 +1279,7 @@ export default {
   'projects.move': "Mover",
   'projects.locked_by': "Bloqueado por {user} desde {since}",
   'projects.lock_release': "Remover bloqueio",
-  'projects.lock_release_q': "Remover o bloqueio de {user} na pasta do projeto «{name}»? Depois outros poderão voltar a gravar na pasta; alterações de {user} ainda não salvas podem entrar em conflito com as deles.",
+  'projects.lock_release_q': "Remover o bloqueio de {user} na pasta do projeto «{name}»? Depois outros poderão voltar a gravar na pasta; alterações de {user} ainda não salvas podem entrar em conflito com as deles. Os arquivos de bloqueio do KiCad (~*.lck) da pasta também são apagados.",
   'projects.lock_released': "Bloqueio removido",
   'projects.move_hint': "Deixar vazio para o nível superior. Projetos congelados também podem ser movidos.",
   'projects.moved': "Projeto movido",

@@ -1325,7 +1325,7 @@ export default {
   'projects.move': "Verschieben",
   'projects.locked_by': "Gesperrt von {user} seit {since}",
   'projects.lock_release': "Sperre aufheben",
-  'projects.lock_release_q': "Die Sperre von {user} auf dem Projektordner „{name}“ aufheben? Danach können auch andere wieder in den Ordner schreiben; noch nicht gespeicherte Änderungen von {user} können dann mit fremden kollidieren.",
+  'projects.lock_release_q': "Die Sperre von {user} auf dem Projektordner „{name}“ aufheben? Danach können auch andere wieder in den Ordner schreiben; noch nicht gespeicherte Änderungen von {user} können dann mit fremden kollidieren. Die KiCad-Sperrdateien (~*.lck) im Ordner werden mit gelöscht.",
   'projects.lock_released': "Sperre aufgehoben",
   'projects.move_hint': "Leer lassen für die oberste Ebene. Auch eingefrorene Projekte lassen sich verschieben.",
   'projects.moved': "Projekt verschoben",

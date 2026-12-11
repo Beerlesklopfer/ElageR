@@ -1325,7 +1325,7 @@ export default {
   'projects.move': "Move",
   'projects.locked_by': "Locked by {user} since {since}",
   'projects.lock_release': "Release lock",
-  'projects.lock_release_q': "Release the lock {user} holds on the project folder “{name}”? Others can then write to the folder again; changes {user} has not saved yet may then clash with theirs.",
+  'projects.lock_release_q': "Release the lock {user} holds on the project folder “{name}”? Others can then write to the folder again; changes {user} has not saved yet may then clash with theirs. The KiCad lock files (~*.lck) in the folder are deleted as well.",
   'projects.lock_released': "Lock released",
   'projects.move_hint': "Leave empty for the top level. Frozen projects can be moved too.",
   'projects.moved': "Project moved",

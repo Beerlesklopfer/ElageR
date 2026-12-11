@@ -255,7 +255,7 @@
   const tabs = ['bom', 'sum', 'revisions', 'docs', 'pictures', 'board3d', 'gerber', 'folder'];
   // frozen as a version: project and BOM cannot change (EleLa)
   const locked = $derived(!!d?.frozen);
-  // the folder lock (KiCad plugin "Aus ElageR holen"): the holder or an administrator lifts it
+  // the folder lock (taken by KiCad lock files ~*.lck over WebDAV): the holder or an administrator lifts it
   const folderLock = $derived(d?.lock ?? null);
   const mayUnlock = $derived(!!folderLock && (can('benutzer') || (loginName() ?? '').toLowerCase() === folderLock.user.toLowerCase()));
   async function releaseLock() {

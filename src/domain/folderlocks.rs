@@ -5,8 +5,14 @@
 //!
 //! - A lock covers one project folder: the top-level folder below a folder of
 //!   `[Dateien] DavSchreibbar` (`--dav-writable`), with everything inside it.
-//! - It belongs to one ElageR user and stays until the holder or an administrator
-//!   releases it; there is no expiry.
+//! - KiCad takes it: a user who creates a KiCad lock file `~<file>.lck` (e.g.
+//!   `~Board.kicad_pro.lck`, `~Board.kicad_sch.lck`, `~Board.kicad_pcb.lck`) in a
+//!   project folder over WebDAV locks the folder; a mounted share (gvfs, rclone,
+//!   davfs2) does that when KiCad opens the project. When the holder removes the
+//!   last of these files, the lock is released ([`crate::dav`]).
+//! - It belongs to one ElageR user and stays until then, or until the holder or an
+//!   administrator releases it in ElageR; there is no expiry. Such a release also
+//!   removes the `~*.lck` files left in the folder (a crashed KiCad).
 //! - While a folder is locked, every write into it by anyone else is refused
 //!   (WebDAV with 423 Locked, the project ZIP upload), also writes with the token
 //!   or from this computer, which have no user.
@@ -49,6 +55,45 @@ pub fn keys(fa: &FileAccess, real: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// A KiCad lock file: `~<name>.lck` (KiCad's `LOCKFILE`: prefix `~`, the file's
+/// full name, extension `lck`).
+pub fn is_lock_file(name: &str) -> bool {
+    name.len() > 5 && name.starts_with('~') && name.get(name.len() - 4..).is_some_and(|e| e.eq_ignore_ascii_case(".lck"))
+}
+
+/// Most entries [`lock_files`] looks at (a project folder is far smaller).
+const SCAN_MAX: usize = 50_000;
+
+/// The KiCad lock files in `folder` and below (no hidden folders, no symlinks
+/// followed; hidden folders are not reachable over WebDAV anyway).
+pub fn lock_files(folder: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![folder.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(dir) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > SCAN_MAX {
+                return out;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() && !name.starts_with('.') {
+                todo.push(e.path());
+            } else if t.is_file() && is_lock_file(&name) {
+                out.push(e.path());
+            }
+        }
+    }
+    out
+}
+
+/// Whether locks can be taken at all (table there, database writable).
+pub async fn usable(db: &Db) -> bool {
+    !db.readonly && available(&*db.schema().await)
 }
 
 /// The folder a lock on `real` covers (the most specific of [`keys`]).
@@ -271,8 +316,10 @@ pub enum Releaser {
     User(String),
 }
 
-/// Releases the lock on `folder`. Ok(None): there was none.
-pub async fn release(db: &Db, fa: &FileAccess, folder: &Path, by: &Releaser) -> Result<Option<FolderLock>> {
+/// Releases the lock on `folder`. Ok(None): there was none. `clean`: also remove
+/// the KiCad lock files left in it, so that the next KiCad does not report the
+/// folder as open (a release in ElageR after a crashed or forgotten KiCad).
+pub async fn release(db: &Db, fa: &FileAccess, folder: &Path, by: &Releaser, clean: bool) -> Result<Option<FolderLock>> {
     if !available(&*db.schema().await) {
         return Ok(None);
     }
@@ -295,6 +342,24 @@ pub async fn release(db: &Db, fa: &FileAccess, folder: &Path, by: &Releaser) -> 
     tx.execute(&format!("DELETE FROM {TABLE} WHERE ID = ?"), &[Value::Int(l.id)]).await?;
     tx.commit().await?;
     tracing::info!("Sperre des Projektordners {} (von {}) aufgehoben durch {who}", folder.display(), l.user);
+    if clean {
+        let f = folder.to_path_buf();
+        let removed = tokio::task::spawn_blocking(move || {
+            let mut n = Vec::new();
+            for p in lock_files(&f) {
+                match std::fs::remove_file(&p) {
+                    Ok(()) => n.push(p),
+                    Err(e) => tracing::warn!("KiCad-Sperrdatei {} nicht löschbar: {e}", p.display()),
+                }
+            }
+            n
+        })
+        .await
+        .unwrap_or_default();
+        for p in &removed {
+            tracing::info!("KiCad-Sperrdatei {} entfernt (Sperre aufgehoben durch {who})", p.display());
+        }
+    }
     Ok(Some(l))
 }
 
@@ -335,6 +400,16 @@ mod tests {
         assert_eq!(key(&fa, root.parent().unwrap()), None, "outside");
     }
 
+    #[test]
+    fn kicad_lock_file_names() {
+        for n in ["~MCP230-232.kicad_pro.lck", "~MCP230-232.kicad_sch.lck", "~a.kicad_pcb.LCK"] {
+            assert!(is_lock_file(n), "{n}");
+        }
+        for n in ["MCP230-232.kicad_pro", "~.lck", "a.lck", "~a.kicad_pcb", "~a.lck.bak"] {
+            assert!(!is_lock_file(n), "{n}");
+        }
+    }
+
     #[tokio::test]
     async fn lock_idempotent_refused_released() {
         let (d, fa, root) = setup();
@@ -365,12 +440,19 @@ mod tests {
         assert_eq!(of_project(&db, &fa, id).await.unwrap().map(|l| l.id), Some(l.id));
         assert_eq!(list(&db, &fa).await.unwrap().len(), 1);
         // only the holder or an administrator releases it
-        let e = release(&db, &fa, &f, &Releaser::User("Ben".into())).await.unwrap_err();
+        let e = release(&db, &fa, &f, &Releaser::User("Ben".into()), true).await.unwrap_err();
         assert!(matches!(e.downcast_ref::<DomainError>(), Some(DomainError::Forbidden(_))), "{e}");
-        assert!(release(&db, &fa, &f, &Releaser::User("anna".into())).await.unwrap().is_some());
-        assert!(release(&db, &fa, &f, &Releaser::User("Anna".into())).await.unwrap().is_none(), "already free");
+        assert!(release(&db, &fa, &f, &Releaser::User("anna".into()), false).await.unwrap().is_some());
+        assert!(release(&db, &fa, &f, &Releaser::User("Anna".into()), false).await.unwrap().is_none(), "already free");
         acquire(&db, &fa, &f, "Ben", None).await.unwrap();
-        assert!(release(&db, &fa, &f, &Releaser::Admin("Chef".into())).await.unwrap().is_some());
+        // a release in ElageR removes the KiCad lock files left behind, nothing else
+        for n in ["~Netzteil.kicad_pro.lck", "sub/~Netzteil.kicad_sch.lck", "Netzteil.kicad_pcb"] {
+            std::fs::write(f.join(n), b"{}").unwrap();
+        }
+        assert_eq!(lock_files(&f).len(), 2);
+        assert!(release(&db, &fa, &f, &Releaser::Admin("Chef".into()), true).await.unwrap().is_some());
         assert!(list(&db, &fa).await.unwrap().is_empty());
+        assert!(lock_files(&f).is_empty());
+        assert!(f.join("Netzteil.kicad_pcb").exists());
     }
 }

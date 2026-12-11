@@ -331,7 +331,7 @@ Sin ella WebDAV es de solo lectura.
 Las carpetas fuera de las carpetas compartidas u ocultas se ignoran con un aviso.
 Cada carpeta justo debajo es una carpeta de proyecto que un usuario puede bloquear
 .RB ( /api/folder\-lock ,
-el plugin de KiCad lo hace al traer un proyecto); mientras está bloqueada,
+o KiCad: abrir el proyecto desde la carpeta montada crea sus archivos de bloqueo ~*.lck, cerrarlo los borra); mientras está bloqueada,
 las escrituras de cualquier otro se rechazan con 423 Locked.
 ElageR.ini:
 .BR "[Dateien] DavSchreibbar" .

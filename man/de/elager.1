@@ -342,7 +342,7 @@ Ohne ihn ist WebDAV nur lesbar.
 Ordner außerhalb der freigegebenen Ordner oder versteckte werden mit Warnung ignoriert.
 Jeder Ordner direkt darunter ist ein Projektordner, den ein Benutzer sperren kann
 .RB ( /api/folder\-lock ,
-das KiCad-Plugin tut das beim Holen eines Projekts); solange er gesperrt ist,
+oder durch KiCad: Öffnen des Projekts im eingebundenen Ordner legt seine Sperrdateien ~*.lck an, Schließen löscht sie); solange er gesperrt ist,
 lehnt ElageR das Schreiben aller anderen mit 423 Locked ab.
 ElageR.ini:
 .BR "[Dateien] DavSchreibbar" .

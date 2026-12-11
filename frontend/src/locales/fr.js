@@ -1279,7 +1279,7 @@ export default {
   'projects.move': "Déplacer",
   'projects.locked_by': "Verrouillé par {user} depuis {since}",
   'projects.lock_release': "Lever le verrou",
-  'projects.lock_release_q': "Lever le verrou de {user} sur le dossier de projet « {name} » ? D’autres pourront alors de nouveau écrire dans le dossier ; les modifications de {user} pas encore enregistrées risquent d’entrer en conflit avec les leurs.",
+  'projects.lock_release_q': "Lever le verrou de {user} sur le dossier de projet « {name} » ? D’autres pourront alors de nouveau écrire dans le dossier ; les modifications de {user} pas encore enregistrées risquent d’entrer en conflit avec les leurs. Les fichiers de verrou KiCad (~*.lck) du dossier sont supprimés aussi.",
   'projects.lock_released': "Verrou levé",
   'projects.move_hint': "Laisser vide pour le niveau supérieur. Les projets figés peuvent aussi être déplacés.",
   'projects.moved': "Projet déplacé",

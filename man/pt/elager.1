@@ -330,7 +330,7 @@ Sem ela o WebDAV é somente leitura.
 Pastas fora das pastas compartilhadas ou ocultas são ignoradas com um aviso.
 Cada pasta logo abaixo é uma pasta de projeto que um usuário pode bloquear
 .RB ( /api/folder\-lock ,
-o plugin do KiCad faz isso ao buscar um projeto); enquanto bloqueada,
+ou o KiCad: abrir o projeto pela pasta montada cria seus arquivos de bloqueio ~*.lck, fechá-lo os apaga); enquanto bloqueada,
 as gravações de qualquer outro são recusadas com 423 Locked.
 ElageR.ini:
 .BR "[Dateien] DavSchreibbar" .
