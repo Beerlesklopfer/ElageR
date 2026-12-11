@@ -233,6 +233,20 @@ Chaque dossier doit exister, sinon ElageR ne démarre pas.
 Ligne de commande\~:
 .BR \-\-doc\-root .
 .TP
+.BR DavSchreibbar " (liste de dossiers\~; par défaut\~: vide)"
+Dossiers à l'intérieur de
+.BR DocRoot ,
+séparés par
+.BR ; ,
+où WebDAV
+.RB ( /dav/ ,
+KiCad sur les postes) peut écrire\~; écrire demande aussi le droit
+.BR projekte .
+Vide\~: WebDAV est en lecture seule.
+Les dossiers hors des dossiers partagés ou cachés sont ignorés avec un avertissement.
+Ligne de commande\~:
+.BR \-\-dav\-writable .
+.TP
 .BR PathMap " (liste\~; par défaut\~: vide)"
 Traductions de chemins
 .IB de = vers\fR,\fP

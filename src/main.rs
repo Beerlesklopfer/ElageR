@@ -10,6 +10,7 @@ mod auth;
 mod buildinfo;
 mod config;
 mod daemon;
+mod dav;
 mod db;
 mod domain;
 mod files;
@@ -56,6 +57,10 @@ struct Cli {
     /// Manuals folder on this machine that EleLa's `($H)` stands for; served like a --doc-root.
     #[arg(long = "manual-dir", global = true, value_name = "DIR")]
     manual_dir: Option<PathBuf>,
+    /// Folder inside a --doc-root that WebDAV (/dav/) may write below; repeatable.
+    /// Without it WebDAV is read-only.
+    #[arg(long = "dav-writable", global = true, value_name = "DIR")]
+    dav_writable: Vec<PathBuf>,
     /// MCP server on stdin/stdout only (same as the `mcp` command): never starts
     /// the HTTP server and never detaches. For Claude Code, Claude Desktop & co.
     #[arg(short = 'm', long = "mcp", global = true)]
@@ -260,6 +265,9 @@ fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
     }
     if cli.path_map.is_empty() {
         cli.path_map = ini.list("Dateien", "PathMap");
+    }
+    if cli.dav_writable.is_empty() {
+        cli.dav_writable = ini.list("Dateien", "DavSchreibbar").into_iter().map(rel).collect();
     }
     if cli.manual_dir.is_none() {
         cli.manual_dir = ini.get("Dateien", "Handbuch").filter(|v| !v.trim().is_empty()).map(rel);
@@ -486,6 +494,11 @@ async fn run(mut cli: Cli) -> Result<()> {
     }
     if files.enabled() {
         files = files.with_snapshots(&kicadapp::cache_dir().join("revisions"));
+    }
+    let (f, warnings) = files.with_dav_writable(&cli.dav_writable);
+    files = f;
+    for w in warnings {
+        tracing::warn!("{w}");
     }
     let settings_locked = cli_readonly.then(|| "Schreibgeschützter Betrieb (--readonly): Einstellungen nicht änderbar".to_string());
     match cli.cmd.expect("set by apply_elager_ini") {
@@ -847,6 +860,9 @@ fn serve_passthrough(cli: &Cli) -> (Vec<std::ffi::OsString>, Vec<(&'static str, 
     }
     if let Some(d) = &cli.manual_dir {
         opt("--manual-dir", abs(d));
+    }
+    for d in &cli.dav_writable {
+        opt("--dav-writable", abs(d));
     }
     if let Some(b) = cli.bind {
         opt("--bind", b.to_string().into());

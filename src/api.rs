@@ -553,6 +553,7 @@ pub fn router(state: Shared) -> Router {
         .route("/files/zip", get(files_zip))
         .route("/files/stored", get(files_stored))
         .route("/files/local", get(files_local))
+        .route("/files/dav", get(files_dav))
         .route("/ai/endpoints", get(ai_endpoints))
         .route("/ai/test", post(ai_test))
         .route("/ai/models", post(ai_models))
@@ -594,6 +595,10 @@ pub fn router(state: Shared) -> Router {
         // WebSockets: the GUI tab (auth in its first message) and MCP for AI clients
         .route("/api/ui/ws", get(ui_ws))
         .route("/mcp/ws", get(crate::mcp::ws_handler))
+        // WebDAV on the document roots (own auth: Basic, cookie, token; streams PUT bodies itself)
+        .route("/dav", axum::routing::any(crate::dav::handle).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/dav/", axum::routing::any(crate::dav::handle).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/dav/{*rest}", axum::routing::any(crate::dav::handle).layer(axum::extract::DefaultBodyLimit::disable()))
         .fallback(crate::web::static_handler)
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -1537,6 +1542,24 @@ struct FilesQ {
 #[derive(Deserialize)]
 struct StoredQ {
     path: String,
+}
+
+/// WebDAV address (`/dav/<root>/<rel>/`) of a project folder or file given in EleLa's
+/// form; `path: null` when it is not inside a document root. `writable`: below a
+/// folder of `[Dateien] DavSchreibbar`.
+async fn files_dav(State(st): State<Shared>, Query(q): Query<StoredQ>) -> R<J> {
+    if !st.files.enabled() {
+        return Ok(Json(json!({ "path": null, "writable": false })));
+    }
+    let local = resolve_blocking(&st, &q.path).await?;
+    let fa = st.files.clone();
+    let (loc, writable) = tokio::task::spawn_blocking(move || match local {
+        Some(p) => (crate::dav::location(&fa, &p), crate::dav::writable(&fa, &p)),
+        None => (None, false),
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(json!({ "path": loc, "writable": writable })))
 }
 
 /// EleLa form of a path chosen on the server (`($H)\…`, `\\PDC\…`), for the database.
