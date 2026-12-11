@@ -1973,6 +1973,10 @@ mod box_offer_tests {
         // unknown template, unknown offer: 404; a bad price: 400
         let e = box_offer_create(State(st.clone()), user(), Path(9999), Json(json!({}))).await.err().unwrap();
         assert_eq!(e.into_response().status(), StatusCode::NOT_FOUND);
+        let e = box_offers(State(st.clone()), Path(9999)).await.err().unwrap();
+        assert_eq!(e.into_response().status(), StatusCode::NOT_FOUND);
+        let e = box_offer_create(State(st.clone()), user(), Path(tpl), Json(json!({"bestellnr": ""}))).await.err().unwrap();
+        assert_eq!(e.into_response().status(), StatusCode::BAD_REQUEST);
         let e = box_offer_update(State(st.clone()), user(), Path(9999), Json(json!({"preis": 1}))).await.err().unwrap();
         assert_eq!(e.into_response().status(), StatusCode::NOT_FOUND);
         let e = box_offer_update(State(st.clone()), user(), Path(id), Json(json!({"preis": -1}))).await.err().unwrap();

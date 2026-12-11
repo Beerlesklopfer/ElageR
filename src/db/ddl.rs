@@ -472,21 +472,28 @@ pub fn box_offer_statements(backend: Backend) -> Vec<String> {
     let m = BOX_OFFERS_MIGRATED;
     let todo = format!("NOT EXISTS (SELECT 1 FROM elager_meta WHERE name = '{m}')");
     let has_supplier = "COALESCE(a.Lieferant_ID, 0) > 0";
-    vec![
+    // the change date of a migrated offer, local time like the triggers write it
+    let now = match backend {
+        Backend::Sqlite => SQ_NOW,
+        Backend::Postgres => "localtimestamp(3)",
+        Backend::MySql => "NOW(3)",
+    };
+    let mut v = vec![
         format!(
             "CREATE TABLE IF NOT EXISTS elager_kistenart_angebot ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
              Kistenart_ID {big} NOT NULL, Lieferant_ID INTEGER, Bestellnr VARCHAR(100), Url VARCHAR(500), Preis {real}, VPE {real}, Info VARCHAR(255), \
              FOREIGN KEY (Kistenart_ID) REFERENCES elager_kistenart (ID) ON DELETE CASCADE){cs}"
         ),
-        match backend {
-            // MySQL indexes a foreign key column itself
-            Backend::MySql => format!("{TRY}CREATE INDEX elager_kistenart_angebot_ix ON elager_kistenart_angebot (Kistenart_ID)"),
-            _ => "CREATE INDEX IF NOT EXISTS elager_kistenart_angebot_ix ON elager_kistenart_angebot (Kistenart_ID)".into(),
-        },
+    ];
+    // MySQL indexes the foreign key column itself; a second index would be a duplicate
+    if backend != Backend::MySql {
+        v.push("CREATE INDEX IF NOT EXISTS elager_kistenart_angebot_ix ON elager_kistenart_angebot (Kistenart_ID)".into());
+    }
+    v.extend([
         // once: the single fields become the first offer (Url only with a supplier) ...
         format!(
-            "INSERT INTO elager_kistenart_angebot (Kistenart_ID, Lieferant_ID, Bestellnr, Url, Preis) \
-             SELECT a.ID, CASE WHEN {has_supplier} THEN a.Lieferant_ID END, NULLIF(TRIM(a.Bestellnr), ''), \
+            "INSERT INTO elager_kistenart_angebot (AendDatum, Kistenart_ID, Lieferant_ID, Bestellnr, Url, Preis) \
+             SELECT {now}, a.ID, CASE WHEN {has_supplier} THEN a.Lieferant_ID END, NULLIF(TRIM(a.Bestellnr), ''), \
              CASE WHEN {has_supplier} THEN NULLIF(TRIM(a.Url), '') END, CASE WHEN a.Preis > 0 THEN a.Preis END \
              FROM elager_kistenart a WHERE ({has_supplier} OR TRIM(a.Bestellnr) <> '' OR a.Preis > 0) AND {todo} \
              AND NOT EXISTS (SELECT 1 FROM elager_kistenart_angebot o WHERE o.Kistenart_ID = a.ID)"
@@ -497,7 +504,8 @@ pub fn box_offer_statements(backend: Backend) -> Vec<String> {
              WHERE COALESCE(Lieferant_ID, 0) <= 0 AND TRIM(Url) <> '' AND Hersteller_Url IS NULL AND {todo}"
         ),
         format!("INSERT INTO elager_meta (name, val, txt) SELECT '{m}', 1, 'Bezug der Kistenvorlagen übernommen' FROM (SELECT 1 AS x) d WHERE {todo}"),
-    ]
+    ]);
+    v
 }
 
 // ---------------------------------------------------------------------------

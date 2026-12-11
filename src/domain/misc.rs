@@ -121,12 +121,14 @@ pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
             cols.push_str(", r.Kistenart_ID AS kistenart_id, a.Bezeichnung AS kistenart, a.Deckel_Breite AS deckel_breite, a.Deckel_Hoehe AS deckel_hoehe");
             join.push_str(" LEFT JOIN elager_kistenart a ON a.ID = r.Kistenart_ID");
             // where to get another box like it: the template's cheapest supplier
-            // offer (v12), before that its single fields (v10)
+            // offer per piece, offers naming a supplier first (v12), before that
+            // its single fields (v10)
             if schema.has_table(super::boxoffers::TABLE) {
                 cols.push_str(", o.Bestellnr AS bezug_bestellnr, a.Produkttyp AS bezug_produkttyp, o.Url AS bezug_url, o.Preis AS bezug_preis, l.Bezeichnung AS bezug_lieferant, a.Hersteller_Url AS bezug_hersteller_url");
                 join.push_str(
                     " LEFT JOIN elager_kistenart_angebot o ON o.ID = (SELECT o2.ID FROM elager_kistenart_angebot o2 WHERE o2.Kistenart_ID = a.ID \
-                     ORDER BY CASE WHEN o2.Preis IS NULL THEN 1 ELSE 0 END, o2.Preis, o2.ID LIMIT 1) LEFT JOIN adr l ON l.ID = o.Lieferant_ID",
+                     ORDER BY CASE WHEN o2.Lieferant_ID IS NULL THEN 1 ELSE 0 END, CASE WHEN o2.Preis IS NULL THEN 1 ELSE 0 END, \
+                     o2.Preis / COALESCE(NULLIF(o2.VPE, 0), 1), o2.ID LIMIT 1) LEFT JOIN adr l ON l.ID = o.Lieferant_ID",
                 );
             } else if schema.has_col(super::fachraster::KINDS, "Lieferant_ID") {
                 cols.push_str(", a.Bestellnr AS bezug_bestellnr, a.Produkttyp AS bezug_produkttyp, a.Url AS bezug_url, a.Preis AS bezug_preis, l.Bezeichnung AS bezug_lieferant");

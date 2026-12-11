@@ -29,10 +29,14 @@ fn require(schema: &crate::db::Schema) -> Result<()> {
 const SELECT: &str = "SELECT o.ID, o.Kistenart_ID, o.Lieferant_ID, o.Bestellnr, o.Url, o.Preis, o.VPE, o.Info, o.AendDatum, \
      l.Bezeichnung AS lieferant FROM elager_kistenart_angebot o LEFT JOIN adr l ON l.ID = o.Lieferant_ID";
 
-/// The offers of template `kind_id`, cheapest first (no price last).
+/// The offers of template `kind_id`, cheapest first (no price last); an
+/// unknown template is not found.
 pub async fn list(db: &Db, kind_id: i64) -> Result<Vec<Row>> {
     if !available(&*db.schema().await) {
         return Ok(Vec::new());
+    }
+    if crud::get(db, super::fachraster::KINDS, kind_id).await?.is_none() {
+        return Err(not_found(format!("Kistenvorlage #{kind_id} nicht gefunden")));
     }
     db.query(
         &format!("{SELECT} WHERE o.Kistenart_ID = ? ORDER BY CASE WHEN o.Preis IS NULL THEN 1 ELSE 0 END, o.Preis, o.ID"),
@@ -127,6 +131,9 @@ pub async fn create(db: &Db, actor: &Actor, kind_id: i64, mut data: crud::Data) 
         return Err(not_found(format!("Kistenvorlage #{kind_id} nicht gefunden")));
     }
     check(&mut tx, None, &mut data).await?;
+    if data.values().all(|v| matches!(v, Value::Null | Value::NullOf(_))) {
+        return Err(invalid("Leeres Angebot: Lieferant, Bestellnr., Link oder Preis angeben"));
+    }
     data.insert("kistenart_id".into(), Value::Int(kind_id));
     let id = crud::insert(&mut tx, TABLE, &data).await?;
     tx.commit().await?;
@@ -197,6 +204,11 @@ mod tests {
         // checked: unknown template, unknown or non-supplier address, bad link, negative price, zero pack
         let e = create(&db, &a, 9999, crud::Data::new()).await.unwrap_err().to_string();
         assert!(e.contains("Kistenvorlage #9999"), "{e}");
+        let e = list(&db, 9999).await.unwrap_err();
+        assert!(matches!(e.downcast_ref::<super::super::DomainError>(), Some(super::super::DomainError::NotFound(_))), "{e}");
+        // an offer without anything in it is refused
+        let e = create(&db, &a, tpl, data_from_json(&json!({"bestellnr": " ", "url": "", "preis": null})).unwrap()).await.unwrap_err().to_string();
+        assert!(e.contains("Leeres Angebot"), "{e}");
         for (v, msg) in [
             (json!({"lieferant_id": 9999}), "Adresse #9999"),
             (json!({"lieferant_id": maker}), "nicht als Lieferant gekennzeichnet"),
@@ -220,7 +232,14 @@ mod tests {
         super::super::fachraster::save(&db, &a, k, &super::super::fachraster::LayoutInput { kistenart_id: Some(Some(tpl)), ..Default::default() }).await.unwrap();
         let bx = super::super::misc::boxes(&db).await.unwrap();
         let r = bx.iter().find(|r| r.int("id") == Some(k)).unwrap();
-        assert_eq!((r.text("bezug_lieferant").as_deref(), r.float("bezug_preis")), (Some("Reichelt"), Some(2.5)));
+        assert_eq!((r.text("bezug_lieferant").as_deref(), r.float("bezug_preis")), (Some("Conrad"), Some(3.9)), "1.95 per piece beats 2.50");
+        // an offer without a supplier does not win, even when cheaper; per piece counts
+        let cheap = create(&db, &a, tpl, data_from_json(&json!({"bestellnr": "ohne Lieferant", "preis": 0.5})).unwrap()).await.unwrap();
+        update(&db, &a, o2, data_from_json(&json!({"preis": 6.0})).unwrap()).await.unwrap();
+        let bx = super::super::misc::boxes(&db).await.unwrap();
+        let r = bx.iter().find(|r| r.int("id") == Some(k)).unwrap();
+        assert_eq!((r.text("bezug_lieferant").as_deref(), r.float("bezug_preis")), (Some("Reichelt"), Some(2.5)), "2.50 beats 3.00 per piece");
+        delete(&db, &a, cheap).await.unwrap();
 
         delete(&db, &a, o2).await.unwrap();
         assert!(delete(&db, &a, o2).await.unwrap_err().to_string().contains("nicht gefunden"));
@@ -260,6 +279,7 @@ mod tests {
             (o[0].int("lieferant_id"), o[0].text("bestellnr").as_deref(), o[0].text("url").as_deref(), o[0].float("preis")),
             (Some(reichelt), Some("SK 4x3"), Some("https://shop.example.org/sk"), Some(4.5))
         );
+        assert!(o[0].get("aenddatum").is_some_and(|v| !matches!(v, Value::Null | Value::NullOf(_))), "migrated offer has a change date: {:?}", o[0]);
         assert!(list(&db, 2).await.unwrap().is_empty(), "no supplier: no offer");
         assert!(list(&db, 3).await.unwrap().is_empty());
         let k = |id| crud::get(&db, super::super::fachraster::KINDS, id);

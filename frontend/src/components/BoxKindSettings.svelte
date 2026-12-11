@@ -74,8 +74,11 @@
   }
   // stores the offers of template `kid`: removed, changed and new ones
   async function saveOffers(kid) {
-    for (const id of removed) await api.del(`/boxes/kinds/offers/${id}`);
-    removed = [];
+    // each id leaves the list once deleted; already gone (404) counts as deleted
+    while (removed.length) {
+      try { await api.del(`/boxes/kinds/offers/${removed[0]}`); } catch (e) { if (e?.status !== 404) throw e; }
+      removed.shift();
+    }
     for (const o of offers) {
       const d = offerData(o);
       if (!o.id) {
