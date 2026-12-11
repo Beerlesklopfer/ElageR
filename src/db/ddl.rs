@@ -36,6 +36,9 @@
 //!   `entwickler`, `buchhaltung` und `lesen` hinein
 //! * `elager_benutzer` – (ab v14) Anmeldung an der Oberfläche: Name, Hash des
 //!   Kennworts (argon2id, verlässt den Server nie), Rolle, Aktiv
+//! * `elager_ordnersperre` – (ab v15) Sperren von Projektordnern gegen
+//!   gleichzeitiges Bearbeiten: Ordner (oberster Ordner unter DavSchreibbar),
+//!   Benutzer, seit wann, Projekt; bleibt bis zur Freigabe
 //! * `elager_temp`    – Upgrade-Marker (siehe `db::guard`)
 //!
 //! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
@@ -51,7 +54,8 @@
 //! Kistenvorlage (`adr`, wie `Lieferant_ID`) mit `Hersteller_Url` (Produktseite) und
 //! `elager_kistenart_angebot` (mehrere Lieferanten je Kistenvorlage); v13 das Hauptbild `Foto_ID` einer
 //! Kistenvorlage (verweist wie bei EleLas Tabellen auf `foto.ID`); v14 `elager_rolle` und
-//! `elager_benutzer` (Anmeldung, Rollen und Rechte). Eine ältere Datenbank wird beim Start (nicht
+//! `elager_benutzer` (Anmeldung, Rollen und Rechte); v15 `elager_ordnersperre` (Sperren von
+//! Projektordnern). Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -62,7 +66,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 14;
+pub const DDL_VERSION: i64 = 15;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -184,7 +188,8 @@ pub async fn install(db: &Db) -> Result<usize> {
 /// procurement columns of `elager_kistenart`; v10 → v11: `elager_datenblatt` with its
 /// cleanup triggers; v11 → v12: `elager_kistenart.Hersteller_ID`/`Hersteller_Url`,
 /// `elager_kistenart_angebot` with the old procurement fields taken over; v12 → v13:
-/// `elager_kistenart.Foto_ID`; v13 → v14: `elager_rolle`, `elager_benutzer`). Does nothing in read-only mode or without
+/// `elager_kistenart.Foto_ID`; v13 → v14: `elager_rolle`, `elager_benutzer`; v14 → v15:
+/// `elager_ordnersperre`). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -228,6 +233,7 @@ pub fn upgrade_statements(backend: Backend) -> Vec<String> {
     v.extend(raster_statements(backend));
     v.extend(datasheet_statements(backend));
     v.extend(user_statements(backend));
+    v.extend(folder_lock_statements(backend));
     v.push(KINDS_COLUMNS_CHECK.to_string());
     v.push(meta_upsert(backend, DDL_VERSION));
     v
@@ -586,6 +592,38 @@ pub fn user_statements(backend: Backend) -> Vec<String> {
     }
     v.push(format!("INSERT INTO elager_meta (name, val, txt) SELECT '{m}', 1, 'Standardrollen angelegt' FROM (SELECT 1 AS x) d WHERE {todo}"));
     v
+}
+
+// ---------------------------------------------------------------------------
+// elager_ordnersperre (v15): locks of project folders
+// ---------------------------------------------------------------------------
+
+/// `elager_ordnersperre`: one row per locked project folder (the top-level folder
+/// below a `[Dateien] DavSchreibbar` folder, see `domain::folderlocks`). Ordner is
+/// the canonical local path, Ordner_Hash its SHA-256 (hex) and unique: a second
+/// lock of the same folder fails in the database, also between two servers.
+/// Benutzer/Benutzer_ID name the holder, Seit when it was taken, Projekt_ID the
+/// project whose folder it is (if one was found then). No expiry: a row stays
+/// until the holder or an administrator releases it. Like the label tables
+/// without stamp/audit triggers.
+pub fn folder_lock_statements(backend: Backend) -> Vec<String> {
+    let (id, real, ts, big) = match backend {
+        Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME", "INTEGER"),
+        Backend::Postgres => ("ID BIGSERIAL PRIMARY KEY", "DOUBLE PRECISION", "TIMESTAMP(3)", "BIGINT"),
+        Backend::MySql => ("ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", "DOUBLE", "DATETIME(3)", "BIGINT"),
+    };
+    let cs = if backend == Backend::MySql { " DEFAULT CHARSET=utf8mb4" } else { "" };
+    vec![
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_ordnersperre ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
+             Ordner VARCHAR(1000) NOT NULL, Ordner_Hash VARCHAR(64) NOT NULL, Benutzer VARCHAR(50) NOT NULL, \
+             Benutzer_ID {big}, Seit {ts} NOT NULL, Projekt_ID INTEGER, Info VARCHAR(255)){cs}"
+        ),
+        match backend {
+            Backend::MySql => format!("{TRY}CREATE UNIQUE INDEX elager_ordnersperre_ux ON elager_ordnersperre (Ordner_Hash)"),
+            _ => "CREATE UNIQUE INDEX IF NOT EXISTS elager_ordnersperre_ux ON elager_ordnersperre (Ordner_Hash)".to_string(),
+        },
+    ]
 }
 
 // ---------------------------------------------------------------------------

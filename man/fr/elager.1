@@ -224,7 +224,7 @@ Les commandes utilisateur passent par l'instance ElageR en cours de la base (IPC
 .BR "sudo \-u elager elager user list \-\-config /var/lib/elager/ElageR.ini" ) ;
 sans instance en cours, elles ouvrent la base elles-mêmes, comme
 .BR "db install" ,
-et mettent d'abord à niveau une extension ElageR plus ancienne vers la v14.
+et mettent d'abord à niveau une extension ElageR plus ancienne vers la v15.
 La commande chiffre elle-même le mot de passe (argon2id) ; il n'est jamais transmis en clair.
 Les utilisateurs se connectent à l'interface avec nom et mot de passe et reçoivent un cookie de session ; les clients MCP et les scripts gardent le jeton Bearer
 .RB ( \-\-token ).
@@ -327,6 +327,10 @@ où WebDAV
 peut écrire\~; répétable.
 Sans lui, WebDAV est en lecture seule.
 Les dossiers hors des dossiers partagés ou cachés sont ignorés avec un avertissement.
+Chaque dossier situé juste en dessous est un dossier de projet qu'un utilisateur peut verrouiller
+.RB ( /api/folder\-lock ,
+le greffon KiCad le fait en récupérant un projet)\~; tant qu'il est verrouillé,
+les écritures de tous les autres sont refusées avec 423 Locked.
 ElageR.ini\~:
 .BR "[Dateien] DavSchreibbar" .
 .TP

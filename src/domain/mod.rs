@@ -12,6 +12,7 @@ pub mod codes;
 pub mod datasheets;
 pub mod ecad;
 pub mod fachraster;
+pub mod folderlocks;
 pub mod kanban;
 pub mod kicad;
 pub mod misc;
@@ -73,6 +74,9 @@ pub enum DomainError {
     /// the logged-in user lacks the right (403)
     #[error("{0}")]
     Forbidden(String),
+    /// the project folder is locked by another user (423)
+    #[error("{0}")]
+    Locked(String),
 }
 
 pub fn not_found(msg: impl Into<String>) -> anyhow::Error {

@@ -124,7 +124,8 @@ fn tools() -> Vec<Tool> {
         Tool { name: "move_project", description: "Move a project in the project tree (EleLa projekt.ID_ID) under another project, e.g. all ESP32 boards under a project \"ESP32\"; parent_id null or omitted = top level. Organises only, so frozen projects can be moved too. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}, "parent_id": {"type": ["integer", "null"]}}), &["project_id"]), read_only: false, destructive: false },
         Tool { name: "project_files", description: "Files in the project folder (projekt.Handbuch), recursive, each with kind pdf|kicad|gerber|image|cad|doc|archive|other. Optional kind filter. With version_id (from project_revisions): the files of that released version (its git tag) from a read-only copy, so read_file reads the released state. Needs a server started with --doc-root.", schema: || obj(json!({"project_id": {"type": "integer"}, "version_id": {"type": "integer"}, "kind": {"type": "string", "enum": ["pdf", "kicad", "gerber", "image", "cad", "doc", "archive", "other"]}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "read_file", description: "Text content of a document file (KiCad schematic/PCB, Gerber, CSV, TXT …) by path as returned by project_files or stored in EleLa. Max 512 KiB; binary files (PDF, images) are refused.", schema: || obj(json!({"path": {"type": "string"}}), &["path"]), read_only: true, destructive: false },
-        Tool { name: "get_project", description: "Project with its BOM positions and available stock per position, its path in the project tree (pfad, root first), its direct sub-projects (kinder) and whether it is frozen.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "get_project", description: "Project with its BOM positions and available stock per position, its path in the project tree (pfad, root first), its direct sub-projects (kinder), whether it is frozen and the lock of its folder (lock: user, since, path; null when free). While another user holds the lock, nobody else can write into the folder (WebDAV, ZIP upload).", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
+        Tool { name: "release_project_lock", description: "Release the lock of a project's folder (taken by a user with the KiCad plugin's \"Aus ElageR holen\"), so others can write into it again. Use only when the user asks, e.g. when the holder forgot to release it; ask the user before calling. Returns the released lock (null when the folder was not locked).", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: false, destructive: false },
         Tool { name: "assign_positions", description: "Link BOM positions of a project to a part variant (search → get_part for the variant id), e.g. all 10k resistors at once; variant_id null removes the link. Only the project's current, editable positions; all or nothing. Returns the number of changed positions.", schema: || obj(json!({"project_id": {"type": "integer"}, "position_ids": {"type": "array", "items": {"type": "integer"}}, "variant_id": {"type": ["integer", "null"]}}), &["project_id", "position_ids", "variant_id"]), read_only: false, destructive: false },
         Tool { name: "project_revisions", description: "Revisions of a project (EleLa projektversion, each tagged v<Version>-<Revision> in the project folder's git repository): versions with status, tag and commit, the repository state (branch, uncommitted changes, tags) and whether the project is frozen. With version_id: the BOM positions as frozen in that version.", schema: || obj(json!({"project_id": {"type": "integer"}, "version_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "release_project_revision", description: "Release a revision: requires a clean git working tree (without_tag: freeze without tag) in the project folder; creates the annotated tag v<version>-<revision>, a projektversion row and freezes the project and its BOM (no changes until start_new_revision). Projects without a folder are frozen without a tag. Ask the user before calling. Status: 0 not released, 1 release active, 2 released (default), 3 prototype, 4 cancelled, 5 locked.", schema: || obj(json!({"project_id": {"type": "integer"}, "version": {"type": "string", "description": "e.g. 1.0"}, "revision": {"type": "string", "description": "e.g. A"}, "name": {"type": "string"}, "description": {"type": "string"}, "editor": {"type": "string"}, "status": {"type": "integer"}, "without_tag": {"type": "boolean", "description": "freeze in the database only, without git tag (only when the user agreed)"}}), &["project_id", "version", "revision"]), read_only: false, destructive: false },
@@ -1493,7 +1494,18 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             projects::move_to(db, &actor, id, arg_i(a, "parent_id")).await?;
             serde_json::to_value(projects::detail(db, id).await?)?
         }
-        "get_project" => serde_json::to_value(projects::detail(db, need_i(a, "project_id")?).await?)?,
+        "get_project" => crate::api::project_with_lock(st, need_i(a, "project_id")?).await?,
+        "release_project_lock" => {
+            use domain::folderlocks as fl;
+            let id = need_i(a, "project_id")?;
+            projects::detail(db, id).await?;
+            // MCP runs with the token: it may release any lock (like an administrator)
+            let released = match fl::of_project(db, &st.files, id).await? {
+                Some(l) => fl::release(db, &st.files, &l.folder, &fl::Releaser::Admin(actor.user.clone())).await?,
+                None => None,
+            };
+            json!({"ok": true, "released": released})
+        }
         "project_files" => {
             if !st.files.enabled() {
                 return Err(domain::conflict("Dateizugriff ist nicht eingerichtet (Server mit --doc-root starten)"));
@@ -1576,6 +1588,8 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
                 return Err(too_big());
             }
             pz::precheck(db, &st.files, id, None).await?;
+            // the token has no user: a locked project folder refuses it
+            pz::check_locks(db, &st.files, id, None, None).await?;
             // the slot before decoding: no more than SLOTS decoded ZIPs in memory
             let slot = pz::SLOTS.acquire().await?;
             let bytes = base64::engine::general_purpose::STANDARD
@@ -1584,7 +1598,7 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             if bytes.len() > pz::MCP_MAX {
                 return Err(too_big());
             }
-            let opts = pz::Options { name: arg_s(a, "name"), replace_link: arg_b(a, "replace_link").unwrap_or(false) };
+            let opts = pz::Options { name: arg_s(a, "name"), replace_link: arg_b(a, "replace_link").unwrap_or(false), writer: None };
             serde_json::to_value(pz::store_detached(db.clone(), st.files.clone(), actor.clone(), id, pz::Source::Bytes(bytes), opts, slot).await?)?
         }
         "init_project_repo" => {
@@ -2024,6 +2038,55 @@ mod tests {
         ro.ai_readonly = true;
         let (err, _) = call(&Arc::new(ro), "upload_project_zip", json!({"project_id": id, "zip_base64": b64, "name": "Zwei"})).await;
         assert!(err, "read-only");
+    }
+
+    /// The lock of a project folder: shown by get_project, refuses upload_project_zip
+    /// (the token has no user), released by release_project_lock.
+    #[tokio::test]
+    async fn project_lock_tools() {
+        use base64::Engine;
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let docs = dir.path().join("docs");
+        std::fs::create_dir_all(docs.join("projekte/Mini")).unwrap();
+        let (files, w) = crate::files::FileAccess::new(std::slice::from_ref(&docs), &[])
+            .unwrap()
+            .with_project_root(&docs.join("projekte"))
+            .with_dav_writable(&[docs.join("projekte")]);
+        assert!(w.is_empty(), "{w:?}");
+        let mut s = (*state(db.clone(), false)).clone();
+        s.files = files.clone();
+        let st = Arc::new(s);
+        let mini = std::fs::canonicalize(docs.join("projekte/Mini")).unwrap();
+        let (_, r) = call(&st, "create_project", json!({"name": "Mini"})).await;
+        let id = r["projekt"]["id"].as_i64().unwrap();
+        crate::domain::projects::update(&db, &crate::domain::Actor::new("t"), id, crate::data! {"handbuch" => mini.to_string_lossy().into_owned()}).await.unwrap();
+        let (err, r) = call(&st, "get_project", json!({"project_id": id})).await;
+        assert!(!err && r["lock"].is_null(), "{r}");
+        crate::domain::folderlocks::acquire(&db, &files, &mini, "Anna", Some(3)).await.unwrap();
+        let (err, r) = call(&st, "get_project", json!({"project_id": id})).await;
+        assert!(!err, "{r}");
+        assert_eq!((r["lock"]["user"].as_str(), r["lock"]["user_id"].as_i64()), (Some("Anna"), Some(3)), "{r}");
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zw.start_file("Mini.kicad_sch", zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"(kicad_sch)").unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(zw.finish().unwrap().into_inner());
+        let (err, r) = call(&st, "upload_project_zip", json!({"project_id": id, "zip_base64": b64, "name": "Neu", "replace_link": true})).await;
+        assert!(err && r.to_string().contains("Anna"), "{r}");
+        assert!(!docs.join("projekte/Neu").exists());
+        // read-only AI: no release
+        let mut ro = (*st).clone();
+        ro.ai_readonly = true;
+        let (err, _) = call(&Arc::new(ro), "release_project_lock", json!({"project_id": id})).await;
+        assert!(err, "read-only");
+        let (err, r) = call(&st, "release_project_lock", json!({"project_id": id})).await;
+        assert!(!err, "{r}");
+        assert_eq!(r["released"]["user"].as_str(), Some("Anna"), "{r}");
+        let (err, r) = call(&st, "release_project_lock", json!({"project_id": id})).await;
+        assert!(!err && r["released"].is_null(), "{r}");
+        let (err, r) = call(&st, "upload_project_zip", json!({"project_id": id, "zip_base64": b64, "name": "Neu", "replace_link": true})).await;
+        assert!(!err, "{r}");
     }
 
     /// Kanban card and label previews come back as PNG image content; nothing is printed.

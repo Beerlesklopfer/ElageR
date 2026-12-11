@@ -221,7 +221,7 @@ The user commands go through the running ElageR instance of the database (IPC, s
 .BR "sudo \-u elager elager user list \-\-config /var/lib/elager/ElageR.ini" );
 without a running instance they open the database themselves, like
 .BR "db install" ,
-and raise an older ElageR extension to v14 first.
+and raise an older ElageR extension to v15 first.
 The password is hashed (argon2id) by the command itself and never passed on in clear text.
 Users log in to the GUI with name and password and get a session cookie; MCP clients and scripts keep the bearer token
 .RB ( \-\-token ).
@@ -334,6 +334,10 @@ that WebDAV
 may write below; repeatable.
 Without it WebDAV is read-only.
 Folders outside the document roots or hidden ones are ignored with a warning.
+Each folder directly below is a project folder that one user can lock
+.RB ( /api/folder\-lock ,
+the KiCad plugin does so when fetching a project); while locked, writes by
+anyone else are refused with 423 Locked.
 ElageR.ini:
 .BR "[Dateien] DavSchreibbar" .
 .TP

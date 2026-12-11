@@ -225,7 +225,7 @@ Os comandos de utilizador passam pela instância do ElageR em execução da base
 .BR "sudo \-u elager elager user list \-\-config /var/lib/elager/ElageR.ini" );
 sem instância em execução abrem a base de dados eles próprios, como
 .BR "db install" ,
-e antes atualizam uma extensão do ElageR mais antiga para a v14.
+e antes atualizam uma extensão do ElageR mais antiga para a v15.
 O comando cifra a palavra-passe ele próprio (argon2id); nunca é transmitida em claro.
 Os utilizadores iniciam sessão na interface com nome e palavra-passe e recebem um cookie de sessão; os clientes MCP e os scripts mantêm o token Bearer
 .RB ( \-\-token ).
@@ -328,6 +328,10 @@ onde o WebDAV
 pode gravar; repetível.
 Sem ela o WebDAV é somente leitura.
 Pastas fora das pastas compartilhadas ou ocultas são ignoradas com um aviso.
+Cada pasta logo abaixo é uma pasta de projeto que um usuário pode bloquear
+.RB ( /api/folder\-lock ,
+o plugin do KiCad faz isso ao buscar um projeto); enquanto bloqueada,
+as gravações de qualquer outro são recusadas com 423 Locked.
 ElageR.ini:
 .BR "[Dateien] DavSchreibbar" .
 .TP

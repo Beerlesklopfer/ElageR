@@ -585,3 +585,149 @@ async fn foreign_origin_with_basic_refused() {
     assert_eq!(call(addr, "GET", "/dav/proj/a.txt", &[basic("Anna"), evil], b"").await.status, 403);
     assert_eq!(call(addr, "PUT", "/dav/proj/fremd.txt", &[basic("Anna")], b"x").await.status, 201);
 }
+
+fn lock_url(path: &str) -> String {
+    format!("/api/folder-lock?path={}", utf8_percent_encode(path, percent_encoding::NON_ALPHANUMERIC))
+}
+
+fn json(r: &Resp) -> serde_json::Value {
+    serde_json::from_slice(&r.body).unwrap_or_else(|e| panic!("{e}: {}", r.text()))
+}
+
+/// Project folder locks: taken, shown and released over `/api/folder-lock` with
+/// the DAV credentials (Basic); while held, every DAV write into the folder by
+/// anyone else answers 423 with the holder – also with the token.
+#[tokio::test]
+async fn folder_locks_over_api_and_dav() {
+    let f = fixture().await;
+    std::fs::create_dir_all(f.root.join("Netzteil/sub")).unwrap();
+    std::fs::write(f.root.join("Netzteil/a.kicad_pcb"), "alt").unwrap();
+    std::fs::create_dir_all(f.root.join("Frei")).unwrap();
+    let mut s = (*state(f.db.clone(), f.files.clone(), false)).clone();
+    s.token = Some("tok".into());
+    let st = Arc::new(s);
+    add_user(&f.db, "Root", "admin").await;
+    add_user(&f.db, "Anna", "entwickler").await;
+    add_user(&f.db, "Ben", "entwickler").await;
+    add_user(&f.db, "Lea", "lesen").await;
+    st.auth.changed();
+    let addr = serve(st).await;
+    let token = ("authorization", "Bearer tok".to_string());
+    let url = lock_url("/dav/proj/Netzteil/");
+
+    // free at first; no credentials: 401 with the Basic challenge, as JSON
+    let r = call(addr, "GET", &url, &[basic("Ben")], b"").await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!((json(&r)["locked"].as_bool(), json(&r)["path"].as_str()), (Some(false), Some("/dav/proj/Netzteil/")));
+    let r = call(addr, "POST", &url, &[], b"").await;
+    assert_eq!(r.status, 401);
+    assert!(r.headers.contains_key("www-authenticate") && json(&r)["error"].is_string(), "{}", r.text());
+    // only users with the right `projekte` take a lock; the token has no user
+    assert_eq!(call(addr, "POST", &url, &[basic("Lea")], b"").await.status, 403);
+    assert_eq!(call(addr, "POST", &url, &[token.clone()], b"").await.status, 403);
+
+    // Anna locks (a path inside the folder counts for the folder); again: the same lock
+    let r = call(addr, "POST", &lock_url("/dav/proj/Netzteil/sub"), &[basic("Anna")], b"").await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    let v = json(&r);
+    assert_eq!((v["new"].as_bool(), v["lock"]["user"].as_str(), v["lock"]["path"].as_str()), (Some(true), Some("Anna"), Some("/dav/proj/Netzteil/")));
+    let r = call(addr, "POST", &url, &[basic("Anna")], b"").await;
+    assert_eq!((r.status, json(&r)["new"].as_bool()), (200, Some(false)), "{}", r.text());
+    // Ben: 423 with the holder
+    let r = call(addr, "POST", &url, &[basic("Ben")], b"").await;
+    assert_eq!(r.status, 423, "{}", r.text());
+    assert_eq!(json(&r)["lock"]["user"].as_str(), Some("Anna"));
+    assert!(json(&r)["error"].as_str().unwrap().contains("Anna"), "{}", r.text());
+    let r = call(addr, "GET", &url, &[basic("Ben")], b"").await;
+    assert_eq!((json(&r)["locked"].as_bool(), json(&r)["mine"].as_bool(), json(&r)["may_release"].as_bool()), (Some(true), Some(false), Some(false)));
+
+    // every DAV write into the folder by Ben or the token: 423 naming Anna
+    let lockinfo = r#"<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>"#;
+    let proppatch = r#"<?xml version="1.0"?><D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><x:a xmlns:x="urn:x">1</x:a></D:prop></D:set></D:propertyupdate>"#;
+    let dest = |p: &str| ("destination", format!("http://{addr}{p}"));
+    let writes: Vec<(&str, &str, Option<(&str, String)>, &[u8])> = vec![
+        ("PUT", "/dav/proj/Netzteil/a.kicad_pcb", None, b"neu"),
+        ("PUT", "/dav/proj/Netzteil/sub/neu.txt", None, b"neu"),
+        ("MKCOL", "/dav/proj/Netzteil/neu", None, b""),
+        ("DELETE", "/dav/proj/Netzteil/a.kicad_pcb", None, b""),
+        ("DELETE", "/dav/proj/Netzteil", None, b""),
+        ("PROPPATCH", "/dav/proj/Netzteil/a.kicad_pcb", None, proppatch.as_bytes()),
+        ("LOCK", "/dav/proj/Netzteil/a.kicad_pcb", None, lockinfo.as_bytes()),
+        ("MOVE", "/dav/proj/Netzteil/a.kicad_pcb", Some(dest("/dav/proj/Frei/a.kicad_pcb")), b""),
+        ("MOVE", "/dav/proj/Netzteil", Some(dest("/dav/proj/Frei/Netzteil")), b""),
+        ("MOVE", "/dav/proj/Frei", Some(dest("/dav/proj/Netzteil/Frei")), b""),
+        ("COPY", "/dav/proj/a.txt", Some(dest("/dav/proj/Netzteil/a.txt")), b""),
+    ];
+    for who in [basic("Ben"), token.clone()] {
+        for (m, p, d, body) in &writes {
+            let mut h = vec![who.clone()];
+            h.extend(d.clone());
+            let r = call(addr, m, p, &h, body).await;
+            assert_eq!(r.status, 423, "{m} {p} by {}: {}", who.1, r.text());
+            assert!(r.text().contains("Anna"), "{}", r.text());
+        }
+    }
+    assert_eq!(std::fs::read(f.root.join("Netzteil/a.kicad_pcb")).unwrap(), b"alt");
+    assert!(!f.root.join("Netzteil/neu").exists() && !f.root.join("Netzteil/sub/neu.txt").exists() && f.root.join("Frei").is_dir());
+    // reading stays open, also copying out; other folders stay writable
+    assert_eq!(call(addr, "GET", "/dav/proj/Netzteil/a.kicad_pcb", &[basic("Ben")], b"").await.status, 200);
+    let r = call(addr, "COPY", "/dav/proj/Netzteil/a.kicad_pcb", &[basic("Ben"), dest("/dav/proj/Frei/kopie.kicad_pcb")], b"").await;
+    assert_eq!(r.status, 201, "{}", r.text());
+    assert_eq!(call(addr, "PUT", "/dav/proj/Frei/b.txt", &[basic("Ben")], b"b").await.status, 201);
+    // the holder writes
+    assert_eq!(call(addr, "PUT", "/dav/proj/Netzteil/a.kicad_pcb", &[basic("Anna")], b"anna").await.status, 204);
+
+    // release: not Ben; Anna yes; again: nothing to release
+    let r = call(addr, "DELETE", &url, &[basic("Ben")], b"").await;
+    assert_eq!(r.status, 403, "{}", r.text());
+    assert!(json(&r)["error"].as_str().unwrap().contains("Anna"));
+    let r = call(addr, "DELETE", &url, &[basic("Anna")], b"").await;
+    assert_eq!((r.status, json(&r)["released"].as_bool()), (200, Some(true)), "{}", r.text());
+    let r = call(addr, "DELETE", &url, &[basic("Anna")], b"").await;
+    assert_eq!((r.status, json(&r)["released"].as_bool()), (200, Some(false)), "{}", r.text());
+    assert_eq!(call(addr, "PUT", "/dav/proj/Netzteil/a.kicad_pcb", &[basic("Ben")], b"ben").await.status, 204);
+
+    // an administrator and the token release someone else's lock
+    assert_eq!(call(addr, "POST", &url, &[basic("Ben")], b"").await.status, 200);
+    let r = call(addr, "GET", &url, &[basic("Root")], b"").await;
+    assert_eq!(json(&r)["may_release"].as_bool(), Some(true));
+    let r = call(addr, "DELETE", &url, &[basic("Root")], b"").await;
+    assert_eq!((r.status, json(&r)["released"].as_bool()), (200, Some(true)), "{}", r.text());
+    assert_eq!(call(addr, "POST", &url, &[basic("Ben")], b"").await.status, 200);
+    let r = call(addr, "DELETE", &url, &[token.clone()], b"").await;
+    assert_eq!((r.status, json(&r)["released"].as_bool()), (200, Some(true)), "{}", r.text());
+
+    // the list for the GUI
+    assert_eq!(call(addr, "POST", &url, &[basic("Anna")], b"").await.status, 200);
+    let r = call(addr, "GET", "/api/folder-locks", &[token.clone()], b"").await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(json(&r).as_array().map(|a| a.len()), Some(1));
+
+    // paths that are no project folder
+    for (p, status) in [("/dav/proj/", 409), ("/dav/", 409), ("/dav/proj/fehlt", 404), ("/dav/proj/.git", 404), ("/api/x", 400)] {
+        let r = call(addr, "GET", &lock_url(p), &[basic("Anna")], b"").await;
+        assert_eq!(r.status, status, "{p}: {}", r.text());
+    }
+    assert_eq!(call(addr, "GET", "/api/folder-lock", &[basic("Anna")], b"").await.status, 400);
+    assert_eq!(call(addr, "PUT", &url, &[basic("Anna")], b"").await.status, 405);
+}
+
+/// The lock API with a session: a change needs the page's own Origin (CSRF).
+#[tokio::test]
+async fn folder_lock_session_needs_origin() {
+    let f = fixture().await;
+    std::fs::create_dir_all(f.root.join("Netzteil")).unwrap();
+    let st = state(f.db.clone(), f.files.clone(), false);
+    add_user(&f.db, "Root", "admin").await;
+    add_user(&f.db, "Anna", "entwickler").await;
+    let addr = serve(st).await;
+    let r = call(addr, "POST", "/api/login", &[("content-type", "application/json".into())], br#"{"name":"Anna","password":"geheim123"}"#).await;
+    let cookie = r.headers.get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let url = lock_url("/dav/proj/Netzteil");
+    assert_eq!(call(addr, "POST", &url, &[("cookie", cookie.clone())], b"").await.status, 403);
+    assert_eq!(call(addr, "POST", &url, &[("cookie", cookie.clone()), ("origin", "https://evil.example".into())], b"").await.status, 403);
+    let r = call(addr, "POST", &url, &[("cookie", cookie.clone()), ("origin", format!("http://{addr}"))], b"").await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    let r = call(addr, "GET", &url, &[("cookie", cookie)], b"").await;
+    assert_eq!((json(&r)["mine"].as_bool(), json(&r)["may_release"].as_bool()), (Some(true), Some(true)));
+}
