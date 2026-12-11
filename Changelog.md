@@ -8,6 +8,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 - **Download-Tabelle** auf elager.bernau.family: direkte Links zu Windows-Setup, Windows-.zip, .deb, .rpm, tar.gz und `SHA256SUMS` des neuesten Release. Die Version trägt der Website-Workflow aus `gh release view` ein; ohne Release bleibt der Verweis auf die Release-Liste.
 - **Installation** ergänzt um Windows (Setup, SmartScreen-Hinweis bei unsigniertem Programm, `EleLa.ini` über `[EleLa] Ini` in `%APPDATA%\ElageR\ElageR.ini`, .zip ohne Installation), das tar.gz-Archiv und das Prüfen des Downloads (`sha256sum --check`, `Get-FileHash`). Feste Anker für die Abschnitte. Die Tabelle scrollt auf schmalen Bildschirmen waagrecht, statt ihre Spalten aufzulösen. Direkte Links gibt es nur für ein Release mit `SHA256SUMS`, also mit vollständig hochgeladenen Dateien.
+- **Besucherstatistik:** Matomo (stats.forgeiec.io, Site 7) ohne Cookies, nur in der veröffentlichten Seite (`hugo.IsProduction`), Hinweis im Fuß. Abschalten: `[params.matomo]` in `site/hugo.toml` entfernen.
 - **Release-Workflow:** Versionshinweise über 120 000 Zeichen werden an einem Zeilenende gekürzt und verweisen auf den Changelog. GitHub lehnt längere Texte ab; beim Release 0.2.0 (238 KB) musste das Release deshalb von Hand angelegt werden. Fällt der Schnitt in einen Codeblock, wird er geschlossen.
 
 ## [0.2.0] – 2026-12-11

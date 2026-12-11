@@ -15,6 +15,7 @@
   <meta property="og:description" content="{{ site.Params.description }}">
   <meta property="og:url" content="{{ .Permalink }}">
   <link rel="canonical" href="{{ .Permalink }}">
+  {{- partial "matomo.html" . }}
 </head>
 <body>
   <a class="skip" href="#inhalt">Zum Inhalt</a>
