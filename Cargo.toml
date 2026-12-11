@@ -37,6 +37,8 @@ sha2 = "0.10"
 argon2 = { version = "0.5", features = ["std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 # HTTPS/WSS for the server (--tls-cert/--tls-key); ring as provider, like sqlx
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
@@ -57,6 +59,8 @@ hyper = { version = "1", default-features = false, features = ["client", "http1"
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"
 webpki-roots = "1"
+# WebDAV access to the document roots (/dav/), Apache-2.0
+dav-server = { version = "0.12", default-features = false, features = ["localfs", "proppatch"] }
 # Reading barcodes and 2D codes from camera frames (/api/scan): only the decoders needed, no image codecs
 rxing = { version = "0.9", default-features = false, features = ["decoders", "multi_barcode_readers", "encoding_rs", "qrcode", "datamatrix", "oned", "pdf417"] }
 

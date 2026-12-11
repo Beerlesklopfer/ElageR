@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – WebDAV für Projektordner (PR `feat/webdav`)
+
+- Neuer Endpunkt `/dav/`: Die freigegebenen Ordner (`--doc-root`) lassen sich per WebDAV einbinden (Linux `davs://`, Windows-Netzlaufwerk, macOS Finder), KiCad öffnet und speichert die Projekte direkt auf dem Server. Lesen und Schreiben (PROPFIND, GET/HEAD, PUT, DELETE, MKCOL, COPY, MOVE, LOCK/UNLOCK, OPTIONS), eingebaut in ElageR über die Bibliothek `dav-server` (Apache-2.0); Sperren sind vorgetäuscht.
+- Anmeldung mit ElageR-Benutzer und Kennwort (HTTP Basic) samt Fehlversuchs-Sperre der Anmeldeseite, nur über HTTPS oder vom selben Rechner; Sitzungs-Cookie und Token gelten auch. Schreiben braucht das Recht `projekte`, ein offener Server im Netz (ohne Benutzer, ohne Token) ist über WebDAV nur lesbar. Jede Änderung steht mit Benutzer im Log.
+- Jeder Pfad bleibt in seinem Ordner (Symlinks, `..`, Ziel von MOVE/COPY); versteckte Einträge wie `.git` (freigegebene Revisionen) und `.local` sowie Einstellungs- und Datenbankdateien sind unsichtbar und gesperrt. Ordner mit Git-Repository und die freigegebenen Ordner selbst lassen sich nicht löschen, verschieben oder überschreiben. PUT bis 256 MiB, atomar über eine temporäre Datei, Rechte bleiben.
+- Oberfläche: Im Projekt unter „Projektordner“ zeigt „WebDAV-Adresse für KiCad“ die Adresse für Linux, Windows und macOS zum Kopieren, mit kurzer Anleitung (EN/DE/FR/ES/PT). Neue API `GET /api/files/dav?path=` liefert die Adresse eines Ordners.
+- `nginx-elager.conf`: eigener Block `location /dav` (alle Methoden, `client_max_body_size 260m`, ohne Puffern). README: Abschnitt „Projektordner über WebDAV (KiCad)“ mit dem Rat, nur Unterordner wie `/var/lib/elager/projects` freizugeben.
+
 ### 2026-12-11 – MCP: Projekte anlegen (PR `feat/mcp-create-project`)
 
 - Neues MCP-Werkzeug `create_project`: legt ein Projekt oder Gerät an (Name Pflicht; optional Beschreibung, Projektordner mit den KiCad-Dateien, übergeordnetes Projekt, Kunde) und liefert die Projektdetails zurück. Danach füllt `import_bom` die Stückliste. Bisher ging das nur in der Oberfläche; eine KI konnte ein Projekt aus einem KiCad-Ordner nicht selbst anlegen.

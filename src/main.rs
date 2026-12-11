@@ -10,6 +10,7 @@ mod auth;
 mod buildinfo;
 mod config;
 mod daemon;
+mod dav;
 mod db;
 mod domain;
 mod files;
