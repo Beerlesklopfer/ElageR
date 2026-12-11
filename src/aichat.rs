@@ -13,8 +13,8 @@
 //!
 //! Models of a server: numbered keys in its section, `Modell<N>=<model id>` with
 //! `Modell<N>.Name` (shown name), `Modell<N>.Kann` (capabilities `text,bild,ocr`;
-//! missing or `auto` = as the server says: LM Studio `/api/v0/models`, Ollama
-//! `/api/show`, or learned from a refusal) and `Modell<N>.Rollen` (`chat`, `bild`,
+//! missing or `auto` = as the server says: LM Studio `/api/v0/models`, else
+//! `/api/v1/models` (e.g. Eliezer), Ollama `/api/show`, or learned from a refusal) and `Modell<N>.Rollen` (`chat`, `bild`,
 //! `ocr`, `suche`; one model per role and server, the first one wins). The old
 //! single key `Modell` stays readable: it is the chat model when no numbered model
 //! has the role `chat` (the settings keep it equal to the chat model, for older
@@ -279,17 +279,74 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Models asked one by one (Ollama `/api/show`) at most.
 const MAX_PROBE_MODELS: usize = 40;
 
+/// What one entry of a server's model list says: the model id, whether it reads
+/// images and whether it is an OCR model (`None` = the entry does not say).
+#[derive(Debug, PartialEq)]
+struct ListedCaps {
+    id: String,
+    vision: Option<bool>,
+    ocr: Option<bool>,
+}
+
+/// Reads a model list of LM Studio (`GET /api/v0/models`: `data`, `type` vlm/llm,
+/// `capabilities` as array) or of the newer form (`GET /api/v1/models`, e.g. the
+/// Eliezer server or LM Studio's REST v1: `data` or `models`, id in `id`, `key` or
+/// `model`, `capabilities` as object like `{"vision": true, "ocr": true}`).
+/// In an object, `vision` decides over `type`; OCR only counts where it is named
+/// (an array entry "ocr" or `ocr: true|false`); an object with `ocr: true` but
+/// without `vision` leaves vision unknown. An empty `data` falls back to `models`.
+fn parse_model_list(r: &J) -> Vec<ListedCaps> {
+    let nonempty = |k: &str| r.get(k).and_then(J::as_array).filter(|a| !a.is_empty());
+    let list = nonempty("data").or_else(|| nonempty("models")).or_else(|| r.as_array());
+    let named = |c: &[J], what: &str| c.iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case(what)));
+    let mut out = Vec::new();
+    for m in list.into_iter().flatten() {
+        let Some(id) = ["id", "key", "model"].iter().find_map(|k| m.get(*k).and_then(J::as_str)).map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let caps = m.get("capabilities");
+        let (caps_vision, said_vision, ocr) = match caps {
+            Some(J::Array(c)) => (named(c, "vision"), None, named(c, "ocr").then_some(true)),
+            Some(J::Object(o)) => (false, o.get("vision").and_then(J::as_bool), o.get("ocr").and_then(J::as_bool)),
+            _ => (false, None, None),
+        };
+        // an object naming OCR but not vision says nothing about images: unknown, not "no"
+        let ocr_only = matches!(caps, Some(J::Object(_))) && said_vision.is_none() && ocr == Some(true);
+        let vision = said_vision.or(match m.get("type").and_then(J::as_str) {
+            _ if ocr_only => None,
+            Some("vlm") => Some(true),
+            Some("llm") => Some(caps_vision),
+            _ if caps_vision => Some(true),
+            _ => None,
+        });
+        out.push(ListedCaps { id: id.to_string(), vision, ocr });
+    }
+    out
+}
+
+/// What the server says about its models: reads images (`vision`) and OCR model (`ocr`).
+#[derive(Debug, Default)]
+pub struct Probed {
+    pub vision: BTreeMap<String, bool>,
+    pub ocr: BTreeMap<String, bool>,
+}
+
 /// Which models of the server at `base` (`…/v1`) read images, as far as the server
 /// says: LM Studio's `GET /api/v0/models` (`type` vlm/llm, `capabilities`), else
+/// `GET /api/v1/models` (capabilities as object, e.g. the Eliezer server), else
 /// Ollama's `POST /api/show` per model of `models` (`capabilities` with "vision").
 /// A plain OpenAI server says nothing: empty map. Errors are ignored. The results
 /// are remembered for this session.
+#[cfg(test)]
 pub async fn probe_vision(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, models: &[String]) -> BTreeMap<String, bool> {
+    probe(base, key, ca, models).await.0.vision
+}
+
+/// `probe_vision` with the OCR capability too.
+pub async fn probe_caps(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, models: &[String]) -> Probed {
     probe(base, key, ca, models).await.0
 }
 
-/// `probe_vision`, and whether the server answered at all (any HTTP status).
-async fn probe(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, models: &[String]) -> (BTreeMap<String, bool>, bool) {
+/// `probe_caps`, and whether the server answered at all (any HTTP status).
+async fn probe(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, models: &[String]) -> (Probed, bool) {
     let answered_by = |r: &Result<J>| match r {
         Ok(_) => true,
         Err(e) => e.chain().any(|c| c.downcast_ref::<crate::httpc::HttpStatus>().is_some()),
@@ -303,22 +360,28 @@ async fn probe(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, mode
     let headers: Vec<(&str, String)> = key.iter().map(|k| ("authorization", format!("Bearer {k}"))).collect();
     let opts = crate::httpc::Opts { timeout: PROBE_TIMEOUT, ca };
     let mut out = BTreeMap::new();
-    // LM Studio
-    let lm = crate::httpc::get_json(&format!("{root}/api/v0/models"), &headers, opts).await;
-    answered |= answered_by(&lm);
-    if let Ok(r) = lm {
-        for m in r.get("data").and_then(J::as_array).into_iter().flatten() {
-            let Some(id) = m.get("id").and_then(J::as_str) else { continue };
-            let caps_vision = m.get("capabilities").and_then(J::as_array).is_some_and(|c| c.iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case("vision"))));
-            let can = match m.get("type").and_then(J::as_str) {
-                Some("vlm") => Some(true),
-                Some("llm") => Some(caps_vision),
-                _ if caps_vision => Some(true),
-                _ => None,
-            };
-            if let Some(can) = can {
-                out.insert(id.to_string(), can);
+    let mut ocr = BTreeMap::new();
+    // LM Studio (v0), else the newer list (v1: Eliezer, LM Studio REST v1)
+    for path in ["api/v0/models", "api/v1/models"] {
+        let r = crate::httpc::get_json(&format!("{root}/{path}"), &headers, opts).await;
+        // no HTTP answer at all (timeout, refused): the other questions would only
+        // wait as long again, so a silent server costs one timeout, not three
+        if !answered_by(&r) {
+            return (Probed { vision: out, ocr }, answered);
+        }
+        answered = true;
+        if let Ok(r) = r {
+            for m in parse_model_list(&r) {
+                if let Some(can) = m.vision {
+                    out.insert(m.id.clone(), can);
+                }
+                if let Some(o) = m.ocr {
+                    ocr.insert(m.id, o);
+                }
             }
+        }
+        if !out.is_empty() || !ocr.is_empty() {
+            break;
         }
     }
     // Ollama: one question per model; a model it does not know (404 naming the model)
@@ -344,7 +407,7 @@ async fn probe(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, mode
     for (m, can) in &out {
         remember_vision(base, m, *can);
     }
-    (out, answered)
+    (Probed { vision: out, ocr }, answered)
 }
 
 /// Endpoints like `endpoints`, after asking servers not asked yet in this session
@@ -408,6 +471,8 @@ pub struct TestResult {
     pub models: Vec<String>,
     /// Which of them read images (true) or only text (false), as far as known.
     pub vision: BTreeMap<String, bool>,
+    /// Which of them the server calls OCR models (only where it says so).
+    pub ocr: BTreeMap<String, bool>,
 }
 
 /// Time a connection test may take.
@@ -459,11 +524,11 @@ pub async fn test_endpoint(ini: &ElagerIni, name: &str) -> TestResult {
     let name = name.trim();
     let eps = endpoints(ini);
     let Some(ep) = eps.iter().find(|e| e.name.eq_ignore_ascii_case(name)) else {
-        return TestResult { ok: false, message: format!("KI-Server „{name}“ ist nicht eingerichtet (erst speichern)"), models: vec![], vision: BTreeMap::new() };
+        return TestResult { ok: false, message: format!("KI-Server „{name}“ ist nicht eingerichtet (erst speichern)"), models: vec![], vision: BTreeMap::new(), ocr: BTreeMap::new() };
     };
     let models = match fetch_models(&ep.url, ep.key.as_deref(), ep.ca.as_deref()).await {
         Ok(m) => m,
-        Err(e) => return TestResult { ok: false, message: masked(format!("Keine Verbindung zu „{}“: {e:#}", ep.name), ep.key.as_deref()), models: vec![], vision: BTreeMap::new() },
+        Err(e) => return TestResult { ok: false, message: masked(format!("Keine Verbindung zu „{}“: {e:#}", ep.name), ep.key.as_deref()), models: vec![], vision: BTreeMap::new(), ocr: BTreeMap::new() },
     };
     let offered = models.is_empty() || models.iter().any(|m| m.eq_ignore_ascii_case(&ep.model));
     let message = if ep.model.is_empty() {
@@ -473,7 +538,7 @@ pub async fn test_endpoint(ini: &ElagerIni, name: &str) -> TestResult {
     } else {
         format!("Verbunden, {} Modelle, aber Modell „{}“ ist nicht dabei", models.len(), ep.model)
     };
-    let mut vision = probe_vision(&ep.url, ep.key.as_deref(), ep.ca.as_deref(), &models).await;
+    let Probed { mut vision, ocr } = probe_caps(&ep.url, ep.key.as_deref(), ep.ca.as_deref(), &models).await;
     // the session's knowledge (an image test, a refusal) fills the gaps
     for m in &models {
         if let (false, Some(v)) = (vision.contains_key(m), known_vision(&ep.url, m)) {
@@ -485,7 +550,7 @@ pub async fn test_endpoint(ini: &ElagerIni, name: &str) -> TestResult {
         Some(true) if !ep.model.is_empty() => format!("{message}; es kann Bilder lesen"),
         _ => message,
     };
-    TestResult { ok: !ep.model.is_empty() && offered, message, models, vision }
+    TestResult { ok: !ep.model.is_empty() && offered, message, models, vision, ocr }
 }
 
 /// The model list for the settings form. With `url`, that address is asked; the
@@ -495,13 +560,13 @@ pub async fn test_endpoint(ini: &ElagerIni, name: &str) -> TestResult {
 pub async fn list_models(ini: &ElagerIni, req: &ModelsReq) -> TestResult {
     let mut key = None;
     match list_models_inner(ini, req, &mut key).await {
-        Ok((models, vision)) => TestResult { ok: true, message: format!("{} Modelle gefunden", models.len()), models, vision },
-        Err(e) => TestResult { ok: false, message: masked(format!("{e:#}"), key.as_deref()), models: vec![], vision: BTreeMap::new() },
+        Ok((models, Probed { vision, ocr })) => TestResult { ok: true, message: format!("{} Modelle gefunden", models.len()), models, vision, ocr },
+        Err(e) => TestResult { ok: false, message: masked(format!("{e:#}"), key.as_deref()), models: vec![], vision: BTreeMap::new(), ocr: BTreeMap::new() },
     }
 }
 
 /// `used_key`: the key sent, so the caller can mask it in an error text.
-async fn list_models_inner(ini: &ElagerIni, req: &ModelsReq, used_key: &mut Option<String>) -> Result<(Vec<String>, BTreeMap<String, bool>)> {
+async fn list_models_inner(ini: &ElagerIni, req: &ModelsReq, used_key: &mut Option<String>) -> Result<(Vec<String>, Probed)> {
     let nonempty = |o: &Option<String>| o.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let eps = endpoints(ini);
     let stored = nonempty(&req.name).and_then(|n| eps.into_iter().find(|e| e.name.eq_ignore_ascii_case(&n)));
@@ -523,13 +588,13 @@ async fn list_models_inner(ini: &ElagerIni, req: &ModelsReq, used_key: &mut Opti
     };
     used_key.clone_from(&key);
     let models = fetch_models(&url, key.as_deref(), ca.as_deref()).await.map_err(|e| anyhow!("Modelle nicht abrufbar: {e:#}"))?;
-    let mut vision = probe_vision(&url, key.as_deref(), ca.as_deref(), &models).await;
+    let mut caps = probe_caps(&url, key.as_deref(), ca.as_deref(), &models).await;
     for m in &models {
-        if let (false, Some(v)) = (vision.contains_key(m), known_vision(&url, m)) {
-            vision.insert(m.clone(), v);
+        if let (false, Some(v)) = (caps.vision.contains_key(m), known_vision(&url, m)) {
+            caps.vision.insert(m.clone(), v);
         }
     }
-    Ok((models, vision))
+    Ok((models, caps))
 }
 
 /// A tiny picture (8 × 8, grey) for the image test.
@@ -553,11 +618,11 @@ pub async fn vision_test(ini: &ElagerIni, name: &str, model: Option<&str>) -> Te
     let name = name.trim();
     let eps = endpoints(ini);
     let Some(ep) = eps.iter().find(|e| e.name.eq_ignore_ascii_case(name)) else {
-        return TestResult { ok: false, message: format!("KI-Server „{name}“ ist nicht eingerichtet (erst speichern)"), models: vec![], vision: BTreeMap::new() };
+        return TestResult { ok: false, message: format!("KI-Server „{name}“ ist nicht eingerichtet (erst speichern)"), models: vec![], vision: BTreeMap::new(), ocr: BTreeMap::new() };
     };
     let model = model.map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&ep.model).to_string();
     if model.is_empty() {
-        return TestResult { ok: false, message: "Kein Modell eingestellt".into(), models: vec![], vision: BTreeMap::new() };
+        return TestResult { ok: false, message: "Kein Modell eingestellt".into(), models: vec![], vision: BTreeMap::new(), ocr: BTreeMap::new() };
     }
     let headers: Vec<(&str, String)> = ep.key.iter().map(|k| ("authorization", format!("Bearer {k}"))).collect();
     let body = json!({"model": model, "temperature": 0, "max_tokens": 8, "messages": [{"role": "user", "content": [
@@ -570,14 +635,14 @@ pub async fn vision_test(ini: &ElagerIni, name: &str, model: Option<&str>) -> Te
         Ok(_) => {
             remember_vision(&ep.url, &model, true);
             vision.insert(model.clone(), true);
-            TestResult { ok: true, message: format!("Modell „{model}“ kann Bilder lesen"), models: vec![], vision }
+            TestResult { ok: true, message: format!("Modell „{model}“ kann Bilder lesen"), models: vec![], vision, ocr: BTreeMap::new() }
         }
         Err(e) if is_image_refusal(&e) => {
             remember_vision(&ep.url, &model, false);
             vision.insert(model.clone(), false);
-            TestResult { ok: false, message: masked(format!("Modell „{model}“ kann keine Bilder lesen ({e:#})"), ep.key.as_deref()), models: vec![], vision }
+            TestResult { ok: false, message: masked(format!("Modell „{model}“ kann keine Bilder lesen ({e:#})"), ep.key.as_deref()), models: vec![], vision, ocr: BTreeMap::new() }
         }
-        Err(e) => TestResult { ok: false, message: masked(format!("Bildeingabe nicht prüfbar: {e:#}"), ep.key.as_deref()), models: vec![], vision },
+        Err(e) => TestResult { ok: false, message: masked(format!("Bildeingabe nicht prüfbar: {e:#}"), ep.key.as_deref()), models: vec![], vision, ocr: BTreeMap::new() },
     }
 }
 
@@ -1282,6 +1347,8 @@ mod tests {
         Plain,
         LmStudio,
         Ollama,
+        /// `/api/v0/models` 404, `/api/v1/models` with capabilities as object
+        Eliezer,
     }
 
     /// A stand-in OpenAI server on 127.0.0.1: `text-*` models refuse pictures with
@@ -1318,6 +1385,17 @@ mod tests {
             .route("/api/v0/models", get(move || async move {
                 match kind {
                     Kind::LmStudio => (StatusCode::OK, Json(json!({"object": "list", "data": [{"id": "text-chat", "type": "llm"}, {"id": "vl", "type": "vlm"}, {"id": "emb", "type": "embeddings"}, {"id": "tools-vl", "type": "llm", "capabilities": ["tool_use", "vision"]}]}))),
+                    _ => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))),
+                }
+            }))
+            .route("/api/v1/models", get(move || async move {
+                match kind {
+                    Kind::Eliezer => (StatusCode::OK, Json(json!({"data": [
+                        {"id": "text-chat", "type": "llm", "capabilities": {"vision": false}},
+                        {"id": "vl", "type": "llm", "capabilities": {"vision": true}},
+                        {"id": "allenai/olmocr-2-7b", "type": "llm", "capabilities": {"vision": true, "ocr": true}},
+                        {"id": "emb", "type": "embeddings"},
+                    ]}))),
                     _ => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))),
                 }
             }))
@@ -1490,6 +1568,83 @@ mod tests {
         assert_eq!(known_vision(&url, "text-other"), Some(false));
         let t = vision_test(&i, "P", Some("vl2")).await;
         assert!(t.ok && t.vision.get("vl2") == Some(&true), "{}", t.message);
+    }
+
+    #[test]
+    fn model_lists_of_lm_studio_and_eliezer_are_read() {
+        let l = |id: &str, vision: Option<bool>, ocr: Option<bool>| ListedCaps { id: id.into(), vision, ocr };
+        // LM Studio v0: type vlm/llm, capabilities as array
+        let v0 = json!({"object": "list", "data": [
+            {"id": "a", "type": "vlm"},
+            {"id": "b", "type": "llm"},
+            {"id": "c", "type": "llm", "capabilities": ["tool_use", "vision"]},
+            {"id": "d", "type": "embeddings"},
+            {"id": "e", "type": "llm", "capabilities": ["vision", "OCR"]},
+            {"type": "llm"},
+        ]});
+        assert_eq!(parse_model_list(&v0), vec![l("a", Some(true), None), l("b", Some(false), None), l("c", Some(true), None), l("d", None, None), l("e", Some(true), Some(true))]);
+        // Eliezer v1: no "vlm", capabilities as object; vision decides over type
+        let v1 = json!({"data": [
+            {"id": "allenai/olmocr-2-7b", "type": "llm", "capabilities": {"vision": true, "ocr": true}},
+            {"id": "qwen3", "type": "llm", "capabilities": {"vision": false, "ocr": false}},
+            {"id": "odd", "type": "vlm", "capabilities": {"vision": false}},
+            {"id": "plain", "type": "llm", "capabilities": {}},
+        ]});
+        assert_eq!(parse_model_list(&v1), vec![l("allenai/olmocr-2-7b", Some(true), Some(true)), l("qwen3", Some(false), Some(false)), l("odd", Some(false), None), l("plain", Some(false), None)]);
+        // LM Studio REST v1: list in "models", id in "key"; "model" as last resort
+        let v1b = json!({"models": [{"type": "llm", "key": "gemma-3", "capabilities": {"vision": true, "trained_for_tool_use": true}}, {"model": "m", "capabilities": {"ocr": true}}]});
+        assert_eq!(parse_model_list(&v1b), vec![l("gemma-3", Some(true), None), l("m", None, Some(true))]);
+        // OCR named without vision: images unknown, also with type llm
+        let ocr_only = json!({"data": [{"id": "o", "type": "llm", "capabilities": {"ocr": true}}, {"id": "p", "type": "llm", "capabilities": {"ocr": false}}]});
+        assert_eq!(parse_model_list(&ocr_only), vec![l("o", None, Some(true)), l("p", Some(false), Some(false))]);
+        // an empty "data" falls back to "models"
+        let both = json!({"data": [], "models": [{"key": "k", "capabilities": {"vision": true}}]});
+        assert_eq!(parse_model_list(&both), vec![l("k", Some(true), None)]);
+        // nothing usable
+        assert!(parse_model_list(&json!({"error": "not found"})).is_empty());
+        assert!(parse_model_list(&json!({"data": "x"})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_silent_server_costs_one_timeout_only() {
+        // accepts connections (backlog) but never answers
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}/v1", l.local_addr().unwrap().port());
+        let t0 = Instant::now();
+        let (p, answered) = probe(&url, None, None, &["a".to_string(), "b".to_string()]).await;
+        let took = t0.elapsed();
+        drop(l);
+        assert!(p.vision.is_empty() && p.ocr.is_empty() && !answered);
+        assert!(took < PROBE_TIMEOUT * 2, "v1 and Ollama must not be asked after a timeout: {took:?}");
+    }
+
+    #[tokio::test]
+    async fn eliezer_answers_on_api_v1_with_vision_and_ocr() {
+        let all = ["text-chat".to_string(), "vl".to_string(), "emb".to_string()];
+        let (url, _) = ai_server(Kind::Eliezer).await;
+        let p = probe_caps(&url, None, None, &all).await;
+        assert_eq!(p.vision, BTreeMap::from([("text-chat".into(), false), ("vl".into(), true), ("allenai/olmocr-2-7b".into(), true)]));
+        assert_eq!(p.ocr, BTreeMap::from([("allenai/olmocr-2-7b".into(), true)]));
+        assert_eq!(known_vision(&url, "VL"), Some(true));
+        // LM Studio v0 still wins and v1 is not needed; Ollama and plain OpenAI say no OCR
+        let (url, _) = ai_server(Kind::LmStudio).await;
+        assert!(probe_caps(&url, None, None, &all).await.ocr.is_empty());
+        let (url, _) = ai_server(Kind::Ollama).await;
+        let p = probe_caps(&url, None, None, &all).await;
+        assert_eq!(p.vision.get("vl"), Some(&true));
+        assert!(p.ocr.is_empty());
+        // the model list of the settings carries both
+        let (url, _) = ai_server(Kind::Eliezer).await;
+        let i = ini(&format!("[KI E]\nUrl={url}\nModell=text-chat\n"));
+        let r = list_models(&i, &ModelsReq { name: Some("E".into()), ..Default::default() }).await;
+        assert!(r.ok, "{}", r.message);
+        assert_eq!(r.vision.get("vl"), Some(&true));
+        assert_eq!(r.ocr.get("allenai/olmocr-2-7b"), Some(&true));
+        let j = serde_json::to_value(&r).unwrap();
+        assert_eq!(j["ocr"]["allenai/olmocr-2-7b"], true);
+        let t = test_endpoint(&i, "E").await;
+        assert!(t.ok && t.message.contains("kann keine Bilder lesen"), "{}", t.message);
+        assert_eq!(t.ocr.get("allenai/olmocr-2-7b"), Some(&true));
     }
 
     #[tokio::test]

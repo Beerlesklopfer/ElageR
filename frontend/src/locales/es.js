@@ -793,7 +793,7 @@ export default {
   'aiset.model_name_ph': "opcional",
   'aiset.caps': "Capacidades",
   'aiset.caps_auto': "auto",
-  'aiset.caps_auto_hint': "Automático: según informa el servidor (LM Studio, Ollama) o el test de imagen. Desactivado: fijar a mano.",
+  'aiset.caps_auto_hint': "Automático: según informa el servidor (LM Studio, Ollama, /api/v1/models) o el test de imagen. Desactivado: fijar a mano.",
   'aiset.cap_text': "Texto",
   'aiset.cap_bild': "Imagen",
   'aiset.cap_ocr': "OCR",
