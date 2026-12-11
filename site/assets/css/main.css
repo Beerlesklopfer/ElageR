@@ -205,3 +205,25 @@ strong { color: inherit; }
   .lb-knoepfe { display: flex; margin: 0.3rem 0 0; }
   .vorschau { display: block; float: none; width: auto; max-width: none; margin: 0 0 1rem; }
 }
+
+/* --- consent banner for the visitor statistics ------------------------- */
+
+.statistik {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.4rem 1rem;
+  background: var(--box); color: var(--ink);
+  border-top: 2px solid var(--red);
+  padding: 0.45rem 1rem; font-size: 0.9rem;
+  box-shadow: 0 -1px 6px rgba(0, 0, 0, 0.15);
+}
+.statistik[hidden] { display: none; }
+.statistik p { margin: 0; max-width: 46rem; }
+.statistik-knoepfe { display: flex; gap: 0.5rem; }
+.statistik-knoepfe button {
+  font: bold 0.9rem var(--sans); padding: 0.25rem 1rem; cursor: pointer;
+  background: var(--paper); color: var(--ink); border: 1px solid var(--ink);
+}
+.statistik-knoepfe button:hover { border-color: var(--red); color: var(--red-dark); }
+[data-statistik-einstellung][hidden] { display: none; }
+/* keep the footer reachable while the bar is shown */
+body:has(.statistik:not([hidden])) { padding-bottom: 7rem; }

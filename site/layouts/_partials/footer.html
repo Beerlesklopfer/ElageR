@@ -15,7 +15,8 @@
     <li><a href="{{ "impressum/#datenschutz" | relURL }}">Datenschutz</a></li>
   </ul>
   {{- with site.Params.matomo }}
-  <p class="leise">Besucherstatistik mit Matomo (<a href="{{ .url }}">{{ (urls.Parse .url).Host }}</a>), ohne Cookies, auf einem eigenen Server in der EU, siehe <a href="{{ "impressum/#datenschutz" | relURL }}">Datenschutz</a>.</p>
+  <p class="leise">Besucherstatistik mit Matomo ({{ (urls.Parse .url).Host }}) nur mit Ihrer Einwilligung, auf einem eigenen Server in der EU, siehe <a href="{{ "impressum/#matomo" | relURL }}">Datenschutz</a>.
+    <a href="{{ "impressum/#matomo" | relURL }}" data-statistik-einstellung hidden>Statistik-Einstellung ändern</a></p>
   {{- end }}
   <p class="leise">© 2026 ElageR contributors</p>
 </footer>

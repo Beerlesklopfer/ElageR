@@ -27,7 +27,7 @@ Texte und Gestaltung dieser Seite © 2026 ElageR contributors. Seite und Program
 
 ## Datenschutz {#datenschutz}
 
-**Kurz gesagt:** Diese Webseite setzt keine Cookies, hat kein Formular und kein Benutzerkonto und lädt Schriften und Bilder nur von sich selbst. Einziges fremdes Skript ist die Besucherstatistik (Matomo, siehe unten), die ohne Cookies zählt. Die Seite wird nur über HTTPS ausgeliefert.
+**Kurz gesagt:** Ohne Ihre Zustimmung setzt diese Webseite keine Cookies. Sie hat kein Formular und kein Benutzerkonto und lädt Schriften und Bilder nur von sich selbst. Einziges fremdes Skript ist die Besucherstatistik (Matomo, siehe unten); sie lädt und setzt Cookies nur, wenn Sie zustimmen. Die Seite wird nur über HTTPS ausgeliefert.
 
 ### Verantwortlicher {#verantwortlicher}
 
@@ -39,13 +39,17 @@ Die Seite und die Paketquellen (`/apt`, `/rpm`) werden über GitHub Pages ausgel
 
 ### Besucherstatistik (Matomo) {#matomo}
 
-Um zu sehen, wie oft die Seite und die Downloads aufgerufen werden, zählt ein eigener Matomo-Server unter stats.forgeiec.io die Besuche. Der Server steht bei der Hetzner Online GmbH (Industriestr. 25, 91710 Gunzenhausen) in einem Rechenzentrum in der EU; Hetzner verarbeitet die Daten dabei nur in unserem Auftrag (Art. 28 DSGVO). Ihr Browser lädt dazu ein Skript von stats.forgeiec.io und übermittelt dabei Ihre IP-Adresse; Matomo kürzt sie vor dem Speichern um die letzten zwei Bytes (aus 192.168.1.23 wird 192.168.0.0), sodass sie keiner Person mehr zugeordnet werden kann. Das Protokoll des Webservers auf stats.forgeiec.io enthält die vollständige IP-Adresse; es dient nur der Sicherheit des Servers und wird nach 14 Tagen gelöscht. Gespeichert werden die aufgerufene Seite, angeklickte Links (auch zu den Downloads), Datum und Uhrzeit, Browser, Betriebssystem, Sprache und die gekürzte IP-Adresse. Matomo setzt keine Cookies, speichert nichts auf Ihrem Gerät und liest keine weiteren Merkmale Ihres Geräts aus; ausgewertet wird nur, was Ihr Browser beim Abruf ohnehin mitsendet. Ein Besuch lässt sich nur innerhalb eines Tages wiedererkennen. Außer an Hetzner als Auftragsverarbeiter werden die Daten nicht weitergegeben und nicht in Länder außerhalb der EU übermittelt. Rechtsgrundlage ist Art. 6 Abs. 1 lit. f DSGVO (Interesse an einer Reichweitenmessung ohne Personenbezug). Wir halten die Zählung ohne Einwilligung für zulässig (§ 25 Abs. 2 Nr. 2 TDDDG); diese Einschätzung ist nicht unumstritten.
+Mit Ihrer Einwilligung zählt ein eigener Matomo-Server unter stats.forgeiec.io, wie oft die Seite und die Downloads aufgerufen werden. Beim ersten Besuch fragt ein Hinweis danach. Solange Sie nicht zustimmen, lädt die Seite nichts von stats.forgeiec.io und setzt keine Cookies. Ihre Wahl speichert die Seite im lokalen Speicher Ihres Browsers (`elager-statistik`), damit sie nicht bei jedem Aufruf erneut fragt.
 
-Widersprechen können Sie, indem Sie in Ihrem Browser „Do Not Track“ einschalten – dann zählt die Seite Sie nicht – oder Skripte von stats.forgeiec.io sperren, zum Beispiel mit einem Werbeblocker.
+Nach der Zustimmung lädt Ihr Browser ein Skript von stats.forgeiec.io und übermittelt dabei Ihre IP-Adresse. Matomo setzt die Cookies `_pk_id` (Wiedererkennung, 13 Monate) und `_pk_ses` (laufender Besuch, 30 Minuten) und erfasst die aufgerufenen Seiten, angeklickte Links (auch zu den Downloads), Datum und Uhrzeit, Herkunftsseite, Browser, Betriebssystem, Sprache, Bildschirmauflösung und die gekürzte IP-Adresse. Die IP-Adresse kürzt Matomo vor dem Speichern um die letzten zwei Bytes (aus 192.168.1.23 wird 192.168.0.0), sodass sie keiner Person mehr zugeordnet werden kann. Das Protokoll des Webservers auf stats.forgeiec.io enthält die vollständige IP-Adresse; es dient nur der Sicherheit des Servers und wird nach 14 Tagen gelöscht.
+
+Der Server steht bei der Hetzner Online GmbH (Industriestr. 25, 91710 Gunzenhausen) in einem Rechenzentrum in der EU; Hetzner verarbeitet die Daten dabei nur in unserem Auftrag (Art. 28 DSGVO). Außer an Hetzner als Auftragsverarbeiter werden die Daten nicht weitergegeben und nicht in Länder außerhalb der EU übermittelt.
+
+Rechtsgrundlage ist Ihre Einwilligung (Art. 6 Abs. 1 lit. a DSGVO, § 25 Abs. 1 TDDDG). Sie können sie jederzeit mit Wirkung für die Zukunft widerrufen: unten auf jeder Seite über „Statistik-Einstellung ändern“ und dann „Ablehnen“. Die Matomo-Cookies werden dabei gelöscht.
 
 ### Downloads {#downloads}
 
-Die Programmdateien liegen in den Releases auf github.com. Beim Herunterladen verarbeitet GitHub Ihre Zugriffsdaten wie oben beschrieben; den Klick auf den Link zählt Matomo.
+Die Programmdateien liegen in den Releases auf github.com. Beim Herunterladen verarbeitet GitHub Ihre Zugriffsdaten wie oben beschrieben; haben Sie der Statistik zugestimmt, zählt Matomo den Klick auf den Link.
 
 ### Kontaktaufnahme {#kontakt}
 

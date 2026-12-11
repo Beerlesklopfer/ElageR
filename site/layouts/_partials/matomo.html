@@ -1,25 +1,24 @@
 {{- /* SPDX-FileCopyrightText: 2026 ElageR contributors */ -}}
 {{- /* SPDX-License-Identifier: AGPL-3.0-only */ -}}
-{{- /* Visitor statistics (Matomo on stats.forgeiec.io), only in the published
-       site, not in "hugo server". Without cookies: no consent banner needed,
-       visits are counted per day only. No device features are read
-       (no screen size, plugins, client hints), "Do Not Track" is honoured. */ -}}
+{{- /* Visitor statistics (Matomo on stats.forgeiec.io) with consent banner,
+       only in the published site, not in "hugo server". Matomo (with its
+       cookies) loads only after "Zustimmen", see assets/js/statistik.js. */ -}}
 {{- with site.Params.matomo }}
+{{- $m := . }}
 {{- if hugo.IsProduction }}
-<script>
-  var _paq = window._paq = window._paq || [];
-  _paq.push(['disableCookies']);
-  _paq.push(['disableBrowserFeatureDetection']);
-  _paq.push(['setDoNotTrack', true]);
-  _paq.push(['trackPageView']);
-  _paq.push(['enableLinkTracking']);
-  (function() {
-    var u = {{ .url }};
-    _paq.push(['setTrackerUrl', u + 'matomo.php']);
-    _paq.push(['setSiteId', {{ .site_id }}]);
-    var d = document, g = d.createElement('script'), s = d.getElementsByTagName('script')[0];
-    g.async = true; g.src = u + 'matomo.js'; s.parentNode.insertBefore(g, s);
-  })();
-</script>
+<div class="statistik" id="statistik" role="region" aria-label="Cookies für die Besucherstatistik" hidden>
+  <p id="statistik-text">
+    <strong>Cookies?</strong> Nur wenn Sie zustimmen: Matomo zählt dann mit zwei Cookies Besuche und Downloads,
+    auf unserem eigenen Server in der EU, mit gekürzter IP-Adresse.
+    <a href="{{ "impressum/#matomo" | relURL }}">Mehr dazu</a>
+  </p>
+  <p class="statistik-knoepfe">
+    <button type="button" data-wahl="ja">Zustimmen</button>
+    <button type="button" data-wahl="nein">Ablehnen</button>
+  </p>
+</div>
+{{- with resources.Get "js/statistik.js" | minify | fingerprint }}
+<script src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}" data-url="{{ $m.url }}" data-site="{{ $m.site_id }}"></script>
+{{- end }}
 {{- end }}
 {{- end }}
