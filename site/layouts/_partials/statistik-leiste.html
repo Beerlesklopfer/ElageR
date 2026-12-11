@@ -1,0 +1,17 @@
+{{- /* SPDX-FileCopyrightText: 2026 ElageR contributors */ -}}
+{{- /* SPDX-License-Identifier: AGPL-3.0-only */ -}}
+{{- /* Consent bar for the visitor statistics, early in the DOM (keyboard and
+       screen readers reach it first), shown at the bottom by CSS. */ -}}
+{{- if and site.Params.matomo hugo.IsProduction }}
+<div class="statistik" id="statistik" role="region" tabindex="-1" aria-label="Cookies für die Besucherstatistik" hidden>
+  <p id="statistik-text">
+    <strong>Cookies?</strong> Nur wenn Sie zustimmen: Matomo zählt dann mit Cookies Besuche und Downloads,
+    auf unserem eigenen Server in der EU, mit gekürzter IP-Adresse.
+    <a href="{{ "impressum/#matomo" | relURL }}">Mehr dazu</a>
+  </p>
+  <p class="statistik-knoepfe">
+    <button type="button" data-wahl="ja">Zustimmen</button>
+    <button type="button" data-wahl="nein">Ablehnen</button>
+  </p>
+</div>
+{{- end }}

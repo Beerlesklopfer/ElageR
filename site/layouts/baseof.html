@@ -15,14 +15,18 @@
   <meta property="og:description" content="{{ site.Params.description }}">
   <meta property="og:url" content="{{ .Permalink }}">
   <link rel="canonical" href="{{ .Permalink }}">
-  {{- partial "matomo.html" . }}
 </head>
 <body>
   <a class="skip" href="#inhalt">Zum Inhalt</a>
+  {{- partial "statistik-leiste.html" . }}
   <div class="blatt">
     {{ partial "header.html" . }}
     {{ block "main" . }}{{ end }}
     {{ partial "footer.html" . }}
   </div>
+  {{- partial "matomo.html" . }}
+  {{- with resources.Get "js/kopieren.js" | minify | fingerprint }}
+  <script src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}" defer></script>
+  {{- end }}
 </body>
 </html>

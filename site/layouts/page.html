@@ -1,0 +1,12 @@
+{{- /* SPDX-FileCopyrightText: 2026 ElageR contributors */ -}}
+{{- /* SPDX-License-Identifier: AGPL-3.0-only */ -}}
+{{ define "main" }}
+<main id="inhalt">
+  <section class="abschnitt" aria-labelledby="seiten-titel">
+    <h1 id="seiten-titel">{{ .Title }}</h1>
+    <div class="text">
+      {{ .Content }}
+    </div>
+  </section>
+</main>
+{{ end }}
