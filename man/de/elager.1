@@ -321,6 +321,17 @@ die Clients brauchen keinen Zugriff auf die Freigabe; der Ordner gilt als
 ElageR.ini:
 .BR "[Dateien] Handbuch" .
 .TP
+.BI \-\-project\-root " ordner"
+Projektordner-Ablage: „Projektordner hochladen (ZIP)“ entpackt einen
+KiCad-Projektordner hierhin in einen neuen Ordner und trägt ihn als
+Projektordner ein.
+Muss in einem
+.B \-\-doc\-root
+liegen und darf nicht versteckt sein, sonst bleibt das Hochladen
+ausgeschaltet (Warnung im Log).
+ElageR.ini:
+.BR "[Dateien] ProjektRoot" .
+.TP
 .BI \-\-dav\-writable " ordner"
 Ordner innerhalb eines
 .BR \-\-doc\-root ,

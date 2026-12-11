@@ -66,6 +66,24 @@ export const api = {
     }
     return data;
   },
+  // POST of a multipart form (FormData) with upload progress: onProgress(0..1)
+  uploadForm: (p, form, onProgress = null) => new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api${p}`);
+    for (const [k, v] of Object.entries(authHeaders())) xhr.setRequestHeader(k, v);
+    if (onProgress) xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    xhr.onerror = () => reject(new Error(`HTTP ${xhr.status || 0}`));
+    xhr.onload = () => {
+      let data = null;
+      try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { data = xhr.responseText; }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
+      needsLogin({ status: xhr.status }, data);
+      const err = new Error((data && data.error) || `HTTP ${xhr.status}`);
+      err.status = xhr.status;
+      reject(err);
+    };
+    xhr.send(form);
+  }),
   // GET for binary or plain-text answers: the Response itself (headers included)
   raw: async (p) => {
     const res = await fetch(`/api${p}`, { headers: authHeaders() });
