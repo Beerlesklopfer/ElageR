@@ -211,7 +211,7 @@ async fn create_once(db: &Db, actor: &Actor, n: &NewOrder) -> Result<Option<Orde
         let p = format!("lief{}_", i + 1);
         let vpe = o.float("vpemenge").filter(|v| *v > 0.0).unwrap_or(1.0);
         let ep = o.float("epreis");
-        let rab = o.float("rabatt").or(o.float("adr_rabatt"));
+        let rab = super::parts::offer_discount(o);
         d.insert(format!("{p}adr_id"), Value::from(o.int("adr_id")));
         d.insert(format!("{p}bauteiladr_id"), Value::from(o.int("id")));
         d.insert(format!("{p}bestellnr"), Value::from(o.text("bestellnr")));
@@ -381,7 +381,7 @@ pub async fn change_line(db: &Db, actor: &Actor, id: i64, c: &LineChange) -> Res
             return Err(invalid(format!("Angebot #{aid} hat keinen Preis – erst den Preis eintragen")));
         }
         let vpe = a.float("vpemenge").filter(|v| *v > 0.0).unwrap_or(1.0);
-        let rab = a.float("rabatt").or(a.float("adr_rabatt"));
+        let rab = super::parts::offer_discount(&a);
         let set: [(&str, Value); 6] = [
             ("lief1_adr_id", Value::from(a.int("adr_id"))),
             ("lief1_bauteiladr_id", Value::Int(aid)),

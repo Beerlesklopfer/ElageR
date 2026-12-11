@@ -30,6 +30,7 @@
   import Overview from './views/Overview.svelte';
   import Parts from './views/Parts.svelte';
   import Storage from './views/Storage.svelte';
+  import Inventory from './views/Inventory.svelte';
   import Orders from './views/Orders.svelte';
   import Projects from './views/Projects.svelte';
   import Directory from './views/Directory.svelte';
@@ -148,6 +149,7 @@
       {#if route.view === 'overview'}<Overview />
       {:else if route.view === 'parts'}<Parts />
       {:else if route.view === 'storage'}<Storage />
+      {:else if route.view === 'inventory'}<Inventory />
       {:else if route.view === 'orders'}<Orders />
       {:else if route.view === 'projects'}<Projects />
       {:else if route.view === 'categories'}<Categories />

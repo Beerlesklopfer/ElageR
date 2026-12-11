@@ -965,15 +965,25 @@ pub fn tier_applies(offer: &Row, quantity: f64) -> bool {
     offer.float("epmenge").filter(|m| *m > 0.0).unwrap_or(1.0) <= quantity.max(1.0)
 }
 
+/// Discount of an offer in percent: the offer's own when it is > 0, else the
+/// supplier's (`adr_rabatt` / `lieferant_rabatt`); 0 or NULL means "not set".
+pub fn offer_discount(offer: &Row) -> Option<f64> {
+    ["rabatt", "adr_rabatt", "lieferant_rabatt"]
+        .iter()
+        .filter_map(|k| offer.float(k))
+        .find(|r| r.is_finite() && *r > 0.0)
+}
+
 /// Effective price per piece of an offer: EPreis is per pack (VPE), minus discount.
 pub fn piece_price(offer: &Row) -> f64 {
     let Some(p) = offer.float("epreis") else { return f64::MAX };
-    let rab = offer
-        .float("rabatt")
-        .or(offer.float("adr_rabatt"))
-        .or(offer.float("lieferant_rabatt"))
-        .unwrap_or(0.0);
-    p * (1.0 - rab / 100.0) / pack_size(offer)
+    p * (1.0 - offer_discount(offer).unwrap_or(0.0) / 100.0) / pack_size(offer)
+}
+
+/// Does the offer have a usable price per piece (finite and > 0)?
+pub fn valid_offer(offer: &Row) -> bool {
+    let p = piece_price(offer);
+    p.is_finite() && p > 0.0 && p < f64::MAX
 }
 
 /// Pack size (VPE) of an offer, at least 1.
@@ -982,27 +992,49 @@ pub fn pack_size(offer: &Row) -> f64 {
 }
 
 /// Picks the cheapest offer per piece for `pieces` pieces. Price tiers ("Ab Menge")
-/// count order units (packs), like EPreis and `bestellen.Menge`.
-/// Returns the offer and the number of packs to order.
-pub fn choose_offer(offers: Vec<Row>, pieces: f64) -> Option<(Row, f64)> {
+/// count order units (packs), like EPreis and `bestellen.Menge`. Offers without
+/// a usable price are skipped. Returns the index of the offer and the number of
+/// packs to order.
+pub fn choose_offer_in(offers: &[Row], pieces: f64) -> Option<(usize, f64)> {
     offers
-        .into_iter()
-        .filter(|o| o.float("epreis").is_some())
-        .map(|o| {
-            let packs = (pieces.max(1.0) / pack_size(&o)).ceil();
-            (o, packs)
-        })
-        .filter(|(o, packs)| tier_applies(o, *packs))
-        .min_by(|a, b| piece_price(&a.0).partial_cmp(&piece_price(&b.0)).unwrap_or(std::cmp::Ordering::Equal))
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| valid_offer(o))
+        .map(|(i, o)| (i, o, (pieces.max(1.0) / pack_size(o)).ceil()))
+        .filter(|(_, o, packs)| tier_applies(o, *packs))
+        .min_by(|a, b| piece_price(a.1).total_cmp(&piece_price(b.1)))
+        .map(|(i, _, packs)| (i, packs))
+}
+
+/// [`choose_offer_in`] taking the offers: returns the offer itself.
+pub fn choose_offer(mut offers: Vec<Row>, pieces: f64) -> Option<(Row, f64)> {
+    let (i, packs) = choose_offer_in(&offers, pieces)?;
+    Some((offers.swap_remove(i), packs))
+}
+
+/// SQL condition excluding offers (`a`) and suppliers (`l`) marked deleted in
+/// EleLa (`Geloescht = 1`), for the columns the database has; starts with " AND".
+pub fn not_deleted(schema: &crate::db::schema::Schema, offer: &str, supplier: &str) -> String {
+    let mut c = String::new();
+    if schema.has_col("bauteiladr", "Geloescht") {
+        c.push_str(&format!(" AND COALESCE({offer}.Geloescht, 0) = 0"));
+    }
+    if schema.has_col("adr", "Geloescht") {
+        c.push_str(&format!(" AND COALESCE({supplier}.Geloescht, 0) = 0"));
+    }
+    c
 }
 
 /// Bestes Lieferantenangebot einer Variante für eine Stückzahl (Preisstaffel, VPE).
 pub async fn best_offer(db: &Db, variant_id: i64, pieces: f64) -> Result<Option<(Row, f64)>> {
+    let deleted = not_deleted(&*db.schema().await, "a", "l");
     let rows = db
         .query(
-            "SELECT a.*, l.Bezeichnung AS lieferant, l.Rabatt AS lieferant_rabatt FROM bauteiladr a \
-             LEFT JOIN adr l ON l.ID = a.Adr_ID \
-             WHERE a.BauteilVariante_ID = ? AND a.EPreis IS NOT NULL AND (l.Gesperrt = 0 OR l.Gesperrt IS NULL)",
+            &format!(
+                "SELECT a.*, l.Bezeichnung AS lieferant, l.Rabatt AS lieferant_rabatt FROM bauteiladr a \
+                 LEFT JOIN adr l ON l.ID = a.Adr_ID \
+                 WHERE a.BauteilVariante_ID = ? AND a.EPreis IS NOT NULL AND (l.Gesperrt = 0 OR l.Gesperrt IS NULL){deleted}"
+            ),
             &[Value::Int(variant_id)],
         )
         .await?;
@@ -1075,6 +1107,25 @@ mod tier_tests {
         r.insert("epreis".into(), Value::Float(epreis));
         r.insert("vpemenge".into(), Value::Float(vpe));
         r
+    }
+
+    #[test]
+    fn discount_zero_falls_back_to_supplier_and_invalid_offers_are_skipped() {
+        let mut o = priced(1, 10.0, 1.0, 1.0);
+        o.insert("adr_rabatt".into(), Value::Float(10.0));
+        assert_eq!(piece_price(&o), 9.0, "no offer discount: the supplier's");
+        o.insert("rabatt".into(), Value::Float(0.0));
+        assert_eq!(piece_price(&o), 9.0, "offer discount 0 = not set");
+        o.insert("rabatt".into(), Value::Float(20.0));
+        assert_eq!(piece_price(&o), 8.0, "offer discount > 0 wins");
+        // free or 100 % discount: no usable price, never chosen
+        let mut free = priced(2, 0.0, 1.0, 1.0);
+        assert!(!valid_offer(&free));
+        free.insert("epreis".into(), Value::Float(5.0));
+        free.insert("rabatt".into(), Value::Float(100.0));
+        assert!(!valid_offer(&free));
+        let (c, _) = choose_offer(vec![free, o.clone()], 1.0).unwrap();
+        assert_eq!(c.int("adr_id"), Some(1));
     }
 
     #[test]
