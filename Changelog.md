@@ -26,6 +26,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - Ein neues Kennwort für einen Benutzer, den es nicht gibt, ergibt 404 (statt eines verdeckten Datenbankfehlers).
   - README: `einstellungen` gegenüber `benutzer`, Proxy muss `X-Forwarded-Proto` senden (die mitgelieferte nginx-Konfiguration tut es).
   - Tests: Datenbankfehler und gesperrter letzter Benutzer lassen die Anmeldung an, 80 gleichzeitige Anmeldungen (Warteschlange läuft über, alle Plätze kommen zurück), Sperre je Name und Adresse, langer Name, `X-Forwarded-For` nur von Loopback, erster Benutzer ohne `benutzer` abgelehnt, Standardrolle der Kommandozeile, Groß-/Kleinschreibung in der Datenbank, 404 beim Kennwort, Einstellungen-Rechte, `/api/fs` außerhalb der Ordner (auch mit `..`), `read_token` nur mit Token.
+- Nach dem zweiten Review: Eine abgebrochene Anmeldung (Browser schließt die Verbindung, während die Prüfung wartet) gibt ihren Warteplatz zurück; bisher blieb er belegt, und nach 32 Abbrüchen bekam jede Anmeldung 429 bis zum Neustart. Der Platz einer laufenden Kennwortprüfung wird erst frei, wenn argon2 fertig ist, auch wenn die Anfrage vorher abbricht; so laufen nie mehr als 3 Prüfungen gleichzeitig. Das Löschen einer Rolle sperrt die Benutzerzeilen wie die anderen Änderungen (niemand bekommt die Rolle, während sie gelöscht wird). Test mit abgebrochenen Anmeldungen.
 
 ### 2026-12-11 – Drucker und Etikettenmedien über MCP verwalten (PR `feat/mcp-drucker-medien`)
 
