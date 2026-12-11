@@ -485,6 +485,10 @@
     try { await api.del(`/stock/${removeEntry.id}`); toast(t('common.deleted')); removeOpen = false; refresh(); } catch (e) { fail(e); } finally { removing = false; }
   }
   const low = (e) => e.mengemin > 0 && e.mengemin >= (e.menge ?? 0);
+  // a grid cell names part and variant: two variants of one part in a drawer
+  // ("USB-A Buchse · liegend 90° THT" / "… SMD") are told apart; the full text as tooltip
+  const cellName = (e) => [e.bauteil, e.variante?.trim()].filter(Boolean).join(' · ');
+  const cellTitle = (e) => [cellName(e), e.gehause?.trim(), e.artikelnr?.trim()].filter(Boolean).join(' · ');
   // value of places (price per piece: variant, else cheapest supplier offer; see /stock/value)
   const valueOf = (items) => items.reduce((s, e) => s + (e.wert ?? 0), 0);
   const priceTitle = (e) => e.preis_stueck == null ? t('inventory.src_none')
@@ -569,8 +573,8 @@
             <div class="cell" class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
               {#each c.items as e (e.id)}
                 <div class="crow">
-                  <a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(null, e))} title={`${e.bauteil} ${e.variante ?? ''}`}>
-                    <span class="cname">{e.bauteil}</span>
+                  <a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(null, e))} title={cellTitle(e)}>
+                    <span class="cname">{cellName(e)}</span>
                     <span class="cqty mono">{qty(e.menge)}</span>
                   </a>
                   <Photo id={pic(e)} size={26} alt={e.bauteil} />
@@ -599,8 +603,8 @@
                   <div class:half={x.half}>
                     {#if x.half}<span class="hnr small">{x.half === 'v' ? t('storage.front') : t('storage.back')}{#if x.label} – {x.label}{/if}</span>{/if}
                     {#each x.items as e (e.id)}
-                      <a class="ditem" draggable="false" class:low={low(e)} href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(c, e))} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} onfocus={() => (hover = e.id)} onblur={() => (hover = null)} title={`${e.bauteil} ${e.variante ?? ''} ${e.gehause ?? ''}`}>
-                        <span class="cname">{e.bauteil}{#if e.gehause} <span class="dgeh">{e.gehause}</span>{/if}</span>
+                      <a class="ditem" draggable="false" class:low={low(e)} href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(c, e))} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} onfocus={() => (hover = e.id)} onblur={() => (hover = null)} title={cellTitle(e)}>
+                        <span class="cname">{cellName(e)}{#if e.gehause} <span class="dgeh">{e.gehause}</span>{/if}</span>
                         <span class="cqty mono">{qty(e.menge)}</span>
                       </a>
                     {/each}
