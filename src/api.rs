@@ -1545,17 +1545,21 @@ struct StoredQ {
 }
 
 /// WebDAV address (`/dav/<root>/<rel>/`) of a project folder or file given in EleLa's
-/// form; `path: null` when it is not inside a document root.
+/// form; `path: null` when it is not inside a document root. `writable`: below a
+/// folder of `[Dateien] DavSchreibbar`.
 async fn files_dav(State(st): State<Shared>, Query(q): Query<StoredQ>) -> R<J> {
     if !st.files.enabled() {
-        return Ok(Json(json!({ "path": null })));
+        return Ok(Json(json!({ "path": null, "writable": false })));
     }
     let local = resolve_blocking(&st, &q.path).await?;
     let fa = st.files.clone();
-    let loc = tokio::task::spawn_blocking(move || local.and_then(|p| crate::dav::location(&fa, &p)))
-        .await
-        .map_err(anyhow::Error::from)?;
-    Ok(Json(json!({ "path": loc })))
+    let (loc, writable) = tokio::task::spawn_blocking(move || match local {
+        Some(p) => (crate::dav::location(&fa, &p), crate::dav::writable(&fa, &p)),
+        None => (None, false),
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(json!({ "path": loc, "writable": writable })))
 }
 
 /// EleLa form of a path chosen on the server (`($H)\…`, `\\PDC\…`), for the database.

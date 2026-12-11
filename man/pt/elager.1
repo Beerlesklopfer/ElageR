@@ -320,6 +320,17 @@ dela, os clientes não precisam de acesso ao compartilhamento; a pasta conta com
 ElageR.ini:
 .BR "[Dateien] Handbuch" .
 .TP
+.BI \-\-dav\-writable " pasta"
+Pasta dentro de um
+.B \-\-doc\-root
+onde o WebDAV
+.RB ( /dav/ )
+pode gravar; repetível.
+Sem ela o WebDAV é somente leitura.
+Pastas fora das pastas compartilhadas ou ocultas são ignoradas com um aviso.
+ElageR.ini:
+.BR "[Dateien] DavSchreibbar" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP por stdin/stdout, equivale ao comando
 .BR mcp :

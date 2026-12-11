@@ -319,6 +319,17 @@ compte comme
 ElageR.ini :
 .BR "[Dateien] Handbuch" .
 .TP
+.BI \-\-dav\-writable " dossier"
+Dossier à l'intérieur d'un
+.B \-\-doc\-root
+où WebDAV
+.RB ( /dav/ )
+peut écrire\~; répétable.
+Sans lui, WebDAV est en lecture seule.
+Les dossiers hors des dossiers partagés ou cachés sont ignorés avec un avertissement.
+ElageR.ini\~:
+.BR "[Dateien] DavSchreibbar" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP sur stdin/stdout, équivaut à la commande
 .BR mcp :

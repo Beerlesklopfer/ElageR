@@ -321,6 +321,17 @@ los clientes no necesitan acceso al recurso compartido; la carpeta cuenta como
 ElageR.ini:
 .BR "[Dateien] Handbuch" .
 .TP
+.BI \-\-dav\-writable " carpeta"
+Carpeta dentro de un
+.B \-\-doc\-root
+en la que WebDAV
+.RB ( /dav/ )
+puede escribir; repetible.
+Sin ella WebDAV es de solo lectura.
+Las carpetas fuera de las carpetas compartidas u ocultas se ignoran con un aviso.
+ElageR.ini:
+.BR "[Dateien] DavSchreibbar" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP por stdin/stdout, equivale a la orden
 .BR mcp :

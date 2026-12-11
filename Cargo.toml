@@ -61,6 +61,8 @@ http-body-util = "0.1"
 webpki-roots = "1"
 # WebDAV access to the document roots (/dav/), Apache-2.0
 dav-server = { version = "0.12", default-features = false, features = ["localfs", "proppatch"] }
+# Destination headers are read with the same URL normalisation as dav-server
+url = "2.5"
 # Reading barcodes and 2D codes from camera frames (/api/scan): only the decoders needed, no image codecs
 rxing = { version = "0.9", default-features = false, features = ["decoders", "multi_barcode_readers", "encoding_rs", "qrcode", "datamatrix", "oned", "pdf417"] }
 

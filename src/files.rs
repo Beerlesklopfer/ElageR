@@ -30,6 +30,9 @@ pub struct FileAccess {
     pub snapshots: Option<PathBuf>,
     /// Canonical manuals folder that `($H)` stands for; also a document root.
     pub handbuch: Option<PathBuf>,
+    /// Canonical folders WebDAV may write below (`[Dateien] DavSchreibbar`); without
+    /// any, WebDAV is read-only.
+    pub dav_writable: Vec<PathBuf>,
 }
 
 /// Directory placeholders EleLa uses at the start of a path.
@@ -140,6 +143,28 @@ impl FileAccess {
         }
         self.handbuch = Some(c);
         Ok(self)
+    }
+
+    /// Sets the folders WebDAV may write below. Each must be an existing folder
+    /// inside a document root and not hidden ([`FileAccess::allowed`]); the others are
+    /// left out, with a message each (for the log).
+    pub fn with_dav_writable(mut self, dirs: &[PathBuf]) -> (FileAccess, Vec<String>) {
+        let mut warnings = Vec::new();
+        for d in dirs {
+            match std::fs::canonicalize(d) {
+                Ok(c) if c.is_dir() && self.roots.iter().any(|r| c.starts_with(r)) && self.allowed(&c) => {
+                    if !self.dav_writable.contains(&c) {
+                        self.dav_writable.push(c);
+                    }
+                }
+                Ok(_) => warnings.push(format!(
+                    "DavSchreibbar {}: kein Ordner innerhalb eines freigegebenen Ordners (DocRoot) oder versteckt – ignoriert",
+                    d.display()
+                )),
+                Err(e) => warnings.push(format!("DavSchreibbar {}: {e} – ignoriert", d.display())),
+            }
+        }
+        (self, warnings)
     }
 
     /// Enables the revision copies below `dir` (created if missing).

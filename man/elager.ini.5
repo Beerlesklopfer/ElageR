@@ -229,6 +229,21 @@ Every folder must exist, otherwise ElageR does not start.
 Command line:
 .BR \-\-doc\-root .
 .TP
+.BR DavSchreibbar " (list of folders; default: empty)"
+Folders inside
+.BR DocRoot ,
+separated by
+.BR ; ,
+below which WebDAV
+.RB ( /dav/ ,
+KiCad on the users' PCs) may write; writing also needs the right
+.BR projekte .
+Empty: WebDAV is read-only.
+Folders outside the document roots or hidden ones are ignored with a warning.
+Never the service's whole home folder.
+Command line:
+.BR \-\-dav\-writable .
+.TP
 .BR PathMap " (list; default: empty)"
 Path translations
 .IB from = to\fR,\fP

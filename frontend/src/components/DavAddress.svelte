@@ -9,13 +9,15 @@
   import { copyText } from '../lib/clipboard.js';
   let { path } = $props();
   let dav = $state(null);
+  let writable = $state(false);
   let open = $state(false);
 
   $effect(() => {
     const p = path;
     dav = null;
+    writable = false;
     if (!p) return;
-    api.get(`/files/dav${qs({ path: p })}`).then((r) => { if (p === path) dav = r.path; }).catch(() => {});
+    api.get(`/files/dav${qs({ path: p })}`).then((r) => { if (p === path) { dav = r.path; writable = !!r.writable; } }).catch(() => {});
   });
 
   const https = location.protocol === 'https:';
@@ -48,6 +50,7 @@
           </div>
         {/each}
         <p class="muted small">{t('dav.hint')}</p>
+        {#if !writable}<p class="warn small">{t('dav.readonly')}</p>{/if}
         {#if !https && !local}<p class="warn small">{t('dav.https_needed')}</p>{/if}
       </div>
     {/if}

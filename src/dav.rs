@@ -14,7 +14,10 @@
 //!   left out of listings, read as 404 and refuse writing with 403.
 //! - Reading needs any access to ElageR; writing needs the right `projekte`
 //!   (project folders belong to the projects), or local/token access. An open
-//!   network server (no users, no token) is read-only here.
+//!   network server (no users, no token) is read-only here. Writing is possible
+//!   only below the folders of `[Dateien] DavSchreibbar` (`--dav-writable`).
+//! - Host and Origin are checked like for /api (DNS rebinding); a write with a
+//!   foreign Origin is refused in every mode.
 //! - PUT streams into a temporary file in the target folder and renames it over the
 //!   target when complete (atomic, permissions of a replaced file kept).
 //! - Locks are faked (Windows and macOS need LOCK to mount writable).
@@ -66,6 +69,20 @@ fn hidden(name: &str) -> bool {
     name.starts_with('.') || crate::files::sensitive_name(name)
 }
 
+/// Names Windows treats specially: alternate data streams (`a:b`), names it trims
+/// (trailing `.` or space) and 8.3 short names (`PROGRA~1`) that could reach a
+/// hidden entry by another name. Checked on every platform in the tests, applied
+/// on Windows servers.
+fn windows_bad_segment(name: &str) -> bool {
+    let b = name.as_bytes();
+    name.contains(':') || name.ends_with('.') || name.ends_with(' ') || b.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit())
+}
+
+/// A path segment that is not reachable over DAV.
+fn bad_segment(name: &str) -> bool {
+    hidden(name) || (cfg!(windows) && windows_bad_segment(name))
+}
+
 /// The top-level folders: (name in the URL, canonical document root).
 pub fn roots(fa: &crate::files::FileAccess) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
@@ -73,7 +90,7 @@ pub fn roots(fa: &crate::files::FileAccess) -> Vec<(String, PathBuf)> {
         let base = r
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .filter(|n| !n.is_empty() && !hidden(n))
+            .filter(|n| !n.is_empty() && !bad_segment(n))
             .unwrap_or_else(|| "root".into());
         let mut name = base.clone();
         let mut n = 2;
@@ -95,7 +112,7 @@ pub fn location(fa: &crate::files::FileAccess, local: &Path) -> Option<String> {
     let mut url = format!("/dav/{}/", enc(&name));
     for c in rest.components() {
         let s = c.as_os_str().to_string_lossy();
-        if hidden(&s) {
+        if bad_segment(&s) {
             return None;
         }
         url.push_str(&enc(&s));
@@ -107,26 +124,33 @@ pub fn location(fa: &crate::files::FileAccess, local: &Path) -> Option<String> {
     Some(url)
 }
 
+/// A canonical path lies below a folder WebDAV may write to (`[Dateien] DavSchreibbar`).
+pub fn writable(fa: &crate::files::FileAccess, real: &Path) -> bool {
+    fa.dav_writable.iter().any(|w| real.starts_with(w))
+}
+
 // ---------------------------------------------------------------- confinement
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Op {
     Read,
     Write,
-    /// delete or move away: never the root itself
+    /// delete or move away: never the root or a writable folder itself
     Remove,
 }
 
-/// Local path of `rel` below `root`, refused when it or its real location (symlinks
-/// resolved) leaves the root or passes a hidden entry. Reading such a path answers
-/// "not found", writing "forbidden".
-fn confine(root: &Path, rel: &Path, op: Op) -> FsResult<PathBuf> {
+/// Where `rel` below `root` really is: (local path, real location with symlinks
+/// resolved). Refused when the real location leaves the root, passes a hidden entry
+/// or is not served by [`crate::files::FileAccess::allowed`] (Windows: hidden and
+/// system entries, AppData). Reading such a path answers "not found", writing
+/// "forbidden". Writability is not checked here.
+fn locate(fa: &crate::files::FileAccess, root: &Path, rel: &Path, op: Op) -> FsResult<(PathBuf, PathBuf)> {
     let deny = if op == Op::Read { FsError::NotFound } else { FsError::Forbidden };
     let mut full = root.to_path_buf();
     for c in rel.components() {
         match c {
             Component::Normal(n) => {
-                if hidden(&n.to_string_lossy()) {
+                if bad_segment(&n.to_string_lossy()) {
                     return Err(deny);
                 }
                 full.push(n);
@@ -139,63 +163,132 @@ fn confine(root: &Path, rel: &Path, op: Op) -> FsResult<PathBuf> {
         return Err(FsError::Forbidden);
     }
     // the path itself, else its nearest existing ancestor (new files and folders)
-    let real = if std::fs::symlink_metadata(&full).is_ok() {
+    let (existing, real) = if std::fs::symlink_metadata(&full).is_ok() {
         // a dangling symlink could make a write land anywhere
-        std::fs::canonicalize(&full).map_err(|_| deny)?
+        let c = std::fs::canonicalize(&full).map_err(|_| deny)?;
+        (c.clone(), c)
     } else {
         let mut a = full.parent();
-        loop {
+        let anc = loop {
             match a {
-                Some(p) if std::fs::symlink_metadata(p).is_ok() => break std::fs::canonicalize(p).map_err(|_| deny)?,
+                Some(p) if std::fs::symlink_metadata(p).is_ok() => break p,
                 Some(p) => a = p.parent(),
                 None => return Err(deny),
             }
-        }
+        };
+        let c = std::fs::canonicalize(anc).map_err(|_| deny)?;
+        let missing = full.strip_prefix(anc).map_err(|_| deny)?;
+        let real = c.join(missing);
+        (c, real)
     };
     let rest = real.strip_prefix(root).map_err(|_| deny)?;
-    if rest.components().any(|c| hidden(&c.as_os_str().to_string_lossy())) {
+    if rest.components().any(|c| bad_segment(&c.as_os_str().to_string_lossy())) {
         return Err(deny);
+    }
+    if !fa.allowed(&existing) {
+        return Err(deny);
+    }
+    Ok((full, real))
+}
+
+/// [`locate`], and for writing: the real location lies below a writable folder
+/// (removing: strictly below it).
+fn confine(fa: &crate::files::FileAccess, root: &Path, rel: &Path, op: Op) -> FsResult<PathBuf> {
+    let (full, real) = locate(fa, root, rel, op)?;
+    match op {
+        Op::Read => {}
+        Op::Write if !writable(fa, &real) => return Err(FsError::Forbidden),
+        Op::Remove if !writable(fa, &real) || fa.dav_writable.contains(&real) => return Err(FsError::Forbidden),
+        _ => {}
     }
     Ok(full)
 }
 
-/// A folder below `dir` (or `dir` itself) holds a git repository – a project with
-/// released revisions. Symlinks are not followed; a tree too large to look through
-/// counts as holding one.
-fn holds_repo(dir: &Path) -> bool {
+/// What a folder below `dir` (or `dir` itself) holds: a git repository (a project
+/// with released revisions), any entry DAV does not show. Symlinks are not
+/// followed; a tree too large to look through counts as holding both.
+fn scan(dir: &Path) -> (bool, bool) {
+    let (mut repo, mut hidden_entry) = (false, false);
     let mut stack = vec![dir.to_path_buf()];
     let mut seen = 0usize;
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            // unreadable: whatever is inside cannot be checked
+            return (true, true);
+        };
+        for e in rd {
+            let Ok(e) = e else { return (true, true) };
             seen += 1;
             if seen > 50_000 {
-                return true;
+                return (true, true);
             }
-            let Ok(ft) = e.file_type() else { continue };
-            if e.file_name() == ".git" {
-                return true;
+            let name = e.file_name();
+            if name == ".git" {
+                repo = true;
             }
+            if bad_segment(&name.to_string_lossy()) {
+                hidden_entry = true;
+            }
+            if repo && hidden_entry {
+                return (true, true);
+            }
+            let Ok(ft) = e.file_type() else { return (true, true) };
             if ft.is_dir() {
                 stack.push(e.path());
             }
         }
     }
-    false
+    (repo, hidden_entry)
+}
+
+/// What a recursive operation does to a path below the root.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Removal {
+    /// DELETE, or the target of COPY/MOVE that is overwritten: removed item by item
+    Delete,
+    /// the source of MOVE: renamed as a whole
+    MoveAway,
 }
 
 /// DELETE and the overwriting or moving parts of MOVE/COPY act recursively, item by
-/// item: a folder that is the root or holds a repository is refused as a whole
-/// before anything is removed.
-fn refuse_recursive(root: &Path, rel: &[String]) -> Option<&'static str> {
+/// item: refused as a whole before anything is removed when the path is the root
+/// or a writable folder itself, holds a repository, or (for item-wise removal)
+/// holds entries DAV cannot see and so could not remove. Fails closed.
+fn refuse_recursive(fa: &crate::files::FileAccess, root: &Path, rel: &[String], how: Removal) -> Option<(StatusCode, &'static str)> {
+    const ROOT: &str = "Der freigegebene Ordner selbst kann über WebDAV nicht gelöscht, verschoben oder überschrieben werden";
     if rel.is_empty() {
-        return Some("Der freigegebene Ordner selbst kann über WebDAV nicht gelöscht, verschoben oder überschrieben werden");
+        return Some((StatusCode::FORBIDDEN, ROOT));
     }
     let rel: PathBuf = rel.iter().collect();
-    let full = confine(root, &rel, Op::Remove).ok()?;
-    let m = std::fs::symlink_metadata(&full).ok()?;
-    (m.is_dir() && holds_repo(&full))
-        .then_some("Der Ordner enthält ein Git-Repository (freigegebene Revisionen) – über WebDAV nicht löschbar, verschiebbar oder überschreibbar")
+    let Ok((full, real)) = locate(fa, root, &rel, Op::Remove) else {
+        return Some((StatusCode::FORBIDDEN, "Dieser Pfad ist über WebDAV gesperrt"));
+    };
+    if fa.dav_writable.contains(&real) {
+        return Some((StatusCode::FORBIDDEN, ROOT));
+    }
+    let m = match std::fs::symlink_metadata(&full) {
+        Ok(m) => m,
+        // nothing there: nothing is removed
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some((StatusCode::FORBIDDEN, "Dieser Pfad lässt sich nicht prüfen")),
+    };
+    if !m.is_dir() {
+        return None;
+    }
+    let (repo, hidden_entry) = scan(&full);
+    if repo {
+        return Some((
+            StatusCode::FORBIDDEN,
+            "Der Ordner enthält ein Git-Repository (freigegebene Revisionen) – über WebDAV nicht löschbar, verschiebbar oder überschreibbar",
+        ));
+    }
+    if hidden_entry && how == Removal::Delete {
+        return Some((
+            StatusCode::CONFLICT,
+            "Der Ordner enthält versteckte Dateien oder Ordner (z. B. .DS_Store, .ini) – über WebDAV nicht löschbar oder überschreibbar, bitte direkt auf dem Server aufräumen",
+        ));
+    }
+    None
 }
 
 /// A local filesystem confined to one document root.
@@ -203,18 +296,30 @@ fn refuse_recursive(root: &Path, rel: &[String]) -> Option<&'static str> {
 struct GuardedFs {
     inner: LocalFs,
     root: Arc<PathBuf>,
+    fa: Arc<crate::files::FileAccess>,
 }
 
 impl GuardedFs {
-    fn new(root: &Path) -> GuardedFs {
+    fn new(fa: &crate::files::FileAccess, root: &Path) -> GuardedFs {
         // public: new files and folders get 666/777 minus the umask, like other tools
-        GuardedFs { inner: *LocalFs::new(root, true, false, false), root: Arc::new(root.to_path_buf()) }
+        GuardedFs { inner: *LocalFs::new(root, true, false, false), root: Arc::new(root.to_path_buf()), fa: Arc::new(fa.clone()) }
     }
 
     async fn check(&self, path: &DavPath, op: Op) -> FsResult<PathBuf> {
-        let root = self.root.clone();
+        let (fa, root) = (self.fa.clone(), self.root.clone());
         let rel = path.as_rel_ospath().to_path_buf();
-        tokio::task::spawn_blocking(move || confine(&root, &rel, op)).await.map_err(|_| FsError::GeneralFailure)?
+        tokio::task::spawn_blocking(move || confine(&fa, &root, &rel, op)).await.map_err(|_| FsError::GeneralFailure)?
+    }
+}
+
+/// A listed symlink whose target is not reachable over DAV (outside the root,
+/// hidden, not served): left out of the listing.
+fn link_hidden(fa: &crate::files::FileAccess, root: &Path, link: &Path) -> bool {
+    match std::fs::canonicalize(link) {
+        Ok(real) => {
+            !real.strip_prefix(root).is_ok_and(|rest| !rest.components().any(|c| bad_segment(&c.as_os_str().to_string_lossy()))) || !fa.allowed(&real)
+        }
+        Err(_) => true,
     }
 }
 
@@ -233,14 +338,30 @@ impl DavFileSystem for GuardedFs {
 
     fn read_dir<'a>(&'a self, path: &'a DavPath, meta: ReadDirMeta) -> FsFuture<'a, FsStream<Box<dyn DavDirEntry>>> {
         Box::pin(async move {
-            self.check(path, Op::Read).await?;
+            let dir = self.check(path, Op::Read).await?;
             let entries = DavFileSystem::read_dir(&self.inner, path, meta).await?;
-            let visible = entries.filter(|e| {
-                let keep = match e {
-                    Ok(e) => !hidden(&String::from_utf8_lossy(&e.name())),
-                    Err(_) => true,
-                };
-                std::future::ready(keep)
+            let (fa, root) = (self.fa.clone(), self.root.clone());
+            let visible = entries.filter_map(move |e| {
+                let (fa, root, dir) = (fa.clone(), root.clone(), dir.clone());
+                async move {
+                    let e = match e {
+                        Ok(e) => e,
+                        Err(x) => return Some(Err(x)),
+                    };
+                    let name = String::from_utf8_lossy(&e.name()).into_owned();
+                    if bad_segment(&name) {
+                        return None;
+                    }
+                    // a symlink shows its target's metadata: only when that is reachable too
+                    let link = dir.join(&name);
+                    if tokio::task::spawn_blocking(move || std::fs::symlink_metadata(&link).map_or(true, |m| m.is_symlink()) && link_hidden(&fa, &root, &link))
+                        .await
+                        .unwrap_or(true)
+                    {
+                        return None;
+                    }
+                    Some(Ok(e))
+                }
             });
             Ok(Box::pin(visible) as FsStream<Box<dyn DavDirEntry>>)
         })
@@ -286,7 +407,7 @@ impl DavFileSystem for GuardedFs {
             let src = self.check(from, Op::Remove).await?;
             self.check(to, Op::Remove).await?;
             // a project folder with its repository (released revisions) stays where it is
-            if tokio::task::spawn_blocking(move || src.is_dir() && holds_repo(&src)).await.unwrap_or(true) {
+            if tokio::task::spawn_blocking(move || src.is_dir() && scan(&src).0).await.unwrap_or(true) {
                 return Err(FsError::Forbidden);
             }
             DavFileSystem::rename(&self.inner, from, to).await
@@ -495,16 +616,17 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
 }
 
 /// A password may travel in Basic auth only encrypted or on this machine: the server
-/// speaks TLS itself, or a reverse proxy on this machine forwards it (and did not
-/// report plain http), or the client is this machine.
+/// speaks TLS itself, or a reverse proxy on this machine forwards it and reports
+/// `X-Forwarded-Proto: https`, or the client is this machine (without a proxy).
 fn basic_transport_ok(auth: &crate::auth::Auth, headers: &HeaderMap, peer: Option<std::net::SocketAddr>) -> bool {
     let loopback = peer.is_some_and(|p| p.ip().is_loopback());
     if auth.tls {
         return true;
     }
     if auth.behind_proxy && loopback {
+        // only a proxy that says so encrypted the way in
         let proto = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).map(|v| v.trim().to_ascii_lowercase());
-        return proto.as_deref() != Some("http");
+        return proto.as_deref() == Some("https");
     }
     loopback
 }
@@ -563,14 +685,18 @@ fn segments(path: &str) -> Option<Vec<String>> {
     rest.split('/').filter(|s| !s.is_empty()).map(|s| percent_decode_str(s).decode_utf8().ok().map(|c| c.into_owned())).collect()
 }
 
-/// The path of a `Destination` header (absolute URL or path).
-fn destination_path(v: &str) -> Option<String> {
+/// Decoded segments of a `Destination` header, read the way dav-server reads it
+/// (an absolute path as it is, else the path of the URL after the `url` crate's
+/// normalisation, then dav-server's own `..` resolution). None when the raw or the
+/// normalised form has a segment DAV does not reach, or the two differ.
+fn destination_segments(v: &str) -> Option<Vec<String>> {
     let v = v.trim();
-    if v.starts_with('/') {
-        return Some(v.split(['?', '#']).next().unwrap_or("").to_string());
-    }
-    let uri: axum::http::Uri = v.parse().ok()?;
-    Some(uri.path().to_string())
+    let p = if v.starts_with('/') { v.to_string() } else { v.parse::<url::Url>().ok()?.path().to_string() };
+    let raw = segments(&p)?;
+    let norm = DavPath::new(&p).ok()?;
+    let norm = String::from_utf8(norm.with_prefix().as_bytes().to_vec()).ok()?;
+    let norm: Vec<String> = norm.strip_prefix("/dav")?.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect();
+    (raw == norm && !raw.iter().any(|s| bad_segment(s))).then_some(raw)
 }
 
 /// Every request below `/dav`.
@@ -588,9 +714,17 @@ async fn serve(st: Shared, req: Request) -> Response {
     if roots.is_empty() {
         return text(StatusCode::NOT_FOUND, "WebDAV ist nicht eingerichtet: der Server braucht mindestens einen freigegebenen Ordner (--doc-root)");
     }
-    let peer = req.extensions().get::<ConnectInfo<Peer>>().map(|c| c.0 .0);
     let method = req.method().clone();
     let write = is_write(&method);
+    // DNS rebinding and foreign pages: on a loopback server only a loopback Host,
+    // a browser Origin must be this server – for every write without exception
+    if !crate::api::origin_allowed(req.headers(), st.loopback_only) {
+        return text(StatusCode::FORBIDDEN, "Zugriff von fremder Herkunft (Host/Origin) abgelehnt");
+    }
+    if write && req.headers().contains_key(header::ORIGIN) && !crate::api::same_origin(req.headers()) {
+        return text(StatusCode::FORBIDDEN, "Änderung von fremder Herkunft (Origin) abgelehnt");
+    }
+    let peer = req.extensions().get::<ConnectInfo<Peer>>().map(|c| c.0 .0);
     let user = match authorize(&st, req.headers(), peer).await {
         Ok(u) => u,
         Err(r) => return r,
@@ -603,14 +737,14 @@ async fn serve(st: Shared, req: Request) -> Response {
         };
         return text(StatusCode::FORBIDDEN, &msg);
     }
-    // a cookie comes along by itself: a write needs our own page as origin, if any
-    if write && user.via == "session" && req.headers().contains_key(header::ORIGIN) && !crate::api::same_origin(req.headers()) {
+    // a cookie comes along by itself: a write needs our own page as origin (checked above)
+    if write && user.via == "session" && !req.headers().contains_key(header::ORIGIN) {
         return text(StatusCode::FORBIDDEN, "Änderung ohne passende Herkunft (Origin) abgelehnt");
     }
     let path = req.uri().path().to_string();
     let Some(segs) = segments(&path) else { return text(StatusCode::BAD_REQUEST, "Ungültiger Pfad") };
     // `.`, `..` and hidden entries (`.git`, `.local` …) are not there
-    if segs.iter().any(|s| hidden(s)) {
+    if segs.iter().any(|s| bad_segment(s)) {
         return if write { text(StatusCode::FORBIDDEN, "Versteckte Ordner und Dateien sind über WebDAV gesperrt") } else { text(StatusCode::NOT_FOUND, "Nicht gefunden") };
     }
     let Some(first) = segs.first() else { return top(&method, req.headers(), &roots) };
@@ -618,30 +752,70 @@ async fn serve(st: Shared, req: Request) -> Response {
         return text(StatusCode::NOT_FOUND, "Kein freigegebener Ordner dieses Namens");
     };
     let mut dest_shown = None;
-    // (source, destination) below the root that a recursive operation could remove
-    let mut removed: Vec<Vec<String>> = Vec::new();
-    if matches!(method.as_str(), "DELETE" | "MOVE") {
-        removed.push(segs[1..].to_vec());
+    // paths a recursive operation could remove, and paths written to
+    let mut removed: Vec<(Vec<String>, Removal)> = Vec::new();
+    let mut written: Vec<(Vec<String>, Op)> = Vec::new();
+    if write {
+        let how = match method.as_str() {
+            "DELETE" => {
+                removed.push((segs[1..].to_vec(), Removal::Delete));
+                Op::Remove
+            }
+            "MOVE" => {
+                removed.push((segs[1..].to_vec(), Removal::MoveAway));
+                Op::Remove
+            }
+            // COPY only reads its source
+            "COPY" => Op::Read,
+            _ => Op::Write,
+        };
+        if how != Op::Read {
+            written.push((segs[1..].to_vec(), how));
+        }
     }
     if matches!(method.as_str(), "COPY" | "MOVE") {
         let Some(dest) = req.headers().get("destination").and_then(|v| v.to_str().ok()).map(str::to_string) else {
             return text(StatusCode::BAD_REQUEST, "Destination fehlt");
         };
-        let ds = destination_path(&dest).and_then(|p| segments(&p));
-        match ds {
-            Some(ds) if ds.len() >= 2 && ds[0] == name && !ds.iter().any(|s| hidden(s)) => removed.push(ds[1..].to_vec()),
+        match destination_segments(&dest) {
+            Some(ds) if ds.len() >= 2 && ds[0] == name => {
+                removed.push((ds[1..].to_vec(), Removal::Delete));
+                written.push((ds[1..].to_vec(), Op::Write));
+            }
             _ => return text(StatusCode::FORBIDDEN, "Ziel liegt außerhalb dieses freigegebenen Ordners oder ist versteckt"),
         }
         dest_shown = Some(dest);
     }
-    if !removed.is_empty() {
-        let r = root.clone();
-        let refused = tokio::task::spawn_blocking(move || removed.iter().find_map(|rel| refuse_recursive(&r, rel)))
-            .await
-            .unwrap_or(Some("Prüfung fehlgeschlagen"));
-        if let Some(msg) = refused {
+    if !removed.is_empty() || !written.is_empty() {
+        let (r, fa) = (root.clone(), st.files.clone());
+        let refused = tokio::task::spawn_blocking(move || {
+            for (rel, op) in &written {
+                let p: PathBuf = rel.iter().collect();
+                if confine(&fa, &r, &p, *op).is_err() {
+                    let real = locate(&fa, &r, &p, *op).ok().map(|(_, real)| real);
+                    let readonly = real.as_ref().is_some_and(|real| !writable(&fa, real));
+                    let itself = *op == Op::Remove && real.as_ref().is_some_and(|real| fa.dav_writable.contains(real));
+                    return Some((
+                        StatusCode::FORBIDDEN,
+                        if itself {
+                            "Ein beschreibbarer Ordner (DavSchreibbar) selbst kann über WebDAV nicht gelöscht oder verschoben werden"
+                        } else if fa.dav_writable.is_empty() {
+                            "Über WebDAV ist auf diesem Server nichts beschreibbar: die Projektordner unter [Dateien] DavSchreibbar (--dav-writable) eintragen"
+                        } else if readonly {
+                            "Dieser Ordner ist über WebDAV nur lesbar (beschreibbar sind nur die Ordner unter [Dateien] DavSchreibbar)"
+                        } else {
+                            "Dieser Pfad ist über WebDAV gesperrt"
+                        },
+                    ));
+                }
+            }
+            removed.iter().find_map(|(rel, how)| refuse_recursive(&fa, &r, rel, *how))
+        })
+        .await
+        .unwrap_or(Some((StatusCode::FORBIDDEN, "Prüfung fehlgeschlagen")));
+        if let Some((status, msg)) = refused {
             tracing::warn!("WebDAV {method} {path} von {} ({}) abgelehnt: {msg}", user.name, user.via);
-            return text(StatusCode::FORBIDDEN, msg);
+            return text(status, msg);
         }
     }
     if method == Method::PUT {
@@ -654,7 +828,7 @@ async fn serve(st: Shared, req: Request) -> Response {
     let body = http_body_util::BodyExt::map_err(http_body_util::Limited::new(body, PUT_MAX as usize), std::io::Error::other);
     let req = Request::from_parts(parts, body);
     let handler = DavHandler::builder()
-        .filesystem(Box::new(GuardedFs::new(&root)))
+        .filesystem(Box::new(GuardedFs::new(&st.files, &root)))
         .locksystem(FakeLs::new())
         .strip_prefix(format!("/dav/{name}"))
         .build_handler();

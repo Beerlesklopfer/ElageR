@@ -316,6 +316,17 @@ so clients need no access to the share; the folder counts as a
 ElageR.ini:
 .BR "[Dateien] Handbuch" .
 .TP
+.BI \-\-dav\-writable " dir"
+Folder inside a
+.B \-\-doc\-root
+that WebDAV
+.RB ( /dav/ )
+may write below; repeatable.
+Without it WebDAV is read-only.
+Folders outside the document roots or hidden ones are ignored with a warning.
+ElageR.ini:
+.BR "[Dateien] DavSchreibbar" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP on stdin/stdout, the same as the
 .B mcp
