@@ -21,6 +21,8 @@ pub mod printers;
 pub mod render;
 pub mod projects;
 pub mod revisions;
+pub mod scan;
+pub mod scancode;
 pub mod search;
 pub mod sheet;
 pub mod stock;

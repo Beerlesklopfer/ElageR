@@ -10,6 +10,8 @@ import { session } from './session.svelte.js';
 
 const KEY = 'elager.cameras';
 const KEY_ENHANCE = 'elager.cameras.enhance';
+const KEY_ROLES = 'elager.cameras.roles';
+const KEY_CURRENT = 'elager.cameras.current';
 /** the Claude API takes at most 5 MB of base64 per picture: 3.75 MB raw (server limit, too) */
 const MAX_BYTES = (5 * 1024 * 1024 / 4) * 3;
 
@@ -22,6 +24,10 @@ export const camera = $state({
   enhance: loadChosen(KEY_ENHANCE),
   /** device ids with a running stream */
   live: [],
+  /** the camera shown big in the camera window (code reading and the AI chat use it); a label */
+  current: localStorage.getItem(KEY_CURRENT) || '',
+  /** cameras by role, remembered by device label: { overview, microscope } */
+  roles: loadRoles(),
   /** the browser revealed the names (the user allowed a camera once) */
   named: false,
   error: '',
@@ -44,6 +50,13 @@ function loadChosen(key = KEY) {
     const v = JSON.parse(localStorage.getItem(key) || '[]');
     return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 4) : [];
   } catch { return []; }
+}
+
+function loadRoles() {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEY_ROLES) || '{}');
+    return { overview: typeof v.overview === 'string' ? v.overview : '', microscope: typeof v.microscope === 'string' ? v.microscope : '' };
+  } catch { return { overview: '', microscope: '' }; }
 }
 
 function saveChosen() {
@@ -85,8 +98,10 @@ function open(id) {
 }
 
 async function start(id) {
+  // the microscope gets the highest resolution it offers (the browser takes the nearest to the ideal)
+  const big = roleOf(id) === 'microscope';
   const stream = await navigator.mediaDevices.getUserMedia({
-    video: { deviceId: id ? { exact: id } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    video: { deviceId: id ? { exact: id } : undefined, width: { ideal: big ? 4096 : 1920 }, height: { ideal: big ? 3072 : 1080 } },
     audio: false,
   });
   const video = document.createElement('video');
@@ -179,6 +194,103 @@ export function stopCameras() {
   for (const id of [...streams.keys()]) close(id);
   sync();
   onChange();
+}
+
+const labelOf = (id) => camera.devices.find((d) => d.id === id)?.label ?? '';
+const idOf = (label) => (label ? camera.devices.find((d) => d.label === label)?.id ?? null : null);
+
+/** The role of camera `id` ('overview', 'microscope' or ''). */
+export function roleOf(id) {
+  const l = labelOf(id);
+  if (!l) return '';
+  return camera.roles.microscope === l ? 'microscope' : camera.roles.overview === l ? 'overview' : '';
+}
+
+/** The device id of the camera with `role`, if it is plugged in. */
+export function roleDevice(role) { return idOf(camera.roles[role]); }
+
+/** Id of the camera shown big: the chosen one if it runs, else the first running one. */
+export function currentId() {
+  const id = idOf(camera.current);
+  return id && camera.live.includes(id) ? id : (camera.live[0] ?? null);
+}
+
+/** Index of the shown camera among the running ones (for takePictures), or null. */
+export function currentIndex() {
+  const i = camera.live.indexOf(currentId());
+  return i < 0 ? null : i;
+}
+
+/** Shows camera `id` big (code reading and the AI chat look through it). */
+export function showCamera(id) {
+  camera.current = labelOf(id);
+  localStorage.setItem(KEY_CURRENT, camera.current);
+}
+
+/**
+ * Gives camera `id` a role ('' = none); one camera per role. The microscope reads chip
+ * markings: highest resolution and "highlight marking" on by default (a running stream is
+ * opened again for the resolution).
+ */
+export async function setRole(id, role) {
+  const label = labelOf(id);
+  if (!label) return;
+  const before = roleOf(id);
+  const roles = { ...camera.roles };
+  for (const r of ['overview', 'microscope']) if (roles[r] === label) roles[r] = '';
+  if (role) roles[role] = label;
+  camera.roles = roles;
+  localStorage.setItem(KEY_ROLES, JSON.stringify(roles));
+  if (role === 'microscope') setEnhance(id, true);
+  if ((before === 'microscope') !== (role === 'microscope') && streams.has(id)) {
+    // the previews let go of the old stream first, then get the new one
+    close(id);
+    sync();
+    try { await open(id); } catch (e) { if (e?.name !== 'AbortError') camera.error = errorText(e); }
+    sync();
+    onChange();
+  }
+}
+
+/** Switches to the camera with `role`: turns it on if needed and shows it. */
+export async function showRole(role) {
+  const id = roleDevice(role);
+  if (!id) return false;
+  if (!camera.live.includes(id)) await toggleCamera(id, true);
+  if (!camera.live.includes(id)) return false;
+  showCamera(id);
+  return true;
+}
+
+/**
+ * The current frame of camera `id` in grey, at most `maxSide` pixels on the long side:
+ * {w, h, gray: Uint8Array, sig: Uint8Array (16×12 thumbnail to see whether the frame changed)}.
+ */
+export function grabGray(id, maxSide = 1600) {
+  const video = streams.get(id)?.video;
+  if (!video || video.readyState < 2 || !video.videoWidth) return null;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const f = Math.min(1, maxSide / Math.max(vw, vh));
+  const w = Math.round(vw * f), h = Math.round(vh * f);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(video, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const gray = new Uint8Array(w * h);
+  for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+  const sw = 16, sh = 12, sig = new Uint8Array(sw * sh);
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      let sum = 0, n = 0;
+      const x0 = Math.floor((x * w) / sw), x1 = Math.floor(((x + 1) * w) / sw);
+      const y0 = Math.floor((y * h) / sh), y1 = Math.floor(((y + 1) * h) / sh);
+      for (let yy = y0; yy < y1; yy += 4) for (let xx = x0; xx < x1; xx += 4) { sum += gray[yy * w + xx]; n++; }
+      sig[y * sw + x] = n ? sum / n : 0;
+    }
+  }
+  return { w, h, gray, sig };
 }
 
 function errorText(e) {
