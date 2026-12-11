@@ -13,6 +13,18 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Lageransicht:** Kistenkopf mit Wert der Kiste und Abdeckung („3 von 5 Plätzen bepreist“), Fachwert dezent im Fachraster, Spalte „Wert“ in den Eintragstabellen (Stückpreis und Preisquelle als Tooltip), Kistenwert in der Kistenliste. `/api/boxes/{id}/contents` liefert je Eintrag `preis_stueck`, `preis_quelle`, `lieferant`, `wert` und `inventur`, `/api/boxes` je Kiste `wert`, `plaetze_bestand` und `plaetze_bepreist`.
 - **MCP:** Neues Werkzeug `stock_value` (nur lesend) mit optionalem `box_id`: Summen, Abdeckung, Summen je Kiste und die Plätze ohne Preis.
 - Neue Texte in allen fünf Sprachen; Tests für Preisvorrang, VPE-Division, Rabatt, günstigstes Angebot, Staffel, gesperrten Lieferanten, fehlenden Preis, Inventurdatum, Filter, Summen, CSV, Kisteninhalt und Kistenliste.
+### 2026-12-11 – Eigene Dialoge statt Browser-Abfragen (PR `fix/audit-teil2`)
+
+- **Keine Browser-Abfragen mehr:** Alle `confirm()`- und `prompt()`-Abfragen der Oberfläche sind durch ElageR-eigene Dialoge ersetzt: Löschen von Bauteil, Variante, Lieferanten-Angebot, Adresse, Kategorie, Gehäuse, Kiste, Kistenart, Etiketten-Medium und -Drucker, Bestellung, Projektposition, Projektdokument, Datenblatt und Bild; Entfernen eines leeren Lagerplatzes im Bauteil; Lösen einer CAD-Zuordnung; Familie/Kategorie entfernen bzw. zusammenführen; Fertigung buchen; Datenblätter einlagern; neue Revision beginnen; Git-Repository anlegen.
+- **Ein gemeinsamer Dialog:** `lib/confirm.svelte.js` stellt `ask()`, `askDelete()`, `askText()` und `leaveGuard()` bereit, ein einziges `<ConfirmHost/>` in `App.svelte` zeigt sie an. Jede Rückfrage nennt das betroffene Element und sagt, ob es sich rückgängig machen lässt; zerstörerische Aktionen haben einen roten Knopf mit dem Namen der Aktion („Löschen“, „Entfernen“, „Ausbuchen“, „Verwerfen“) und beginnen auf „Abbrechen“. Esc und × brechen ab.
+- **Neue Kategorie im „Neues Bauteil“-Dialog:** Das „+“ neben „Kategorie“ öffnet einen kleinen Eingabedialog (Enter legt an) statt der Browser-Eingabe; die Texte sprechen jetzt von „Kategorie“ statt „Typ“.
+- **Verlassen mit ungespeicherten Änderungen:** Die Wächter des Bauteilfensters und der Einstellungen fragen im eigenen Dialog. Der Router reicht dazu jedem Wächter eine Wiederholung mit (`retry`): Nach „Verwerfen“ wird der zurückgehaltene Seitenwechsel bzw. das Schließen des Bauteilfensters wiederholt, darunterliegende Wächter (z. B. die Kiste) fragen danach selbst. Beim Schließen des Browser-Tabs bleibt die Abfrage des Browsers (`beforeunload`), die sich nicht ersetzen lässt.
+- Neue und geänderte Texte in allen fünf Sprachen.
+- Nach dem Review:
+  - Verlauf bleibt heil: Jeder Eintrag trägt seine Position (`history.state.n`). Bleibt man nach Zurück/Vorwärts, springt der Router zum eigenen Eintrag zurück statt ihn zu überschreiben; ein abgelehnter Link wird wieder verlassen. Nach „Verwerfen“ wiederholt er denselben Schritt (Link bzw. Zurück/Vorwärts), ohne Einträge anzulegen oder zu doppeln. Die Kiste nutzt dieselbe Wiederholung; `mayLeave` (ungenutzt) entfällt.
+  - Nach der Antwort bekommt das auslösende Element den Fokus zurück; eine offene Frage (außer der Verlassen-Frage) wird abgebrochen, wenn Seite oder Bauteil wechseln.
+  - Einstellungen: Ein Wechsel innerhalb der Einstellungen fragt nur noch einmal (im eigenen Tab-Dialog).
+  - Bild ohne Namen heißt in der Rückfrage `#<id>`; die Größe des Bestätigungsfensters wird nicht gemerkt (`Window` mit `remember={false}`).
 
 ### 2026-12-11 – Druckdialog merkt sich Einstellungen und Fachauswahl (PR `feat/druckdialog-merken`)
 

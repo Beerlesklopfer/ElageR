@@ -11,6 +11,7 @@
   import { app } from '../lib/app.svelte.js';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { ask } from '../lib/confirm.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import PathField from './PathField.svelte';
@@ -120,7 +121,7 @@
   }
 
   async function removeFile(f) {
-    if (!confirm(t('cad.confirm_unlink', { name: fileName(f.path) }))) return;
+    if (!(await ask({ title: t('cad.unlink'), text: t('cad.confirm_unlink', { name: fileName(f.path) }), ok: t('cad.unlink'), danger: true }))) return;
     try {
       await api.del(`/cad-files/${f.id}`);
       toast(t('cad.unlinked'));

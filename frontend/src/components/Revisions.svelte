@@ -5,6 +5,7 @@
   // v<Version>-<Revision> in the git repository of the project folder.
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { ask } from '../lib/confirm.svelte.js';
   import { date, qty } from '../lib/format.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import FormDialog from './FormDialog.svelte';
@@ -63,13 +64,13 @@
     } catch (e) { relError = e.message; throw e; }
   }
   async function unfreeze() {
-    if (!confirm(t('revisions.unfreeze_confirm', { v: ov.frozen.label }))) return;
+    if (!(await ask({ title: t('revisions.unfreeze'), text: t('revisions.unfreeze_confirm', { v: ov.frozen.label }), ok: t('revisions.unfreeze') }))) return;
     busy = true;
     try { await api.post(`/projects/${projectId}/revisions/unfreeze`); toast(t('revisions.unfrozen')); await load(); onchange(); }
     catch (e) { fail(e); } finally { busy = false; }
   }
   async function initRepo() {
-    if (!confirm(t('revisions.init_confirm', { folder: ov.folder }))) return;
+    if (!(await ask({ title: t('revisions.init'), text: t('revisions.init_confirm', { folder: ov.folder }), ok: t('revisions.init') }))) return;
     busy = true;
     try { const r = await api.post(`/projects/${projectId}/repo`); toast(t('revisions.init_done', { commit: r.commit.slice(0, 8) })); await load(); }
     catch (e) { fail(e); } finally { busy = false; }

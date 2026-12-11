@@ -5,6 +5,7 @@
   // the network, model and medium from their status) and the rolls/tapes.
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { askDelete } from '../lib/confirm.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import FormDialog from './FormDialog.svelte';
   import Modal from './Modal.svelte';
@@ -101,7 +102,7 @@
     } catch (e) { mError = e.message; throw e; }
   }
   async function delMedium() {
-    if (!confirm(t('common.confirm_delete', { name: mValues.bezeichnung }))) return;
+    if (!(await askDelete(mValues.bezeichnung))) return;
     try { await api.del(`/t/elager_medium/${mId}`); toast(t('common.deleted')); mOpen = false; await load(); } catch (e) { mError = e.message; }
   }
   // a medium the printer reports but the table lacks
@@ -145,7 +146,7 @@
     } catch (e) { pError = e.message; throw e; }
   }
   async function delPrinter() {
-    if (!confirm(t('common.confirm_delete', { name: pValues.bezeichnung }))) return;
+    if (!(await askDelete(pValues.bezeichnung))) return;
     try { await api.del(`/t/elager_drucker/${pId}`); toast(t('common.deleted')); pOpen = false; await load(); } catch (e) { pError = e.message; }
   }
 </script>

@@ -3,6 +3,7 @@
 <script>
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { askText } from '../lib/confirm.svelte.js';
   import { qty } from '../lib/format.js';
   import { route, go, replaceHash } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
@@ -62,8 +63,8 @@
   // "+" next to the type: new category below the type chosen on the left (top level without one)
   async function newType() {
     const parent = typ ? lookups.types.find((x) => x.value === typ)?.label : null;
-    const name = prompt(parent ? t('types.new_below', { parent }) : t('types.new_top'));
-    if (!name?.trim()) return null;
+    const name = await askText({ title: t('types.new'), label: parent ? t('types.new_below', { parent }) : t('types.new_top'), ok: t('types.create') });
+    if (!name) return null;
     try {
       const r = await api.post('/t/tree_typ', { bezeichnung: name.trim(), id_id: typ ?? null });
       tree = await loadLookups();

@@ -12,6 +12,7 @@
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
   import Modal from '../components/Modal.svelte';
+  import { askDelete } from '../lib/confirm.svelte.js';
   import Photo from '../components/Photo.svelte';
   import PhotoManager from '../components/PhotoManager.svelte';
   import StockDialog from '../components/StockDialog.svelte';
@@ -157,13 +158,14 @@
   let leaveOpen = $state(false);
   let pendingLeave = null; // what to do once the changes are discarded
   function askLeave(then) { pendingLeave = then; leaveOpen = true; }
-  function guardLeave() {
+  // retry (from the router): repeats the held back change in place, asking the guards below
+  function guardLeave(retry) {
     if (!dirty) return true;
     const [view, id] = location.hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean);
     if (view === 'storage' && id !== undefined && Number(id) === sel) return true;
     // guards above this one (a part window) have agreed already: go on without asking them again
     const to = location.hash;
-    askLeave(() => leaveAnyway(to));
+    askLeave(retry ?? (() => leaveAnyway(to)));
     return false;
   }
   $effect(() => {
@@ -356,7 +358,7 @@
     }
   }
   async function deleteBox() {
-    if (!confirm(t('common.confirm_delete', { name: box?.bezeichnung }))) return;
+    if (!(await askDelete(box?.bezeichnung))) return;
     // the box is gone: its unsaved header input goes with it, no question about leaving
     try { await api.del(`/t/kiste/${sel}`); toast(t('common.deleted')); discard(); go('storage'); loadBoxes(); } catch (e) { fail(e); }
   }

@@ -12,6 +12,7 @@
   // grid; its contents list is printed at the real size of the lid.
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { askDelete } from '../lib/confirm.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { go } from '../lib/router.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
@@ -115,7 +116,7 @@
     } catch (err) { error = err.message; } finally { busy = false; }
   }
   async function del() {
-    if (!confirm(t('common.confirm_delete', { name: v.bezeichnung }))) return;
+    if (!(await askDelete(v.bezeichnung))) return;
     try { await api.del(`/t/elager_kistenart/${editId}`); toast(t('common.deleted')); open = false; await load(); } catch (e) { error = e.message; }
   }
   async function newMaker() {
