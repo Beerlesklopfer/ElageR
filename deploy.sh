@@ -88,11 +88,16 @@ cd "$root"
 # Version from the [package] section of Cargo.toml.
 version=$(awk -F'"' '/^\[/{p=($0=="[package]")} p && /^version *=/{print $2; exit}' Cargo.toml)
 [[ -n $version ]] || die "Version in Cargo.toml nicht gefunden"
+# builds between two releases (release.yml on main): "+git<N>.<hash>", also
+# compiled into the program by build.rs
+version+=${ELAGER_VERSION_SUFFIX:-}
+# file names without "+" (GitHub turns it into "." in release assets)
+filever=${version//+/.}
 
 bin=target/release/elager
 dist=dist
-tarname="elager-$version-linux-x86_64"
-debfile="$dist/elager_${version}_amd64.deb"
+tarname="elager-$filever-linux-x86_64"
+debfile="$dist/elager_${filever}_amd64.deb"
 
 # Man pages: source in man/ -> path below /usr/share/man (gzipped).
 man_pages=(

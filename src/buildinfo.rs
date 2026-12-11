@@ -5,7 +5,8 @@
 
 use serde_json::{json, Value};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version from Cargo.toml plus ELAGER_VERSION_SUFFIX of the build (e.g. "+git5.abc1234").
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), env!("ELAGER_VERSION_SUFFIX"));
 /// Short commit hash, empty when built without git.
 pub const GIT_HASH: &str = env!("ELAGER_GIT_HASH");
 pub const GIT_BRANCH: &str = env!("ELAGER_GIT_BRANCH");

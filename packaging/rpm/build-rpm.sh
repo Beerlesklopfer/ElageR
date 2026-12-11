@@ -31,8 +31,13 @@ command -v rpmbuild >/dev/null || die "rpmbuild nicht gefunden (Debian/Ubuntu: a
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 version=$(dpkg-deb -f "$deb" Version)
 [[ -n $version ]] || die "Version im Debian-Paket nicht gefunden"
-# RPM versions must not contain '-'
-rpmversion=${version//-/_}
+# RPM versions must not contain '-': a pre-release (0.2.0-rc1) becomes
+# 0.2.0~rc1, which sorts before 0.2.0. A build between releases keeps
+# "+git<N>.<hash>": rpm compares it as further segments, so it sorts after
+# 0.2.0 and before 0.2.1 (also with rpm older than 4.15, unlike '^').
+rpmversion=${version//-/\~}
+# file name without "+" (GitHub turns it into "." in release assets)
+filever=${version//+/.}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/elager-rpm.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -55,8 +60,10 @@ files="$work/files.txt"
             *) echo "$f" ;;
         esac
     done
+    # directories that belong to ElageR alone
     echo "%dir /usr/share/doc/elager"
     echo "%dir /usr/share/doc/elager/examples"
+    echo "%dir /usr/share/licenses/elager"
 ) >"$files"
 
 spec="$work/elager.spec"
@@ -128,5 +135,6 @@ rpmbuild -bb --target x86_64 \
     "$spec" >"$work/rpmbuild.log" 2>&1 || { cat "$work/rpmbuild.log" >&2; die "rpmbuild fehlgeschlagen"; }
 rpm=$(find "$work/rpms" -name '*.rpm' | head -n1)
 [[ -n $rpm ]] || die "rpmbuild hat kein Paket erzeugt"
-install -m644 "$rpm" "$out/"
-echo "  $out/${rpm##*/}"
+target="$out/elager-$filever-1.x86_64.rpm"
+install -m644 "$rpm" "$target"
+echo "  $target"

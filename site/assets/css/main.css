@@ -111,6 +111,21 @@ strong { color: inherit; }
 }
 .text pre code { font-size: 0.9rem; overflow-wrap: normal; }
 
+/* thumbnail next to the introduction */
+.vorschau {
+  float: right; width: 22rem; max-width: 45%;
+  margin: 0.25rem 0 1rem 1.5rem;
+  text-decoration: none; color: var(--ink-soft); font-size: 0.85rem;
+}
+.vorschau:visited { color: var(--ink-soft); }
+.vorschau img {
+  display: block; width: 100%; height: auto;
+  background: var(--box); border: 1px solid var(--line); padding: 3px;
+}
+.vorschau:hover img, .vorschau:focus-visible img { border-color: var(--red); }
+.vorschau span { display: block; margin-top: 0.25rem; }
+.abschnitt::after { content: ""; display: block; clear: both; }
+
 /* --- gallery and lightbox ---------------------------------------------- */
 
 .galerie {
@@ -168,4 +183,5 @@ strong { color: inherit; }
   .menue ul { gap: 0.2rem 1.1rem; }
   .menue li + li::before { content: none; }
   .lb-knoepfe { display: flex; margin: 0.3rem 0 0; }
+  .vorschau { display: block; float: none; width: auto; max-width: none; margin: 0 0 1rem; }
 }

@@ -7,9 +7,9 @@
 # workflow_dispatch, because events of the workflow token start no other
 # workflow) and by hand.
 #
-# Without the secret ELAGER_REPO_GPG_PRIVATE_KEY the site is published without
-# /apt and /rpm and the run shows a warning: repositories are never published
-# unsigned.
+# Without the secret ELAGER_REPO_GPG_PRIVATE_KEY, or while no release carries
+# .deb/.rpm packages, the site is published without /apt and /rpm and the run
+# shows a warning: repositories are never published unsigned or empty.
 name: Website
 
 on:
@@ -19,14 +19,10 @@ on:
       - 'site/**'
       - 'packaging/repo/**'
       - '.github/workflows/pages.yml'
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -38,8 +34,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - uses: peaceiris/actions-hugo@v3
+      - uses: peaceiris/actions-hugo@d1c81a15d4e6dca7086a17b9c2565cb70fd576bf # v3.3.0
         with:
           hugo-version: '0.168.0'
 
@@ -60,9 +58,13 @@ jobs:
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm gnupg
-          packaging/repo/build-repos.sh "$GITHUB_WORKSPACE/public"
-
-      - uses: actions/configure-pages@v5
+          status=0
+          packaging/repo/build-repos.sh "$GITHUB_WORKSPACE/public" || status=$?
+          if [ "$status" -eq 3 ]; then
+            echo "::warning::Noch kein Release mit .deb- und .rpm-Paketen – Website ohne Paketquellen veröffentlicht"
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
 
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -72,6 +74,9 @@ jobs:
     name: Veröffentlichen
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

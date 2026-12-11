@@ -3,12 +3,20 @@
 ;
 ; Inno Setup 6 script for the Windows installer of ElageR.
 ; Build (from the repository root, see .github/workflows/release.yml):
-;   iscc /DAppVersion=0.1.0 /DExe=C:\...\target\release\elager.exe /DOutDir=C:\...\dist packaging\windows\elager.iss
+; iscc /DAppVersion=0.1.0 [/DAppVersionNumeric=0.1.0.5 /DFileVersion=...] /DExe=C:\...\target\release\elager.exe /DOutDir=C:\...\dist packaging\windows\elager.iss
 ; Relative paths are taken from the folder of this script, so pass Exe and
 ; OutDir as absolute paths. Without them the defaults below apply.
 
 #ifndef AppVersion
   #error AppVersion fehlt: iscc /DAppVersion=<version> ...
+#endif
+; Windows version info takes numbers only (0.2.0 or 0.2.0.<N>)
+#ifndef AppVersionNumeric
+  #define AppVersionNumeric AppVersion
+#endif
+; version for file names (no "+", GitHub turns it into ".")
+#ifndef FileVersion
+  #define FileVersion AppVersion
 #endif
 #ifndef Exe
   #define Exe "..\..\target\release\elager.exe"
@@ -27,8 +35,8 @@ AppPublisher=ElageR contributors
 AppPublisherURL=https://elager.bernau.family/
 AppSupportURL=https://github.com/Beerlesklopfer/ElageR/issues
 AppUpdatesURL=https://github.com/Beerlesklopfer/ElageR/releases
-AppCopyright=© 2026 ElageR contributors
-VersionInfoVersion={#AppVersion}
+AppCopyright=(c) 2026 ElageR contributors
+VersionInfoVersion={#AppVersionNumeric}
 VersionInfoDescription=ElageR Setup
 DefaultDirName={autopf}\ElageR
 DefaultGroupName=ElageR
@@ -46,7 +54,7 @@ WizardStyle=modern
 WizardImageFile=wizard-100.bmp,wizard-200.bmp
 WizardSmallImageFile=wizard-small-100.bmp,wizard-small-200.bmp
 OutputDir={#OutDir}
-OutputBaseFilename=elager-{#AppVersion}-windows-x86_64-setup
+OutputBaseFilename=elager-{#FileVersion}-windows-x86_64-setup
 Compression=lzma2/max
 SolidCompression=yes
 CloseApplications=yes

@@ -44,6 +44,8 @@ Jedes Release auf GitHub enthält:
 - `elager-<version>-windows-x86_64-setup.exe` – Installationsprogramm für Windows, und dasselbe Programm als `.zip`
 - `SHA256SUMS` – Prüfsummen aller Dateien
 
+Zwischen zwei Versionen kommen Builds vom Zweig `main` zum Release der aktuellen Version dazu: Paketversion `<version>+git<N>.<hash>` (N Commits nach dem Tag), in den Dateinamen `<version>.git<N>.<hash>`, Prüfsummen in `SHA256SUMS-main`. Sie gelten für apt und dnf als neuer als die Version selbst und älter als die nächste; die Paketquellen bieten deshalb immer den neuesten Stand an. `elager --version` nennt dieselbe Version.
+
 Das Debian- und das RPM-Paket bringen `/usr/bin/elager`, die Handbuchseiten, einen Starter im Menü und einen systemd-Benutzerdienst mit. Bei der ersten Installation wird der Dienst für alle Benutzer eingeschaltet; er startet mit der nächsten Anmeldung. Für einen Benutzer abschalten: `systemctl --user mask --now elager`.
 
 ### Erster Start
