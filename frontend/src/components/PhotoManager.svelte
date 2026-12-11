@@ -18,7 +18,8 @@
   import { fail, toast } from '../lib/toast.svelte.js';
   import Photo from './Photo.svelte';
 
-  let { kind, id, label = '', onchange = null } = $props();
+  // note: shown while the row has no picture of its own (e.g. a box using its template's)
+  let { kind, id, label = '', onchange = null, note = '' } = $props();
   let photos = $state([]);
   let busy = $state(false);
   let over = $state(false);
@@ -147,6 +148,7 @@
   ondrop={onDrop}
 >
   {#if label}<h3 class="small">{label}</h3>{/if}
+  {#if note && !photos.length}<p class="small muted note">{note}</p>{/if}
   <div class="list">
     {#each photos as f (f.id)}
       <figure class:main={f.main}>
@@ -169,6 +171,7 @@
 </section>
 
 <style>
+  .note { margin: 0 0 6px; }
   .photos { border: 1px dashed transparent; border-radius: var(--r-s); padding: 6px; outline: none; }
   .photos:focus-within, .photos:hover { border-color: var(--line); }
   .photos.over { border-color: var(--accent, #3a7); background: color-mix(in srgb, var(--accent, #3a7) 8%, transparent); }

@@ -70,6 +70,9 @@
   // route.id: box id, "0" = entries without box
   const sel = $derived(route.id !== null && route.id !== undefined ? Number(route.id) : null);
   const box = $derived(boxes.find((b) => b.id === sel) ?? null);
+  // picture shown for the box: its own, else its template's (foto_herkunft 'vorlage')
+  const boxPic = $derived(box?.foto_id_effektiv ?? box?.foto_id ?? null);
+  const boxPicTpl = $derived(box?.foto_herkunft === 'vorlage');
 
   async function loadBoxes() {
     try { boxes = await api.get('/boxes'); } catch (e) { fail(e); }
@@ -520,7 +523,12 @@
       <p class="empty">{t('storage.select')}</p>
     {:else}
       <header class="head">
-        {#if box?.foto_id}<Photo id={box.foto_id} size={96} preview={900} alt={box.bezeichnung} />{/if}
+        {#if boxPic}
+          <!-- without a picture of its own the box shows its template's (not copied) -->
+          <span class="boxpic" class:tpl={boxPicTpl} title={boxPicTpl ? t('storage.template_photo', { name: box.kistenart ?? '' }) : null}>
+            <Photo id={boxPic} size={96} preview={900} alt={box.bezeichnung} />
+          </span>
+        {/if}
         <form id={formId} class="grow edit" onsubmit={saveEdit}>
           {#if sel > 0 && formFor === sel}
             <h1 class="sr-only">{box?.bezeichnung ?? form.bezeichnung ?? ''}</h1>
@@ -632,7 +640,7 @@
       {:else}
         <p class="empty">{t('storage.empty_box')}</p>
       {/if}
-      {#if sel > 0}<PhotoManager kind="box" id={sel} label={t('photos.box')} onchange={loadBoxes} />{/if}
+      {#if sel > 0}<PhotoManager kind="box" id={sel} label={t('photos.box')} onchange={loadBoxes} note={boxPicTpl ? t('storage.template_photo_used', { name: box.kistenart ?? '' }) : ''} />{/if}
     {/if}
   </section>
 </div>
@@ -804,4 +812,6 @@
     .layout:not(.has-detail) .content { display: none; }
     .tray.sorter { grid-template-columns: repeat(var(--cols), minmax(96px, 1fr)); }
   }
+  .boxpic { display: inline-flex; }
+  .boxpic.tpl { opacity: 0.85; outline: 1px dashed var(--line); outline-offset: 2px; border-radius: var(--r-s); }
 </style>

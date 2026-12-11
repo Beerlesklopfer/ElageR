@@ -273,6 +273,13 @@ macro_rules! ddl_step {
             }
         } else if let Some(sql) = s.strip_prefix(ddl::TRY) {
             let _ = sqlx::raw_sql(sql).execute(&mut *$c).await;
+        } else if let Some((msg, sql)) = s.strip_prefix(ddl::CHECK).and_then(|r| r.split_once('\n')) {
+            // a TRY step above may have failed for another reason than "exists":
+            // stop before the version is raised
+            if let Err(e) = sqlx::raw_sql(sql).execute(&mut *$c).await {
+                tracing::error!("{msg}: {e}");
+                anyhow::bail!("{msg}: {e}");
+            }
         } else {
             sqlx::raw_sql(s).execute(&mut *$c).await.with_context(|| format!("DDL-Fehler: {s}"))?;
         }

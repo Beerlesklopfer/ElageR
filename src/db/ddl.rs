@@ -24,6 +24,7 @@
 //! * `elager_kistenart` – (ab v7) Kistenvorlagen (z. B. WORKZONE-Koffer) mit
 //!   Fächern und Innenmaß des Deckels, für die Inhaltsliste in echter Größe;
 //!   ab v10 mit ganzem Raster und Bezugsweg (Lieferant, Bestellnummer, URL, Preis)
+//!   ab v13 mit Hauptbild (`Foto_ID`, Bilder in EleLas Tabelle `foto`)
 //! * `elager_kistenart_angebot` – (ab v12) Lieferanten (Angebote) einer Kistenvorlage
 //! * `elager_datenblatt` – (ab v11) Datenblätter eines Bauteils (gelten für alle
 //!   Varianten) oder einer Variante: hochgeladene Datei in der Datenbank oder
@@ -42,7 +43,8 @@
 //! Aufräum-Triggern an `bauteil` und `bauteilvariante`, dazu der `Produkttyp` einer
 //! Kistenvorlage (Typbezeichnung des Herstellers); v12 der `Hersteller_ID` einer
 //! Kistenvorlage (`adr`, wie `Lieferant_ID`) mit `Hersteller_Url` (Produktseite) und
-//! `elager_kistenart_angebot` (mehrere Lieferanten je Kistenvorlage). Eine ältere Datenbank wird beim Start (nicht
+//! `elager_kistenart_angebot` (mehrere Lieferanten je Kistenvorlage); v13 das Hauptbild `Foto_ID` einer
+//! Kistenvorlage (verweist wie bei EleLas Tabellen auf `foto.ID`). Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -53,7 +55,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 12;
+pub const DDL_VERSION: i64 = 13;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -174,7 +176,8 @@ pub async fn install(db: &Db) -> Result<usize> {
 /// `elager_etikett.Drucker_ID`; v8 → v9: `elager_drucker.Vorschub`; v9 → v10: grid and
 /// procurement columns of `elager_kistenart`; v10 → v11: `elager_datenblatt` with its
 /// cleanup triggers; v11 → v12: `elager_kistenart.Hersteller_ID`/`Hersteller_Url`,
-/// `elager_kistenart_angebot` with the old procurement fields taken over). Does nothing in read-only mode or without
+/// `elager_kistenart_angebot` with the old procurement fields taken over; v12 → v13:
+/// `elager_kistenart.Foto_ID`). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -199,7 +202,7 @@ pub async fn upgrade(db: &Db) -> Result<Option<i64>> {
 /// connection: a pooled connection with an older schema cache would treat
 /// `DROP TRIGGER IF EXISTS` of a trigger created on another connection as a no-op.
 pub async fn run(db: &Db, statements: &[String]) -> Result<()> {
-    if statements.iter().any(|s| s == FILL_PATH_HASH || s.starts_with(TRY)) {
+    if statements.iter().any(|s| s == FILL_PATH_HASH || s.starts_with(TRY) || s.starts_with(CHECK)) {
         bail!("DDL mit ElageR-Markern nur über Db::locked_ddl ausführen");
     }
     if db.backend == Backend::Sqlite {
@@ -217,6 +220,7 @@ pub fn upgrade_statements(backend: Backend) -> Vec<String> {
     v.extend(label_statements(backend));
     v.extend(raster_statements(backend));
     v.extend(datasheet_statements(backend));
+    v.push(KINDS_COLUMNS_CHECK.to_string());
     v.push(meta_upsert(backend, DDL_VERSION));
     v
 }
@@ -397,7 +401,8 @@ pub fn label_statements(backend: Backend) -> Vec<String> {
 /// (Gesperrt, Verbunden, Geteilt as in `elager_fachraster`, copied to a box the
 /// template is assigned to) and where to get the box (Lieferant_ID = `adr`,
 /// Bestellnr, Url, Preis); v11 the maker's type designation (Produkttyp), v12
-/// the maker (Hersteller_ID = `adr`).
+/// the maker (Hersteller_ID = `adr`), v13 the main picture (Foto_ID = `foto`,
+/// EleLa's picture convention, see `domain::photos`).
 pub fn raster_statements(backend: Backend) -> Vec<String> {
     let (id, real, ts) = match backend {
         Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME"),
@@ -438,6 +443,8 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
         // v12: the maker of the box (address, like Lieferant_ID) and its product page
         ("Hersteller_ID", "INTEGER"),
         ("Hersteller_Url", "VARCHAR(500)"),
+        // v13: the main picture (foto.ID), like EleLa's tables
+        ("Foto_ID", "INTEGER"),
     ] {
         v.push(match backend {
             Backend::Postgres => format!("ALTER TABLE elager_kistenart ADD COLUMN IF NOT EXISTS {col} {ty}"),
@@ -447,6 +454,11 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
     v.extend(box_offer_statements(backend));
     v
 }
+
+/// After the TRY `ADD COLUMN`s of `elager_kistenart` (MySQL, SQLite): all of
+/// them must exist, else the version stays where it was (see [`CHECK`]).
+pub const KINDS_COLUMNS_CHECK: &str = "-- elager:check Spalten von elager_kistenart fehlen nach dem Upgrade (ALTER TABLE fehlgeschlagen?), Version nicht erhöht\n\
+    SELECT Gesperrt, Verbunden, Geteilt, Lieferant_ID, Bestellnr, Url, Preis, Produkttyp, Hersteller_ID, Hersteller_Url, Foto_ID FROM elager_kistenart WHERE 1 = 0";
 
 /// Name of the `elager_meta` row set once the single procurement fields of the
 /// templates were taken over into `elager_kistenart_angebot` (v12).
@@ -603,6 +615,12 @@ pub const FILL_PATH_HASH: &str = "-- elager:fill_path_hash";
 /// or is already gone (MySQL lacks `IF [NOT] EXISTS` there; SQLite for ADD
 /// COLUMN). Never used for PostgreSQL, whose failed statement ends the transaction.
 pub const TRY: &str = "-- elager:try\n";
+
+/// Prefix of a check after [`TRY`] steps: `CHECK` + message + newline + a query
+/// that fails if what the TRY steps should have created is missing (e.g. an
+/// `ADD COLUMN` that failed for another reason than "exists"). On failure the
+/// message is logged and the upgrade stops before the version is raised.
+pub const CHECK: &str = "-- elager:check ";
 
 /// Table `elager_cad` with its triggers. Like at the EleLa tables, the triggers
 /// fill the maintenance columns (`ts`, `username`) and write `elager_audit`

@@ -2021,6 +2021,17 @@ mod box_offer_tests {
         // the template list carries the offers
         let Json(k) = box_kinds(State(st.clone())).await.unwrap_or_else(|e| panic!("{}", err(e)));
         assert_eq!(serde_json::to_value(&k[0]).unwrap()["angebote"][0]["bestellnr"], "SK 1");
+        // pictures of the template (kind box_kind, extension v13): the list carries the main picture
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\0\0\0\0IEND\xaeB`\x82";
+        let q = || Query(PhotoAddQ { name: None, file: None, main: None });
+        let Json(p) = photo_add(State(st.clone()), user(), Path(("box_kind".into(), tpl)), q(), axum::body::Bytes::from_static(PNG))
+            .await
+            .unwrap_or_else(|e| panic!("{}", err(e)));
+        let fid = p["photo_id"].as_i64().unwrap();
+        let Json(k) = box_kinds(State(st.clone())).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert_eq!(serde_json::to_value(&k[0]).unwrap()["foto_id"].as_i64(), Some(fid));
+        let Json(l) = photo_list(State(st.clone()), Path(("box_kind".into(), tpl))).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert_eq!(l[0]["main"], true);
 
         // unknown template, unknown offer: 404; a bad price: 400
         let e = box_offer_create(State(st.clone()), user(), Path(9999), Json(json!({}))).await.err().unwrap();
