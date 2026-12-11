@@ -966,7 +966,7 @@ export default {
   'labels.kind_geraet': "Placa do aparelho",
   'labels.kind_kanban': "Cartão Kanban",
   'labels.use': "Utilização",
-  'labels.use_hint': "Tipos de etiqueta enviados a esta impressora salvo outra escolha. Cada tipo numa só impressora.",
+  'labels.use_hint': "Tipos de etiqueta que vão para esta impressora sem escolha própria. Se um tipo estiver em várias impressoras, o ElageR usa a que tem o suporte da etiqueta; caso contrário, escolhe-se no diálogo de impressão.",
   'labels.feed': "Correção de avanço (%)",
   'labels.feed_hint': "Só P-touch (PT), sem efeito no QL. Fita que a impressora avança realmente, em percentagem do comprimento nominal (vazio = 100). Medir: imprimir uma tira de várias etiquetas, medi-la de corte a corte sem o avanço antes da primeira; novo valor = medida ÷ pedida × valor atual (vazio = 100). O ElageR estica as etiquetas em conformidade.",
   'labels.active': "Ativa",
