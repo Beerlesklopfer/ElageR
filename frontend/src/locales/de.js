@@ -304,6 +304,7 @@ export default {
   'inventory.since_hint': 'Plätze, die seit diesem Tag nicht gezählt wurden; leer = noch nie gezählt',
   'inventory.csv': 'CSV exportieren',
   'inventory.total': 'Lagerwert',
+  'inventory.total_filtered': 'Wert der gefilterten Plätze',
   'inventory.coverage': '{pct} der Stück bepreist ({n} von {of} Plätzen)',
   'inventory.price_rule': 'Stückpreis: Preis der Variante, sonst das günstigste Lieferantenangebot je Stück (E-Preis je VPE ÷ VPE, abzüglich Rabatt). „Inventur“ ist die letzte Zählung des Platzes.',
   'inventory.piece_price': 'Stückpreis',

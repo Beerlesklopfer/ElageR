@@ -57,7 +57,7 @@ pub struct Overview {
 
 pub async fn overview(db: &Db) -> Result<Overview> {
     let n = |sql: &'static str| async move { db.scalar(sql, &[]).await.map(|v| v.as_f64().unwrap_or(0.0)) };
-    let wert = super::stockvalue::Totals::of(&super::stockvalue::place_values(db, super::stockvalue::Scope::All).await?);
+    let wert = super::stockvalue::Totals::of(&super::stockvalue::place_values(db, super::stockvalue::Scope::All, super::stockvalue::Detail::Value).await?);
     Ok(Overview {
         bauteile: n("SELECT COUNT(*) FROM bauteil").await? as i64,
         varianten: n("SELECT COUNT(*) FROM bauteilvariante").await? as i64,
@@ -70,7 +70,7 @@ pub async fn overview(db: &Db) -> Result<Overview> {
         bestellungen_offen: n("SELECT COUNT(*) FROM bestellen WHERE Status IN (0,1,2,5) AND (Archiv = 0 OR Archiv IS NULL)").await? as i64,
         projekte: n("SELECT COUNT(*) FROM projekt WHERE ID_ID_Version IS NULL").await? as i64,
         kisten: n("SELECT COUNT(*) FROM kiste").await? as i64,
-        letzte_bewegungen: super::stock::recent_movements(db, 10).await?,
+        letzte_bewegungen: super::stock::recent_movements(db, 10, false).await?,
     })
 }
 
@@ -159,7 +159,7 @@ pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
     )
     .await?;
     // value of each box and how many of its places with stock have a price
-    let values = super::stockvalue::place_values(db, super::stockvalue::Scope::All).await?;
+    let values = super::stockvalue::place_values(db, super::stockvalue::Scope::All, super::stockvalue::Detail::Value).await?;
     let totals: std::collections::HashMap<Option<i64>, super::stockvalue::Totals> =
         super::stockvalue::box_totals(&values).into_iter().map(|b| (b.kiste_id, b.summe)).collect();
     for r in rows.iter_mut() {
@@ -193,7 +193,7 @@ pub async fn box_contents(db: &Db, id: Option<i64>) -> Result<Vec<Row>> {
     )
     .await?;
     let mut values: std::collections::HashMap<i64, super::stockvalue::PlaceValue> =
-        super::stockvalue::place_values(db, super::stockvalue::Scope::Box(id.unwrap_or(0)))
+        super::stockvalue::place_values(db, super::stockvalue::Scope::Box(id.unwrap_or(0)), super::stockvalue::Detail::Counts)
             .await?
             .into_iter()
             .map(|p| (p.bauteilkiste_id, p))

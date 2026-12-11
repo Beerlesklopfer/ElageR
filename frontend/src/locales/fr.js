@@ -304,6 +304,7 @@ export default {
   'inventory.since_hint': 'Emplacements non comptés depuis ce jour ; vide = jamais comptés',
   'inventory.csv': 'Exporter en CSV',
   'inventory.total': 'Valeur du stock',
+  'inventory.total_filtered': 'Valeur des emplacements filtrés',
   'inventory.coverage': '{pct} des pièces avec prix ({n} sur {of} emplacements)',
   'inventory.price_rule': 'Prix unitaire : prix de la variante, sinon l’offre fournisseur la moins chère par pièce (prix par conditionnement ÷ conditionnement, remise déduite). « Dernier inventaire » est le dernier comptage de l’emplacement.',
   'inventory.piece_price': 'Prix unitaire',

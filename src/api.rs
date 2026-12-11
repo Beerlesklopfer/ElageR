@@ -573,10 +573,13 @@ async fn transfer(State(st): State<Shared>, User(a): User, Json(b): Json<Transfe
 #[derive(Deserialize)]
 struct LimitQ {
     limit: Option<i64>,
+    /// also journal rows without a change (confirmed counts, PMMenge 0)
+    #[serde(default)]
+    with_zero: bool,
 }
 
 async fn movements(State(st): State<Shared>, Query(q): Query<LimitQ>) -> R<Vec<crate::db::Row>> {
-    Ok(Json(stock::recent_movements(&st.db, q.limit.unwrap_or(200)).await?))
+    Ok(Json(stock::recent_movements(&st.db, q.limit.unwrap_or(200), q.with_zero).await?))
 }
 
 async fn below_min(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {

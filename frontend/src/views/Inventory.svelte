@@ -63,7 +63,10 @@
       const blob = await res.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `inventur-${new Date().toISOString().slice(0, 10)}.csv`;
+      // the local date (toISOString would give the UTC date, a day off around midnight)
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      a.download = `inventur-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.csv`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     } catch (e) { fail(e); } finally { busy = false; }
@@ -103,7 +106,7 @@
 
   {#if data}
     <p class="sum">
-      {t('inventory.total')} <strong class="mono">{euro(data.summe.wert)}</strong>
+      {filter ? t('inventory.total_filtered') : t('inventory.total')} <strong class="mono">{euro(data.summe.wert)}</strong>
       <span class="muted">· {qty(data.summe.stueck)} {t('storage.pieces')} · {coverage(data.summe)}</span>
     </p>
     <p class="muted small">{t('inventory.price_rule')}</p>

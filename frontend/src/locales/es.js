@@ -304,6 +304,7 @@ export default {
   'inventory.since_hint': 'Ubicaciones no contadas desde este día; vacío = nunca contadas',
   'inventory.csv': 'Exportar CSV',
   'inventory.total': 'Valor del stock',
+  'inventory.total_filtered': 'Valor de las ubicaciones filtradas',
   'inventory.coverage': '{pct} de las unidades con precio ({n} de {of} ubicaciones)',
   'inventory.price_rule': 'Precio por unidad: el precio de la variante; si no, la oferta de proveedor más barata por unidad (precio por paquete ÷ unidades por paquete, menos descuento). «Último inventario» es el último recuento de la ubicación.',
   'inventory.piece_price': 'Precio por unidad',

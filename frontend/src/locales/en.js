@@ -304,6 +304,7 @@ export default {
   'inventory.since_hint': 'Places not counted since this day; empty = never counted',
   'inventory.csv': 'Export CSV',
   'inventory.total': 'Stock value',
+  'inventory.total_filtered': 'Value of the filtered places',
   'inventory.coverage': '{pct} of pieces priced ({n} of {of} places)',
   'inventory.price_rule': 'Price per piece: the variant’s price, else the cheapest supplier offer per piece (price per pack ÷ pack size, minus discount). “Last count” is the place’s last stocktaking.',
   'inventory.piece_price': 'Price per piece',

@@ -834,8 +834,10 @@ async fn update_place_once(db: &Db, actor: &Actor, id: i64, mut data: Data) -> R
     Ok(())
 }
 
-/// Letzte Lagerbewegungen (alle Bauteile).
-pub async fn recent_movements(db: &Db, limit: i64) -> Result<Vec<Row>> {
+/// Letzte Lagerbewegungen (alle Bauteile). Without `with_zero` the journal rows
+/// without a change (a count confirming the stock, PMMenge 0) are left out.
+pub async fn recent_movements(db: &Db, limit: i64, with_zero: bool) -> Result<Vec<Row>> {
+    let cond = if with_zero { "" } else { "WHERE COALESCE(w.PMMenge, 0) <> 0 " };
     db.query(
         &format!(
             "SELECT w.*, b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, x.Bezeichnung AS kiste \
@@ -844,7 +846,7 @@ pub async fn recent_movements(db: &Db, limit: i64) -> Result<Vec<Row>> {
              LEFT JOIN bauteilvariante v ON v.ID = w.BauteilVariante_ID \
              LEFT JOIN bauteilkiste k ON k.ID = w.BauteilKiste_ID \
              LEFT JOIN kiste x ON x.ID = k.Kiste_ID \
-             ORDER BY w.Datum DESC, w.ID DESC LIMIT {}",
+             {cond}ORDER BY w.Datum DESC, w.ID DESC LIMIT {}",
             limit.clamp(1, 2000)
         ),
         &[],
