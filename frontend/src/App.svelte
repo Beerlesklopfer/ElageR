@@ -14,6 +14,7 @@
   import { remote, startRemote, stopRemote, report } from './lib/remote.svelte.js';
   import { camera, onCameraChange, resumeCameras, stopCameras, releasePictures } from './lib/camera.svelte.js';
   import CameraDialog from './components/CameraDialog.svelte';
+  import ConfirmHost from './components/ConfirmHost.svelte';
   let cameraOpen = $state(false);
   const camOn = $derived(remote.connected && camera.live.length > 0);
   // the AI interface (MCP) moved into the settings (tab "KI"): old links #/ai lead there
@@ -161,6 +162,8 @@
 <PartPopup id={route.view === 'parts' ? null : partPopup.id} trail={partPopup.trail} onclose={closePart} onchange={() => partPopup.onchange?.()} />
 <AddressDialog bind:open={newAddress.open} defaults={newAddress.defaults} lockRoles onsaved={settleAddress} />
 <CameraDialog bind:open={cameraOpen} />
+<!-- the app's own yes/no and text questions (lib/confirm.svelte.js); last, so it opens on top -->
+<ConfirmHost />
 
 <div class="toasts" role="status" aria-live="polite">
   {#each toasts as m (m.id)}

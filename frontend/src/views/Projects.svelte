@@ -4,6 +4,7 @@
   import { partClick } from '../lib/partpopup.svelte.js';
   import { api, qs } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { ask, askDelete } from '../lib/confirm.svelte.js';
   import { qty, date, pic } from '../lib/format.js';
   import { route, go } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
@@ -138,7 +139,7 @@
     try { avail = await api.get(`/projects/${sel}/availability${qs({ quantity: boards })}`); } catch (e) { fail(e); }
   }
   async function produce() {
-    if (!confirm(t('projects.produce_confirm', { n: boards }))) return;
+    if (!(await ask({ title: t('projects.produce'), text: t('projects.produce_confirm', { n: boards }), ok: t('projects.produce_ok'), danger: true }))) return;
     busy = true;
     try {
       const r = await api.post(`/projects/${sel}/produce`, { quantity: Number(boards), use_related: useRelated });
@@ -208,7 +209,7 @@
     } catch (e) { fail(e); throw e; }
   }
   async function deletePos(p) {
-    if (!confirm(t('common.confirm_delete', { name: p.symbol || p.bezeichnung || `#${p.id}` }))) return;
+    if (!(await askDelete(p.symbol || p.bezeichnung || `#${p.id}`))) return;
     try { await api.del(`/positions/${p.id}`); toast(t('common.deleted')); loadDetail(); } catch (e) { fail(e); }
   }
   const docFields = $derived([
@@ -232,7 +233,7 @@
     } catch (e) { fail(e); throw e; }
   }
   async function deleteDoc() {
-    if (!confirm(t('common.confirm_delete', { name: docValues.bezeichnung || `#${docId}` }))) return;
+    if (!(await askDelete(docValues.bezeichnung || `#${docId}`))) return;
     try { await api.del(`/t/projektdoku/${docId}`); toast(t('common.deleted')); docOpen = false; loadDetail(); } catch (e) { fail(e); }
   }
   const fotos = $derived(d ? d.fotos.filter((f) => f.hat_bild) : []);

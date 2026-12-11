@@ -15,7 +15,7 @@ export function openPart(id, onchange = null, trail = []) {
 
 /** Close it, unless the user keeps unsaved changes in it (only its own are asked about). */
 export function closePart() {
-  if (partPopup.id && mayClosePopup()) partPopup.id = null;
+  if (partPopup.id && mayClosePopup(() => (partPopup.id = null))) partPopup.id = null;
 }
 
 /** onclick for an <a href="#/parts/…">: plain left click opens the popup, ctrl/middle click keeps the link. */

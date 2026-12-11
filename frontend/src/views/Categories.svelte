@@ -5,6 +5,7 @@
   // Category tree (tree_typ): every part needs one; here it is created, renamed, moved and deleted.
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { askDelete } from '../lib/confirm.svelte.js';
   import { qty } from '../lib/format.js';
   import { go } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
@@ -84,7 +85,7 @@
     } catch (e) { dlgError = e.message; throw e; }
   }
   async function del() {
-    if (!confirm(t('common.confirm_delete', { name: values.bezeichnung }))) return;
+    if (!(await askDelete(values.bezeichnung))) return;
     try {
       await api.del(`/t/tree_typ/${editId}`);
       toast(t('common.deleted'));

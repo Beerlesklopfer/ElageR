@@ -5,6 +5,7 @@
   // in the database or references (URL, path). EleLa's single "Handbuch" field stays apart.
   import { api, qs, datasheetUrl, fileUrl } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { askDelete } from '../lib/confirm.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { app } from '../lib/app.svelte.js';
   import FormDialog from './FormDialog.svelte';
@@ -75,7 +76,7 @@
     try { await api.put(`/datasheets/${editValues.id}`, v); toast(t('common.saved')); onchange?.(); } catch (e) { editError = e.message; throw e; }
   }
   async function remove(r) {
-    if (!confirm(t('common.confirm_delete', { name: r.bezeichnung || r.dateiname || r.url }))) return;
+    if (!(await askDelete(r.bezeichnung || r.dateiname || r.url))) return;
     try { await api.del(`/datasheets/${r.id}`); toast(t('common.deleted')); onchange?.(); } catch (e) { fail(e); }
   }
 </script>

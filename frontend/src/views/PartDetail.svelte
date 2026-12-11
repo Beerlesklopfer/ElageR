@@ -4,6 +4,7 @@
   import { untrack } from 'svelte';
   import { api, qs, storedPath, localPath } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
+  import { ask, askDelete, leaveGuard } from '../lib/confirm.svelte.js';
   import { qty, money, dateTime } from '../lib/format.js';
   import { go, setLeaveGuard } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
@@ -112,7 +113,7 @@
   $effect(() => {
     if (!dirty) return;
     // scope popup: closing this window asks only this guard, not the page's below it
-    return setLeaveGuard(() => confirm(t('ini.leave')), 'popup');
+    return setLeaveGuard(leaveGuard(t('parts.leave_q', { name: d?.bauteil?.bezeichnung ?? '' })), 'popup');
   });
   // datasheet upload into the manuals folder ($H); the server links it to the part
   let uploading = $state(false);
@@ -254,7 +255,7 @@
   ]);
 
   async function deletePart() {
-    if (!confirm(t('common.confirm_delete', { name: d.bauteil.bezeichnung }))) return;
+    if (!(await askDelete(d.bauteil.bezeichnung))) return;
     try { await api.del(`/parts/${id}`); toast(t('common.deleted')); discard(); onchange?.(); if (onclose) onclose(); else go('parts'); } catch (e) { fail(e); }
   }
 
@@ -280,7 +281,7 @@
     } catch (e) { fail(e); throw e; }
   }
   async function deleteVariant(v) {
-    if (!confirm(t('common.confirm_delete', { name: v.bezeichnung || `#${v.id}` }))) return;
+    if (!(await askDelete(v.bezeichnung || `#${v.id}`))) return;
     try { await api.del(`/variants/${v.id}`); toast(t('common.deleted')); refresh(); } catch (e) { fail(e); }
   }
   // Kanban card of a variant: part, variant, supplier, places, notes and its code
@@ -329,7 +330,7 @@
     } catch (e) { fail(e); throw e; }
   }
   async function deleteSupplier(s) {
-    if (!confirm(t('common.confirm_delete', { name: `${s.lieferant ?? ''} ${s.bestellnr ?? ''}` }))) return;
+    if (!(await askDelete(`${s.lieferant ?? ''} ${s.bestellnr ?? ''}`.trim()))) return;
     try { await api.del(`/suppliers/${s.id}`); toast(t('common.deleted')); refresh(); } catch (e) { fail(e); }
   }
 
@@ -352,7 +353,7 @@
   async function deleteEntry(e) {
     if (!removable(e)) return;
     const name = [e.kiste ?? t('storage.without_box'), e.lagernr ? `${t('storage.compartment')} ${e.lagernr}` : '', e.variante ?? ''].filter(Boolean).join(' · ');
-    if (!confirm(t('common.confirm_delete', { name }))) return;
+    if (!(await ask({ title: t('storage.remove_place_title'), text: t('storage.remove_place_q', { name }), ok: t('storage.remove_place'), danger: true }))) return;
     try { await api.del(`/stock/${e.id}`); toast(t('common.deleted')); refresh(); } catch (err) { fail(err); }
   }
 

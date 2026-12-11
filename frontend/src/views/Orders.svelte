@@ -7,6 +7,7 @@
   import { partClick } from '../lib/partpopup.svelte.js';
   import { api, qs } from '../lib/api.js';
   import { t, codeText } from '../lib/i18n.svelte.js';
+  import { askDelete } from '../lib/confirm.svelte.js';
   import { qty, money, date, pic, parseQty } from '../lib/format.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
@@ -93,7 +94,7 @@
     try { await api.post(`/orders/${o.id}/archive`, { archiv: a }); toast(t('common.saved')); load(); } catch (e) { fail(e); }
   }
   async function del(o) {
-    if (!confirm(t('common.confirm_delete', { name: o.bezeichnung || o.bauteil }))) return;
+    if (!(await askDelete(o.bezeichnung || o.bauteil))) return;
     try { await api.del(`/orders/${o.id}`); toast(t('common.deleted')); load(); } catch (e) { fail(e); }
   }
   function edit(o) { editValues = { ...o }; editOpen = true; }

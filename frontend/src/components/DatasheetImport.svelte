@@ -5,6 +5,7 @@
   // A dry run first shows what would be stored and what cannot be; EleLa's field stays.
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { ask } from '../lib/confirm.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { app } from '../lib/app.svelte.js';
 
@@ -16,7 +17,7 @@
 
   async function run(dry) {
     if (busy) return;
-    if (!dry && !confirm(t('datasheets.import_confirm', { n: (report?.dateien ?? 0) + (report?.links ?? 0) }))) return;
+    if (!dry && !(await ask({ title: t('datasheets.import_title'), text: t('datasheets.import_confirm', { n: (report?.dateien ?? 0) + (report?.links ?? 0) }), ok: t('datasheets.import_run') }))) return;
     busy = true;
     try {
       report = await api.post('/datasheets/import', { dry_run: dry });
