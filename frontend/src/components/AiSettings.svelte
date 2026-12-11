@@ -260,16 +260,35 @@
   const currentServer = (r) => servers.find((s) => s.models.some((x) => x.rid === r.rid));
   // what the server says (or the image test found): true / false / undefined
   const visionOf = (s, id) => models[s.id]?.vision?.[id];
+  // OCR model: as the server says (Eliezer `capabilities.ocr`), else guessed from the name
+  const ocrOf = (s, id) => models[s.id]?.ocr?.[id] ?? (/ocr/i.test(id) && visionOf(s, id) !== false);
   function detected(s, r) {
     const v = visionOf(s, r.id);
-    return { text: !/embed/i.test(r.id), bild: v, ocr: /ocr/i.test(r.id) && v !== false };
+    return { text: !/embed/i.test(r.id), bild: v, ocr: ocrOf(s, r.id) };
+  }
+  // a model was picked in the combobox: set the capability boxes from what the server
+  // reports for it (nothing reported = boxes stay) and preset the roles, unless the
+  // roles of this row were changed by hand; a role another row holds stays there
+  function modelPicked(s, r) {
+    const id = r.id.trim();
+    const v = visionOf(s, id);
+    const o = models[s.id]?.ocr?.[id];
+    if (v === undefined && o === undefined) return;
+    const caps = { text: true, bild: v === true, ocr: ocrOf(s, id) };
+    if (r.caps) r.caps = caps;
+    if (r.rolesTouched) return;
+    const want = caps.ocr ? ['ocr'] : caps.bild ? ['chat', 'bild'] : ['chat'];
+    const held = (role) => live(s).some((x) => x.rid !== r.rid && x.roles.includes(role));
+    // setRole(…, false) would take the role from every row: drop it from this row only
+    r.roles = r.roles.filter((x) => !['chat', 'bild', 'ocr'].includes(x) || (want.includes(x) && !held(x)));
+    for (const role of want) if (!held(role)) setRole(s, r, role, true);
   }
   // effective capabilities of a row: set by hand, else detected
   const can = (s, r, cap) => (r.caps ? r.caps[cap] : detected(s, r)[cap]);
   // option text of the model list: id and what it can
   function capLabel(s, id) {
     const v = visionOf(s, id);
-    if (v === true) return /ocr/i.test(id) ? t('aiset.cap_image_ocr') : t('aiset.cap_image');
+    if (v === true) return ocrOf(s, id) ? t('aiset.cap_image_ocr') : t('aiset.cap_image');
     if (v === false) return t('aiset.cap_text_only');
     return '';
   }
@@ -315,10 +334,10 @@
   }
 
   // model list per server: from GET <Url>/models through the server, with what each can
-  let models = $state({}); // id → {busy, list, vision, error, tried}
+  let models = $state({}); // id → {busy, list, vision, ocr, error, tried}
   async function queryModels(s) {
     const prev = models[s.id] ?? {};
-    models[s.id] = { busy: true, list: prev.list ?? [], vision: prev.vision ?? {}, error: '', tried: true };
+    models[s.id] = { busy: true, list: prev.list ?? [], vision: prev.vision ?? {}, ocr: prev.ocr ?? {}, error: '', tried: true };
     const url = completeUrl(s.url);
     // a saved, unchanged address is asked by name (with the stored key); otherwise
     // the form's address, the typed key only in the request body
@@ -327,9 +346,9 @@
       : { name: s.saved ? s.origName : null, url, key: s.key.trim() || null, ca: s.ca.trim() || null };
     try {
       const r = await api.post('/ai/models', body);
-      models[s.id] = { busy: false, list: r.ok ? r.models : prev.list ?? [], vision: { ...(prev.vision ?? {}), ...(r.vision ?? {}) }, error: r.ok ? (r.models.length ? '' : t('aiset.models_none')) : r.message, tried: true };
+      models[s.id] = { busy: false, list: r.ok ? r.models : prev.list ?? [], vision: { ...(prev.vision ?? {}), ...(r.vision ?? {}) }, ocr: { ...(prev.ocr ?? {}), ...(r.ocr ?? {}) }, error: r.ok ? (r.models.length ? '' : t('aiset.models_none')) : r.message, tried: true };
     } catch (e) {
-      models[s.id] = { busy: false, list: prev.list ?? [], vision: prev.vision ?? {}, error: e.message, tried: true };
+      models[s.id] = { busy: false, list: prev.list ?? [], vision: prev.vision ?? {}, ocr: prev.ocr ?? {}, error: e.message, tried: true };
     }
   }
   // focusing a model field loads the list once, if it is still empty and an address is there
@@ -342,7 +361,7 @@
     tests[s.id] = { busy: true };
     try {
       tests[s.id] = await api.post('/ai/test', { name: s.name });
-      if (tests[s.id].models?.length) models[s.id] = { busy: false, list: tests[s.id].models, vision: { ...(models[s.id]?.vision ?? {}), ...(tests[s.id].vision ?? {}) }, error: '', tried: true };
+      if (tests[s.id].models?.length) models[s.id] = { busy: false, list: tests[s.id].models, vision: { ...(models[s.id]?.vision ?? {}), ...(tests[s.id].vision ?? {}) }, ocr: { ...(models[s.id]?.ocr ?? {}), ...(tests[s.id].ocr ?? {}) }, error: '', tried: true };
     } catch (e) {
       tests[s.id] = { ok: false, message: e.message };
     }
@@ -374,8 +393,8 @@
     const vis = (models[s.id]?.list ?? []).filter((id) => visionOf(s, id) === true && lc(id) !== lc(c.id));
     return {
       img, ocr,
-      imgCandidates: vis.filter((id) => !/ocr/i.test(id)).slice(0, 6),
-      ocrCandidates: vis.filter((id) => /ocr/i.test(id)).slice(0, 6),
+      imgCandidates: vis.filter((id) => !ocrOf(s, id)).slice(0, 6),
+      ocrCandidates: vis.filter((id) => ocrOf(s, id)).slice(0, 6),
       has: (id) => ids.includes(lc(id)),
     };
   }
@@ -496,7 +515,7 @@
                   <tr class:bad-row={!!rerr}>
                     <td>
                       <input id={`${uid}-m-${r.rid}`} type="text" class="mono" bind:value={r.id} disabled={ro} title={roTitle || capLabel(s, r.id.trim())} spellcheck="false" autocomplete="off"
-                        list={fid(s, 'models')} placeholder={t('aiset.model_ph')} aria-label={t('aiset.model_id')} onfocus={() => autoModels(s)} />
+                        list={fid(s, 'models')} placeholder={t('aiset.model_ph')} aria-label={t('aiset.model_id')} onfocus={() => autoModels(s)} onchange={() => modelPicked(s, r)} />
                       {#if rerr}<span class="bad small">{rerr}</span>{/if}
                     </td>
                     <td><input type="text" bind:value={r.name} disabled={ro} title={roTitle} aria-label={t('aiset.model_name')} placeholder={t('aiset.model_name_ph')} /></td>
@@ -517,7 +536,7 @@
                     <td><div class="roles">
                       {#each ROLES as role}
                         <label class="check small"><input type="checkbox" checked={r.roles.includes(role)} disabled={ro} title={roTitle}
-                          onchange={(e) => setRole(s, r, role, e.currentTarget.checked)} /> {t(`aiset.role_${role}`)}</label>
+                          onchange={(e) => { r.rolesTouched = true; setRole(s, r, role, e.currentTarget.checked); }} /> {t(`aiset.role_${role}`)}</label>
                       {/each}
                     </div></td>
                     <td><button type="button" class="btn small quiet danger" disabled={ro} title={roTitle || t('aiset.model_delete')} aria-label={t('aiset.model_delete')} onclick={() => askDeleteModel(s, r)}>✕</button></td>

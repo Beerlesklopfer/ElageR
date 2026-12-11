@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – KI-Server: Fähigkeiten von Eliezer erkennen, Modellwahl setzt die Haken (PR `fix/ki-faehigkeiten`)
+
+- **Erkennung über `/api/v1/models`:** Antwortet ein Server auf LM Studios `GET /api/v0/models` nicht (wie Eliezer mit 404), fragt ElageR zusätzlich `GET /api/v1/models`. Die Liste darf in `data` oder `models` stehen, die Modell-ID in `id`, `key` oder `model`. `capabilities` wird als Liste (LM Studio v0, Ollama) oder als Objekt (`{"vision": true, "ocr": true}`) gelesen; im Objekt hat `vision` Vorrang vor `type` (Eliezer kennt kein `vlm`). Ollama (`/api/show`) und reine OpenAI-Server bleiben unverändert.
+- **OCR als Fähigkeit:** Meldet der Server `ocr` (Objekt-Schlüssel oder Listeneintrag), liefert „Modelle abfragen“ und „Verbindung testen“ das im neuen Feld `ocr` der Antwort mit. Die Oberfläche nutzt es für die Fähigkeit OCR, die Beschriftung der Modell-Liste und die Vorschläge „als OCR-Modell“; ohne Angabe gilt weiter der Name („ocr“ im Namen).
+- **Modellwahl setzt die Haken:** Wird in der Modell-ID-Combobox ein Modell gewählt, für das der Server Fähigkeiten meldet, folgen die Fähigkeiten (Text immer, Bild bei `vision`, OCR bei `ocr`; bei „auto“ zeigen die Haken es direkt, bei Handeinstellung werden sie gesetzt) und die Rollen: OCR-Modell → OCR, sonst Bildmodell → Chat und Bild, sonst Chat. Rollen, die schon ein anderes Modell des Servers hat, bleiben dort; „Suche“ bleibt unberührt. Hat man die Rollen der Zeile von Hand geändert, bleiben sie. Meldet der Server nichts zum Modell, bleibt alles, wie es ist. Der Hinweis „Dieses Modell kann keine Bilder lesen …“ folgt der neuen Auswahl.
+- Hinweistext zu „auto“ in allen fünf Sprachen um `/api/v1/models` ergänzt; Unit-Tests für beide Listenformate und einen Eliezer-artigen Testserver.
+
 ### 2026-12-11 – Eigene Dialoge statt Browser-Abfragen (PR `fix/audit-teil2`)
 
 - **Keine Browser-Abfragen mehr:** Alle `confirm()`- und `prompt()`-Abfragen der Oberfläche sind durch ElageR-eigene Dialoge ersetzt: Löschen von Bauteil, Variante, Lieferanten-Angebot, Adresse, Kategorie, Gehäuse, Kiste, Kistenart, Etiketten-Medium und -Drucker, Bestellung, Projektposition, Projektdokument, Datenblatt und Bild; Entfernen eines leeren Lagerplatzes im Bauteil; Lösen einer CAD-Zuordnung; Familie/Kategorie entfernen bzw. zusammenführen; Fertigung buchen; Datenblätter einlagern; neue Revision beginnen; Git-Repository anlegen.
