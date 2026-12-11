@@ -4,6 +4,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – MCP: Projekte anlegen (PR `feat/mcp-create-project`)
+
+- Neues MCP-Werkzeug `create_project`: legt ein Projekt oder Gerät an (Name Pflicht; optional Beschreibung, Projektordner mit den KiCad-Dateien, übergeordnetes Projekt, Kunde) und liefert die Projektdetails zurück. Danach füllt `import_bom` die Stückliste. Bisher ging das nur in der Oberfläche; eine KI konnte ein Projekt aus einem KiCad-Ordner nicht selbst anlegen.
+- Unbekanntes übergeordnetes Projekt oder unbekannter Kunde werden abgelehnt; im schreibgeschützten KI-Modus ist das Werkzeug gesperrt.
+
 ### 2026-12-11 – Server: elager.ini im Browser änderbar (PR `fix/server-ini-writable`)
 
 - `elager-server.service` erlaubt dem Dienst jetzt, `/etc/elager/elager.ini` zu schreiben (`ReadWritePaths=-/etc/elager/elager.ini`). Bisher sperrte `ProtectSystem=strict` ganz `/etc`, auch wenn die Datei beschreibbar war; KI-Server ließen sich deshalb auf dem Server nicht im Browser einrichten.
