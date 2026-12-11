@@ -15,6 +15,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Nach Durchsicht: Das ETag nach dem Hochladen kommt aus der PUT-Antwort (ohne sie gilt ein PROPFIND nur bei gleicher Größe), damit ein Speichern anderer dazwischen nicht als eigenes gilt. Namen, die sich nur in Groß-/Kleinschreibung oder Unicode-Form unterscheiden, werden übersprungen. Ordnernamen vom Server werden geprüft, und das Ziel muss im Arbeitsordner liegen (auch über Symlinks). Solange eine Konfliktkopie daneben liegt, wird die Datei nicht hochgeladen. Die offene Platine wird beim Aktualisieren nur nach Speichern und Neuladen ersetzt, sonst (und wenn das Neuladen scheitert) kommt die Serverfassung als Kopie daneben; offene Schaltpläne ebenso auf Nachfrage.
 - Außerdem: unter Windows ungültige Namen und Einstellungs-/Datenbank-/Schlüsseldateien werden übersprungen, ein abgebrochenes Holen lässt sich mit „Aktualisieren“ fortsetzen, Antworten sind begrenzt (Ordnerliste 8 MiB, Datei 256 MiB), zenity bekommt Servernamen nicht als Optionen oder Markup.
 
+### 2026-12-11 – Rechte im Browser mit Token (PR `fix/me-token`)
+
+- Die Oberfläche fragt ihre Rechte (`/api/me`) jetzt mit dem in den Einstellungen eingetragenen Token ab. Bisher fehlte der Token bei dieser einen Anfrage: Hinter dem Reverse-Proxy galt der Browser dann als nicht angemeldet, und Bereiche wie der Reiter „Benutzer“ in den Einstellungen fehlten, obwohl der Token alle Rechte hat. Auf dem eigenen Rechner fiel das nicht auf, weil „dieser Rechner“ ohnehin alle Rechte hat.
+
 ### 2026-12-11 – Projektordner als ZIP hochladen (PR `feat/project-zip-upload`)
 
 - **Projektordner einlagern:** In der Projektansicht (Reiter „Ordner“) lädt „Projektordner hochladen (ZIP)“ das ZIP eines KiCad-Projektordners hoch, mit Fortschrittsanzeige. Der Server entpackt es in einen neuen Ordner der Projektordner-Ablage und trägt ihn als Projektordner (`projekt.Handbuch`) ein; Dateiansicht, 3D, Gerber, Stücklisten-Import und WebDAV arbeiten sofort damit. Auch im Dialog „Neues Projekt“ lässt sich gleich ein ZIP mitgeben, es wird direkt nach dem Anlegen hochgeladen.
