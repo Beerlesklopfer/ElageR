@@ -13,19 +13,24 @@
   import DatasheetImport from '../components/DatasheetImport.svelte';
   import AiSettings from '../components/AiSettings.svelte';
   import AiInterface from './AiInterface.svelte';
+  import UserSettings from '../components/UserSettings.svelte';
+  import { auth, can, loggedIn, loginName, logout, changePassword } from '../lib/auth.svelte.js';
+  import { fail, toast } from '../lib/toast.svelte.js';
   import Modal from '../components/Modal.svelte';
   import { api } from '../lib/api.js';
   import { untrack } from 'svelte';
   import { setLeaveGuard, route, replaceHash } from '../lib/router.svelte.js';
   $effect(() => { session.user; session.lang; session.token; session.ini; session.exe; session.remote; saveSession(); });
 
-  const tabs = ['general', 'labels', 'boxes', 'ai', 'elager', 'elela'];
+  // "Benutzer" only where the server would allow it (right benutzer, this computer, the token)
+  const tabs = $derived(['general', 'labels', 'boxes', 'ai', 'elager', 'elela', ...(app.info?.elager_ddl_version >= 14 && can('benutzer') ? ['users'] : [])]);
+  const allTabs = ['general', 'labels', 'boxes', 'ai', 'elager', 'elela', 'users'];
   // tab "KI": the AI chat's servers (ElageR.ini) and the AI interface (MCP)
   const aiParts = ['chat', 'mcp'];
   const iniTab = (k) => k === 'elager' || k === 'elela' || k === 'ai';
   // #/settings?tab=ai&part=chat opens a tab directly (link in the camera window, old #/ai)
   const wanted = () => (route.view === 'ai' ? { tab: 'ai', part: 'mcp' } : route.query ?? {});
-  let tab = $state(tabs.includes(wanted().tab) ? wanted().tab : 'general');
+  let tab = $state(allTabs.includes(wanted().tab) ? wanted().tab : 'general');
   let part = $state(aiParts.includes(wanted().part) ? wanted().part : 'chat');
   let dirty = $state(0);
   // unsaved changes: ask in the app's own dialog before switching
@@ -56,7 +61,7 @@
   }
   $effect(() => {
     const w = wanted();
-    untrack(() => { if (tabs.includes(w.tab)) switchTab(w.tab, aiParts.includes(w.part) ? w.part : null); });
+    untrack(() => { if (allTabs.includes(w.tab)) switchTab(w.tab, aiParts.includes(w.part) ? w.part : null); });
   });
   // closing or reloading the page, or going to another page of ElageR, with
   // unsaved settings asks first
@@ -69,6 +74,20 @@
     const unguard = setLeaveGuard((retry) => /^#\/?(settings|ai)(?=[/?]|$)/.test(location.hash) || ask(retry));
     return () => { window.removeEventListener('beforeunload', h); unguard(); };
   });
+  // the own password (logged in)
+  let pwOpen = $state(false);
+  let pwOld = $state('');
+  let pwNew = $state('');
+  async function saveOwnPassword(e) {
+    e.preventDefault();
+    try {
+      await changePassword(pwOld, pwNew);
+      pwOpen = false;
+      toast(t('auth.password_changed'));
+    } catch (err) { fail(err); }
+    pwOld = '';
+    pwNew = '';
+  }
   let files = $state(null);
   let error = $state('');
   async function load() {
@@ -89,7 +108,9 @@
     {/each}
   </div>
 
-  {#if tab === 'labels'}
+  {#if tab === 'users'}
+    <UserSettings />
+  {:else if tab === 'labels'}
     <LabelSettings />
   {:else if tab === 'boxes'}
     <BoxKindSettings />
@@ -109,10 +130,20 @@
     {:else}{#key tab}<IniEditor file={files[tab]} maps={files.path_maps ?? []} bind:dirty onsaved={load} />{/key}{/if}
   {:else}
   <section class="panel form">
-    <label class="field">{t('settings.user')}
-      <input type="text" bind:value={session.user} />
-      <span class="hint">{t('settings.user_hint')}</span>
-    </label>
+    {#if loggedIn()}
+      <!-- logged in: the user is the login, not a free name -->
+      <div class="field">{t('settings.user')}
+        <div class="who"><b>{loginName()}</b> <span class="chip">{auth.me.user.rolle ?? '–'}</span>
+          <button class="btn small" type="button" onclick={() => (pwOpen = true)}>{t('auth.change_password')}</button>
+          <button class="btn small" type="button" onclick={logout}>{t('auth.logout')}</button></div>
+        <span class="hint">{t('auth.user_hint')}</span>
+      </div>
+    {:else}
+      <label class="field">{t('settings.user')}
+        <input type="text" bind:value={session.user} />
+        <span class="hint">{t('settings.user_hint')}</span>
+      </label>
+    {/if}
     <label class="field">{t('settings.language')}
       <select bind:value={session.lang}>
         {#each languages as l}<option value={l.code}>{l.name}</option>{/each}
@@ -160,6 +191,18 @@
   {/if}
 </div>
 
+<Modal bind:open={pwOpen} title={t('auth.change_password')} width={420} name="own-password">
+  <form id="own-password-form" class="pwform" onsubmit={saveOwnPassword}>
+    <label class="field">{t('auth.old_password')}<input type="password" bind:value={pwOld} required autocomplete="current-password" /></label>
+    <label class="field">{t('users.new_password')}<input type="password" bind:value={pwNew} required minlength="8" autocomplete="new-password" />
+      <span class="hint">{t('users.password_hint')}</span></label>
+  </form>
+  {#snippet actions()}
+    <button class="btn" type="button" onclick={() => (pwOpen = false)}>{t('common.cancel')}</button>
+    <button class="btn primary" type="submit" form="own-password-form">{t('common.save')}</button>
+  {/snippet}
+</Modal>
+
 <Modal bind:open={leaveOpen} title={t('settings.leave_title')} width={440} name="settings-leave">
   <p>{t('ini.leave')}</p>
   {#snippet actions()}
@@ -179,6 +222,8 @@
   .seg button.on { background: var(--mask); color: #fff; }
   section { padding: var(--s4); display: grid; gap: var(--s3); overflow: auto; }
   .form { max-width: 520px; }
+  .who { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+  .pwform { display: grid; gap: var(--s3); }
   .hint { color: var(--ink-3); font-size: 0.82rem; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--s2) var(--s4); margin: 0; }
   dt { color: var(--ink-2); }

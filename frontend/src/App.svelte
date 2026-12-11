@@ -15,6 +15,8 @@
   import { camera, onCameraChange, resumeCameras, stopCameras, releasePictures } from './lib/camera.svelte.js';
   import CameraDialog from './components/CameraDialog.svelte';
   import ConfirmHost from './components/ConfirmHost.svelte';
+  import Login from './components/Login.svelte';
+  import { auth, loadMe, loggedIn, loginName, logout } from './lib/auth.svelte.js';
   let cameraOpen = $state(false);
   const camOn = $derived(remote.connected && camera.live.length > 0);
   // the AI interface (MCP) moved into the settings (tab "KI"): old links #/ai lead there
@@ -60,9 +62,15 @@
     document.documentElement.lang = session.lang;
   });
 
+  // who this browser is (login, token, this computer); a token typed in later counts at once
+  $effect(() => { session.token; untrack(() => loadMe()); });
+  // the login page as long as the server wants a login and no token is typed in
+  const showLogin = $derived(auth.needLogin && !session.token);
+
   // AI remote control: (re)connect when allowed or the token changes; report page changes
   $effect(() => {
     session.remote; session.token; session.user;
+    if (showLogin) return;
     // typing a token: connect once it rests, not with every keystroke
     const t = setTimeout(() => untrack(() => {
       stopRemote();
@@ -99,6 +107,9 @@
   });
 </script>
 
+{#if showLogin}
+<Login />
+{:else if auth.checked}
 <div class="shell">
   <nav class="rail" aria-label="Main">
     <a class="brand" href="#/overview" aria-label="ElageR">
@@ -136,7 +147,12 @@
       <div class="who">
         {#if app.info?.readonly}<span class="chip warn">{t('common.readonly')}</span>{/if}
         {#if remote.connected}<span class="chip" class:copper={remote.active} title={t('remote.chip_hint')}>{remote.active ? t('remote.chip_active') : t('remote.chip')}</span>{/if}
-        <button class="btn quiet small" onclick={() => go('settings')} title={t('settings.user')}>{session.user || '—'}</button>
+        {#if loggedIn()}
+          <button class="btn quiet small" onclick={() => go('settings')} title={t('auth.logged_in_as', { name: loginName(), role: auth.me.user.rolle ?? '–' })}>{loginName()}</button>
+          <button class="btn quiet small" onclick={logout}>{t('auth.logout')}</button>
+        {:else}
+          <button class="btn quiet small" onclick={() => go('settings')} title={t('settings.user')}>{session.user || '—'}</button>
+        {/if}
       </div>
       <button class="btn quiet small cam" class:copper={remote.camera} onclick={() => (cameraOpen = true)} aria-haspopup="dialog"
         title={remote.camera ? t('camera.chip_active') : camOn ? t('camera.chip_hint') : t('camera.title')}
@@ -166,6 +182,7 @@
 <CameraDialog bind:open={cameraOpen} />
 <!-- the app's own yes/no and text questions (lib/confirm.svelte.js); last, so it opens on top -->
 <ConfirmHost />
+{/if}
 
 <div class="toasts" role="status" aria-live="polite">
   {#each toasts as m (m.id)}
