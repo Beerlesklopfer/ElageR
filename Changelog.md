@@ -6,7 +6,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ### 2026-12-11 – Website: Impressum und Datenschutz (PR `feat/site-rechtliches`)
 
-- Neue Seite `/impressum/` mit Anbieterangaben (§ 5 DDG, § 18 Abs. 2 MStV) und Datenschutzerklärung (GitHub Pages, Matomo ohne Cookies, Downloads, Programm ohne Nutzungsdaten, Betroffenenrechte), angelehnt an baruch.bernau.family. Links im Fuß jeder Seite; eigene Vorlage `layouts/page.html` für Textseiten.
+- Neue Seite `/impressum/` mit Anbieterangaben (§ 5 DDG, § 18 Abs. 2 MStV) und Datenschutzerklärung (GitHub Pages, Matomo nur mit Einwilligung, Downloads, Programm ohne Nutzungsdaten, Betroffenenrechte), angelehnt an baruch.bernau.family. Links im Fuß jeder Seite; eigene Vorlage `layouts/page.html` für Textseiten.
 - **Kopier-Knopf** an jedem Codeblock der Website (`assets/js/kopieren.js`, ohne JavaScript bleiben die Blöcke unverändert; Rückmeldung „Kopiert“ auch für Bildschirmleser).
 - **Matomo mit Einwilligung:** Standard-Tracking (mit Cookies) lädt erst nach „Zustimmen“ im Hinweis unten auf der Seite (`assets/js/statistik.js`); vorher kein Kontakt zu stats.forgeiec.io. Die Wahl liegt im `localStorage`, „Statistik-Einstellung ändern“ im Fuß öffnet den Hinweis erneut, „Ablehnen“ löscht die Matomo-Cookies. Datenschutz entsprechend: Einwilligung als Rechtsgrundlage, Cookies und Laufzeiten, Hetzner als Auftragsverarbeiter, IP-Kürzung, Webserver-Protokoll 14 Tage.
 

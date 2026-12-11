@@ -18,6 +18,7 @@
 </head>
 <body>
   <a class="skip" href="#inhalt">Zum Inhalt</a>
+  {{- partial "statistik-leiste.html" . }}
   <div class="blatt">
     {{ partial "header.html" . }}
     {{ block "main" . }}{{ end }}

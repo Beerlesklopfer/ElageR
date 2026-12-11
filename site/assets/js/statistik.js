@@ -46,29 +46,43 @@
   }
 
   var banner = document.getElementById('statistik');
+  var opener = null;
+  // room below the footer, so the bar never covers it (any font size)
+  function pad() {
+    document.body.style.paddingBottom = (banner && !banner.hidden) ? (banner.offsetHeight + 16) + 'px' : '';
+  }
   function show() {
     if (!banner) { return; }
     banner.hidden = false;
+    pad();
   }
-  function hide() { if (banner) { banner.hidden = true; } }
+  function hide() {
+    if (!banner) { return; }
+    banner.hidden = true;
+    pad();
+    if (opener) { opener.focus(); opener = null; }
+  }
+  window.addEventListener('resize', pad);
 
   if (banner) {
     banner.querySelector('[data-wahl="ja"]').addEventListener('click', function () {
       set('ja'); hide(); load();
     });
     banner.querySelector('[data-wahl="nein"]').addEventListener('click', function () {
-      var before = get();
-      set('nein'); hide(); dropCookies();
+      set('nein');
+      if (window._elagerMatomo && window._paq) { window._paq.push(['deleteCookies']); }
+      dropCookies(); hide();
       // a tracker that is already running keeps counting this page: reload
-      if (before === 'ja' && window._elagerMatomo) { location.reload(); }
+      if (window._elagerMatomo) { location.reload(); }
     });
   }
   document.querySelectorAll('[data-statistik-einstellung]').forEach(function (a) {
     a.hidden = false;
     a.addEventListener('click', function (e) {
-      e.preventDefault(); show();
-      var first = banner && banner.querySelector('button');
-      if (first) { first.focus({ preventScroll: true }); }
+      e.preventDefault();
+      opener = a;
+      show();
+      if (banner) { banner.focus({ preventScroll: true }); }
     });
   });
 

@@ -225,5 +225,4 @@ strong { color: inherit; }
 }
 .statistik-knoepfe button:hover { border-color: var(--red); color: var(--red-dark); }
 [data-statistik-einstellung][hidden] { display: none; }
-/* keep the footer reachable while the bar is shown */
-body:has(.statistik:not([hidden])) { padding-bottom: 7rem; }
+.statistik:focus { outline: 2px solid var(--red); outline-offset: -2px; }
