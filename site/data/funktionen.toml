@@ -13,7 +13,7 @@ text = "Über das Model Context Protocol sucht, prüft, bucht und bestellt eine 
 
 [[eintrag]]
 titel = "Kamera und KI-Chat"
-text = "Ein USB-Mikroskop am Arbeitsplatz liefert der KI Bilder zum Erkennen von Bauteilen. Im Kamera-Fenster fragt ElageR selbst ein lokales Sprachmodell über eine OpenAI-kompatible Schnittstelle, etwa [Eliezer](https://github.com/Beerlesklopfer/eliezer) (viele Modelle auf einer GPU) oder LM Studio, und liest Etiketten-Codes wie QR, Data Matrix und EAN."
+text = "Ein USB-Mikroskop am Arbeitsplatz liefert der KI Bilder zum Erkennen von Bauteilen. Im Kamera-Fenster fragt ElageR selbst ein lokales Sprachmodell über eine OpenAI-kompatible Schnittstelle, etwa [Eliezer](https://eliezer.bernau.family/) (viele Modelle auf einer GPU) oder LM Studio, und liest Etiketten-Codes wie QR, Data Matrix und EAN."
 
 [[eintrag]]
 titel = "Etiketten und Kanban-Karten"
