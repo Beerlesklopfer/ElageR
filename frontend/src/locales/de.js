@@ -231,6 +231,8 @@ export default {
   'storage.variant_required': "Bitte zuerst die Variante wählen, auf die gebucht wird.",
   'storage.qty_invalid': "Ungültige Menge: bitte eine Zahl größer 0 eingeben.",
   'storage.qty_invalid_count': "Ungültige Menge: bitte eine Zahl ab 0 eingeben.",
+  'storage.scan_rejected': "Scanner-Eingabe erkannt – nichts gebucht. Bitte die Menge von Hand eintippen.",
+  'storage.count_placeholder': "gezählte Menge eintippen",
   'variant.empty': "Eine neue Variante braucht mindestens eine Angabe: Bezeichnung, Gehäuse, Hersteller, Artikelnummer, zweite Artikelnummer oder Barcode.",
   'print.no_filled_drawers': "In dieser Kiste ist kein Fach belegt oder beschriftet: Es ist nichts vorgewählt. Fächer bei Bedarf von Hand ankreuzen.",
   'aichat.title': "KI-Chat",

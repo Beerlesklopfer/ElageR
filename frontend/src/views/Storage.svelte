@@ -488,6 +488,10 @@
     try { await api.del(`/stock/${removeEntry.id}`); toast(t('common.deleted')); removeOpen = false; refresh(); } catch (e) { fail(e); } finally { removing = false; }
   }
   const low = (e) => e.mengemin > 0 && e.mengemin >= (e.menge ?? 0);
+  // a grid cell names part and variant: two variants of one part in a drawer
+  // ("USB-A Buchse · liegend 90° THT" / "… SMD") are told apart; the full text as tooltip
+  const cellName = (e) => [e.bauteil, e.variante?.trim()].filter(Boolean).join(' · ');
+  const cellTitle = (e) => [cellName(e), e.gehause?.trim(), e.artikelnr?.trim()].filter(Boolean).join(' · ');
   // value of places (price per piece: variant, else cheapest supplier offer; see /stock/value)
   const valueOf = (items) => items.reduce((s, e) => s + (e.wert ?? 0), 0);
   const priceTitle = (e) => e.preis_stueck == null ? t('inventory.src_none')
@@ -572,8 +576,8 @@
             <div class="cell" class:filled={c.items.length} class:low={c.items.some(low)} class:hl={c.items.some((e) => e.id === hover)}>
               {#each c.items as e (e.id)}
                 <div class="crow">
-                  <a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(null, e))} title={`${e.bauteil} ${e.variante ?? ''}`}>
-                    <span class="cname">{e.bauteil}</span>
+                  <a href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(null, e))} title={cellTitle(e)}>
+                    <span class="cname">{cellName(e)}</span>
                     <span class="cqty mono">{qty(e.menge)}</span>
                   </a>
                   <Photo id={pic(e)} size={26} alt={e.bauteil} />
@@ -602,8 +606,8 @@
                   <div class:half={x.half}>
                     {#if x.half}<span class="hnr small">{x.half === 'v' ? t('storage.front') : t('storage.back')}{#if x.label} – {x.label}{/if}</span>{/if}
                     {#each x.items as e (e.id)}
-                      <a class="ditem" draggable="false" class:low={low(e)} href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(c, e))} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} onfocus={() => (hover = e.id)} onblur={() => (hover = null)} title={`${e.bauteil} ${e.variante ?? ''} ${e.gehause ?? ''}`}>
-                        <span class="cname">{e.bauteil}{#if e.gehause} <span class="dgeh">{e.gehause}</span>{/if}</span>
+                      <a class="ditem" draggable="false" class:low={low(e)} href={`#/parts/${e.bauteil_id}`} onclick={partClick(e.bauteil_id, refresh, trailFor(c, e))} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)} onfocus={() => (hover = e.id)} onblur={() => (hover = null)} title={cellTitle(e)}>
+                        <span class="cname">{cellName(e)}{#if e.gehause} <span class="dgeh">{e.gehause}</span>{/if}</span>
                         <span class="cqty mono">{qty(e.menge)}</span>
                       </a>
                     {/each}
@@ -712,7 +716,7 @@
 <FormDialog bind:open={boxOpen} title={editId ? t('common.edit') : t('storage.new_box')} fields={boxFields} values={boxValues} error={boxError} onsave={saveBox} />
 {#if sel > 0}<LabelPrint bind:open={printOpen} kind={printKind} owner={{ tabelle: 'kiste', id: sel }} defaults={printDefaults} />{/if}
 {#if drawer}<PutAway bind:open={putOpen} box={box} places={drawer.halves ? drawer.halves.map((x) => x.nr) : [drawer.nr]} ondone={refresh} />{/if}
-<StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} ondone={refresh} />
+<StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} />
 <Modal bind:open={leaveOpen} title={t('settings.leave_title')} width={440} name="storage-leave">
   <p>{t('storage.leave_q')}</p>
   {#snippet actions()}
@@ -803,11 +807,11 @@
   .dlabel { font-size: 0.78rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .cell a.ditem { display: flex; min-width: 0; justify-content: space-between; gap: 4px; align-items: baseline; }
   .ditem:hover .cname { text-decoration: underline; }
-  .ditem .cname { font-weight: 400; font-size: 0.76rem; display: block; white-space: nowrap; min-width: 0; }
+  .ditem .cname { font-weight: 400; font-size: 0.76rem; display: block; white-space: nowrap; min-width: 0; flex: 1 1 0; contain: inline-size; } /* a long part · variant name never widens the drawer columns */
   .ditem.low .cqty { color: var(--amber); font-weight: 700; }
-  .ditem .cqty { font-size: 0.82rem; }
+  .ditem .cqty { font-size: 0.82rem; flex: none; white-space: nowrap; }
   .dgeh { color: var(--ink-3); }
-  .cname { font-size: 0.82rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .cname { font-size: 0.82rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   .cqty { font-size: 1rem; color: var(--copper-2); }
   .pos { font-size: 0.72rem; align-self: end; }
   .strong { font-weight: 700; }

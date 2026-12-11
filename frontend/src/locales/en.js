@@ -231,6 +231,8 @@ export default {
   'storage.variant_required': "Please choose the variant to book onto first.",
   'storage.qty_invalid': "Invalid quantity: please enter a number greater than 0.",
   'storage.qty_invalid_count': "Invalid quantity: please enter a number of 0 or more.",
+  'storage.scan_rejected': "Scanner input detected – nothing booked. Please type the quantity by hand.",
+  'storage.count_placeholder': "type the counted quantity",
   'variant.empty': "A new variant needs at least one of: name, package, manufacturer, article number, second article number or barcode.",
   'print.no_filled_drawers': "No compartment in this box holds anything or has a label: nothing is preselected. Tick compartments by hand if needed.",
   'aichat.title': "AI chat",

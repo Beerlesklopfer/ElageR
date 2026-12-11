@@ -9,7 +9,7 @@
   import { t } from '../lib/i18n.svelte.js';
   import { session, saveSession } from '../lib/session.svelte.js';
   import { camera, askPermission, refreshDevices, toggleCamera, cameraStream, held, holdPictures, releasePictures, setEnhance, currentId, showCamera, roleOf, roleDevice, setRole, showRole } from '../lib/camera.svelte.js';
-  import { scan, readNow, setContinuous, run } from '../lib/scan.svelte.js';
+  import { scan, readNow, setContinuous, run, refreshHits } from '../lib/scan.svelte.js';
   import { remote, askState, askAI } from '../lib/remote.svelte.js';
   let question = $state('');
   let snapError = $state('');
@@ -43,6 +43,9 @@
   try { localStorage.removeItem('elager.window.camera'); } catch { /* storage off */ }
 
   $effect(() => { if (open) untrack(refreshDevices); });
+  // the last read stays while the window is closed: on opening it shows today's stock
+  // (bookings in the storage view or part window meanwhile)
+  $effect(() => { if (open) untrack(refreshHits); });
   // continuous code reading runs only while the window is open (the choice is kept)
   $effect(() => {
     const on = open && scan.on;
