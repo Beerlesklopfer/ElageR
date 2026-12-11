@@ -293,9 +293,11 @@ struct ListedCaps {
 /// Eliezer server or LM Studio's REST v1: `data` or `models`, id in `id`, `key` or
 /// `model`, `capabilities` as object like `{"vision": true, "ocr": true}`).
 /// In an object, `vision` decides over `type`; OCR only counts where it is named
-/// (an array entry "ocr" or `ocr: true|false`).
+/// (an array entry "ocr" or `ocr: true|false`); an object with `ocr: true` but
+/// without `vision` leaves vision unknown. An empty `data` falls back to `models`.
 fn parse_model_list(r: &J) -> Vec<ListedCaps> {
-    let list = r.get("data").and_then(J::as_array).or_else(|| r.get("models").and_then(J::as_array)).or_else(|| r.as_array());
+    let nonempty = |k: &str| r.get(k).and_then(J::as_array).filter(|a| !a.is_empty());
+    let list = nonempty("data").or_else(|| nonempty("models")).or_else(|| r.as_array());
     let named = |c: &[J], what: &str| c.iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case(what)));
     let mut out = Vec::new();
     for m in list.into_iter().flatten() {
@@ -306,7 +308,10 @@ fn parse_model_list(r: &J) -> Vec<ListedCaps> {
             Some(J::Object(o)) => (false, o.get("vision").and_then(J::as_bool), o.get("ocr").and_then(J::as_bool)),
             _ => (false, None, None),
         };
+        // an object naming OCR but not vision says nothing about images: unknown, not "no"
+        let ocr_only = matches!(caps, Some(J::Object(_))) && said_vision.is_none() && ocr == Some(true);
         let vision = said_vision.or(match m.get("type").and_then(J::as_str) {
+            _ if ocr_only => None,
             Some("vlm") => Some(true),
             Some("llm") => Some(caps_vision),
             _ if caps_vision => Some(true),
@@ -330,6 +335,7 @@ pub struct Probed {
 /// Ollama's `POST /api/show` per model of `models` (`capabilities` with "vision").
 /// A plain OpenAI server says nothing: empty map. Errors are ignored. The results
 /// are remembered for this session.
+#[cfg(test)]
 pub async fn probe_vision(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, models: &[String]) -> BTreeMap<String, bool> {
     probe(base, key, ca, models).await.0.vision
 }
@@ -358,7 +364,12 @@ async fn probe(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, mode
     // LM Studio (v0), else the newer list (v1: Eliezer, LM Studio REST v1)
     for path in ["api/v0/models", "api/v1/models"] {
         let r = crate::httpc::get_json(&format!("{root}/{path}"), &headers, opts).await;
-        answered |= answered_by(&r);
+        // no HTTP answer at all (timeout, refused): the other questions would only
+        // wait as long again, so a silent server costs one timeout, not three
+        if !answered_by(&r) {
+            return (Probed { vision: out, ocr }, answered);
+        }
+        answered = true;
         if let Ok(r) = r {
             for m in parse_model_list(&r) {
                 if let Some(can) = m.vision {
@@ -1583,9 +1594,28 @@ mod tests {
         // LM Studio REST v1: list in "models", id in "key"; "model" as last resort
         let v1b = json!({"models": [{"type": "llm", "key": "gemma-3", "capabilities": {"vision": true, "trained_for_tool_use": true}}, {"model": "m", "capabilities": {"ocr": true}}]});
         assert_eq!(parse_model_list(&v1b), vec![l("gemma-3", Some(true), None), l("m", None, Some(true))]);
+        // OCR named without vision: images unknown, also with type llm
+        let ocr_only = json!({"data": [{"id": "o", "type": "llm", "capabilities": {"ocr": true}}, {"id": "p", "type": "llm", "capabilities": {"ocr": false}}]});
+        assert_eq!(parse_model_list(&ocr_only), vec![l("o", None, Some(true)), l("p", Some(false), Some(false))]);
+        // an empty "data" falls back to "models"
+        let both = json!({"data": [], "models": [{"key": "k", "capabilities": {"vision": true}}]});
+        assert_eq!(parse_model_list(&both), vec![l("k", Some(true), None)]);
         // nothing usable
         assert!(parse_model_list(&json!({"error": "not found"})).is_empty());
         assert!(parse_model_list(&json!({"data": "x"})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_silent_server_costs_one_timeout_only() {
+        // accepts connections (backlog) but never answers
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}/v1", l.local_addr().unwrap().port());
+        let t0 = Instant::now();
+        let (p, answered) = probe(&url, None, None, &["a".to_string(), "b".to_string()]).await;
+        let took = t0.elapsed();
+        drop(l);
+        assert!(p.vision.is_empty() && p.ocr.is_empty() && !answered);
+        assert!(took < PROBE_TIMEOUT * 2, "v1 and Ollama must not be asked after a timeout: {took:?}");
     }
 
     #[tokio::test]

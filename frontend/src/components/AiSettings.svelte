@@ -266,22 +266,41 @@
     const v = visionOf(s, r.id);
     return { text: !/embed/i.test(r.id), bild: v, ocr: ocrOf(s, r.id) };
   }
-  // a model was picked in the combobox: set the capability boxes from what the server
-  // reports for it (nothing reported = boxes stay) and preset the roles, unless the
-  // roles of this row were changed by hand; a role another row holds stays there
-  function modelPicked(s, r) {
-    const id = r.id.trim();
+  // what the server reports for a model id: {vision, ocr} (undefined = nothing)
+  function reported(s, id) {
     const v = visionOf(s, id);
     const o = models[s.id]?.ocr?.[id];
-    if (v === undefined && o === undefined) return;
-    const caps = { text: true, bild: v === true, ocr: ocrOf(s, id) };
-    if (r.caps) r.caps = caps;
+    return v === undefined && o === undefined ? null : { v, o };
+  }
+  // a model was picked in the combobox: set the capability boxes from what the server
+  // reports for it (nothing reported = boxes stay) and preset the roles, unless the
+  // roles of this row were changed by hand. Roles are only added (a role another row
+  // holds stays there); only "bild" goes when the model cannot read images, so the
+  // server never loses its chat or OCR model by a change of the model id.
+  function modelPicked(s, r) {
+    const id = r.id.trim();
+    const prev = r.picked ?? r.orig?.id ?? '';
+    if (lc(prev) === lc(id)) return;
+    r.picked = id;
+    const rep = reported(s, id);
+    if (!rep) return;
+    // a mere correction of the id (same capabilities for both) changes nothing
+    const capsKey = (x) => { const d = detected(s, { id: x }); return `${d.text}/${d.bild}/${ocrOf(s, x)}`; };
+    if (reported(s, prev) && capsKey(prev) === capsKey(id)) return;
+    const d = detected(s, { id });
+    // vision not reported (e.g. only `ocr: true`): the image box stays as it is
+    const bild = rep.v === undefined ? undefined : rep.v;
+    const ocr = ocrOf(s, id);
+    if (r.caps) r.caps = { text: d.text, bild: bild ?? !!r.caps.bild, ocr };
     if (r.rolesTouched) return;
-    const want = caps.ocr ? ['ocr'] : caps.bild ? ['chat', 'bild'] : ['chat'];
+    const want = ocr ? ['ocr'] : bild ? ['chat', 'bild'] : ['chat'];
+    if (bild === false) r.roles = r.roles.filter((x) => x !== 'bild');
     const held = (role) => live(s).some((x) => x.rid !== r.rid && x.roles.includes(role));
-    // setRole(…, false) would take the role from every row: drop it from this row only
-    r.roles = r.roles.filter((x) => !['chat', 'bild', 'ocr'].includes(x) || (want.includes(x) && !held(x)));
     for (const role of want) if (!held(role)) setRole(s, r, role, true);
+  }
+  // typing or choosing from the list: only an exact id of the queried list counts
+  function modelInput(s, r) {
+    if ((models[s.id]?.list ?? []).includes(r.id.trim())) modelPicked(s, r);
   }
   // effective capabilities of a row: set by hand, else detected
   const can = (s, r, cap) => (r.caps ? r.caps[cap] : detected(s, r)[cap]);
@@ -515,7 +534,7 @@
                   <tr class:bad-row={!!rerr}>
                     <td>
                       <input id={`${uid}-m-${r.rid}`} type="text" class="mono" bind:value={r.id} disabled={ro} title={roTitle || capLabel(s, r.id.trim())} spellcheck="false" autocomplete="off"
-                        list={fid(s, 'models')} placeholder={t('aiset.model_ph')} aria-label={t('aiset.model_id')} onfocus={() => autoModels(s)} onchange={() => modelPicked(s, r)} />
+                        list={fid(s, 'models')} placeholder={t('aiset.model_ph')} aria-label={t('aiset.model_id')} onfocus={() => autoModels(s)} oninput={(e) => { r.id = e.currentTarget.value; modelInput(s, r); }} onchange={() => modelPicked(s, r)} />
                       {#if rerr}<span class="bad small">{rerr}</span>{/if}
                     </td>
                     <td><input type="text" bind:value={r.name} disabled={ro} title={roTitle} aria-label={t('aiset.model_name')} placeholder={t('aiset.model_name_ph')} /></td>
