@@ -231,21 +231,48 @@ async fn assign_in_tx(tx: &mut crate::db::Tx, table: &str, tabelle: &str, label:
     Ok(())
 }
 
+/// What makes two pictures "the same" for [`take_package_photo`]: the image
+/// data, or for EleLa pictures without data (`Bild` NULL, only a path in
+/// `BildDatei`) the type and path.
+#[derive(PartialEq, Debug)]
+enum PicKey<'a> {
+    Data(&'a [u8]),
+    Path(String, String),
+}
+
+impl<'a> PicKey<'a> {
+    fn of(r: &'a crate::db::Row) -> Option<Self> {
+        match r.get("bild") {
+            Some(Value::Blob(b)) if !b.is_empty() => Some(PicKey::Data(b)),
+            _ => {
+                let path = r.text("bilddatei").map(|s| s.trim().to_string()).filter(|s| !s.is_empty())?;
+                Some(PicKey::Path(r.text("bildtyp").unwrap_or_default().trim().to_ascii_uppercase(), path))
+            }
+        }
+    }
+}
+
 /// "The package picture sets the variant picture, if there is one": called
 /// inside the caller's transaction when variant `variant` got package
 /// `package` (created with it or changed to it). The package's main picture
 /// becomes the variant's main picture, as a copy of its own (pictures are never
 /// shared, see [`assign`]). The variant's previous main picture is not deleted:
 /// it stays in the variant's group as a further picture. A picture of the
-/// group with the same image data is made the main picture instead of a
-/// second copy (package changed back and forth). A package without picture
-/// leaves the variant's pictures as they are.
+/// group that is the same ([`PicKey`]: image data, or type and path for a
+/// picture without data) is made the main picture instead of a second copy
+/// (package changed back and forth). A package without picture (or one with
+/// neither data nor path) leaves the variant's pictures as they are.
 pub(crate) async fn take_package_photo(tx: &mut crate::db::Tx, variant: i64, package: i64) -> Result<()> {
     if !tx.schema.has_col("bauteilvariante", "foto_id") || !tx.schema.has_col("gehause", "foto_id") {
         return Ok(());
     }
     let Some(pf) = crud::get_tx(tx, "gehause", package).await?.as_ref().and_then(main_of) else { return Ok(()) };
-    let Some(src) = tx.query_one("SELECT Bild FROM foto WHERE ID = ?", &[Value::Int(pf)]).await? else { return Ok(()) };
+    let Some(src) = tx.query_one("SELECT Bild, BildTyp, BildDatei FROM foto WHERE ID = ?", &[Value::Int(pf)]).await? else { return Ok(()) };
+    let want = PicKey::of(&src);
+    if want.is_none() {
+        // neither image data nor a file path: nothing worth copying
+        return Ok(());
+    }
     let Some(row) = crud::get_tx(tx, "bauteilvariante", variant).await? else {
         return Err(not_found(format!("Variante #{variant} nicht gefunden")));
     };
@@ -254,12 +281,12 @@ pub(crate) async fn take_package_photo(tx: &mut crate::db::Tx, variant: i64, pac
         return Ok(());
     }
     let mut pick = pf;
-    if let (Some(c), Some(Value::Blob(want))) = (current, src.get("bild")) {
+    if let Some(c) = current {
         let same = tx
-            .query("SELECT ID, Bild FROM foto WHERE ID = ? OR ID_ID = ? ORDER BY ID", &[Value::Int(c), Value::Int(c)])
+            .query("SELECT ID, Bild, BildTyp, BildDatei FROM foto WHERE ID = ? OR ID_ID = ? ORDER BY ID", &[Value::Int(c), Value::Int(c)])
             .await?
             .into_iter()
-            .find(|r| matches!(r.get("bild"), Some(Value::Blob(b)) if b == want))
+            .find(|r| PicKey::of(r) == want)
             .and_then(|r| r.int("id"));
         if let Some(s) = same {
             pick = s;
@@ -782,6 +809,31 @@ mod tests {
         // a variant created without a package has no picture
         let w = create_variant(&db, &actor, crate::data! {"bauteil_id" => part, "gehause_id" => c}).await.unwrap();
         assert_eq!(main(w).await, None);
+
+        // EleLa package picture without data (Bild NULL, only a path): back and forth
+        // between packages reuses the copies, by type and path
+        let p = pkg("TO-92").await.unwrap();
+        let fp = {
+            let mut tx = db.begin("tester").await.unwrap();
+            let f = crud::insert(&mut tx, "foto", &crate::data! {"tabelle" => "gehause", "bildtyp" => "JPG", "bilddatei" => "C:\\EleLa\\Bilder\\to92.jpg"}).await.unwrap();
+            crud::update(&mut tx, "gehause", p, &crate::data! {"foto_id" => f}).await.unwrap();
+            tx.commit().await.unwrap();
+            f
+        };
+        update_variant(&db, &actor, w, crate::data! {"gehause_id" => p}).await.unwrap();
+        let mp = main(w).await.unwrap();
+        assert_ne!(mp, fp, "copied, not shared");
+        let r = crud::get(&db, "foto", mp).await.unwrap().unwrap();
+        assert_eq!(r.text("bilddatei").as_deref(), Some("C:\\EleLa\\Bilder\\to92.jpg"));
+        update_variant(&db, &actor, w, crate::data! {"gehause_id" => a}).await.unwrap();
+        let ma = main(w).await.unwrap();
+        let n = db.scalar("SELECT COUNT(*) AS n FROM foto", &[]).await.unwrap().as_i64();
+        for g in [p, a, p, a, p] {
+            update_variant(&db, &actor, w, crate::data! {"gehause_id" => g}).await.unwrap();
+        }
+        assert_eq!(main(w).await, Some(mp));
+        assert_eq!(db.scalar("SELECT COUNT(*) AS n FROM foto", &[]).await.unwrap().as_i64(), n, "no new copies");
+        assert_eq!(list(&db, "variant", w).await.unwrap().iter().map(|r| r.int("id").unwrap()).collect::<Vec<_>>(), vec![mp, ma]);
     }
 
     /// A box with a template and no picture of its own shows the template's

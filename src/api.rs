@@ -1581,15 +1581,16 @@ async fn photo_main(State(st): State<Shared>, User(a): User, Path((kind, id)): P
     Ok(Json(serde_json::to_value(domain::photos::list(&st.db, &kind, id).await?)?))
 }
 
-#[derive(Deserialize)]
-struct PhotoUpdateB {
-    /// New caption; empty or null clears it.
-    bezeichnung: Option<String>,
-}
-
-/// Changes the caption of a picture; answers with the picture's row (without image data).
-async fn photo_update(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<PhotoUpdateB>) -> R<J> {
-    domain::photos::set_caption(&st.db, &a, id, b.bezeichnung).await?;
+/// Changes the caption of a picture: body `{"bezeichnung": "…"}` (required;
+/// empty or null clears it). Answers with the picture's row (without image data).
+async fn photo_update(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    let caption = match b.get("bezeichnung") {
+        Some(J::String(s)) => Some(s.clone()),
+        Some(J::Null) => None,
+        Some(_) => return Err(domain::invalid("bezeichnung muss ein Text sein").into()),
+        None => return Err(domain::invalid("bezeichnung fehlt (leer oder null entfernt die Bildunterschrift)").into()),
+    };
+    domain::photos::set_caption(&st.db, &a, id, caption).await?;
     let r = st.db.query_one("SELECT ID, Bezeichnung, BildTyp, BildDatei FROM foto WHERE ID = ?", &[crate::db::Value::Int(id)]).await?;
     Ok(Json(serde_json::to_value(r)?))
 }
@@ -2642,7 +2643,7 @@ mod box_offer_tests {
         let Json(l) = photo_list(State(st.clone()), Path(("box_kind".into(), tpl))).await.unwrap_or_else(|e| panic!("{}", err(e)));
         assert_eq!(l[0]["main"], true);
         // caption: set (trimmed), cleared; unknown picture 404, too long 400
-        let cap = |id: i64, v: J| photo_update(State(st.clone()), user(), Path(id), Json(serde_json::from_value::<PhotoUpdateB>(v).unwrap()));
+        let cap = |id: i64, v: J| photo_update(State(st.clone()), user(), Path(id), Json(v));
         let Json(r) = cap(fid, json!({"bezeichnung": "  Deckel  "})).await.unwrap_or_else(|e| panic!("{}", err(e)));
         assert_eq!(r["bezeichnung"], "Deckel");
         let Json(l) = photo_list(State(st.clone()), Path(("box_kind".into(), tpl))).await.unwrap_or_else(|e| panic!("{}", err(e)));
@@ -2651,8 +2652,16 @@ mod box_offer_tests {
         assert!(r["bezeichnung"].is_null(), "{r}");
         let Json(r) = cap(fid, json!({"bezeichnung": "x"})).await.unwrap_or_else(|e| panic!("{}", err(e)));
         assert_eq!(r["bezeichnung"], "x");
-        let Json(r) = cap(fid, json!({})).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        let Json(r) = cap(fid, json!({"bezeichnung": null})).await.unwrap_or_else(|e| panic!("{}", err(e)));
         assert!(r["bezeichnung"].is_null(), "{r}");
+        // the key is required: a body without it (or with another one) changes nothing
+        let _ = cap(fid, json!({"bezeichnung": "y"})).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        for body in [json!({}), json!({"caption": "x"}), json!({"bezeichnung": 5})] {
+            let e = cap(fid, body).await.err().unwrap();
+            assert_eq!(e.into_response().status(), StatusCode::BAD_REQUEST);
+        }
+        let Json(l) = photo_list(State(st.clone()), Path(("box_kind".into(), tpl))).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert_eq!(l[0]["bezeichnung"], "y");
         let e = cap(99999, json!({"bezeichnung": "x"})).await.err().unwrap();
         assert_eq!(e.into_response().status(), StatusCode::NOT_FOUND);
         let e = cap(fid, json!({"bezeichnung": "x".repeat(5000)})).await.err().unwrap();

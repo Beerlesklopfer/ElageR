@@ -169,7 +169,7 @@
           {:else}<button class="btn small quiet" type="button" onclick={() => makeMain(f)}>{t('photos.make_main')}</button>{/if}
           <button class="btn small quiet danger" type="button" onclick={() => remove(f)} aria-label={t('common.delete')} title={t('common.delete')}>✕</button>
         </div>
-        <figcaption><input class="cap small" type="text" value={f.bezeichnung ?? ''} placeholder={t('photos.caption')} aria-label={`${t('photos.caption')} #${f.id}`} title={t('photos.caption')} maxlength="100"onchange={(e) => setCaption(f, e.currentTarget)} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }} /></figcaption>
+        <figcaption><input class="cap small" type="text" value={f.bezeichnung ?? ''} placeholder={t('photos.caption')} aria-label={`${t('photos.caption')} #${f.id}`} title={t('photos.caption')} maxlength="100" onchange={(e) => setCaption(f, e.currentTarget)} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }} /></figcaption>
       </figure>
     {/each}
     <div class="add">
