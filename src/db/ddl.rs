@@ -556,9 +556,11 @@ pub fn user_statements(backend: Backend) -> Vec<String> {
         Backend::Postgres => "localtimestamp(3)",
         Backend::MySql => "NOW(3)",
     };
+    // unique without regard to case, as the app checks it: MySQL's default
+    // collation already folds case, SQLite/PostgreSQL index LOWER(Name)
     let unique = |table: &str| match backend {
         Backend::MySql => format!("{TRY}CREATE UNIQUE INDEX {table}_name_ix ON {table} (Name)"),
-        _ => format!("CREATE UNIQUE INDEX IF NOT EXISTS {table}_name_ix ON {table} (Name)"),
+        _ => format!("CREATE UNIQUE INDEX IF NOT EXISTS {table}_name_ix ON {table} (LOWER(Name))"),
     };
     let m = ROLES_SEEDED;
     let todo = format!("NOT EXISTS (SELECT 1 FROM elager_meta WHERE name = '{m}')");

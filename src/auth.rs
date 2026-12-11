@@ -34,10 +34,17 @@ pub const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 const RECHECK: Duration = Duration::from_secs(60);
 /// Failed logins are counted over this window …
 const FAIL_WINDOW: Duration = Duration::from_secs(15 * 60);
-/// … at most this many per user name …
+/// … at most this many per user name from one address (a name is never locked
+/// for everybody: nobody can lock the admin out from elsewhere) …
 const FAIL_PER_NAME: u32 = 5;
 /// … and this many per client address.
 const FAIL_PER_IP: u32 = 20;
+/// Password checks running at the same time (argon2 takes ~19 MiB and a CPU each) …
+const VERIFY_PARALLEL: usize = 3;
+/// … and waiting for one; more get 429 at once.
+const VERIFY_QUEUE: usize = 32;
+/// Longest wait for a free password check.
+const VERIFY_WAIT: Duration = Duration::from_secs(10);
 /// Whether login is set up is re-read this often (another server on the same database).
 const LOGIN_RECHECK: Duration = Duration::from_secs(30);
 
@@ -351,13 +358,23 @@ async fn admins(tx: &mut crate::db::Tx) -> Result<usize> {
     Ok(rows.iter().filter(|r| parse_rights(&r.text("rechte").unwrap_or_default()).contains(&Right::Benutzer)).count())
 }
 
-/// Refuses a change that leaves no active user with the right `benutzer`
-/// while there was one before (`before` = [`admins`] at the start of the
-/// transaction): nobody could manage users in the GUI any more.
-async fn keep_an_admin(tx: &mut crate::db::Tx, before: usize) -> Result<()> {
-    if before > 0 && admins(tx).await? == 0 {
+/// Locks the users (PostgreSQL/MySQL row locks; SQLite holds the write lock of
+/// the transaction anyway): changes of users and roles run one after the other,
+/// so two of them cannot each remove "another" last admin.
+async fn lock_users(tx: &mut crate::db::Tx) -> Result<()> {
+    let lock = tx.for_update();
+    tx.query(&format!("SELECT ID FROM {USERS}{lock}"), &[]).await?;
+    Ok(())
+}
+
+/// Refuses a change after which users exist but none of them is active with
+/// the right `benutzer`: nobody could manage users any more. The first user
+/// therefore needs such a role (e.g. admin).
+async fn keep_an_admin(tx: &mut crate::db::Tx) -> Result<()> {
+    let users = tx.scalar(&format!("SELECT COUNT(*) AS n FROM {USERS}"), &[]).await?.as_i64().unwrap_or(0);
+    if users > 0 && admins(tx).await? == 0 {
         return Err(conflict(
-            "Das geht nicht: danach gäbe es keinen aktiven Benutzer mit dem Recht „Benutzer“ mehr (mindestens einer muss Benutzer und Rollen verwalten können)",
+            "Das geht nicht: es muss immer einen aktiven Benutzer mit dem Recht „Benutzer“ geben, der Benutzer und Rollen verwalten kann (der erste Benutzer braucht eine solche Rolle, z. B. admin)",
         ));
     }
     Ok(())
@@ -390,12 +407,12 @@ pub async fn create_user(db: &Db, actor: &Actor, u: &NewUser, hash: String) -> R
     let info = u.info.clone().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let aktiv = u.aktiv.unwrap_or(true);
     let mut tx = db.begin(&actor.user).await?;
-    let before = admins(&mut tx).await?;
+    lock_users(&mut tx).await?;
     check_unique(&mut tx, USERS, &name, None, "Benutzer").await?;
     let rid = role_id(&mut tx, &role).await?;
     let d = crate::data! {"name" => name.as_str(), "passwort_hash" => hash.as_str(), "rolle_id" => rid, "aktiv" => if aktiv { 1i64 } else { 0 }, "info" => info};
     let id = crate::db::crud::insert(&mut tx, USERS, &d).await?;
-    keep_an_admin(&mut tx, before).await?;
+    keep_an_admin(&mut tx).await?;
     tx.commit().await?;
     get_user(db, id).await
 }
@@ -423,7 +440,7 @@ pub async fn update_user(db: &Db, actor: &Actor, id: i64, p: &UserPatch) -> Resu
     let aktiv = p.aktiv;
     let info = p.info.clone().map(|i| i.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
     let mut tx = db.begin(&actor.user).await?;
-    let before = admins(&mut tx).await?;
+    lock_users(&mut tx).await?;
     if tx.query_one(&format!("SELECT ID FROM {USERS} WHERE ID = ?"), &[Value::Int(id)]).await?.is_none() {
         return Err(not_found(format!("Benutzer #{id} nicht gefunden")));
     }
@@ -444,7 +461,7 @@ pub async fn update_user(db: &Db, actor: &Actor, id: i64, p: &UserPatch) -> Resu
     if !d.is_empty() {
         crate::db::crud::update(&mut tx, USERS, id, &d).await?;
     }
-    keep_an_admin(&mut tx, before).await?;
+    keep_an_admin(&mut tx).await?;
     tx.commit().await?;
     get_user(db, id).await
 }
@@ -452,9 +469,10 @@ pub async fn update_user(db: &Db, actor: &Actor, id: i64, p: &UserPatch) -> Resu
 pub async fn set_password(db: &Db, actor: &Actor, id: i64, hash: String) -> Result<()> {
     require_tables(db).await?;
     let mut tx = db.begin(&actor.user).await?;
-    crate::db::crud::update(&mut tx, USERS, id, &crate::data! {"passwort_hash" => hash})
-        .await
-        .map_err(|_| not_found(format!("Benutzer #{id} nicht gefunden")))?;
+    if tx.query_one(&format!("SELECT ID FROM {USERS} WHERE ID = ?"), &[Value::Int(id)]).await?.is_none() {
+        return Err(not_found(format!("Benutzer #{id} nicht gefunden")));
+    }
+    crate::db::crud::update(&mut tx, USERS, id, &crate::data! {"passwort_hash" => hash}).await?;
     tx.commit().await
 }
 
@@ -506,7 +524,7 @@ pub async fn update_role(db: &Db, actor: &Actor, id: i64, r: &RoleInput) -> Resu
     let rights = r.rechte.as_deref().map(rights_input).transpose()?;
     let info = r.info.clone().map(|i| i.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
     let mut tx = db.begin(&actor.user).await?;
-    let before = admins(&mut tx).await?;
+    lock_users(&mut tx).await?;
     if tx.query_one(&format!("SELECT ID FROM {ROLES} WHERE ID = ?"), &[Value::Int(id)]).await?.is_none() {
         return Err(not_found(format!("Rolle #{id} nicht gefunden")));
     }
@@ -524,7 +542,7 @@ pub async fn update_role(db: &Db, actor: &Actor, id: i64, r: &RoleInput) -> Resu
     if !d.is_empty() {
         crate::db::crud::update(&mut tx, ROLES, id, &d).await?;
     }
-    keep_an_admin(&mut tx, before).await?;
+    keep_an_admin(&mut tx).await?;
     tx.commit().await?;
     role(db, id).await
 }
@@ -543,17 +561,16 @@ pub async fn delete_role(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     tx.commit().await
 }
 
-/// Active users exist: the login is set up (else a server without token in
-/// the network stays open as before).
-async fn has_active_users(db: &Db) -> bool {
+/// The login is set up: a user exists (active or not; once set up, a server
+/// never falls back to open, even with every user locked out). Without the
+/// tables a server without token in the network stays open as before. Err: the
+/// database did not answer (the caller treats that as "login on").
+async fn has_users(db: &Db) -> Result<bool> {
     if !available(db).await {
-        return false;
+        return Ok(false);
     }
-    db.scalar(&format!("SELECT COUNT(*) AS n FROM {USERS} WHERE Aktiv <> 0"), &[])
-        .await
-        .ok()
-        .and_then(|v| v.as_i64())
-        .is_some_and(|n| n > 0)
+    let n = db.scalar(&format!("SELECT COUNT(*) AS n FROM {USERS}"), &[]).await?;
+    Ok(n.as_i64().ok_or_else(|| anyhow::anyhow!("COUNT ohne Zahl"))? > 0)
 }
 
 // ---------------------------------------------------------------- sessions
@@ -607,6 +624,24 @@ impl Fails {
         }
         e.0 += 1;
     }
+    /// Takes back one counted attempt (it succeeded).
+    fn undo(&mut self, key: &str) {
+        if let Some(e) = self.map.get_mut(key) {
+            e.0 = e.0.saturating_sub(1);
+        }
+    }
+}
+
+/// The password checks running and waiting (see [`VERIFY_PARALLEL`]).
+struct Verifier {
+    permits: tokio::sync::Semaphore,
+    waiting: std::sync::atomic::AtomicUsize,
+}
+
+impl Default for Verifier {
+    fn default() -> Self {
+        Verifier { permits: tokio::sync::Semaphore::new(VERIFY_PARALLEL), waiting: Default::default() }
+    }
 }
 
 /// Login state of a server: sessions, failed logins, settings of the transport.
@@ -614,6 +649,7 @@ impl Fails {
 pub struct Auth {
     sessions: Mutex<HashMap<[u8; 32], Session>>,
     fails: Mutex<Fails>,
+    verifier: Verifier,
     login: Mutex<Option<(Instant, bool)>>,
     /// bumped by every change of users or roles: sessions re-read their user
     generation: AtomicU64,
@@ -632,10 +668,14 @@ impl Auth {
         Auth { behind_proxy, tls, ..Default::default() }
     }
 
-    /// Users or roles changed: sessions re-read their user, the login switch is re-read.
+    /// Users or roles changed: sessions re-read their user, the login switch is
+    /// re-read (it only ever goes from off to on).
     pub fn changed(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        *self.login.lock().unwrap() = None;
+        let mut l = self.login.lock().unwrap();
+        if !matches!(*l, Some((_, true))) {
+            *l = None;
+        }
     }
 
     /// Ends all sessions of a user (password changed, disabled).
@@ -644,16 +684,24 @@ impl Auth {
         self.changed();
     }
 
-    /// Login is set up (active users exist); cached for a short while.
+    /// Login is set up (a user exists); cached for a short while. Once true it
+    /// stays true for this process; a database error counts as true and is not cached.
     pub async fn login_enabled(&self, db: &Db) -> bool {
         if let Some((t, v)) = *self.login.lock().unwrap() {
-            if t.elapsed() < LOGIN_RECHECK {
+            if v || t.elapsed() < LOGIN_RECHECK {
                 return v;
             }
         }
-        let v = has_active_users(db).await;
-        *self.login.lock().unwrap() = Some((Instant::now(), v));
-        v
+        match has_users(db).await {
+            Ok(v) => {
+                *self.login.lock().unwrap() = Some((Instant::now(), v));
+                v
+            }
+            Err(e) => {
+                tracing::warn!("Anmeldung: Benutzer nicht lesbar ({e:#}) – Zugang nur mit Anmeldung oder Token");
+                true
+            }
+        }
     }
 
     /// New session: returns the id for the cookie (64 hex digits, 32 random bytes).
@@ -715,19 +763,44 @@ impl Auth {
         }
     }
 
+    fn keys(name: &str, ip: &str) -> (String, String) {
+        (format!("n:{}|{ip}", name.trim().to_lowercase()), format!("ip:{ip}"))
+    }
+
     fn locked(&self, name: &str, ip: &str) -> bool {
+        let (n, i) = Self::keys(name, ip);
         let mut f = self.fails.lock().unwrap();
-        f.count(&format!("n:{}", name.trim().to_lowercase())) >= FAIL_PER_NAME || f.count(&format!("ip:{ip}")) >= FAIL_PER_IP
+        f.count(&n) >= FAIL_PER_NAME || f.count(&i) >= FAIL_PER_IP
     }
 
-    fn failed(&self, name: &str, ip: &str) {
+    /// Counts an attempt before the check (concurrent attempts cannot slip past the limit).
+    fn attempt(&self, name: &str, ip: &str) {
+        let (n, i) = Self::keys(name, ip);
         let mut f = self.fails.lock().unwrap();
-        f.add(format!("n:{}", name.trim().to_lowercase()));
-        f.add(format!("ip:{ip}"));
+        f.add(n);
+        f.add(i);
     }
 
-    fn succeeded(&self, name: &str) {
-        self.fails.lock().unwrap().map.remove(&format!("n:{}", name.trim().to_lowercase()));
+    /// A good password: the attempt does not count, the name's failures from this address are forgotten.
+    fn succeeded(&self, name: &str, ip: &str) {
+        let (n, i) = Self::keys(name, ip);
+        let mut f = self.fails.lock().unwrap();
+        f.map.remove(&n);
+        f.undo(&i);
+    }
+
+    /// Runs one argon2 check with a permit: at most [`VERIFY_PARALLEL`] at once,
+    /// [`VERIFY_QUEUE`] waiting; None when too many (429).
+    async fn verify_limited(&self, pw: String, hash: Option<String>) -> Option<bool> {
+        let v = &self.verifier;
+        if v.waiting.fetch_add(1, Ordering::SeqCst) >= VERIFY_QUEUE {
+            v.waiting.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        let permit = tokio::time::timeout(VERIFY_WAIT, v.permits.acquire()).await;
+        v.waiting.fetch_sub(1, Ordering::SeqCst);
+        let _permit = permit.ok()?.ok()?;
+        Some(verify_blocking(pw, hash).await)
     }
 
     /// Checks name and password under the rate limit (no session yet).
@@ -735,24 +808,27 @@ impl Auth {
         if !available(db).await {
             return Err(LoginError::NotSetUp);
         }
-        if self.locked(name, ip) {
+        // no user has a longer name: never a long map key, never a database lookup
+        let name: String = name.trim().chars().take(MAX_NAME + 1).collect();
+        if self.locked(&name, ip) {
             return Err(LoginError::TooMany);
         }
-        let found = find_login(db, name).await.map_err(|e| LoginError::Db(format!("{e:#}")))?;
+        self.attempt(&name, ip);
+        if name.chars().count() > MAX_NAME || password.is_empty() || password.len() > 4 * MAX_PASSWORD {
+            return Err(LoginError::Failed);
+        }
+        let found = find_login(db, &name).await.map_err(|e| LoginError::Db(format!("{e:#}")))?;
         let (hash, user) = match found {
             Some((u, rechte, h)) => (Some(h), Some((u, rechte))),
             None => (None, None),
         };
-        let ok = !password.is_empty() && password.len() <= 4 * MAX_PASSWORD && verify_blocking(password.to_string(), hash).await;
+        let ok = self.verify_limited(password.to_string(), hash).await.ok_or(LoginError::TooMany)?;
         match user {
             Some((u, rechte)) if ok && u.aktiv => {
-                self.succeeded(name);
+                self.succeeded(&name, ip);
                 Ok((u, rechte))
             }
-            _ => {
-                self.failed(name, ip);
-                Err(LoginError::Failed)
-            }
+            _ => Err(LoginError::Failed),
         }
     }
 
@@ -819,10 +895,11 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, crat
     }
 }
 
-/// Client address for the rate limit: X-Forwarded-For only behind a proxy
-/// (its last entry is the one nginx added), else the peer.
+/// Client address for the rate limit: X-Forwarded-For only behind a proxy and
+/// only from a loopback peer (the proxy on this machine; its last entry is the
+/// one nginx added), else the peer.
 pub fn client_ip(auth: &Auth, headers: &axum::http::HeaderMap, peer: Option<std::net::SocketAddr>) -> String {
-    if auth.behind_proxy {
+    if auth.behind_proxy && peer.is_some_and(|p| p.ip().is_loopback()) {
         if let Some(ip) = headers
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
@@ -843,7 +920,8 @@ pub fn client_ip(auth: &Auth, headers: &axum::http::HeaderMap, peer: Option<std:
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum UserOp {
-    Add { name: String, role: String, hash: String },
+    /// role None: admin for the first user, lesen otherwise
+    Add { name: String, role: Option<String>, hash: String },
     Passwd { name: String, hash: String },
     List,
     Disable { name: String },
@@ -878,6 +956,11 @@ pub async fn run_op(db: &Db, auth: Option<&Auth>, op: UserOp) -> Result<String> 
         }
         UserOp::Add { name, role, hash } => {
             check_hash(&hash)?;
+            let role = match role {
+                Some(r) => r,
+                None if list_users(db).await?.is_empty() => "admin".into(),
+                None => "lesen".into(),
+            };
             let u = create_user(db, &actor, &NewUser { name, rolle: Some(J::String(role)), aktiv: Some(true), ..Default::default() }, hash).await?;
             format!("Benutzer {} (#{}) mit Rolle {} angelegt.", u.name, u.id, u.rolle.unwrap_or_default())
         }
@@ -981,6 +1064,9 @@ mod tests {
         let peer = Some("127.0.0.1:5000".parse().unwrap());
         assert_eq!(client_ip(&Auth::new(true, false), &h, peer), "10.0.0.5");
         assert_eq!(client_ip(&Auth::new(false, false), &h, peer), "127.0.0.1");
+        // only the proxy on this machine is believed
+        let far = Some("192.0.2.9:5000".parse().unwrap());
+        assert_eq!(client_ip(&Auth::new(true, false), &h, far), "192.0.2.9");
     }
 
     async fn setup() -> (tempfile::TempDir, Db) {
@@ -1009,14 +1095,18 @@ mod tests {
         assert!(format!("{e}").contains("Rolle chef"), "{e}");
         // the last admin can neither be disabled nor demoted, nor can admin lose the right
         let e = update_user(&db, &a, u.id, &UserPatch { aktiv: Some(false), ..Default::default() }).await.unwrap_err();
-        assert!(format!("{e}").contains("keinen aktiven Benutzer"), "{e}");
+        assert!(format!("{e}").contains("immer einen aktiven Benutzer"), "{e}");
         let e = update_user(&db, &a, u.id, &UserPatch { rolle: Some(json!("lesen")), ..Default::default() }).await.unwrap_err();
-        assert!(format!("{e}").contains("keinen aktiven Benutzer"), "{e}");
+        assert!(format!("{e}").contains("immer einen aktiven Benutzer"), "{e}");
         let admin = roles.iter().find(|r| r.name == "admin").unwrap().id;
         let e = update_role(&db, &a, admin, &RoleInput { rechte: Some(vec!["teile".into()]), ..Default::default() }).await.unwrap_err();
-        assert!(format!("{e}").contains("keinen aktiven Benutzer"), "{e}");
+        assert!(format!("{e}").contains("immer einen aktiven Benutzer"), "{e}");
         let e = delete_role(&db, &a, admin).await.unwrap_err();
         assert!(format!("{e}").contains("noch 1 Benutzer"), "{e}");
+        // a raw insert with another case is refused by the database itself
+        assert!(db.execute_raw("INSERT INTO elager_benutzer (Name, Passwort_Hash, Aktiv) VALUES ('ANNA', 'x', 1)").await.is_err());
+        let e = set_password(&db, &a, 9999, h.clone()).await.unwrap_err();
+        assert!(e.downcast_ref::<crate::domain::DomainError>().is_some_and(|d| matches!(d, crate::domain::DomainError::NotFound(_))), "{e}");
         // a second admin: now the first may go
         create_user(&db, &a, &NewUser { name: "Carla".into(), rolle_id: Some(admin), ..Default::default() }, h.clone()).await.unwrap();
         let u2 = update_user(&db, &a, u.id, &UserPatch { rolle: Some(json!("lager")), info: Some(Some("Werkstatt".into())), ..Default::default() }).await.unwrap();
@@ -1061,11 +1151,16 @@ mod tests {
         assert!(auth.lookup(&db, &sid).await.is_none());
         assert!(matches!(auth.login(&db, "Lea", "geheim123", "1.2.3.4").await, Err(LoginError::Failed)));
 
-        // five failures for one name lock it, also with the right password
+        // five failures for one name lock it from that address, also with the right
+        // password; from another address the right password still works
         for _ in 0..5 {
             let _ = auth.login(&db, "Anna", "falsch!!", "5.5.5.5").await;
         }
-        assert!(matches!(auth.login(&db, "Anna", "geheim123", "5.5.5.6").await, Err(LoginError::TooMany)));
+        assert!(matches!(auth.login(&db, "Anna", "geheim123", "5.5.5.5").await, Err(LoginError::TooMany)));
+        assert!(auth.login(&db, "Anna", "geheim123", "5.5.5.6").await.is_ok());
+        // an absurdly long name: refused without a lookup, counted for the address
+        assert!(matches!(auth.login(&db, &"x".repeat(10_000), "geheim123", "7.7.7.7").await, Err(LoginError::Failed)));
+        assert!(auth.fails.lock().unwrap().map.keys().all(|k| k.len() < 200));
         // per address: other names from the same address get locked too
         for i in 0..20 {
             let _ = auth.login(&db, &format!("x{i}"), "falsch!!", "9.9.9.9").await;
@@ -1077,9 +1172,14 @@ mod tests {
     async fn cli_ops() {
         let (_d, db) = setup().await;
         let h = hash_password("geheim123").unwrap();
-        let out = run_op(&db, None, UserOp::Add { name: "root".into(), role: "admin".into(), hash: h.clone() }).await.unwrap();
-        assert!(out.contains("angelegt"), "{out}");
-        assert!(run_op(&db, None, UserOp::Add { name: "x".into(), role: "admin".into(), hash: "klartext".into() }).await.is_err());
+        // the first user must be able to manage users
+        assert!(run_op(&db, None, UserOp::Add { name: "erster".into(), role: Some("lesen".into()), hash: h.clone() }).await.is_err());
+        // without --role the first user becomes admin, later ones lesen
+        let out = run_op(&db, None, UserOp::Add { name: "root".into(), role: None, hash: h.clone() }).await.unwrap();
+        assert!(out.contains("angelegt") && out.contains("admin"), "{out}");
+        let out = run_op(&db, None, UserOp::Add { name: "gast".into(), role: None, hash: h.clone() }).await.unwrap();
+        assert!(out.contains("lesen"), "{out}");
+        assert!(run_op(&db, None, UserOp::Add { name: "x".into(), role: Some("admin".into()), hash: "klartext".into() }).await.is_err());
         let out = run_op(&db, None, UserOp::List).await.unwrap();
         assert!(out.contains("root") && out.contains("admin") && !out.contains("argon2"), "{out}");
         run_op(&db, None, UserOp::Passwd { name: "ROOT".into(), hash: hash_password("anderes99").unwrap() }).await.unwrap();
@@ -1087,5 +1187,55 @@ mod tests {
         assert!(auth.login(&db, "root", "anderes99", "1").await.is_ok());
         // the only admin cannot be disabled
         assert!(run_op(&db, None, UserOp::Disable { name: "root".into() }).await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    /// A database error never opens the server; once set up, the login stays on.
+    #[tokio::test]
+    async fn login_switch_fails_closed_and_sticks() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let auth = Auth::new(false, false);
+        assert!(!auth.login_enabled(&db).await);
+        let h = hash_password("geheim123").unwrap();
+        let u = create_user(&db, &Actor::new("t"), &NewUser { name: "Anna".into(), rolle: Some(json!("admin")), ..Default::default() }, h).await.unwrap();
+        auth.changed();
+        assert!(auth.login_enabled(&db).await);
+        // even a locked-out last user (forced past the checks) keeps the login on
+        db.execute_raw(&format!("UPDATE elager_benutzer SET Aktiv = 0 WHERE ID = {}", u.id)).await.unwrap();
+        auth.changed();
+        assert!(auth.login_enabled(&db).await);
+        // the database fails: on, and not cached as off
+        let fresh = Auth::new(false, false);
+        db.execute_raw("ALTER TABLE elager_benutzer RENAME TO elager_benutzer_weg").await.unwrap();
+        assert!(fresh.login_enabled(&db).await);
+    }
+
+    /// Many logins at once: at most a few argon2 checks run, the rest wait or get 429.
+    #[tokio::test]
+    async fn parallel_logins_are_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let h = hash_password("geheim123").unwrap();
+        create_user(&db, &Actor::new("t"), &NewUser { name: "Anna".into(), rolle: Some(json!("admin")), ..Default::default() }, h).await.unwrap();
+        let auth = std::sync::Arc::new(Auth::new(false, false));
+        let mut tasks = Vec::new();
+        for i in 0..80 {
+            let (auth, db) = (auth.clone(), db.clone());
+            tasks.push(tokio::spawn(async move { auth.login(&db, &format!("u{i}"), "falsch!!", &format!("10.0.0.{i}")).await }));
+        }
+        let mut too_many = 0;
+        for t in tasks {
+            if matches!(t.await.unwrap(), Err(LoginError::TooMany)) {
+                too_many += 1;
+            }
+        }
+        assert!(too_many > 0, "the queue must overflow");
+        assert_eq!(auth.verifier.permits.available_permits(), VERIFY_PARALLEL);
+        assert_eq!(auth.verifier.waiting.load(Ordering::SeqCst), 0);
     }
 }
