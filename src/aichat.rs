@@ -10,8 +10,24 @@
 //! Endpoints are sections `[KI <name>]` of ElageR's settings with `Url` (base,
 //! e.g. `http://host:1234/v1`), `ApiKey` and `Modell`; `[KI] Standard` names the
 //! default one, `[KI] Suche` the SearXNG address. Read on every request.
+//!
+//! Models of a server: numbered keys in its section, `Modell<N>=<model id>` with
+//! `Modell<N>.Name` (shown name), `Modell<N>.Kann` (capabilities `text,bild,ocr`;
+//! missing or `auto` = as the server says: LM Studio `/api/v0/models`, Ollama
+//! `/api/show`, or learned from a refusal) and `Modell<N>.Rollen` (`chat`, `bild`,
+//! `ocr`, `suche`; one model per role and server, the first one wins). The old
+//! single key `Modell` stays readable: it is the chat model when no numbered model
+//! has the role `chat` (the settings keep it equal to the chat model, for older
+//! versions).
+//!
+//! A question with a picture goes, in this order, to the chat model if it reads
+//! images, else to the image model (role `bild`), else the OCR model (role `ocr`)
+//! reads the print and the chat model gets that text, else only the codes read by
+//! ElageR itself (rxing) go along as text.
 
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -27,8 +43,10 @@ const MAX_ROUNDS: usize = 8;
 const MAX_TOOL_CHARS: usize = 6000;
 /// Earlier messages kept.
 const MAX_HISTORY: usize = 30;
-/// The whole turn (all rounds and searches) ends after this.
+/// One request to the model may take this long.
 const DEADLINE: Duration = Duration::from_secs(300);
+/// The whole question (all models tried, OCR, tool rounds, searches) ends after this.
+const TURN_DEADLINE: Duration = Duration::from_secs(600);
 /// Longest text of one message taken from the browser.
 const MAX_TEXT: usize = 4000;
 
@@ -48,6 +66,296 @@ pub struct Endpoint {
     #[serde(skip)]
     pub ca: Option<std::path::PathBuf>,
     pub default: bool,
+    /// The models set up for this server (numbered keys, the old `Modell` included).
+    pub models: Vec<ModelCfg>,
+    /// model with the role `bild`: for questions with a picture (may be empty)
+    pub image_model: String,
+    /// model with the role `ocr`: reads the print off a picture (may be empty)
+    pub ocr_model: String,
+    /// model with the role `suche` (stored for searching; may be empty)
+    pub search_model: String,
+    /// What is known now about `model` reading images (setting, else detected or
+    /// learned in this session); `None` = unknown (tried).
+    pub model_vision: Option<bool>,
+}
+
+/// Role of a model on its server; one model per role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Chat,
+    Bild,
+    Ocr,
+    Suche,
+}
+
+impl Role {
+    pub const ALL: [Role; 4] = [Role::Chat, Role::Bild, Role::Ocr, Role::Suche];
+
+    fn parse(s: &str) -> Option<Role> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "chat" => Some(Role::Chat),
+            "bild" | "image" | "vision" => Some(Role::Bild),
+            "ocr" => Some(Role::Ocr),
+            "suche" | "search" => Some(Role::Suche),
+            _ => None,
+        }
+    }
+}
+
+/// Capabilities of a model set by hand (`Modell<N>.Kann`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+pub struct Caps {
+    pub text: bool,
+    pub bild: bool,
+    pub ocr: bool,
+}
+
+impl Caps {
+    /// `text,bild,ocr` (any separator); empty or `auto` = not set (`None`).
+    pub fn parse(v: Option<&str>) -> Option<Caps> {
+        let v = v.map(str::trim).filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("auto"))?;
+        let mut c = Caps::default();
+        for w in v.split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace()).filter(|w| !w.is_empty()) {
+            match w.to_ascii_lowercase().as_str() {
+                "text" => c.text = true,
+                "bild" | "image" | "vision" => c.bild = true,
+                "ocr" => c.ocr = true,
+                _ => {}
+            }
+        }
+        Some(c)
+    }
+}
+
+/// One model of a server.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ModelCfg {
+    /// number N of the keys `Modell<N>…`; `None` = only the old key `Modell`
+    pub num: Option<u32>,
+    pub id: String,
+    /// shown name (may be empty)
+    pub name: String,
+    /// set by hand; `None` = automatic
+    pub caps: Option<Caps>,
+    pub roles: Vec<Role>,
+}
+
+/// The models of section `sec`: numbered keys in number order, the old `Modell`
+/// as chat model if no numbered model has that role; each role kept by its first model.
+pub fn parse_models(ini: &ElagerIni, sec: &str) -> Vec<ModelCfg> {
+    let mut nums: Vec<u32> = ini
+        .keys(sec)
+        .iter()
+        .filter_map(|k| {
+            let k = k.trim();
+            let rest = k.get(..6).filter(|h| h.eq_ignore_ascii_case("modell")).map(|_| &k[6..])?;
+            (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())).then(|| rest.parse().ok()).flatten()
+        })
+        .collect();
+    nums.sort_unstable();
+    nums.dedup();
+    let mut out: Vec<ModelCfg> = Vec::new();
+    for n in nums {
+        let Some(id) = ini.get(sec, &format!("Modell{n}")) else { continue };
+        if out.iter().any(|m| m.id.eq_ignore_ascii_case(&id)) {
+            continue;
+        }
+        let mut roles: Vec<Role> = Vec::new();
+        for r in ini.get(sec, &format!("Modell{n}.Rollen")).unwrap_or_default().split([',', ';', ' ']).filter_map(Role::parse) {
+            if !roles.contains(&r) {
+                roles.push(r);
+            }
+        }
+        out.push(ModelCfg {
+            num: Some(n),
+            id,
+            name: ini.get(sec, &format!("Modell{n}.Name")).unwrap_or_default(),
+            caps: Caps::parse(ini.get(sec, &format!("Modell{n}.Kann")).as_deref()),
+            roles,
+        });
+    }
+    if let Some(legacy) = ini.get(sec, "Modell") {
+        if !out.iter().any(|m| m.roles.contains(&Role::Chat)) {
+            match out.iter_mut().find(|m| m.id.eq_ignore_ascii_case(&legacy)) {
+                Some(m) => m.roles.insert(0, Role::Chat),
+                None => out.insert(0, ModelCfg { num: None, id: legacy, name: String::new(), caps: None, roles: vec![Role::Chat] }),
+            }
+        }
+    }
+    for r in Role::ALL {
+        let mut seen = false;
+        for m in out.iter_mut() {
+            if m.roles.contains(&r) {
+                if seen {
+                    m.roles.retain(|x| *x != r);
+                }
+                seen = true;
+            }
+        }
+    }
+    out
+}
+
+/// The model of `role` (empty if none); the chat model falls back to the first model.
+fn role_model(models: &[ModelCfg], role: Role) -> String {
+    models
+        .iter()
+        .find(|m| m.roles.contains(&role))
+        .or_else(|| (role == Role::Chat).then(|| models.first()).flatten())
+        .map(|m| m.id.clone())
+        .unwrap_or_default()
+}
+
+/// What this session knows about models reading images: (address, model) → yes/no
+/// and since when, from the servers' model lists, an image test or a refusal.
+static KNOWN: LazyLock<Mutex<HashMap<(String, String), (bool, Instant)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// "Cannot read images" is forgotten after this (the model may have been swapped on the server).
+const FORGET_NO_IMAGES: Duration = Duration::from_secs(30 * 60);
+/// Addresses whose model list was already asked (and answered) for capabilities in this session.
+static PROBED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn known_key(url: &str, model: &str) -> (String, String) {
+    (url.trim_end_matches('/').to_lowercase(), model.trim().to_lowercase())
+}
+
+/// Known image capability of `model` on the server at `url` (session knowledge).
+pub fn known_vision(url: &str, model: &str) -> Option<bool> {
+    known_vision_at(url, model, Instant::now())
+}
+
+/// Like `known_vision`, as seen at `now`: a "no" older than `FORGET_NO_IMAGES` counts as unknown.
+fn known_vision_at(url: &str, model: &str, now: Instant) -> Option<bool> {
+    let (can, at) = *KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&known_key(url, model))?;
+    (can || now.saturating_duration_since(at) < FORGET_NO_IMAGES).then_some(can)
+}
+
+fn remember_vision(url: &str, model: &str, can: bool) {
+    if !model.trim().is_empty() {
+        KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(known_key(url, model), (can, Instant::now()));
+    }
+}
+
+impl Endpoint {
+    /// `model` reads images: as set by hand (`Kann`), else what is known.
+    fn vision_of(&self, model: &str) -> Option<bool> {
+        if let Some(c) = self.models.iter().find(|m| m.id.eq_ignore_ascii_case(model)).and_then(|m| m.caps) {
+            return Some(c.bild);
+        }
+        known_vision(&self.url, model)
+    }
+
+    /// The same endpoint with `model` as chat model (choice of the chat window).
+    fn with_chat_model(&self, model: &str) -> Endpoint {
+        let mut e = self.clone();
+        e.model = model.trim().to_string();
+        e.model_vision = e.vision_of(&e.model);
+        e
+    }
+
+    /// Asks the server once per session which of its models read images (short
+    /// timeout, errors ignored), unless everything needed is known already.
+    async fn probe_once(&self) {
+        let mut wanted: Vec<String> = self.models.iter().filter(|m| m.caps.is_none()).map(|m| m.id.clone()).collect();
+        if !self.model.is_empty() && !self.models.iter().any(|m| m.id.eq_ignore_ascii_case(&self.model)) {
+            wanted.push(self.model.clone());
+        }
+        if wanted.iter().all(|m| known_vision(&self.url, m).is_some()) {
+            return;
+        }
+        if PROBED.lock().unwrap_or_else(|e| e.into_inner()).contains(&self.url.to_lowercase()) {
+            return;
+        }
+        // only a server that answered counts as asked (one that was down is asked again)
+        let (_, answered) = probe(&self.url, self.key.as_deref(), self.ca.as_deref(), &wanted).await;
+        if answered {
+            PROBED.lock().unwrap_or_else(|e| e.into_inner()).insert(self.url.to_lowercase());
+        }
+    }
+}
+
+/// Time one capability query may take (it must not hold up the chat).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Models asked one by one (Ollama `/api/show`) at most.
+const MAX_PROBE_MODELS: usize = 40;
+
+/// Which models of the server at `base` (`…/v1`) read images, as far as the server
+/// says: LM Studio's `GET /api/v0/models` (`type` vlm/llm, `capabilities`), else
+/// Ollama's `POST /api/show` per model of `models` (`capabilities` with "vision").
+/// A plain OpenAI server says nothing: empty map. Errors are ignored. The results
+/// are remembered for this session.
+pub async fn probe_vision(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, models: &[String]) -> BTreeMap<String, bool> {
+    probe(base, key, ca, models).await.0
+}
+
+/// `probe_vision`, and whether the server answered at all (any HTTP status).
+async fn probe(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, models: &[String]) -> (BTreeMap<String, bool>, bool) {
+    let answered_by = |r: &Result<J>| match r {
+        Ok(_) => true,
+        Err(e) => e.chain().any(|c| c.downcast_ref::<crate::httpc::HttpStatus>().is_some()),
+    };
+    let mut answered = false;
+    let base = base.trim_end_matches('/');
+    let root = match base.len().checked_sub(3).filter(|&i| base.is_char_boundary(i) && base[i..].eq_ignore_ascii_case("/v1")) {
+        Some(i) => &base[..i],
+        None => base,
+    };
+    let headers: Vec<(&str, String)> = key.iter().map(|k| ("authorization", format!("Bearer {k}"))).collect();
+    let opts = crate::httpc::Opts { timeout: PROBE_TIMEOUT, ca };
+    let mut out = BTreeMap::new();
+    // LM Studio
+    let lm = crate::httpc::get_json(&format!("{root}/api/v0/models"), &headers, opts).await;
+    answered |= answered_by(&lm);
+    if let Ok(r) = lm {
+        for m in r.get("data").and_then(J::as_array).into_iter().flatten() {
+            let Some(id) = m.get("id").and_then(J::as_str) else { continue };
+            let caps_vision = m.get("capabilities").and_then(J::as_array).is_some_and(|c| c.iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case("vision"))));
+            let can = match m.get("type").and_then(J::as_str) {
+                Some("vlm") => Some(true),
+                Some("llm") => Some(caps_vision),
+                _ if caps_vision => Some(true),
+                _ => None,
+            };
+            if let Some(can) = can {
+                out.insert(id.to_string(), can);
+            }
+        }
+    }
+    // Ollama: one question per model; a model it does not know (404 naming the model)
+    // is skipped, any other error ends it (not an Ollama server, or unreachable)
+    if out.is_empty() {
+        for m in models.iter().filter(|m| !m.trim().is_empty()).take(MAX_PROBE_MODELS) {
+            let r = crate::httpc::post_json(&format!("{root}/api/show"), &headers, &json!({"model": m}), opts).await;
+            answered |= answered_by(&r);
+            let r = match r {
+                Ok(r) => r,
+                Err(e) => {
+                    let unknown_model = e.chain().filter_map(|c| c.downcast_ref::<crate::httpc::HttpStatus>()).any(|h| h.status == 404 && h.text.to_lowercase().contains(&m.to_lowercase()));
+                    if unknown_model {
+                        continue;
+                    }
+                    break;
+                }
+            };
+            let Some(caps) = r.get("capabilities").and_then(J::as_array) else { break };
+            out.insert(m.clone(), caps.iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case("vision"))));
+        }
+    }
+    for (m, can) in &out {
+        remember_vision(base, m, *can);
+    }
+    (out, answered)
+}
+
+/// Endpoints like `endpoints`, after asking servers not asked yet in this session
+/// which models read images (all at once, short timeout).
+pub async fn endpoints_checked(ini: &ElagerIni) -> Vec<Endpoint> {
+    let mut set = tokio::task::JoinSet::new();
+    for e in endpoints(ini) {
+        set.spawn(async move { e.probe_once().await });
+    }
+    while set.join_next().await.is_some() {}
+    endpoints(ini)
 }
 
 /// Endpoints of the settings, the default one first. A section header written
@@ -60,14 +368,25 @@ pub fn endpoints(ini: &ElagerIni) -> Vec<Endpoint> {
         .into_iter()
         .filter_map(|sec| {
             let name = crate::settings::ki_endpoint_name(&sec)?.to_string();
-            let url = ini.get(&sec, "Url")?;
+            let url = ini.get(&sec, "Url")?.trim_end_matches('/').to_string();
+            let models = parse_models(ini, &sec);
+            let model = role_model(&models, Role::Chat);
+            let model_vision = match models.iter().find(|m| m.id.eq_ignore_ascii_case(&model)).and_then(|m| m.caps) {
+                Some(c) => Some(c.bild),
+                None => known_vision(&url, &model),
+            };
             Some(Endpoint {
                 default: default.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(&name)),
-                model: ini.get(&sec, "Modell").unwrap_or_default(),
+                model,
                 key: ini.get(&sec, "ApiKey"),
                 ca: ini.get(&sec, "CA").map(std::path::PathBuf::from),
-                url: url.trim_end_matches('/').to_string(),
+                url,
                 name,
+                image_model: role_model(&models, Role::Bild),
+                ocr_model: role_model(&models, Role::Ocr),
+                search_model: role_model(&models, Role::Suche),
+                models,
+                model_vision,
             })
         })
         .collect();
@@ -87,6 +406,8 @@ pub struct TestResult {
     pub message: String,
     /// Models the server offers (`GET <Url>/models`).
     pub models: Vec<String>,
+    /// Which of them read images (true) or only text (false), as far as known.
+    pub vision: BTreeMap<String, bool>,
 }
 
 /// Time a connection test may take.
@@ -138,11 +459,11 @@ pub async fn test_endpoint(ini: &ElagerIni, name: &str) -> TestResult {
     let name = name.trim();
     let eps = endpoints(ini);
     let Some(ep) = eps.iter().find(|e| e.name.eq_ignore_ascii_case(name)) else {
-        return TestResult { ok: false, message: format!("KI-Server „{name}“ ist nicht eingerichtet (erst speichern)"), models: vec![] };
+        return TestResult { ok: false, message: format!("KI-Server „{name}“ ist nicht eingerichtet (erst speichern)"), models: vec![], vision: BTreeMap::new() };
     };
     let models = match fetch_models(&ep.url, ep.key.as_deref(), ep.ca.as_deref()).await {
         Ok(m) => m,
-        Err(e) => return TestResult { ok: false, message: masked(format!("Keine Verbindung zu „{}“: {e:#}", ep.name), ep.key.as_deref()), models: vec![] },
+        Err(e) => return TestResult { ok: false, message: masked(format!("Keine Verbindung zu „{}“: {e:#}", ep.name), ep.key.as_deref()), models: vec![], vision: BTreeMap::new() },
     };
     let offered = models.is_empty() || models.iter().any(|m| m.eq_ignore_ascii_case(&ep.model));
     let message = if ep.model.is_empty() {
@@ -152,7 +473,19 @@ pub async fn test_endpoint(ini: &ElagerIni, name: &str) -> TestResult {
     } else {
         format!("Verbunden, {} Modelle, aber Modell „{}“ ist nicht dabei", models.len(), ep.model)
     };
-    TestResult { ok: !ep.model.is_empty() && offered, message, models }
+    let mut vision = probe_vision(&ep.url, ep.key.as_deref(), ep.ca.as_deref(), &models).await;
+    // the session's knowledge (an image test, a refusal) fills the gaps
+    for m in &models {
+        if let (false, Some(v)) = (vision.contains_key(m), known_vision(&ep.url, m)) {
+            vision.insert(m.clone(), v);
+        }
+    }
+    let message = match ep.vision_of(&ep.model).or_else(|| vision.get(&ep.model).copied()) {
+        Some(false) if !ep.model.is_empty() => format!("{message}; es kann keine Bilder lesen"),
+        Some(true) if !ep.model.is_empty() => format!("{message}; es kann Bilder lesen"),
+        _ => message,
+    };
+    TestResult { ok: !ep.model.is_empty() && offered, message, models, vision }
 }
 
 /// The model list for the settings form. With `url`, that address is asked; the
@@ -162,13 +495,13 @@ pub async fn test_endpoint(ini: &ElagerIni, name: &str) -> TestResult {
 pub async fn list_models(ini: &ElagerIni, req: &ModelsReq) -> TestResult {
     let mut key = None;
     match list_models_inner(ini, req, &mut key).await {
-        Ok(models) => TestResult { ok: true, message: format!("{} Modelle gefunden", models.len()), models },
-        Err(e) => TestResult { ok: false, message: masked(format!("{e:#}"), key.as_deref()), models: vec![] },
+        Ok((models, vision)) => TestResult { ok: true, message: format!("{} Modelle gefunden", models.len()), models, vision },
+        Err(e) => TestResult { ok: false, message: masked(format!("{e:#}"), key.as_deref()), models: vec![], vision: BTreeMap::new() },
     }
 }
 
 /// `used_key`: the key sent, so the caller can mask it in an error text.
-async fn list_models_inner(ini: &ElagerIni, req: &ModelsReq, used_key: &mut Option<String>) -> Result<Vec<String>> {
+async fn list_models_inner(ini: &ElagerIni, req: &ModelsReq, used_key: &mut Option<String>) -> Result<(Vec<String>, BTreeMap<String, bool>)> {
     let nonempty = |o: &Option<String>| o.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let eps = endpoints(ini);
     let stored = nonempty(&req.name).and_then(|n| eps.into_iter().find(|e| e.name.eq_ignore_ascii_case(&n)));
@@ -189,7 +522,90 @@ async fn list_models_inner(ini: &ElagerIni, req: &ModelsReq, used_key: &mut Opti
         }
     };
     used_key.clone_from(&key);
-    fetch_models(&url, key.as_deref(), ca.as_deref()).await.map_err(|e| anyhow!("Modelle nicht abrufbar: {e:#}"))
+    let models = fetch_models(&url, key.as_deref(), ca.as_deref()).await.map_err(|e| anyhow!("Modelle nicht abrufbar: {e:#}"))?;
+    let mut vision = probe_vision(&url, key.as_deref(), ca.as_deref(), &models).await;
+    for m in &models {
+        if let (false, Some(v)) = (vision.contains_key(m), known_vision(&url, m)) {
+            vision.insert(m.clone(), v);
+        }
+    }
+    Ok((models, vision))
+}
+
+/// A tiny picture (8 × 8, grey) for the image test.
+fn tiny_png() -> String {
+    use base64::Engine;
+    let mut buf = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut buf, 8, 8);
+        enc.set_color(png::ColorType::Grayscale);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().expect("png header");
+        w.write_image_data(&[200u8; 64]).expect("png data");
+    }
+    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(buf))
+}
+
+/// Image test from the settings (button only: it may load the model on the server):
+/// sends a tiny picture to `model` (empty = the chat model) of the stored endpoint
+/// `name` and remembers the answer for this session.
+pub async fn vision_test(ini: &ElagerIni, name: &str, model: Option<&str>) -> TestResult {
+    let name = name.trim();
+    let eps = endpoints(ini);
+    let Some(ep) = eps.iter().find(|e| e.name.eq_ignore_ascii_case(name)) else {
+        return TestResult { ok: false, message: format!("KI-Server „{name}“ ist nicht eingerichtet (erst speichern)"), models: vec![], vision: BTreeMap::new() };
+    };
+    let model = model.map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&ep.model).to_string();
+    if model.is_empty() {
+        return TestResult { ok: false, message: "Kein Modell eingestellt".into(), models: vec![], vision: BTreeMap::new() };
+    }
+    let headers: Vec<(&str, String)> = ep.key.iter().map(|k| ("authorization", format!("Bearer {k}"))).collect();
+    let body = json!({"model": model, "temperature": 0, "max_tokens": 8, "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "Antworte nur mit OK."},
+        {"type": "image_url", "image_url": {"url": tiny_png()}},
+    ]}]});
+    let opts = crate::httpc::Opts { timeout: Duration::from_secs(120), ca: ep.ca.as_deref() };
+    let mut vision = BTreeMap::new();
+    match crate::httpc::post_json(&format!("{}/chat/completions", ep.url), &headers, &body, opts).await {
+        Ok(_) => {
+            remember_vision(&ep.url, &model, true);
+            vision.insert(model.clone(), true);
+            TestResult { ok: true, message: format!("Modell „{model}“ kann Bilder lesen"), models: vec![], vision }
+        }
+        Err(e) if is_image_refusal(&e) => {
+            remember_vision(&ep.url, &model, false);
+            vision.insert(model.clone(), false);
+            TestResult { ok: false, message: masked(format!("Modell „{model}“ kann keine Bilder lesen ({e:#})"), ep.key.as_deref()), models: vec![], vision }
+        }
+        Err(e) => TestResult { ok: false, message: masked(format!("Bildeingabe nicht prüfbar: {e:#}"), ep.key.as_deref()), models: vec![], vision },
+    }
+}
+
+/// The server refused a request because the model cannot read images
+/// (LM Studio: "Model does not support image input", llama.cpp: "image input is
+/// not supported", vLLM: "… is not a multimodal model", Ollama: "… does not support images").
+pub fn is_image_refusal(e: &anyhow::Error) -> bool {
+    let Some(h) = e.chain().find_map(|c| c.downcast_ref::<crate::httpc::HttpStatus>()) else { return false };
+    // a client error only: a 500 may be anything (overload, crash) and must not mark the model
+    if !(400..500).contains(&h.status) {
+        return false;
+    }
+    let t = h.text.to_lowercase();
+    [
+        "does not support image",
+        "doesn't support image",
+        "does not support vision",
+        "image input is not supported",
+        "image input not supported",
+        "images are not supported",
+        "image_url is not supported",
+        "vision is not supported",
+        "not a multimodal",
+        "mmproj",
+        "no vision",
+    ]
+    .iter()
+    .any(|p| t.contains(p))
 }
 
 /// One message of the conversation as the browser keeps it.
@@ -210,6 +626,33 @@ pub struct ChatReq {
     #[serde(default)]
     pub endpoint: Option<String>,
     pub messages: Vec<Msg>,
+    /// Chat model chosen in the chat window (this session only); empty = the server's chat model.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Codes the browser read from the picture of the latest message (rxing,
+    /// `/api/scan`); `None` = not read (ElageR reads PNG pictures itself).
+    #[serde(default)]
+    pub codes: Option<Vec<ChatCode>>,
+}
+
+/// A code read from the picture.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct ChatCode {
+    #[serde(default)]
+    pub format: String,
+    pub text: String,
+}
+
+/// Codes taken along as text at most, and characters of each.
+const MAX_CODES: usize = 10;
+const MAX_CODE_CHARS: usize = 500;
+
+impl ChatCode {
+    /// The code with format and text cut to `MAX_CODE_CHARS` characters.
+    fn clipped(&self) -> ChatCode {
+        let cut = |s: &str| if s.chars().count() > MAX_CODE_CHARS { format!("{}…", s.chars().take(MAX_CODE_CHARS).collect::<String>()) } else { s.to_string() };
+        ChatCode { format: cut(&self.format), text: cut(&self.text) }
+    }
 }
 
 /// A place the model proposes to put the part away; the user confirms it.
@@ -234,6 +677,10 @@ pub struct ChatReply {
     pub steps: Vec<J>,
     pub endpoint: String,
     pub model: String,
+    /// The picture did not go to the model as a picture (only text derived from it).
+    pub image_dropped: bool,
+    /// What happened to the picture, for the user (German), e.g. the OCR text.
+    pub notice: Option<String>,
 }
 
 const SYSTEM: &str = "Du bist der Bauteil-Assistent der Lagerverwaltung ElageR. Der Benutzer zeigt dir Elektronikbauteile unter dem Mikroskop oder der Kamera \
@@ -271,7 +718,8 @@ fn image_ok(u: &str) -> bool {
 }
 
 /// The conversation as OpenAI messages; pictures only with the latest user message.
-fn build_messages(history: &[Msg]) -> Result<Vec<J>> {
+/// With `instead`, its pictures stay out and this text goes along in their place.
+fn build_messages(history: &[Msg], instead: Option<&str>) -> Result<Vec<J>> {
     let hist = &history[history.len().saturating_sub(MAX_HISTORY)..];
     let last_user = hist.iter().rposition(|m| m.role == "user");
     let mut out = vec![json!({"role": "system", "content": SYSTEM})];
@@ -282,7 +730,15 @@ fn build_messages(history: &[Msg]) -> Result<Vec<J>> {
         match m.role.as_str() {
             "assistant" => out.push(json!({"role": "assistant", "content": m.content})),
             "user" => {
-                if Some(i) == last_user && !m.images.is_empty() {
+                if let (true, false, Some(note)) = (Some(i) == last_user, m.images.is_empty(), instead) {
+                    for img in &m.images {
+                        if !image_ok(img) {
+                            bail!("Bild ist keine JPEG/PNG/WebP-Daten-URL");
+                        }
+                    }
+                    let q = if m.content.trim().is_empty() { "Was ist das?" } else { m.content.as_str() };
+                    out.push(json!({"role": "user", "content": format!("{q}\n\n{note}")}));
+                } else if Some(i) == last_user && !m.images.is_empty() {
                     let mut parts = vec![json!({"type": "text", "text": if m.content.trim().is_empty() { "Was ist das?" } else { m.content.as_str() }})];
                     for img in m.images.iter().take(4) {
                         if !image_ok(img) {
@@ -343,9 +799,9 @@ async fn putaway(st: &Shared, a: &J) -> Result<Putaway> {
 }
 
 pub async fn chat(st: &Shared, req: ChatReq) -> Result<ChatReply> {
-    match tokio::time::timeout(DEADLINE, chat_turn(st, req)).await {
+    match tokio::time::timeout(TURN_DEADLINE, chat_turn(st, req)).await {
         Ok(r) => r,
-        Err(_) => Err(anyhow!("Die KI hat nicht innerhalb von {} Minuten geantwortet", DEADLINE.as_secs() / 60)),
+        Err(_) => Err(anyhow!("Die KI hat nicht innerhalb von {} Minuten geantwortet – Frage abgebrochen. Bitte kürzer fragen oder ein schnelleres Modell wählen.", TURN_DEADLINE.as_secs() / 60)),
     }
 }
 
@@ -359,10 +815,175 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
         Some(n) => eps.iter().find(|e| e.name.eq_ignore_ascii_case(n)).ok_or_else(|| anyhow!("KI-Endpunkt „{n}“ ist nicht eingerichtet"))?,
         None => &eps[0],
     };
+    let chosen = match req.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) if m.chars().count() > 200 => bail!("Modellname zu lang"),
+        Some(m) => ep.with_chat_model(m),
+        None => ep.clone(),
+    };
+    let ep = &chosen;
     if ep.model.is_empty() {
-        bail!("KI-Endpunkt „{}“: Modell fehlt (Einstellung Modell)", ep.name);
+        bail!("KI-Endpunkt „{}“: kein Chat-Modell eingestellt (Einstellungen → KI: Modell mit der Rolle Chat)", ep.name);
     }
-    let mut messages = build_messages(&req.messages)?;
+    let last = req.messages.iter().rposition(|m| m.role == "user");
+    let images: Vec<String> = last.map(|i| req.messages[i].images.iter().take(4).cloned().collect()).unwrap_or_default();
+    if images.is_empty() {
+        let messages = build_messages(&req.messages, None)?;
+        return model_turn(st, &ini, ep, &ep.model, messages).await.map_err(plain);
+    }
+    for img in &images {
+        if !image_ok(img) {
+            bail!("Bild ist keine JPEG/PNG/WebP-Daten-URL");
+        }
+    }
+    ep.probe_once().await;
+    let mut notes: Vec<String> = Vec::new();
+    // 1. the chat model, 2. the image model, as long as not known to refuse pictures
+    let mut with_pics = Vec::new();
+    if ep.vision_of(&ep.model) != Some(false) {
+        with_pics.push(ep.model.clone());
+    }
+    if !ep.image_model.is_empty() && !ep.image_model.eq_ignore_ascii_case(&ep.model) && ep.vision_of(&ep.image_model) != Some(false) {
+        with_pics.push(ep.image_model.clone());
+    }
+    for model in with_pics {
+        let messages = build_messages(&req.messages, None)?;
+        match model_turn(st, &ini, ep, &model, messages).await {
+            Err(TurnError::NoImages(_)) => {
+                remember_vision(&ep.url, &model, false);
+                notes.push(format!("Modell „{model}“ kann keine Bilder lesen."));
+            }
+            Ok(mut r) => {
+                if model != ep.model {
+                    notes.push(format!("Bild an das Bildmodell „{model}“ gesendet."));
+                }
+                r.notice = (!notes.is_empty()).then(|| notes.join("\n"));
+                return Ok(r);
+            }
+            Err(e) => return Err(plain(e)),
+        }
+    }
+    // 3. the OCR model reads the print, 4. the codes read by ElageR
+    let ocr = if ep.ocr_model.is_empty() {
+        None
+    } else {
+        match ocr_read(ep, &images).await {
+            Ok(t) => Some(t),
+            Err(e) => {
+                notes.push(masked(format!("Das OCR-Modell „{}“ konnte den Aufdruck nicht lesen ({e:#}) – weiter nur mit den erkannten Codes.", ep.ocr_model), ep.key.as_deref()));
+                None
+            }
+        }
+    };
+    let codes = match &req.codes {
+        Some(c) => c.iter().take(MAX_CODES).map(ChatCode::clipped).collect(),
+        None => codes_of(&images).await,
+    };
+    let codes_text = if codes.is_empty() {
+        "keine".to_string()
+    } else {
+        codes.iter().map(|c| if c.format.is_empty() { c.text.clone() } else { format!("{}: {}", c.format, c.text) }).collect::<Vec<_>>().join("; ")
+    };
+    let mut note = "[Kamerabild nicht mitgeschickt: das Modell kann keine Bilder lesen.".to_string();
+    if let Some(t) = &ocr {
+        note.push_str(&format!(" Aufdruck (per OCR gelesen): {}.", if t.is_empty() { "kein Text erkannt" } else { t }));
+    }
+    note.push_str(&format!(" Im Bild erkannte Codes: {codes_text}.]"));
+    let mut shown = if ocr.is_some() {
+        format!("Dieses Modell kann keine Bilder lesen – Aufdruck per OCR-Modell „{}“ gelesen, Frage ohne Bild gesendet (erkannte Codes: {codes_text})", ep.ocr_model)
+    } else {
+        format!("Dieses Modell kann keine Bilder lesen – Frage ohne Bild gesendet (erkannte Codes: {codes_text})")
+    };
+    if let Some(t) = &ocr {
+        shown.push_str(&format!("\nAufdruck (OCR): {}", if t.is_empty() { "–" } else { t }));
+    }
+    notes.push(shown);
+    let messages = build_messages(&req.messages, Some(&note))?;
+    let mut r = model_turn(st, &ini, ep, &ep.model, messages).await.map_err(plain)?;
+    r.image_dropped = true;
+    r.notice = Some(notes.join("\n"));
+    Ok(r)
+}
+
+/// Longest text taken from the OCR model.
+const MAX_OCR: usize = 2000;
+const OCR_PROMPT: &str = "Lies den Aufdruck (Bauteil, Etikett, Gehäuse) im Bild und gib nur den gelesenen Text zurück, Zeile für Zeile, ohne Erklärung. Ist nichts lesbar, antworte mit einem leeren Text.";
+
+/// The print on the first picture, read by the endpoint's OCR model (one request:
+/// the camera window sends one picture; more would multiply the waiting).
+async fn ocr_read(ep: &Endpoint, images: &[String]) -> Result<String> {
+    let headers: Vec<(&str, String)> = ep.key.iter().map(|k| ("authorization", format!("Bearer {k}"))).collect();
+    let opts = crate::httpc::Opts { timeout: Duration::from_secs(120), ca: ep.ca.as_deref() };
+    let mut texts = Vec::new();
+    for img in images.iter().take(1) {
+        let body = json!({"model": ep.ocr_model, "temperature": 0, "max_tokens": 600, "messages": [{"role": "user", "content": [
+            {"type": "text", "text": OCR_PROMPT},
+            {"type": "image_url", "image_url": {"url": img}},
+        ]}]});
+        let r = crate::httpc::post_json(&format!("{}/chat/completions", ep.url), &headers, &body, opts).await?;
+        let msg = r.pointer("/choices/0/message").ok_or_else(|| anyhow!("Antwort ohne Nachricht"))?;
+        let t = msg.get("content").and_then(J::as_str).unwrap_or("").trim().to_string();
+        if !t.is_empty() {
+            texts.push(t);
+        }
+    }
+    let t = texts.join("\n");
+    Ok(if t.chars().count() > MAX_OCR { format!("{}…", t.chars().take(MAX_OCR).collect::<String>()) } else { t })
+}
+
+/// Codes in the pictures (PNG only: ElageR has no JPEG decoder; the browser reads
+/// JPEG pictures itself and sends the codes along).
+async fn codes_of(images: &[String]) -> Vec<ChatCode> {
+    use base64::Engine;
+    let pngs: Vec<Vec<u8>> = images
+        .iter()
+        .filter_map(|u| u.strip_prefix("data:image/png;base64,"))
+        .filter_map(|b| base64::engine::general_purpose::STANDARD.decode(b.trim()).ok())
+        .collect();
+    if pngs.is_empty() {
+        return vec![];
+    }
+    // the same limit as /api/scan: at most two pictures decoded at a time
+    let Ok(permit) = crate::domain::scan::GATE.clone().acquire_owned().await else { return vec![] };
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut out: Vec<ChatCode> = Vec::new();
+        for p in pngs {
+            let Ok(g) = crate::domain::scan::load_image(&p) else { continue };
+            for c in crate::domain::scan::decode(&g) {
+                let c = ChatCode { format: c.format, text: c.text }.clipped();
+                if !out.contains(&c) && out.len() < MAX_CODES {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Why a turn with one model failed: the model refused the pictures, or anything else.
+#[derive(Debug)]
+enum TurnError {
+    NoImages(String),
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for TurnError {
+    fn from(e: anyhow::Error) -> Self {
+        TurnError::Other(e)
+    }
+}
+
+fn plain(e: TurnError) -> anyhow::Error {
+    match e {
+        TurnError::NoImages(t) => anyhow!(t),
+        TurnError::Other(e) => e,
+    }
+}
+
+/// One turn with `model` of the endpoint: tool rounds until the model answers.
+async fn model_turn(st: &Shared, ini: &ElagerIni, ep: &Endpoint, model: &str, mut messages: Vec<J>) -> std::result::Result<ChatReply, TurnError> {
     let mut tools = crate::mcp::chat_tools(STOCK_TOOLS);
     tools.extend(own_tools());
     let headers: Vec<(&str, String)> = ep.key.iter().map(|k| ("authorization", format!("Bearer {k}"))).collect();
@@ -372,19 +993,25 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
     for round in 0..=MAX_ROUNDS {
         // last round: no tools, the model must answer
         // (the tools stay listed: some servers refuse earlier tool messages without them)
-        let mut body = json!({"model": ep.model, "messages": messages, "temperature": 0.2, "tools": tools});
+        let mut body = json!({"model": model, "messages": messages, "temperature": 0.2, "tools": tools});
         if round == MAX_ROUNDS {
             body["tool_choice"] = json!("none");
         }
         let opts = crate::httpc::Opts { timeout: DEADLINE, ca: ep.ca.as_deref() };
-        let r = crate::httpc::post_json(&url, &headers, &body, opts).await.map_err(|e| anyhow!("{}", masked(format!("KI „{}“: {e:#}", ep.name), ep.key.as_deref())))?;
+        let r = match crate::httpc::post_json(&url, &headers, &body, opts).await {
+            Ok(r) => r,
+            Err(e) => {
+                let text = masked(format!("KI „{}“: {e:#}", ep.name), ep.key.as_deref());
+                return Err(if is_image_refusal(&e) { TurnError::NoImages(text) } else { TurnError::Other(anyhow!(text)) });
+            }
+        };
         let msg = r.pointer("/choices/0/message").cloned().ok_or_else(|| anyhow!("KI „{}“: Antwort ohne Nachricht", ep.name))?;
         let calls = msg.get("tool_calls").and_then(J::as_array).cloned().unwrap_or_default();
         if calls.is_empty() {
             let reply = msg.get("content").and_then(J::as_str).unwrap_or("").trim().to_string();
             // small models often ask back in plain text instead of calling ask_user
             let question = reply.ends_with('?');
-            return Ok(ChatReply { reply, question, putaway: proposals, steps, endpoint: ep.name.clone(), model: ep.model.clone() });
+            return Ok(ChatReply { reply, question, putaway: proposals, steps, endpoint: ep.name.clone(), model: model.to_string(), image_dropped: false, notice: None });
         }
         messages.push(json!({"role": "assistant", "content": msg.get("content").cloned().unwrap_or(J::Null), "tool_calls": calls}));
         for c in &calls {
@@ -405,10 +1032,10 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
                     Some(t) => t.to_string(),
                     None => q,
                 };
-                return Ok(ChatReply { reply, question: true, putaway: proposals, steps, endpoint: ep.name.clone(), model: ep.model.clone() });
+                return Ok(ChatReply { reply, question: true, putaway: proposals, steps, endpoint: ep.name.clone(), model: model.to_string(), image_dropped: false, notice: None });
             }
             let result = match name.as_str() {
-                "web_search" => web_search(&ini, args.get("query").and_then(J::as_str).unwrap_or("")).await,
+                "web_search" => web_search(ini, args.get("query").and_then(J::as_str).unwrap_or("")).await,
                 "propose_putaway" => putaway(st, &args).await.map(|p| {
                     let v = json!({"ok": true, "shown_to_user": &p});
                     proposals.push(p);
@@ -424,7 +1051,7 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
             messages.push(json!({"role": "tool", "tool_call_id": id, "content": text}));
         }
     }
-    Err(anyhow!("KI „{}“ hat nach {MAX_ROUNDS} Werkzeugrunden nicht geantwortet", ep.name))
+    Err(TurnError::Other(anyhow!("KI „{}“ hat nach {MAX_ROUNDS} Werkzeugrunden nicht geantwortet", ep.name)))
 }
 
 #[cfg(test)]
@@ -541,12 +1168,361 @@ mod tests {
             Msg { role: "assistant".into(), content: "Ein IC.".into(), images: vec![] },
             Msg { role: "user".into(), content: "Und jetzt?".into(), images: vec![img.clone()] },
         ];
-        let m = build_messages(&h).unwrap();
+        let m = build_messages(&h, None).unwrap();
         assert_eq!(m.len(), 4);
         assert_eq!(m[1]["content"], "Was ist das? [Bild]");
         assert_eq!(m[3]["content"][1]["image_url"]["url"], img.as_str());
         let bad = vec![Msg { role: "user".into(), content: "x".into(), images: vec!["file:///etc/passwd".into()] }];
-        assert!(build_messages(&bad).is_err());
-        assert!(build_messages(&[]).is_err());
+        assert!(build_messages(&bad, None).is_err());
+        assert!(build_messages(&[], None).is_err());
+    }
+
+    // ---- models of a server, roles, image capability ----
+
+    #[test]
+    fn models_come_from_numbered_keys_and_the_old_key_is_the_chat_model() {
+        // old style: only Modell= → one chat model
+        let e = endpoints(&ini("[KI Alt]\nUrl=http://a/v1\nModell=qwen/qwen4-35b-a3b\n"));
+        assert_eq!(e[0].model, "qwen/qwen4-35b-a3b");
+        assert_eq!(e[0].models, vec![ModelCfg { num: None, id: "qwen/qwen4-35b-a3b".into(), name: String::new(), caps: None, roles: vec![Role::Chat] }]);
+        assert!(e[0].image_model.is_empty() && e[0].ocr_model.is_empty());
+        // new style: numbered models with name, capabilities and roles; one model per role
+        let text = "[KI Neu]\nUrl=http://b/v1\nModell=alt\nModell2=vl\nModell2.Rollen=bild, ocr\nModell1=qwen\nModell1.Name=Qwen\nModell1.Kann=text\nModell1.Rollen=chat;suche\nModell3=ocr-x\nModell3.Kann=auto\nModell3.Rollen=ocr,chat\nModell4=vl\n";
+        let e = endpoints(&ini(text));
+        let m = &e[0].models;
+        assert_eq!(m.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["qwen", "vl", "ocr-x"], "number order, the old key is not a model here, a repeated id once");
+        assert_eq!(m[0].name, "Qwen");
+        assert_eq!(m[0].caps, Some(Caps { text: true, bild: false, ocr: false }));
+        assert_eq!(m[2].caps, None, "auto");
+        assert_eq!(m[2].roles, Vec::<Role>::new(), "ocr and chat are taken by earlier models");
+        assert_eq!((e[0].model.as_str(), e[0].image_model.as_str(), e[0].ocr_model.as_str(), e[0].search_model.as_str()), ("qwen", "vl", "vl", "qwen"));
+        assert_eq!(e[0].model_vision, Some(false), "set by hand: text only");
+        // the old key names a numbered model: that one becomes the chat model
+        let e = endpoints(&ini("[KI M]\nUrl=http://c/v1\nModell=b\nModell1=a\nModell2=b\n"));
+        assert_eq!(e[0].model, "b");
+        assert_eq!(e[0].models[1].roles, vec![Role::Chat]);
+        // no chat role and no old key: the first model chats
+        let e = endpoints(&ini("[KI F]\nUrl=http://d/v1\nModell7=x\nModell7.Rollen=bild\nModell9=y\n"));
+        assert_eq!(e[0].model, "x");
+    }
+
+    #[test]
+    fn model_keys_are_written_through_the_settings_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ElageR.ini");
+        std::fs::write(&f, "[KI Eliezer]\nUrl=http://127.0.0.1:9/v1\nModell=qwen\nApiKey=geheim\n").unwrap();
+        let fp = |f: &std::path::Path| crate::settings::fingerprint(&std::fs::read(f).unwrap());
+        let ch = |k: &str, v: Option<&str>| crate::settings::Change { section: "KI Eliezer".into(), key: k.into(), value: v.map(str::to_string) };
+        // migration of the old key: the settings write it as Modell1 and keep Modell
+        let save = crate::settings::Save {
+            fingerprint: fp(&f),
+            changes: vec![ch("Modell1", Some("qwen")), ch("Modell1.Rollen", Some("chat")), ch("Modell2", Some("vl")), ch("Modell2.Kann", Some("text,bild")), ch("Modell2.Rollen", Some("bild")), ch("Modell3", Some("ocr")), ch("Modell3.Name", Some("Aufdruck")), ch("Modell3.Rollen", Some("ocr"))],
+            renames: vec![],
+        };
+        crate::settings::save(&f, crate::settings::ELAGER, &save, true).unwrap();
+        let e = &endpoints(&ElagerIni::load(f.clone()).unwrap())[0];
+        assert_eq!((e.model.as_str(), e.image_model.as_str(), e.ocr_model.as_str()), ("qwen", "vl", "ocr"));
+        assert_eq!(e.models.len(), 3);
+        assert_eq!(e.models[1].caps, Some(Caps { text: true, bild: true, ocr: false }));
+        assert_eq!(e.models[2].name, "Aufdruck");
+        // delete a model: its keys go
+        let save = crate::settings::Save { fingerprint: fp(&f), changes: vec![ch("Modell3", None), ch("Modell3.Name", None), ch("Modell3.Rollen", None)], renames: vec![] };
+        crate::settings::save(&f, crate::settings::ELAGER, &save, true).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(!text.contains("Modell3"), "{text}");
+        // rename the server: every key moves, the stored key too
+        let ren = |from: &str, to: &str| crate::settings::Rename { from: from.into(), to: to.into() };
+        let save = crate::settings::Save { fingerprint: fp(&f), changes: vec![], renames: vec![ren("KI Eliezer", "KI Lokal")] };
+        crate::settings::save(&f, crate::settings::ELAGER, &save, true).unwrap();
+        let i = ElagerIni::load(f.clone()).unwrap();
+        let e = &endpoints(&i)[0];
+        assert_eq!((e.name.as_str(), e.key.as_deref(), e.models.len()), ("Lokal", Some("geheim"), 2));
+        // renamed and pointed elsewhere at once: the key must be entered anew
+        let save = crate::settings::Save {
+            fingerprint: fp(&f),
+            changes: vec![crate::settings::Change { section: "KI Anders".into(), key: "Url".into(), value: Some("http://evil.example/v1".into()) }],
+            renames: vec![ren("KI Lokal", "KI Anders")],
+        };
+        let err = crate::settings::save(&f, crate::settings::ELAGER, &save, true).unwrap_err();
+        assert!(format!("{err:#}").contains("API-Schlüssel neu eingeben"), "{err:#}");
+        // no chains, no other sections, no taking over an existing server
+        std::fs::write(&f, "[KI A]\nUrl=http://a/v1\n[KI B]\nUrl=http://b/v1\n[Server]\nBind=x\n").unwrap();
+        for r in [vec![ren("KI A", "KI B")], vec![ren("KI A", "KI C"), ren("KI C", "KI D")], vec![ren("Server", "KI S")]] {
+            assert!(crate::settings::save(&f, crate::settings::ELAGER, &crate::settings::Save { fingerprint: fp(&f), changes: vec![], renames: r }, true).is_err());
+        }
+        // create a server, then delete it with all its keys
+        let new = |k: &str, v: Option<&str>| crate::settings::Change { section: "KI Neu".into(), key: k.into(), value: v.map(str::to_string) };
+        let save = crate::settings::Save { fingerprint: fp(&f), changes: vec![new("Url", Some("http://n/v1")), new("Modell1", Some("m")), new("Modell1.Rollen", Some("chat")), new("ApiKey", Some("k"))], renames: vec![] };
+        crate::settings::save(&f, crate::settings::ELAGER, &save, true).unwrap();
+        assert_eq!(endpoints(&ElagerIni::load(f.clone()).unwrap()).len(), 3);
+        let save = crate::settings::Save { fingerprint: fp(&f), changes: ["Url", "Modell1", "Modell1.Rollen", "ApiKey"].iter().map(|k| new(k, None)).collect(), renames: vec![] };
+        crate::settings::save(&f, crate::settings::ELAGER, &save, true).unwrap();
+        assert!(!std::fs::read_to_string(&f).unwrap().contains("KI Neu"));
+    }
+
+    #[test]
+    fn image_refusals_are_recognised() {
+        let e = |status, text: &str| anyhow::Error::from(crate::httpc::HttpStatus { status, text: text.into() });
+        assert!(is_image_refusal(&e(400, "Model does not support image input")));
+        assert!(is_image_refusal(&e(400, "image input is not supported - hint: you may need to provide the mmproj")));
+        assert!(!is_image_refusal(&e(500, "image input is not supported")), "a 500 never marks the model");
+        assert!(is_image_refusal(&e(400, "model llama3 does not support images")));
+        assert!(!is_image_refusal(&e(400, "image too large: 9000x9000")), "another problem with the image");
+        assert!(!is_image_refusal(&e(422, "invalid image_url: not a data URL")));
+        assert!(is_image_refusal(&e(400, "qwen is not a multimodal model")));
+        assert!(!is_image_refusal(&e(400, "context length exceeded")));
+        assert!(!is_image_refusal(&e(401, "invalid key")), "no image word");
+        assert!(!is_image_refusal(&anyhow!("Model does not support image input")), "only a server answer counts");
+    }
+
+    /// What the stand-in AI server says about its models.
+    #[derive(Clone, Copy)]
+    enum Kind {
+        /// plain OpenAI: nothing about capabilities
+        Plain,
+        LmStudio,
+        Ollama,
+    }
+
+    /// A stand-in OpenAI server on 127.0.0.1: `text-*` models refuse pictures with
+    /// HTTP 400 like LM Studio, `ocr` reads "LM358", `ocr-fail` fails, every other
+    /// model answers `<model>|img=<bool>|<last user text>`. Logs every chat request.
+    async fn ai_server(kind: Kind) -> (String, Arc<std::sync::Mutex<Vec<J>>>) {
+        use axum::{http::StatusCode, routing::{get, post}, Json, Router};
+        let log: Arc<std::sync::Mutex<Vec<J>>> = Default::default();
+        let l2 = log.clone();
+        let app = Router::new()
+            .route("/v1/chat/completions", post(move |Json(b): Json<J>| {
+                let log = l2.clone();
+                async move {
+                    log.lock().unwrap().push(b.clone());
+                    let model = b["model"].as_str().unwrap_or("").to_string();
+                    let msgs = b["messages"].as_array().cloned().unwrap_or_default();
+                    let img = msgs.iter().any(|m| m["content"].as_array().is_some_and(|c| c.iter().any(|p| p["type"] == "image_url")));
+                    let last = msgs.iter().rev().find(|m| m["role"] == "user").map(|m| match &m["content"] {
+                        J::String(s) => s.clone(),
+                        c => c[0]["text"].as_str().unwrap_or("").to_string(),
+                    }).unwrap_or_default();
+                    if img && model.starts_with("text-") {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "Model does not support image input"}})));
+                    }
+                    let content = match model.as_str() {
+                        "ocr" => "LM358\nTI 23A".to_string(),
+                        "ocr-fail" => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": {"message": "OCR kaputt"}}))),
+                        _ => format!("{model}|img={img}|{last}"),
+                    };
+                    (StatusCode::OK, Json(json!({"choices": [{"message": {"role": "assistant", "content": content}}]})))
+                }
+            }))
+            .route("/v1/models", get(|| async { Json(json!({"data": [{"id": "text-chat"}, {"id": "vl"}, {"id": "emb"}]})) }))
+            .route("/api/v0/models", get(move || async move {
+                match kind {
+                    Kind::LmStudio => (StatusCode::OK, Json(json!({"object": "list", "data": [{"id": "text-chat", "type": "llm"}, {"id": "vl", "type": "vlm"}, {"id": "emb", "type": "embeddings"}, {"id": "tools-vl", "type": "llm", "capabilities": ["tool_use", "vision"]}]}))),
+                    _ => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))),
+                }
+            }))
+            .route("/api/show", post(move |Json(b): Json<J>| async move {
+                match kind {
+                    Kind::Ollama if b["model"] == "missing" => (StatusCode::NOT_FOUND, Json(json!({"error": "model 'missing' not found"}))),
+                    Kind::Ollama => {
+                        let caps = if b["model"] == "vl" { json!(["completion", "vision"]) } else { json!(["completion", "tools"]) };
+                        (StatusCode::OK, Json(json!({"capabilities": caps})))
+                    }
+                    _ => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))),
+                }
+            }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        (format!("http://127.0.0.1:{port}/v1"), log)
+    }
+
+    use std::sync::Arc;
+
+    /// A server state with the given ElageR.ini (the tempdir must stay alive).
+    async fn chat_state(dir: &std::path::Path, ini_text: &str) -> Shared {
+        let f = dir.join("ElageR.ini");
+        std::fs::write(&f, ini_text).unwrap();
+        Arc::new(crate::api::AppState {
+            db: crate::db::test_db(dir).await,
+            loopback_only: true,
+            ini_path: None,
+            files: Default::default(),
+            default_user: "tester".into(),
+            ai_user: "KI-Test".into(),
+            ai_readonly: true,
+            token: None,
+            read_token: "x".into(),
+            elager_ini: f,
+            settings_locked: None,
+            ui: Default::default(),
+        })
+    }
+
+    fn ask(codes: Option<Vec<ChatCode>>) -> ChatReq {
+        ChatReq { endpoint: None, model: None, messages: vec![Msg { role: "user".into(), content: "Was ist das?".into(), images: vec![tiny_png()] }], codes }
+    }
+
+    fn qr(text: &str) -> Option<Vec<ChatCode>> {
+        Some(vec![ChatCode { format: "qrcode".into(), text: text.into() }])
+    }
+
+    fn had_image(b: &J) -> bool {
+        b["messages"].as_array().unwrap().iter().any(|m| m["content"].as_array().is_some_and(|c| c.iter().any(|p| p["type"] == "image_url")))
+    }
+
+    #[tokio::test]
+    async fn a_refused_picture_is_retried_as_text_with_the_codes_and_remembered() {
+        let (url, log) = ai_server(Kind::Plain).await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = chat_state(dir.path(), &format!("[KI T]\nUrl={url}\nModell=text-chat\n")).await;
+        let r = chat(&st, ask(qr("EL-K12"))).await.unwrap();
+        assert!(r.image_dropped);
+        let notice = r.notice.unwrap();
+        assert!(notice.contains("Dieses Modell kann keine Bilder lesen – Frage ohne Bild gesendet (erkannte Codes: qrcode: EL-K12)"), "{notice}");
+        assert!(r.reply.starts_with("text-chat|img=false|Was ist das?") && r.reply.contains("EL-K12"), "{}", r.reply);
+        {
+            let l = log.lock().unwrap();
+            assert_eq!(l.len(), 2);
+            assert!(had_image(&l[0]) && !had_image(&l[1]));
+        }
+        assert_eq!(known_vision(&url, "text-chat"), Some(false));
+        assert_eq!(endpoints(&ElagerIni::load(st.elager_ini.clone()).unwrap())[0].model_vision, Some(false));
+        // the next question goes without the picture straight away
+        log.lock().unwrap().clear();
+        let r = chat(&st, ask(Some(vec![]))).await.unwrap();
+        assert!(r.notice.unwrap().contains("erkannte Codes: keine"));
+        let l = log.lock().unwrap();
+        assert_eq!(l.len(), 1);
+        assert!(!had_image(&l[0]));
+    }
+
+    #[tokio::test]
+    async fn the_picture_goes_to_the_image_model_then_the_ocr_model() {
+        // chat model refuses → image model with the picture
+        let (url, log) = ai_server(Kind::Plain).await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = chat_state(dir.path(), &format!("[KI T]\nUrl={url}\nModell1=text-chat\nModell1.Rollen=chat\nModell2=vl\nModell2.Rollen=bild\n")).await;
+        let r = chat(&st, ask(None)).await.unwrap();
+        assert_eq!(r.model, "vl");
+        assert!(!r.image_dropped && r.reply.starts_with("vl|img=true"), "{}", r.reply);
+        assert!(r.notice.unwrap().contains("Bildmodell „vl“"));
+        assert_eq!(log.lock().unwrap().len(), 2);
+
+        // no image model, an OCR model: the picture to the OCR model, its text to the chat model
+        let (url, log) = ai_server(Kind::Plain).await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = chat_state(dir.path(), &format!("[KI T]\nUrl={url}\nModell1=text-chat\nModell1.Kann=text\nModell1.Rollen=chat\nModell2=ocr\nModell2.Rollen=ocr\n")).await;
+        let r = chat(&st, ask(qr("EL-K3"))).await.unwrap();
+        assert!(r.image_dropped);
+        let notice = r.notice.unwrap();
+        assert!(notice.contains("Aufdruck (OCR): LM358") && notice.contains("OCR-Modell „ocr“") && notice.contains("EL-K3"), "{notice}");
+        assert!(r.reply.contains("LM358") && r.reply.contains("EL-K3") && r.reply.starts_with("text-chat|img=false"), "{}", r.reply);
+        let l = log.lock().unwrap();
+        assert_eq!(l.len(), 2, "set by hand as text only: no try with the picture");
+        assert_eq!(l[0]["model"], "ocr");
+        assert!(had_image(&l[0]) && !had_image(&l[1]));
+        assert_eq!(l[1]["model"], "text-chat");
+    }
+
+    #[tokio::test]
+    async fn a_failing_ocr_model_is_reported_and_the_codes_still_go() {
+        let (url, _log) = ai_server(Kind::Plain).await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = chat_state(dir.path(), &format!("[KI T]\nUrl={url}\nModell1=text-chat\nModell1.Kann=text\nModell1.Rollen=chat\nModell2=ocr-fail\nModell2.Rollen=ocr\n")).await;
+        let r = chat(&st, ask(qr("EL-K4"))).await.unwrap();
+        let notice = r.notice.unwrap();
+        assert!(notice.contains("Das OCR-Modell „ocr-fail“ konnte den Aufdruck nicht lesen") && notice.contains("OCR kaputt"), "{notice}");
+        assert!(notice.contains("Frage ohne Bild gesendet (erkannte Codes: qrcode: EL-K4)") && !notice.contains("Aufdruck (OCR)"), "{notice}");
+        assert!(r.reply.contains("EL-K4"), "{}", r.reply);
+    }
+
+    #[tokio::test]
+    async fn capabilities_set_by_hand_decide_and_the_chat_window_may_choose_a_model() {
+        let (url, log) = ai_server(Kind::Plain).await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = chat_state(dir.path(), &format!("[KI T]\nUrl={url}\nModell1=vl\nModell1.Kann=text,bild\nModell1.Rollen=chat\nModell2=text-chat\n")).await;
+        let r = chat(&st, ask(None)).await.unwrap();
+        assert!(r.reply.starts_with("vl|img=true") && r.notice.is_none(), "{}", r.reply);
+        // the model chosen in the chat window (session only) is used instead
+        let mut q = ask(qr("X"));
+        q.model = Some("text-chat".into());
+        let r = chat(&st, q).await.unwrap();
+        assert_eq!(r.model, "text-chat");
+        assert!(r.image_dropped);
+        assert_eq!(log.lock().unwrap().len(), 3);
+        // a question without picture: nothing about pictures
+        let r = chat(&st, ChatReq { endpoint: None, model: None, messages: vec![Msg { role: "user".into(), content: "Hallo".into(), images: vec![] }], codes: None }).await.unwrap();
+        assert!(!r.image_dropped && r.notice.is_none() && r.reply == "vl|img=false|Hallo", "{}", r.reply);
+    }
+
+    #[tokio::test]
+    async fn capabilities_come_from_lm_studio_or_ollama_or_not_at_all() {
+        let all = ["text-chat".to_string(), "vl".to_string(), "emb".to_string()];
+        let (url, _) = ai_server(Kind::LmStudio).await;
+        let v = probe_vision(&url, None, None, &all).await;
+        assert_eq!(v, BTreeMap::from([("text-chat".into(), false), ("vl".into(), true), ("tools-vl".into(), true)]));
+        assert_eq!(known_vision(&url, "VL"), Some(true));
+        let (url, _) = ai_server(Kind::Ollama).await;
+        let v = probe_vision(&url, None, None, &all).await;
+        assert_eq!(v, BTreeMap::from([("text-chat".into(), false), ("vl".into(), true), ("emb".into(), false)]));
+        let (url, _) = ai_server(Kind::Plain).await;
+        assert!(probe_vision(&url, None, None, &all).await.is_empty());
+        assert_eq!(known_vision(&url, "vl"), None);
+        // the model list of the settings carries them
+        let (url, log) = ai_server(Kind::LmStudio).await;
+        let i = ini(&format!("[KI L]\nUrl={url}\nModell=text-chat\n"));
+        let r = list_models(&i, &ModelsReq { name: Some("L".into()), ..Default::default() }).await;
+        assert!(r.ok, "{}", r.message);
+        assert_eq!(r.vision.get("text-chat"), Some(&false));
+        assert_eq!(r.vision.get("vl"), Some(&true));
+        // detected as text only: the chat sends no picture at all
+        let dir = tempfile::tempdir().unwrap();
+        let st = chat_state(dir.path(), &format!("[KI L]\nUrl={url}\nModell=text-chat\n")).await;
+        let r = chat(&st, ask(qr("Y"))).await.unwrap();
+        assert!(r.image_dropped);
+        assert_eq!(log.lock().unwrap().len(), 1);
+        // the image test asks with a tiny picture and remembers the answer
+        let (url, _) = ai_server(Kind::Plain).await;
+        let i = ini(&format!("[KI P]\nUrl={url}\nModell=text-other\nModell2=vl2\n"));
+        let t = vision_test(&i, "P", None).await;
+        assert!(!t.ok && t.message.contains("kann keine Bilder lesen"), "{}", t.message);
+        assert_eq!(known_vision(&url, "text-other"), Some(false));
+        let t = vision_test(&i, "P", Some("vl2")).await;
+        assert!(t.ok && t.vision.get("vl2") == Some(&true), "{}", t.message);
+    }
+
+    #[tokio::test]
+    async fn ollama_skips_unknown_models_and_only_answering_servers_count_as_asked() {
+        let (url, _) = ai_server(Kind::Ollama).await;
+        let v = probe_vision(&url, None, None, &["missing".to_string(), "vl".to_string()]).await;
+        assert_eq!(v, BTreeMap::from([("vl".into(), true)]), "an unknown model does not end the questions");
+        // a server that is down is asked again next time; one that answered is not
+        let down = format!("http://127.0.0.1:{}/v1", closed_port());
+        let i = ini(&format!("[KI Aus]\nUrl={down}\nModell=m\n"));
+        endpoints_checked(&i).await;
+        assert!(!PROBED.lock().unwrap().contains(&down.to_lowercase()));
+        let (up, _) = ai_server(Kind::Plain).await;
+        let i = ini(&format!("[KI An]\nUrl={up}\nModell=m\n"));
+        endpoints_checked(&i).await;
+        assert!(PROBED.lock().unwrap().contains(&up.to_lowercase()), "a plain server answered (404): asked");
+    }
+
+    #[test]
+    fn cannot_read_images_is_forgotten_after_a_while() {
+        let url = "http://forget.test/v1";
+        remember_vision(url, "t", false);
+        remember_vision(url, "v", true);
+        let later = Instant::now() + FORGET_NO_IMAGES + Duration::from_secs(1);
+        assert_eq!(known_vision(url, "t"), Some(false));
+        assert_eq!(known_vision_at(url, "t", later), None, "the model may have been swapped meanwhile");
+        assert_eq!(known_vision_at(url, "v", later), Some(true));
+    }
+
+    #[test]
+    fn codes_are_cut() {
+        let c = ChatCode { format: "qrcode".into(), text: "x".repeat(2000) }.clipped();
+        assert_eq!(c.text.chars().count(), MAX_CODE_CHARS + 1);
+        assert!(c.text.ends_with('…'));
     }
 }

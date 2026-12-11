@@ -167,6 +167,22 @@ impl IniDoc {
         out
     }
 
+    /// Renames every header of `from` (case-insensitive) to `to`.
+    pub fn rename_section(&mut self, from: &str, to: &str) -> Result<()> {
+        check_name(to, "Abschnitt")?;
+        let mut found = false;
+        for l in self.lines.iter_mut() {
+            if header(l).is_some_and(|h| h.eq_ignore_ascii_case(from)) {
+                *l = format!("[{to}]");
+                found = true;
+            }
+        }
+        if !found {
+            bail!("Abschnitt [{from}] gibt es nicht");
+        }
+        Ok(())
+    }
+
     /// Removes the header of `section` if nothing but blank lines follow it up
     /// to the next section (a comment or an entry keeps it).
     pub fn remove_section_if_empty(&mut self, section: &str) {
@@ -442,7 +458,7 @@ pub const ELAGER: &[Param] = &[
     pe("LCSC", "Key", SECRET, ""),
     pe("LCSC", "Secret", SECRET, ""),
     // AI chat in the camera window: endpoints are sections [KI <name>] with
-    // Url, ApiKey, Modell (read on every request)
+    // Url, ApiKey, Modell, CA and the models Modell<N>[.Name|.Kann|.Rollen] (read on every request)
     pe("KI", "Standard", TEXT, ""),
     pe("KI", "Suche", TEXT, ""),
 ];
@@ -457,12 +473,26 @@ pub fn ki_endpoint_name(section: &str) -> Option<&str> {
     Some(s[3..].trim()).filter(|n| !n.is_empty())
 }
 
+/// The endpoint a section stands for, compared loosely: name lower case with runs
+/// of blanks as one (`[KI A  B]` and `[ki a b]` are the same server).
+fn ki_identity(section: &str) -> Option<String> {
+    ki_endpoint_name(section).map(|n| n.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
+}
+
+/// A model key of an endpoint section: `modell<N>` or `modell<N>.name|kann|rollen` (lower case).
+fn is_model_key(k: &str) -> bool {
+    let Some(rest) = k.strip_prefix("modell") else { return false };
+    let (num, field) = rest.split_once('.').unwrap_or((rest, ""));
+    !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) && matches!(field, "" | "name" | "kann" | "rollen")
+}
+
 /// Kind of the known keys of an endpoint section `[KI <name>]` (the section
 /// name is free, so they are not in the static schema).
 fn ki_kind(section: &str, key: &str) -> Option<Kind> {
     ki_endpoint_name(section)?;
     match key.to_ascii_lowercase().as_str() {
         "url" | "modell" => Some(TEXT),
+        k if is_model_key(k) => Some(TEXT),
         "apikey" => Some(SECRET),
         "ca" => Some(ANY_FILE),
         _ => None,
@@ -570,6 +600,16 @@ pub struct Change {
 pub struct Save {
     pub fingerprint: String,
     pub changes: Vec<Change>,
+    /// AI endpoint sections renamed before the changes are applied (`[KI a]` → `[KI b]`):
+    /// every key moves along, the stored API key too (it never reaches the GUI).
+    #[serde(default)]
+    pub renames: Vec<Rename>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Rename {
+    pub from: String,
+    pub to: String,
 }
 
 /// The file can be saved: it is writable itself (written in place if the folder is
@@ -590,6 +630,35 @@ fn can_write(path: &Path) -> bool {
             false
         }
     }
+}
+
+/// Why `path` cannot be saved, for the user: the file or the folder, its owner
+/// and permissions and the user ElageR runs as.
+fn why_not_writable(path: &Path) -> String {
+    let who = whoami::username();
+    #[cfg(unix)]
+    let detail = |p: &Path| -> String {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: plain libc call without arguments.
+        let me = unsafe { libc::geteuid() };
+        match std::fs::metadata(p) {
+            Ok(m) => format!("Eigentümer Benutzer-ID {}, Rechte {:o}; ElageR läuft als {who} (Benutzer-ID {me})", m.uid(), m.mode() & 0o7777),
+            Err(e) => format!("{e}"),
+        }
+    };
+    #[cfg(not(unix))]
+    let detail = |_: &Path| -> String { format!("schreibgeschützt; ElageR läuft als {who}") };
+    if path.exists() {
+        return format!("Keine Schreibrechte für die Datei {} ({})", path.display(), detail(path));
+    }
+    let mut d = path.parent();
+    while let Some(x) = d {
+        if x.exists() {
+            return format!("Datei {} fehlt und der Ordner {} ist nicht beschreibbar ({})", path.display(), x.display(), detail(x));
+        }
+        d = x.parent();
+    }
+    format!("Keine Schreibrechte für {}", path.display())
 }
 
 fn dir_is_writable(dir: &Path) -> bool {
@@ -647,7 +716,7 @@ pub fn view(id: &'static str, path: Option<&Path>, schema: &'static [Param], loc
         path: Some(path.display().to_string()),
         exists: bytes.is_some(),
         writable: writable && locked.is_none(),
-        locked: locked.or_else(|| (!writable).then(|| format!("Keine Schreibrechte für {}", path.display()))),
+        locked: locked.or_else(|| (!writable).then(|| why_not_writable(path))),
         fingerprint: fingerprint(bytes.as_deref().unwrap_or(b"")),
         ansi: doc.ansi,
         schema,
@@ -702,18 +771,20 @@ fn url_origin(url: &str) -> Option<String> {
 /// The stored API key of an AI endpoint may only stay if its address keeps its
 /// origin (scheme, host, port): otherwise the key would go to the new host
 /// (like the database password, compared before and after all changes).
-fn check_ki_keys_kept(before: &IniDoc, after: &IniDoc) -> Result<()> {
+fn check_ki_keys_kept(before: &IniDoc, after: &IniDoc, renames: &[Rename]) -> Result<()> {
     let val = |d: &IniDoc, s: &str, k: &str| d.get(s, k).map(|v| v.trim().to_string()).unwrap_or_default();
     for sec in after.section_names().iter().filter(|s| ki_endpoint_name(s).is_some()) {
+        // a renamed section is compared with its old self
+        let old_sec = renames.iter().rev().find(|r| r.to.trim().eq_ignore_ascii_case(sec)).map(|r| r.from.trim()).unwrap_or(sec);
         let key = val(after, sec, "ApiKey");
-        if key.is_empty() || val(before, sec, "ApiKey") != key {
+        if key.is_empty() || val(before, old_sec, "ApiKey") != key {
             continue; // no key, or entered anew in this save
         }
         let new_url = val(after, sec, "Url");
         if new_url.is_empty() {
             continue; // no address: the key goes nowhere
         }
-        let old_url = val(before, sec, "Url");
+        let old_url = val(before, old_sec, "Url");
         let old = (!old_url.is_empty()).then(|| url_origin(&old_url)).flatten();
         if old.is_none() || old != url_origin(&new_url) {
             bail!(crate::domain::DomainError::Invalid(format!("[{sec}] Adresse geändert: bitte den API-Schlüssel neu eingeben (oder entfernen)")));
@@ -768,9 +839,31 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
         .collect();
     let before = doc.clone();
     let mut n = 0;
-    // sections as written in the file (an endpoint section spelled differently
-    // would silently take over the existing one and its key)
-    let written = before.section_names();
+    // each section at most once (no chains: the key check compares with the old name)
+    let mut named: Vec<String> = Vec::new();
+    for r in &s.renames {
+        let (from, to) = (r.from.trim(), r.to.trim());
+        for x in [from.to_lowercase(), to.to_lowercase()].into_iter().collect::<std::collections::BTreeSet<_>>() {
+            if named.contains(&x) {
+                bail!(crate::domain::DomainError::Invalid(format!("[{x}] mehrfach umbenannt")));
+            }
+            named.push(x);
+        }
+        if ki_endpoint_name(from).is_none() || ki_endpoint_name(to).is_none() {
+            bail!(crate::domain::DomainError::Invalid(format!("Nur KI-Server können umbenannt werden: [{from}] → [{to}]")));
+        }
+        if to.split_whitespace().collect::<Vec<_>>().join(" ") != to {
+            bail!(crate::domain::DomainError::Invalid(format!("[{to}]: keine doppelten Leerzeichen im Namen")));
+        }
+        if !from.eq_ignore_ascii_case(to) && doc.section_names().iter().any(|w| !w.eq_ignore_ascii_case(from) && ki_identity(w) == ki_identity(to)) {
+            bail!(crate::domain::DomainError::Invalid(format!("KI-Server [{to}] gibt es schon")));
+        }
+        doc.rename_section(from, to).map_err(|e| crate::domain::DomainError::Invalid(format!("{e:#}")))?;
+        n += 1;
+    }
+    // sections as written in the file, after renaming (an endpoint section spelled
+    // differently would silently take over the existing one and its key)
+    let written = doc.section_names();
     for c in &changes {
         let url_key = (ki_endpoint_name(&c.section).is_some() && c.key.eq_ignore_ascii_case("url")) || (c.section.eq_ignore_ascii_case("KI") && c.key.eq_ignore_ascii_case("Suche"));
         if let (true, Some(v)) = (url_key, &c.value) {
@@ -780,8 +873,8 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
             }
         }
         if ki_endpoint_name(&c.section).is_some() {
-            if let Some(w) = written.iter().find(|w| w.eq_ignore_ascii_case(c.section.trim()) && w.as_str() != c.section.trim()) {
-                bail!(crate::domain::DomainError::Invalid(format!("KI-Server [{}] gibt es schon als [{w}] (Groß-/Kleinschreibung zählt nicht)", c.section)));
+            if let Some(w) = written.iter().find(|w| ki_identity(w) == ki_identity(&c.section) && w.as_str() != c.section.trim()) {
+                bail!(crate::domain::DomainError::Invalid(format!("KI-Server [{}] gibt es schon als [{w}] (Groß-/Kleinschreibung und mehrfache Leerzeichen zählen nicht)", c.section)));
             }
         }
         if let Some(p) = find_param(schema, &c.section, &c.key) {
@@ -797,7 +890,7 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
     if find_param(schema, "DB", "Password").is_some() {
         check_password_kept(&before, &doc)?;
     }
-    check_ki_keys_kept(&before, &doc)?;
+    check_ki_keys_kept(&before, &doc, &s.renames)?;
     // a removed AI endpoint leaves no empty [KI <name>] header behind
     for c in changes.iter().filter(|c| c.value.is_none() && ki_endpoint_name(&c.section).is_some()) {
         doc.remove_section_if_empty(&c.section);
@@ -875,6 +968,17 @@ impl ElagerIni {
         for (sec, _, _) in self.doc.entries() {
             if !out.iter().any(|s| s.eq_ignore_ascii_case(&sec)) {
                 out.push(sec);
+            }
+        }
+        out
+    }
+
+    /// Keys of `section` as written (each once, case-insensitive; empty values included).
+    pub fn keys(&self, section: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (sec, key, _) in self.doc.entries() {
+            if sec.eq_ignore_ascii_case(section) && !out.iter().any(|k| k.eq_ignore_ascii_case(&key)) {
+                out.push(key);
             }
         }
         out
@@ -1044,13 +1148,13 @@ mod tests {
         let pw = v.entries.iter().find(|e| e.key == "Password").unwrap();
         assert!(pw.secret && pw.set && pw.value.is_none());
         assert!(v.writable);
-        let ok = Save { fingerprint: v.fingerprint.clone(), changes: vec![Change { section: "DB".into(), key: "Port".into(), value: Some("5432".into()) }] };
+        let ok = Save { fingerprint: v.fingerprint.clone(), changes: vec![Change { section: "DB".into(), key: "Port".into(), value: Some("5432".into()) }], renames: vec![] };
         assert_eq!(save(&f, ELELA, &ok, false).unwrap(), 1);
         assert!(std::fs::read_to_string(&f).unwrap().contains("Port=5432\r\n"));
         assert!(dir.path().join("EleLa.ini.bak").is_file());
         // second save with the old fingerprint: conflict
         assert!(save(&f, ELELA, &ok, false).is_err());
-        let bad = Save { fingerprint: view("elela", Some(&f), ELELA, None).unwrap().fingerprint, changes: vec![Change { section: "DB".into(), key: "Port".into(), value: Some("x".into()) }] };
+        let bad = Save { fingerprint: view("elela", Some(&f), ELELA, None).unwrap().fingerprint, changes: vec![Change { section: "DB".into(), key: "Port".into(), value: Some("x".into()) }], renames: vec![] };
         assert!(save(&f, ELELA, &bad, false).is_err());
     }
 
@@ -1061,7 +1165,7 @@ mod tests {
         std::fs::write(&f, "[EleLa]\nIni=/x/EleLa.ini\n").unwrap();
         let fp = fingerprint(&std::fs::read(&f).unwrap());
         // clearing a key with a default writes the default back
-        let s = Save { fingerprint: fp, changes: vec![Change { section: "Server".into(), key: "AiUser".into(), value: Some("".into()) }] };
+        let s = Save { fingerprint: fp, changes: vec![Change { section: "Server".into(), key: "AiUser".into(), value: Some("".into()) }], renames: vec![] };
         save(&f, ELAGER, &s, true).unwrap();
         let ini = ElagerIni::load(f.clone()).unwrap();
         assert_eq!(ini.get("EleLa", "Ini").as_deref(), Some("/x/EleLa.ini"));
@@ -1076,7 +1180,7 @@ mod tests {
     fn new_elager_ini_is_private() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("sub/ElageR.ini");
-        let s = Save { fingerprint: fingerprint(b""), changes: vec![Change { section: "Mouser".into(), key: "ApiKey".into(), value: Some("k".into()) }] };
+        let s = Save { fingerprint: fingerprint(b""), changes: vec![Change { section: "Mouser".into(), key: "ApiKey".into(), value: Some("k".into()) }], renames: vec![] };
         save(&f, ELAGER, &s, true).unwrap();
         let ini = ElagerIni::load(f.clone()).unwrap();
         assert_eq!(ini.get("mouser", "apikey").as_deref(), Some("k"));
@@ -1100,16 +1204,16 @@ mod tests {
         let f = dir.path().join("EleLa.ini");
         std::fs::write(&f, "[DB]\nProtocol=postgresql\nHostName=db.lan\nUser=EleLa\nPassword=geheim\n").unwrap();
         // moving the server without a new password is refused …
-        let bad = Save { fingerprint: fp(&f), changes: vec![ch("db", "hostname", Some("evil.example"))] };
+        let bad = Save { fingerprint: fp(&f), changes: vec![ch("db", "hostname", Some("evil.example"))], renames: vec![] };
         assert!(save(&f, ELELA, &bad, false).is_err());
-        let bad = Save { fingerprint: fp(&f), changes: vec![ch("DB", "User", Some("root"))] };
+        let bad = Save { fingerprint: fp(&f), changes: vec![ch("DB", "User", Some("root"))], renames: vec![] };
         assert!(save(&f, ELELA, &bad, false).is_err());
         // … unchanged value, new password or removed password are fine
-        let ok = Save { fingerprint: fp(&f), changes: vec![ch("DB", "HostName", Some("DB.lan "))] };
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("DB", "HostName", Some("DB.lan "))], renames: vec![] };
         assert!(save(&f, ELELA, &ok, false).is_ok());
-        let ok = Save { fingerprint: fp(&f), changes: vec![ch("DB", "HostName", Some("neu.lan")), ch("DB", "Password", Some("neu"))] };
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("DB", "HostName", Some("neu.lan")), ch("DB", "Password", Some("neu"))], renames: vec![] };
         assert!(save(&f, ELELA, &ok, false).is_ok());
-        let ok = Save { fingerprint: fp(&f), changes: vec![ch("DB", "HostName", Some("x.lan")), ch("DB", "Password", None)] };
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("DB", "HostName", Some("x.lan")), ch("DB", "Password", None)], renames: vec![] };
         assert!(save(&f, ELELA, &ok, false).is_ok());
         assert!(!std::fs::read_to_string(&f).unwrap().contains("Password"));
         // repeated changes in one request: what counts is the result
@@ -1117,6 +1221,7 @@ mod tests {
         let bad = Save {
             fingerprint: fp(&f),
             changes: vec![ch("DB", "Protocol", Some("sqlite-3")), ch("DB", "Protocol", Some("postgresql")), ch("DB", "HostName", Some("evil"))],
+            renames: vec![],
         };
         assert!(save(&f, ELELA, &bad, false).is_err());
         assert!(std::fs::read_to_string(&f).unwrap().contains("sqlite-3"));
@@ -1127,7 +1232,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("EleLa.ini");
         std::fs::write(&f, "[Programm]\nTempDir=/tmp\nEigenes=1\n").unwrap();
-        let s = Save { fingerprint: fp(&f), changes: vec![ch("Programm", "TempDir", Some("")), ch("Programm", "Codierung", Some("")), ch("Programm", "Eigenes", Some(""))] };
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("Programm", "TempDir", Some("")), ch("Programm", "Codierung", Some("")), ch("Programm", "Eigenes", Some(""))], renames: vec![] };
         save(&f, ELELA, &s, false).unwrap();
         // documented: removed (EleLa uses its default); unknown: kept empty
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "[Programm]\nEigenes=\n");
@@ -1145,26 +1250,26 @@ mod tests {
         assert!(k.secret && k.set && k.value.is_none());
         assert!(!serde_json::to_string(&v.entries).unwrap().contains("geheim-1"));
         // empty key on save keeps the stored one; other keys and the comment stay
-        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Modell", Some("m2")), ch("KI Lokal", "ApiKey", Some(""))] };
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Modell", Some("m2")), ch("KI Lokal", "ApiKey", Some(""))], renames: vec![] };
         save(&f, ELAGER, &s, true).unwrap();
         let out = std::fs::read_to_string(&f).unwrap();
         assert!(out.contains("[KI Lokal]\n; eigener Kommentar\nUrl=http://127.0.0.1:1/v1\nModell=m2\nApiKey=geheim-1\nTemperatur=0.3\n"), "{out}");
         // a new key replaces it, an explicit removal deletes it
-        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "ApiKey", Some("neu"))] };
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "ApiKey", Some("neu"))], renames: vec![] };
         save(&f, ELAGER, &s, true).unwrap();
         assert_eq!(ElagerIni::load(f.clone()).unwrap().get("KI Lokal", "ApiKey").as_deref(), Some("neu"));
-        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "ApiKey", None)] };
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "ApiKey", None)], renames: vec![] };
         save(&f, ELAGER, &s, true).unwrap();
         let out = std::fs::read_to_string(&f).unwrap();
         assert!(!out.contains("ApiKey=neu") && out.contains("Temperatur=0.3") && out.contains("; eigener Kommentar"), "{out}");
         // removing every key of an endpoint removes its header, neighbours stay
-        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Weg", "Url", None), ch("KI Weg", "ApiKey", None)] };
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Weg", "Url", None), ch("KI Weg", "ApiKey", None)], renames: vec![] };
         save(&f, ELAGER, &s, true).unwrap();
         let out = std::fs::read_to_string(&f).unwrap();
         assert!(!out.contains("[KI Weg]") && !out.contains("k2") && out.contains("[Server]\nBind=127.0.0.1:8630"), "{out}");
         assert!(out.contains("[KI]\nStandard=Lokal\n"), "{out}");
         // an endpoint address must be http(s)
-        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Neu", "Url", Some("file:///etc/passwd"))] };
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("KI Neu", "Url", Some("file:///etc/passwd"))], renames: vec![] };
         assert!(save(&f, ELAGER, &s, true).is_err());
         assert_eq!(ki_endpoint_name("ki  Zwei "), Some("Zwei"));
         assert_eq!(ki_endpoint_name("KI"), None);
@@ -1178,25 +1283,25 @@ mod tests {
         std::fs::write(&f, "[KI Lokal]\nUrl=http://eliezer:1234/v1\nModell=m\nApiKey=geheim\n").unwrap();
         // another host, port or scheme with the stored key: refused, file unchanged
         for url in ["http://evil.example:1234/v1", "http://eliezer:9999/v1", "https://eliezer:1234/v1"] {
-            let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some(url))] };
+            let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some(url))], renames: vec![] };
             let e = save(&f, ELAGER, &bad, true).unwrap_err().to_string();
             assert!(e.contains("Adresse geändert: bitte den API-Schlüssel neu eingeben (oder entfernen)"), "{e}");
         }
         // an empty key field does not count as "entered anew"
-        let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://evil/v1")), ch("KI Lokal", "ApiKey", Some(""))] };
+        let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://evil/v1")), ch("KI Lokal", "ApiKey", Some(""))], renames: vec![] };
         assert!(save(&f, ELAGER, &bad, true).is_err());
         assert!(std::fs::read_to_string(&f).unwrap().contains("Url=http://eliezer:1234/v1"));
         // a section spelled in other case is the same server: refused as duplicate
-        let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI lokal", "Url", Some("http://evil/v1"))] };
+        let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI lokal", "Url", Some("http://evil/v1"))], renames: vec![] };
         let e = save(&f, ELAGER, &bad, true).unwrap_err().to_string();
         assert!(e.contains("gibt es schon als [KI Lokal]"), "{e}");
         // same origin (other path, explicit default port, case) is fine
-        let ok = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://Eliezer:1234/api/v1"))] };
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://Eliezer:1234/api/v1"))], renames: vec![] };
         save(&f, ELAGER, &ok, true).unwrap();
         // a new key or a removed key with the move is fine
-        let ok = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://neu:1234/v1")), ch("KI Lokal", "ApiKey", Some("neu"))] };
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://neu:1234/v1")), ch("KI Lokal", "ApiKey", Some("neu"))], renames: vec![] };
         save(&f, ELAGER, &ok, true).unwrap();
-        let ok = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://anders/v1")), ch("KI Lokal", "ApiKey", None)] };
+        let ok = Save { fingerprint: fp(&f), changes: vec![ch("KI Lokal", "Url", Some("http://anders/v1")), ch("KI Lokal", "ApiKey", None)], renames: vec![] };
         save(&f, ELAGER, &ok, true).unwrap();
         let ini = ElagerIni::load(f.clone()).unwrap();
         assert!(ini.get("KI Lokal", "ApiKey").is_none());
@@ -1204,7 +1309,7 @@ mod tests {
         assert_ne!(url_origin("http://h/v1"), url_origin("https://h/v1"));
         assert_eq!(url_origin("http://[::1]/v1").as_deref(), Some("http://[::1]:80"));
         // [KI] Suche must be http(s) too
-        let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI", "Suche", Some("file:///etc"))] };
+        let bad = Save { fingerprint: fp(&f), changes: vec![ch("KI", "Suche", Some("file:///etc"))], renames: vec![] };
         assert!(save(&f, ELAGER, &bad, true).is_err());
     }
 
@@ -1213,7 +1318,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("ElageR.ini");
         std::fs::write(&f, "[Mouser]\nApiKey=m\n[Eigenes]\nHotkey=F5\n").unwrap();
-        let s = Save { fingerprint: fp(&f), changes: vec![ch("Mouser", "ApiKey", Some("")), ch("Eigenes", "Hotkey", Some(""))] };
+        let s = Save { fingerprint: fp(&f), changes: vec![ch("Mouser", "ApiKey", Some("")), ch("Eigenes", "Hotkey", Some(""))], renames: vec![] };
         save(&f, ELAGER, &s, true).unwrap();
         let ini = ElagerIni::load(f.clone()).unwrap();
         assert_eq!(ini.get("Mouser", "ApiKey").as_deref(), Some("m"), "a real secret stays");
@@ -1278,5 +1383,24 @@ mod tests {
         assert_eq!(names, ["b", "a.sq3"]);
         let l = list_dir(Some(&dir.path().join("a.sq3").display().to_string()), false, "").unwrap();
         assert_eq!(l.entries.len(), 1);
+    }
+
+    #[test]
+    fn ki_servers_differing_only_in_blanks_or_case_are_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ElageR.ini");
+        std::fs::write(&f, "[KI A B]\nUrl=http://a/v1\n[KI C]\nUrl=http://c/v1\n").unwrap();
+        let fp = |f: &Path| fingerprint(&std::fs::read(f).unwrap());
+        let ren = |from: &str, to: &str| Rename { from: from.into(), to: to.into() };
+        let try_save = |changes: Vec<Change>, renames: Vec<Rename>| save(&f, ELAGER, &Save { fingerprint: fp(&f), changes, renames }, true);
+        // a rename onto an existing server spelled with other blanks or case
+        assert!(try_save(vec![], vec![ren("KI C", "KI a b")]).is_err());
+        assert!(try_save(vec![], vec![ren("KI C", "KI A  B")]).is_err(), "double blanks in a new name");
+        // a change to a section that is the same server spelled differently
+        let e = format!("{:#}", try_save(vec![Change { section: "KI A  B".into(), key: "Url".into(), value: Some("http://x/v1".into()) }], vec![]).unwrap_err());
+        assert!(e.contains("gibt es schon als [KI A B]"), "{e}");
+        // a case change of the own name is fine
+        try_save(vec![], vec![ren("KI C", "KI c")]).unwrap();
+        assert!(std::fs::read_to_string(&f).unwrap().contains("[KI c]"));
     }
 }

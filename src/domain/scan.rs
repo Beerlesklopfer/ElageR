@@ -293,6 +293,10 @@ pub struct ScanHit {
     pub candidates: Vec<Candidate>,
 }
 
+/// Pictures decoded at the same time (CPU), by `/api/scan` and the AI chat together;
+/// shared, so a decoding thread can own its permit beyond the request.
+pub static GATE: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
+
 /// Decodes the picture `bytes` and looks every code up (read only). `permit` limits the
 /// pictures decoded at the same time; it is held by the decoding thread, so a client that
 /// gives up does not free it while the CPU is still busy. The lookup runs without it.

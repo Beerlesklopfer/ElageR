@@ -7,7 +7,7 @@
   import { onMount, tick } from 'svelte';
   import { t } from '../lib/i18n.svelte.js';
   import { qty } from '../lib/format.js';
-  import { chat, loadEndpoints, resetChat, send } from '../lib/aichat.svelte.js';
+  import { chat, loadEndpoints, resetChat, send, saveChoice, currentEndpoint, currentModel, currentVision } from '../lib/aichat.svelte.js';
   import { camera, takePictures, heldPictures, held, currentIndex } from '../lib/camera.svelte.js';
   import PutAway from './PutAway.svelte';
 
@@ -36,6 +36,19 @@
   // read again on every opening: a [KI] section added meanwhile shows up
   onMount(() => { loadEndpoints(); });
   const canPics = $derived(camera.live.length > 0);
+  // server and model of this chat (chosen here for the session, remembered in this browser)
+  const ep = $derived(chat.endpoints.length ? currentEndpoint() : null);
+  const vision = $derived(chat.endpoints.length ? currentVision() : null);
+  // what happens to the picture when the model cannot read images
+  const picHint = $derived.by(() => {
+    if (vision !== false || !ep) return '';
+    if (ep.image_model && ep.image_model !== currentModel()) return t('aichat.pics_image_model', { model: ep.image_model });
+    if (ep.ocr_model) return t('aichat.pics_ocr', { model: ep.ocr_model });
+    return t('aichat.pics_codes');
+  });
+  const modelLabel = (m) => (m.name ? `${m.name} (${m.id})` : m.id);
+  function chooseEndpoint(name) { chat.endpoint = name; chat.model = ''; saveChoice(); }
+  function chooseModel(id) { chat.model = id === ep?.model ? '' : id; saveChoice(); }
 
   // the log follows new messages
   $effect(() => {
@@ -81,10 +94,15 @@
     <div class="head">
       <strong>{t('aichat.title')}</strong>
       {#if chat.endpoints.length > 1}
-        <select bind:value={chat.endpoint} aria-label={t('aichat.endpoint')} disabled={chat.busy}>
-          {#each chat.endpoints as ep (ep.name)}<option value={ep.name}>{ep.name} · {ep.model}</option>{/each}
+        <select value={ep?.name} onchange={(e) => chooseEndpoint(e.currentTarget.value)} aria-label={t('aichat.endpoint')} disabled={chat.busy}>
+          {#each chat.endpoints as x (x.name)}<option value={x.name}>{x.name}</option>{/each}
         </select>
-      {:else}<span class="muted small">{chat.endpoints[0].name} · {chat.endpoints[0].model}</span>{/if}
+      {:else}<span class="muted small">{ep?.name} ·</span>{/if}
+      {#if (ep?.models?.length ?? 0) > 1}
+        <select class="model" value={currentModel()} onchange={(e) => chooseModel(e.currentTarget.value)} aria-label={t('aichat.model')} title={t('aichat.model_hint')} disabled={chat.busy}>
+          {#each ep.models as m (m.id)}<option value={m.id}>{modelLabel(m)}{m.id === ep.model ? ` – ${t('aichat.model_default')}` : ''}</option>{/each}
+        </select>
+      {:else}<span class="muted small">{currentModel()}</span>{/if}
       {#if chat.messages.length}<button type="button" class="btn small quiet" disabled={chat.busy} onclick={resetChat}>{t('aichat.reset')}</button>{/if}
     </div>
     {#if chat.messages.length || chat.busy}
@@ -92,6 +110,7 @@
         {#each chat.messages as m, i (i)}
           <div class="msg {m.role}" class:err={m.error} class:question={m.question}>
             {#if m.pics?.length}<div class="pics">{#each m.pics as u}<img src={u} alt={t('aichat.picture')} />{/each}</div>{/if}
+            {#if m.notice}<div class="notice small" role="note">{m.notice}</div>{/if}
             <div class="text">{@html fmt(m.content)}</div>
             {#if m.steps?.length}
               <details class="steps"><summary>{t('aichat.steps', { n: m.steps.length })}</summary>
@@ -114,7 +133,10 @@
       <input type="text" bind:this={input} bind:value={text} maxlength="1000" placeholder={t('aichat.placeholder')} aria-label={t('aichat.placeholder')} readonly={chat.busy} aria-busy={chat.busy} />
       <button type="submit" class="btn primary" disabled={chat.busy || (!text.trim() && !(withPics && canPics))}>{t('aichat.send')}</button>
     </form>
-    {#if canPics}<label class="check small"><input type="checkbox" bind:checked={withPics} /> {t('aichat.with_pictures')}</label>{/if}
+    {#if canPics}
+      <label class="check small" title={picHint}><input type="checkbox" bind:checked={withPics} /> {t('aichat.with_pictures')}</label>
+      {#if picHint && withPics}<p class="muted small pichint">{picHint}</p>{/if}
+    {/if}
     {#if error}<p class="err small" role="alert">{error}</p>{/if}
   </section>
   {#if putBox}<PutAway bind:open={putOpen} box={putBox} places={putPlaces} preset={putPreset} ondone={() => window.dispatchEvent(new Event('elager:stock'))} />{/if}
@@ -153,4 +175,6 @@
   form.ask input { flex: 1; }
   form.ask input[readonly] { color: var(--ink-3); }
   .err { color: var(--red); }
+  .notice { white-space: pre-wrap; overflow-wrap: anywhere; color: #6d4c06; border-left: 3px solid var(--copper-2); padding-left: var(--s2); }
+  .pichint { margin: 0; }
 </style>

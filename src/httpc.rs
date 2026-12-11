@@ -146,13 +146,30 @@ fn error_text(body: &[u8]) -> String {
         .unwrap_or_else(|| String::from_utf8_lossy(&body[..body.len().min(300)]).into_owned())
 }
 
+/// A request answered with a status other than 2xx; shown as `HTTP <status>: <text>`.
+/// Kept as a type so callers can tell e.g. "model cannot read images" apart.
+#[derive(Debug)]
+pub struct HttpStatus {
+    pub status: u16,
+    /// the server's error text (see `error_text`)
+    pub text: String,
+}
+
+impl std::fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HTTP {}: {}", self.status, self.text)
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
 /// POST JSON, expect JSON back (status 2xx).
 pub async fn post_json(url: &str, headers: &[(&str, String)], body: &J, o: Opts<'_>) -> Result<J> {
     let mut h = vec![("content-type", "application/json".to_string()), ("accept", "application/json".to_string())];
     h.extend(headers.iter().cloned());
     let (status, bytes) = request("POST", url, &h, Some(serde_json::to_vec(body)?), o).await?;
     if !(200..300).contains(&status) {
-        bail!("HTTP {status}: {}", error_text(&bytes));
+        return Err(HttpStatus { status, text: error_text(&bytes) }.into());
     }
     serde_json::from_slice(&bytes).context("Antwort ist kein JSON")
 }
@@ -163,7 +180,7 @@ pub async fn get_json(url: &str, headers: &[(&str, String)], o: Opts<'_>) -> Res
     h.extend(headers.iter().cloned());
     let (status, bytes) = request("GET", url, &h, None, o).await?;
     if !(200..300).contains(&status) {
-        bail!("HTTP {status}: {}", error_text(&bytes));
+        return Err(HttpStatus { status, text: error_text(&bytes) }.into());
     }
     serde_json::from_slice(&bytes).context("Antwort ist kein JSON")
 }
