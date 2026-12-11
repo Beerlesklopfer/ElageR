@@ -262,6 +262,16 @@ maps EleLa's project-directory placeholder when the project directory is not
 set in EleLa.
 Command line:
 .BR \-\-path\-map .
+.TP
+.BR ProjektRoot " (folder; default: empty)"
+Folder uploaded project ZIPs are unpacked into (one new folder per upload,
+set as the project's folder).
+Must lie inside a
+.B DocRoot
+folder and must not be hidden; a missing folder is created there.
+Empty or unusable: the upload is switched off.
+Command line:
+.BR \-\-project\-root .
 .SS Distributor interfaces
 These sections hold the credentials for the planned distributor interfaces
 (prices, stock and order numbers directly from the distributor; see

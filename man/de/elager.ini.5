@@ -272,6 +272,16 @@ bildet EleLas Platzhalter für das Projektverzeichnis ab, wenn das
 Projektverzeichnis in EleLa nicht gesetzt ist.
 Kommandozeile:
 .BR \-\-path\-map .
+.TP
+.BR ProjektRoot " (Ordner; Standard: leer)"
+Ordner, in den hochgeladene Projekt-ZIPs entpackt werden (je Upload ein neuer
+Ordner, der als Projektordner eingetragen wird).
+Muss in einem
+.BR DocRoot -Ordner
+liegen und darf nicht versteckt sein; fehlt er, wird er dort angelegt.
+Leer oder unbrauchbar: Das Hochladen ist ausgeschaltet.
+Kommandozeile:
+.BR \-\-project\-root .
 .SS Distributor-Schnittstellen
 Diese Abschnitte enthalten die Zugangsdaten für die geplanten
 Distributor-Schnittstellen (Preise, Bestand und Bestellnummern direkt vom

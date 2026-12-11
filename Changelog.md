@@ -13,6 +13,22 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Nur Python-Standardbibliothek plus `kicad-python`; Dialoge mit wxPython, tkinter, zenity oder im Terminal – je nachdem, was das Python von KiCad mitbringt. Tests (`python3 -m unittest` in `kicad-plugin/`) gegen einen WebDAV-Testserver im Prozess, auch in der CI.
 - Oberfläche: Die WebDAV-Adresse eines Projekts nennt das Plugin als Alternative zum Einbinden (EN/DE/FR/ES/PT). README: Abschnitt „KiCad-Plugin: abgleichen statt einbinden“.
 
+### 2026-12-11 – Projektordner als ZIP hochladen (PR `feat/project-zip-upload`)
+
+- **Projektordner einlagern:** In der Projektansicht (Reiter „Ordner“) lädt „Projektordner hochladen (ZIP)“ das ZIP eines KiCad-Projektordners hoch, mit Fortschrittsanzeige. Der Server entpackt es in einen neuen Ordner der Projektordner-Ablage und trägt ihn als Projektordner (`projekt.Handbuch`) ein; Dateiansicht, 3D, Gerber, Stücklisten-Import und WebDAV arbeiten sofort damit. Auch im Dialog „Neues Projekt“ lässt sich gleich ein ZIP mitgeben, es wird direkt nach dem Anlegen hochgeladen.
+- REST `POST /api/projects/{id}/folder-zip` (multipart: `file`, optional `name`, `replace_link`), Recht „Projekte“, und MCP-Werkzeug `upload_project_zip` (Base64, höchstens 11 MiB, weil eine MCP-Anfrage höchstens 16 MiB groß sein darf). Ordnername ohne Angabe aus der Projektbezeichnung (Buchstaben inkl. Umlaute, Ziffern, `-_ .`, sonst `_`, höchstens 100 Zeichen). Gibt es den Ordner schon mit Inhalt, antwortet der Server mit 409 (aktualisieren über WebDAV); eingefrorene Projekte werden abgelehnt; ist beim Projekt schon ein Ordner eingetragen, ändert erst `replace_link` die Verknüpfung, der alte Ordner bleibt liegen. Der eingetragene Pfad steht in EleLas Form (`\\PDC\…` über `PathMap`), wo er auf denselben Ordner zurückführt, sonst absolut.
+- Neue Einstellung `[Dateien] ProjektRoot` bzw. `--project-root`: muss innerhalb eines `DocRoot` liegen und darf nicht versteckt sein, sonst bleibt das Hochladen ausgeschaltet (Warnung im Log, Hinweis in der Oberfläche). Vorlage `elager-server.ini` und nginx-Beispiel (`client_max_body_size` 260 MB für diese Route) ergänzt.
+- Sicheres Entpacken: unsichere Pfade (absolut, Laufwerksbuchstaben, `..`, Backslash-Tricks, NUL) lehnen das ganze ZIP ab; Verknüpfungen, Spezialdateien, versteckte Einträge (`.git`, `.local`, `__MACOSX`) und Einstellungs-/Datenbankdateien werden übersprungen; ZIP bis 256 MiB, entpackt bis 1 GiB (angegebene und tatsächlich gelesene Größen), höchstens 20 000 Einträge, Packraten-Prüfung gegen ZIP-Bomben. Ein einzelner Ordner um alles wird entfernt. Entpackt wird in einen versteckten Zwischenordner, danach in einem Schritt umbenannt; bei jedem Fehler – auch wenn das Eintragen in die Datenbank scheitert – bleibt nichts zurück. Dateien 0640, Ordner 0750, höchstens zwei Uploads gleichzeitig.
+- Nach dem Review:
+  - Entpacken und Eintragen laufen als eigener Auftrag. Bricht der Client die Verbindung ab, wird der Auftrag trotzdem fertig, ohne Projekt ohne Ordner und ohne freigegebenen Platz.
+  - Das Verzeichnisende des ZIP wird vorab gelesen: Kündigt es mehr als 20 000 Einträge oder ein Inhaltsverzeichnis über 16 MiB an (auch Zip64), wird es abgelehnt, bevor Speicher dafür belegt wird.
+  - `replace_link` ist nötig, sobald überhaupt ein Ordner eingetragen ist.
+  - Ein Ordner, auf den schon ein anderes Projekt verweist (auch in EleLas Form), wird abgelehnt.
+  - Die Pfadlänge wird vor dem Entpacken geprüft.
+  - Eine zweite Datei im Upload ergibt 400.
+  - MCP höchstens 11 MiB (passt in die 16-MiB-Grenze einer MCP-Anfrage).
+  - nginx-Beispiel mit Connection-Header; ProjektRoot wird mit 0750 angelegt.
+
 ### 2026-12-11 – WebDAV für Projektordner (PR `feat/webdav`)
 
 - Neuer Endpunkt `/dav/`: Die freigegebenen Ordner (`--doc-root`) lassen sich per WebDAV einbinden (Linux `davs://`, Windows-Netzlaufwerk, macOS Finder), KiCad öffnet und speichert die Projekte direkt auf dem Server. Lesen und Schreiben (PROPFIND, GET/HEAD, PUT, DELETE, MKCOL, COPY, MOVE, LOCK/UNLOCK, OPTIONS), eingebaut in ElageR über die Bibliothek `dav-server` (Apache-2.0); Sperren sind vorgetäuscht.

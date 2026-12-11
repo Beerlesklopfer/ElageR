@@ -24,6 +24,8 @@
   import Revisions from '../components/Revisions.svelte';
   import { app } from '../lib/app.svelte.js';
   import LabelPrint from '../components/LabelPrint.svelte';
+  import ProjectZipUpload from '../components/ProjectZipUpload.svelte';
+  import { uploadProjectZip, zipBlocked, zipResultText } from '../lib/projectzip.js';
 
   let list = $state([]);
   let printOpen = $state(false);
@@ -167,7 +169,9 @@
     { key: 'beschreibung', label: t('common.description'), type: 'textarea' },
   ]);
   let newTyp = $state(0);
-  function newProject(parent = null) { projId = null; newTyp = parent ? (byId.get(parent)?.typ ?? 0) : 0; projValues = parent ? { id_id: parent } : {}; projOpen = true; }
+  // optional project folder as ZIP in the "new project" dialog, uploaded right after creating
+  let newZip = $state(null);
+  function newProject(parent = null) { newZip = null; projId = null; newTyp = parent ? (byId.get(parent)?.typ ?? 0) : 0; projValues = parent ? { id_id: parent } : {}; projOpen = true; }
   const moveFields = $derived([{ key: 'id_id', label: t('projects.parent'), type: 'select', options: parentOptions(sel), numeric: true, wide: true, hint: t('projects.move_hint') }]);
   async function moveProject(v) {
     try { await api.put(`/projects/${sel}/parent`, { parent_id: v.id_id ?? null }); toast(t('projects.moved')); refresh(); } catch (e) { fail(e); throw e; }
@@ -180,7 +184,16 @@
   async function saveProject(v) {
     try {
       if (projId) await api.put(`/projects/${projId}`, v);
-      else { const r = await api.post('/projects', v); go('projects', r.id); }
+      else {
+        const r = await api.post('/projects', v);
+        go('projects', r.id);
+        // the project exists now: a failed upload is reported, the dialog closes anyway
+        if (newZip) {
+          const f = newZip; newZip = null;
+          toast(t('projectzip.unpacking'));
+          uploadProjectZip(r.id, f).then((z) => { toast(zipResultText(z)); refresh(); }).catch(fail);
+        }
+      }
       toast(t('common.saved')); refresh();
     } catch (e) { fail(e); throw e; }
   }
@@ -441,6 +454,7 @@
 
       {:else if tab === 'board3d' || tab === 'gerber' || tab === 'folder'}
         {#if ver}<p class="verbanner small">{verBusy ? t('revisions.preparing') : t('revisions.viewing', { v: tagged.find((x) => x.row.id === ver)?.tag ?? '' })}</p>{/if}
+        {#if tab === 'folder' && !ver}<ProjectZipUpload projectId={sel} hasFolder={!!d.projekt.handbuch} {locked} onstored={refresh} />{/if}
         {#if !viewPath}
           {#if !ver}<p class="empty">{t('files.no_folder')}</p>{/if}
         {:else if tab === 'board3d'}
@@ -459,7 +473,13 @@
 
 {#if d}<LabelPrint bind:open={printOpen} kind="projekt" owner={{ tabelle: 'projekt', id: d.projekt.id }}
   defaults={{ name: d.projekt.bezeichnung, subtitle: (d.projekt.beschreibung ?? '').split('\n')[0].slice(0, 60), version: d.frozen?.label ?? tagged[0]?.label ?? '' }} />{/if}
-<FormDialog bind:open={projOpen} title={projId ? t('common.edit') : t('projects.new')} fields={projFields} values={projValues} onsave={saveProject} />
+{#snippet zipField()}
+  <label class="zipfield small">{t('projectzip.new_field')}
+    <input type="file" accept=".zip,application/zip" disabled={!!zipBlocked()} onchange={(e) => (newZip = e.currentTarget.files?.[0] ?? null)} />
+    <span class="muted">{zipBlocked() ?? t('projectzip.new_hint')}</span>
+  </label>
+{/snippet}
+<FormDialog bind:open={projOpen} title={projId ? t('common.edit') : t('projects.new')} fields={projFields} values={projValues} onsave={saveProject} extra={projId ? null : zipField} />
 <FormDialog bind:open={moveOpen} title={t('projects.move')} fields={moveFields} values={{ id_id: d?.projekt.id_id ?? null }} onsave={moveProject} saveLabel={t('projects.move')} />
 <PartAssign bind:open={assignOpen} projectId={sel} target={assignTarget} onassigned={loadDetail} />
 <FormDialog bind:open={posOpen} title={posId ? t('common.edit') : t('projects.new_position')} fields={posFields} values={posValues} onsave={savePos} />
@@ -499,6 +519,7 @@
   .frozen { display: inline-block; margin-top: var(--s2); padding: 2px var(--s2); border-left: 3px solid var(--copper); background: var(--copper-tint); }
   .lock { font-weight: 400; font-size: 0.85em; }
   .vsel { gap: var(--s2); align-self: center; }
+  .zipfield { display: grid; gap: 2px; margin-top: var(--s3); color: var(--ink-2); }
   .verbanner { padding: var(--s2) var(--s3); border-left: 3px solid var(--copper); background: var(--copper-tint); }
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }

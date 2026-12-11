@@ -448,6 +448,7 @@ pub const ELAGER: &[Param] = &[
     pe("Dateien", "DocRoot", Kind::Dirs, ""),
     pe("Dateien", "PathMap", TEXT, ""),
     pe("Dateien", "Handbuch", DIR, ""),
+    pe("Dateien", "ProjektRoot", DIR, ""),
     pe("Dateien", "DavSchreibbar", Kind::Dirs, ""),
     pe("Mouser", "ApiKey", SECRET, ""),
     pe("DigiKey", "ClientId", TEXT, ""),
