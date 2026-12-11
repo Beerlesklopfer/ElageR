@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+## [0.2.0] – 2026-12-11
+
+Zweite Veröffentlichung. Anmeldung mit Benutzern und Rollen, Server-Betrieb hinter nginx (Debian-Paket mit systemd-Dienst), Etikettendruck auf mehreren Druckern, KI-Chat mit Kamera und Kontextverwaltung, Datenbankerweiterung v14. Pakete: .deb, .rpm, tar.gz (Linux x86_64) und Windows-Installer; dazu apt- und dnf-Paketquellen auf elager.bernau.family.
+
+### 2026-12-11 – Release 0.2.0 (PR `release/v0.2.0`)
+
+- Versionsstand 0.2.0 (Cargo.toml, frontend/package.json), Changelog-Abschnitt für die Veröffentlichung.
+
 ### 2026-12-11 – CI, Release-Pakete, Website mit Paketquellen (PR `feat/ci-pages`)
 
 - **CI** (`.github/workflows/ci.yml`) auf GitHub-Runnern: Pull Requests und Pushes auf `development` bauen die Oberfläche (`npm ci`, `npm run build`, Node LTS) und führen `cargo test --locked` aus (Rust stable mit Cache). Damit die Tests in `tests/einzelinstanz.rs` mit eigenem PID-Namensraum laufen, erlaubt der Lauf unprivilegierte Benutzer-Namensräume (Ubuntu 24.04 sperrt sie per AppArmor; ohne laufen diese Fälle wie bisher nicht).
