@@ -577,19 +577,15 @@ pub mod tests {
         crate::db::ddl::install(&db).await.unwrap();
         // the extension's triggers, but with a database clock stuck in 2020
         let wrong = "'2020-06-22 15:49:34.961'";
-        db.execute_raw("DROP TRIGGER elager_tree_typ_ai").await.unwrap();
-        db.execute_raw("DROP TRIGGER elager_tree_typ_au").await.unwrap();
+        // one batch on one connection of the pool (drop and create must not be split)
         db.execute_raw(&format!(
-            "CREATE TRIGGER elager_tree_typ_ai AFTER INSERT ON tree_typ BEGIN \
+            "DROP TRIGGER IF EXISTS elager_tree_typ_ai; DROP TRIGGER IF EXISTS elager_tree_typ_au; \
+             CREATE TRIGGER elager_tree_typ_ai AFTER INSERT ON tree_typ BEGIN \
              UPDATE tree_typ SET AendDatum = COALESCE(NEW.AendDatum, {wrong}), IDGUIDT = COALESCE(NEW.IDGUIDT, 44004.659), \
                IDGUID = COALESCE(NEW.IDGUID, '{{00000000-0000-4000-8000-000000000000}}') \
-             WHERE ID = NEW.ID AND (NEW.AendDatum IS NULL OR NEW.IDGUID IS NULL OR NEW.IDGUIDT IS NULL); END"
-        ))
-        .await
-        .unwrap();
-        db.execute_raw(&format!(
-            "CREATE TRIGGER elager_tree_typ_au AFTER UPDATE ON tree_typ WHEN NOT (OLD.IDGUID IS NULL AND NEW.IDGUID IS NOT NULL) BEGIN \
-             UPDATE tree_typ SET AendDatum = {wrong}, IDGUIDT = 44004.659 WHERE ID = NEW.ID AND NEW.AendDatum IS OLD.AendDatum; END"
+             WHERE ID = NEW.ID AND (NEW.AendDatum IS NULL OR NEW.IDGUID IS NULL OR NEW.IDGUIDT IS NULL); END; \
+             CREATE TRIGGER elager_tree_typ_au AFTER UPDATE ON tree_typ WHEN NOT (OLD.IDGUID IS NULL AND NEW.IDGUID IS NOT NULL) BEGIN \
+             UPDATE tree_typ SET AendDatum = {wrong}, IDGUIDT = 44004.659 WHERE ID = NEW.ID AND NEW.AendDatum IS OLD.AendDatum; END;"
         ))
         .await
         .unwrap();
