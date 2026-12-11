@@ -2,12 +2,15 @@
 {{- /* SPDX-License-Identifier: AGPL-3.0-only */ -}}
 {{- /* Visitor statistics (Matomo on stats.forgeiec.io), only in the published
        site, not in "hugo server". Without cookies: no consent banner needed,
-       visits are counted per day only. */ -}}
+       visits are counted per day only. No device features are read
+       (no screen size, plugins, client hints), "Do Not Track" is honoured. */ -}}
 {{- with site.Params.matomo }}
 {{- if hugo.IsProduction }}
 <script>
   var _paq = window._paq = window._paq || [];
   _paq.push(['disableCookies']);
+  _paq.push(['disableBrowserFeatureDetection']);
+  _paq.push(['setDoNotTrack', true]);
   _paq.push(['trackPageView']);
   _paq.push(['enableLinkTracking']);
   (function() {

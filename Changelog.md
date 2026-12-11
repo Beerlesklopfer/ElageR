@@ -7,6 +7,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 ### 2026-12-11 – Website: Impressum und Datenschutz (PR `feat/site-rechtliches`)
 
 - Neue Seite `/impressum/` mit Anbieterangaben (§ 5 DDG, § 18 Abs. 2 MStV) und Datenschutzerklärung (GitHub Pages, Matomo ohne Cookies, Downloads, Programm ohne Nutzungsdaten, Betroffenenrechte), angelehnt an baruch.bernau.family. Links im Fuß jeder Seite; eigene Vorlage `layouts/page.html` für Textseiten.
+- Matomo liest keine Gerätemerkmale mehr aus (`disableBrowserFeatureDetection`) und beachtet „Do Not Track“ (`setDoNotTrack`).
 
 ### 2026-12-11 – Website: Download-Anleitung (PR `feat/site-download`)
 
