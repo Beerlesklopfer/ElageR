@@ -11,9 +11,11 @@
     <li><a href="{{ site.Params.repo }}">Quelltext auf GitHub</a></li>
     <li><a href="{{ site.Params.repo }}/blob/development/Changelog.md">Änderungen</a></li>
     <li><a href="{{ site.Params.repo }}/issues">Fehler melden</a></li>
+    <li><a href="{{ "impressum/" | relURL }}">Impressum</a></li>
+    <li><a href="{{ "impressum/#datenschutz" | relURL }}">Datenschutz</a></li>
   </ul>
   {{- with site.Params.matomo }}
-  <p class="leise">Besucherstatistik mit Matomo (<a href="{{ .url }}">{{ (urls.Parse .url).Host }}</a>), ohne Cookies und ohne Weitergabe an Dritte.</p>
+  <p class="leise">Besucherstatistik mit Matomo (<a href="{{ .url }}">{{ (urls.Parse .url).Host }}</a>), ohne Cookies und ohne Weitergabe an Dritte, siehe <a href="{{ "impressum/#datenschutz" | relURL }}">Datenschutz</a>.</p>
   {{- end }}
   <p class="leise">© 2026 ElageR contributors</p>
 </footer>

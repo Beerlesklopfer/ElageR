@@ -4,6 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Website: Impressum und Datenschutz (PR `feat/site-rechtliches`)
+
+- Neue Seite `/impressum/` mit Anbieterangaben (§ 5 DDG, § 18 Abs. 2 MStV) und Datenschutzerklärung (GitHub Pages, Matomo ohne Cookies, Downloads, Programm ohne Nutzungsdaten, Betroffenenrechte), angelehnt an baruch.bernau.family. Links im Fuß jeder Seite; eigene Vorlage `layouts/page.html` für Textseiten.
+
 ### 2026-12-11 – Website: Download-Anleitung (PR `feat/site-download`)
 
 - **Download-Tabelle** auf elager.bernau.family: direkte Links zu Windows-Setup, Windows-.zip, .deb, .rpm, tar.gz und `SHA256SUMS` des neuesten Release. Die Version trägt der Website-Workflow aus `gh release view` ein; ohne Release bleibt der Verweis auf die Release-Liste.
