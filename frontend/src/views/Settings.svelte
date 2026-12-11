@@ -12,6 +12,7 @@
   import DatasheetImport from '../components/DatasheetImport.svelte';
   import AiSettings from '../components/AiSettings.svelte';
   import AiInterface from './AiInterface.svelte';
+  import Modal from '../components/Modal.svelte';
   import { api } from '../lib/api.js';
   import { untrack } from 'svelte';
   import { setLeaveGuard, route, replaceHash } from '../lib/router.svelte.js';
@@ -26,9 +27,27 @@
   let tab = $state(tabs.includes(wanted().tab) ? wanted().tab : 'general');
   let part = $state(aiParts.includes(wanted().part) ? wanted().part : 'chat');
   let dirty = $state(0);
+  // unsaved changes: ask in the app's own dialog before switching
+  let leaveOpen = $state(false);
+  let pendingTab = $state(null);
   function switchTab(k, p = null) {
     if (k === tab && (!p || p === part)) return;
-    if (dirty && !confirm(t('ini.leave'))) return;
+    if (dirty) { pendingTab = { k, p }; leaveOpen = true; return; }
+    doSwitch(k, p);
+  }
+  function confirmLeave() {
+    leaveOpen = false;
+    const x = pendingTab;
+    pendingTab = null;
+    if (x) doSwitch(x.k, x.p);
+  }
+  // staying: the address shows the current tab again (a link may have changed it)
+  function cancelLeave() {
+    leaveOpen = false;
+    pendingTab = null;
+    replaceHash(tab === 'ai' ? `#/settings?tab=ai&part=${part}` : `#/settings?tab=${tab}`);
+  }
+  function doSwitch(k, p) {
     dirty = 0;
     tab = k;
     if (p) part = p;
@@ -137,6 +156,14 @@
   {/if}
   {/if}
 </div>
+
+<Modal bind:open={leaveOpen} title={t('settings.leave_title')} width={440} name="settings-leave">
+  <p>{t('ini.leave')}</p>
+  {#snippet actions()}
+    <button class="btn" type="button" onclick={cancelLeave}>{t('common.cancel')}</button>
+    <button class="btn danger" type="button" onclick={confirmLeave}>{t('ini.discard')}</button>
+  {/snippet}
+</Modal>
 
 <style>
   .page { padding: var(--s5); display: grid; gap: var(--s4); max-width: 1100px; align-content: start; }

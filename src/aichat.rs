@@ -50,7 +50,9 @@ pub struct Endpoint {
     pub default: bool,
 }
 
-/// Endpoints of the settings, the default one first.
+/// Endpoints of the settings, the default one first. A section header written
+/// twice (also in other case) is one endpoint: the first value of each key wins,
+/// like EleLa's TIniFile reads it; the settings writer rewrites every occurrence.
 pub fn endpoints(ini: &ElagerIni) -> Vec<Endpoint> {
     let default = ini.get("KI", "Standard");
     let mut out: Vec<Endpoint> = ini
@@ -105,6 +107,14 @@ pub struct ModelsReq {
     pub ca: Option<String>,
 }
 
+/// An error text with the key replaced by `***` (a server may echo it back).
+fn masked(text: String, key: Option<&str>) -> String {
+    match key.map(str::trim).filter(|k| k.len() >= 3) {
+        Some(k) => text.replace(k, "***"),
+        None => text,
+    }
+}
+
 /// `GET <base>/models` (OpenAI format): the model ids, sorted.
 async fn fetch_models(base: &str, key: Option<&str>, ca: Option<&std::path::Path>) -> Result<Vec<String>> {
     let headers: Vec<(&str, String)> = key.iter().map(|k| ("authorization", format!("Bearer {k}"))).collect();
@@ -132,7 +142,7 @@ pub async fn test_endpoint(ini: &ElagerIni, name: &str) -> TestResult {
     };
     let models = match fetch_models(&ep.url, ep.key.as_deref(), ep.ca.as_deref()).await {
         Ok(m) => m,
-        Err(e) => return TestResult { ok: false, message: format!("Keine Verbindung zu „{}“: {e:#}", ep.name), models: vec![] },
+        Err(e) => return TestResult { ok: false, message: masked(format!("Keine Verbindung zu „{}“: {e:#}", ep.name), ep.key.as_deref()), models: vec![] },
     };
     let offered = models.is_empty() || models.iter().any(|m| m.eq_ignore_ascii_case(&ep.model));
     let message = if ep.model.is_empty() {
@@ -150,13 +160,15 @@ pub async fn test_endpoint(ini: &ElagerIni, name: &str) -> TestResult {
 /// stored address (like the database password: a stored secret never goes to
 /// another host). A key typed in the form is used as given.
 pub async fn list_models(ini: &ElagerIni, req: &ModelsReq) -> TestResult {
-    match list_models_inner(ini, req).await {
+    let mut key = None;
+    match list_models_inner(ini, req, &mut key).await {
         Ok(models) => TestResult { ok: true, message: format!("{} Modelle gefunden", models.len()), models },
-        Err(e) => TestResult { ok: false, message: format!("{e:#}"), models: vec![] },
+        Err(e) => TestResult { ok: false, message: masked(format!("{e:#}"), key.as_deref()), models: vec![] },
     }
 }
 
-async fn list_models_inner(ini: &ElagerIni, req: &ModelsReq) -> Result<Vec<String>> {
+/// `used_key`: the key sent, so the caller can mask it in an error text.
+async fn list_models_inner(ini: &ElagerIni, req: &ModelsReq, used_key: &mut Option<String>) -> Result<Vec<String>> {
     let nonempty = |o: &Option<String>| o.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let eps = endpoints(ini);
     let stored = nonempty(&req.name).and_then(|n| eps.into_iter().find(|e| e.name.eq_ignore_ascii_case(&n)));
@@ -176,6 +188,7 @@ async fn list_models_inner(ini: &ElagerIni, req: &ModelsReq) -> Result<Vec<Strin
             (e.url, nonempty(&req.key).or(e.key), e.ca)
         }
     };
+    used_key.clone_from(&key);
     fetch_models(&url, key.as_deref(), ca.as_deref()).await.map_err(|e| anyhow!("Modelle nicht abrufbar: {e:#}"))
 }
 
@@ -364,7 +377,7 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
             body["tool_choice"] = json!("none");
         }
         let opts = crate::httpc::Opts { timeout: DEADLINE, ca: ep.ca.as_deref() };
-        let r = crate::httpc::post_json(&url, &headers, &body, opts).await.map_err(|e| anyhow!("KI „{}“: {e:#}", ep.name))?;
+        let r = crate::httpc::post_json(&url, &headers, &body, opts).await.map_err(|e| anyhow!("{}", masked(format!("KI „{}“: {e:#}", ep.name), ep.key.as_deref())))?;
         let msg = r.pointer("/choices/0/message").cloned().ok_or_else(|| anyhow!("KI „{}“: Antwort ohne Nachricht", ep.name))?;
         let calls = msg.get("tool_calls").and_then(J::as_array).cloned().unwrap_or_default();
         if calls.is_empty() {
@@ -467,8 +480,10 @@ mod tests {
         let app = Router::new().route(
             "/v1/models",
             get(|h: HeaderMap| async move {
-                if h.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer richtig") {
-                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"error": {"message": "falscher Schlüssel"}})));
+                let auth = h.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                if auth != "Bearer richtig" {
+                    // like a careless server: echoes the key it got
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"error": {"message": format!("falscher Schlüssel: {auth}")}})));
                 }
                 (axum::http::StatusCode::OK, Json(json!({"object": "list", "data": [{"id": "qwen2.5-vl"}, {"id": "gemma3"}]})))
             }),
@@ -500,8 +515,12 @@ mod tests {
         let r = list_models(&i, &ModelsReq { name: Some("Lokal".into()), url: Some(other), ..Default::default() }).await;
         assert!(!r.ok && r.message.contains("Modelle nicht abrufbar") && r.message.contains("HTTP 401"), "{}", r.message);
         // wrong typed key: the server's error text in German context
-        let r = list_models(&i, &ModelsReq { url: Some(url.clone()), key: Some("falsch".into()), ..Default::default() }).await;
-        assert!(!r.ok && r.message.contains("falscher Schlüssel"), "{}", r.message);
+        let r = list_models(&i, &ModelsReq { url: Some(url.clone()), key: Some("falsch-geheim".into()), ..Default::default() }).await;
+        assert!(!r.ok && r.message.contains("falscher Schlüssel: Bearer ***"), "{}", r.message);
+        assert!(!r.message.contains("falsch-geheim"), "the key is masked: {}", r.message);
+        let w = ini(&format!("[KI W]\nUrl={url}\nModell=m\nApiKey=stored-secret\n"));
+        let t = test_endpoint(&w, "W").await;
+        assert!(!t.ok && t.message.contains("***") && !t.message.contains("stored-secret"), "{}", t.message);
         let r = list_models(&i, &ModelsReq { url: Some("ftp://x".into()), ..Default::default() }).await;
         assert!(!r.ok && r.message.contains("http://"), "{}", r.message);
         let r = list_models(&i, &ModelsReq::default()).await;

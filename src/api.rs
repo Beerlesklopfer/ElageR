@@ -986,6 +986,9 @@ async fn ai_test(State(st): State<Shared>, Json(b): Json<AiTest>) -> R<crate::ai
 
 /// Model list for the settings form (stored endpoint or the address typed in the
 /// form; a typed key only comes in the body). Probes a host: locally or with a token.
+/// Accepted by design: whoever may use these tools (this computer, or a token holder)
+/// can make the server ask any http(s) address, like the database test; the stored
+/// key only goes to the stored address (see `aichat::list_models`).
 async fn ai_models(State(st): State<Shared>, Json(b): Json<crate::aichat::ModelsReq>) -> R<crate::aichat::TestResult> {
     server_tools_allowed(&st)?;
     let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;

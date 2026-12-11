@@ -14,6 +14,8 @@
   import Modal from './Modal.svelte';
 
   let { file, onsaved, dirty = $bindable(0) } = $props();
+  // unique per instance: ids and the radio group must not clash with another copy
+  const uid = $props.id();
 
   const lc = (s) => String(s ?? '').trim().toLowerCase();
   const endpointName = (sec) => { const m = /^ki (.+)$/i.exec(sec.trim()); return m ? m[1].trim() : null; };
@@ -182,7 +184,9 @@
       tests[s.id] = { ok: false, message: e.message };
     }
   }
-  const fid = (s, f) => `aiset-${s.id}-${f}`;
+  const fid = (s, f) => `${uid}-${s.id}-${f}`;
+  // the server refuses to send the stored key to a changed address
+  const keyStale = (s) => s.saved && s.keySet && !s.key.trim() && !s.removeKey && completeUrl(s.url) !== s.orig.url;
 </script>
 
 <div class="aiset">
@@ -199,7 +203,7 @@
     <section class="panel server" class:changed>
       <div class="row head">
         <h3>{s.name.trim() || t('aiset.new')}</h3>
-        <label class="check small"><input type="radio" name="aiset-default" checked={effectiveDefault === s.id} disabled={ro} onchange={() => makeDefault(s)} /> {t('aiset.default')}</label>
+        <label class="check small"><input type="radio" name={`${uid}-default`} checked={effectiveDefault === s.id} disabled={ro} onchange={() => makeDefault(s)} /> {t('aiset.default')}</label>
         <span class="grow"></span>
         <button type="button" class="btn small" disabled={!s.saved || changed || res?.busy} title={!s.saved || changed ? t('aiset.test_save_first') : ''} onclick={() => test(s)}>{res?.busy ? t('common.loading') : t('aiset.test')}</button>
         <button type="button" class="btn small quiet danger" disabled={ro} onclick={() => askDelete(s)}>{t('common.delete')}</button>
@@ -239,6 +243,7 @@
             {/if}
           </div>
           <span class="hint">{s.keySet ? t('aiset.key_is_set') : t('aiset.key_not_set')}</span>
+          {#if keyStale(s)}<span class="bad small" role="alert">{t('aiset.key_stale')}</span>{/if}
         </div>
         <div class="f">
           <label for={fid(s, 'ca')}>{t('aiset.ca')}</label>
@@ -257,8 +262,8 @@
 
   <section class="panel">
     <div class="f">
-      <label for="aiset-search">{t('aiset.search')} <span class="mono key">[KI] Suche</span></label>
-      <input id="aiset-search" type="text" class="mono" bind:value={search} disabled={ro} placeholder="http://searx:8080" spellcheck="false" />
+      <label for={`${uid}-search`}>{t('aiset.search')} <span class="mono key">[KI] Suche</span></label>
+      <input id={`${uid}-search`} type="text" class="mono" bind:value={search} disabled={ro} placeholder="http://searx:8080" spellcheck="false" />
       <span class="hint">{t('aiset.search_hint')}</span>
       {#if searchError}<span class="bad small">{searchError}</span>{/if}
     </div>

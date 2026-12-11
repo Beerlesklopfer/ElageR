@@ -15,6 +15,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Kamera-Fenster:** Ohne eingerichteten KI-Server zeigt der KI-Chat einen kurzen Hinweis mit „KI-Chat einrichten“ (öffnet die Einstellungen an der richtigen Stelle) statt nichts.
 - **API:** `POST /api/ai/test {name}` (Verbindungstest eines gespeicherten Servers) und `POST /api/ai/models {name?, url?, key?, ca?}` (Modell-Liste), beide nur lokal oder mit Token, Antwort `{ok, message, models}`.
 - Alle neuen Texte in den fünf Sprachen; Tests für den Rundlauf der ElageR.ini (Schlüssel verdeckt, bei leerer Eingabe behalten, ausdrücklich entfernt, andere Einträge bleiben) und für Test und Modell-Liste ohne Netz (geschlossener Port und ein kleiner axum-Stummel auf 127.0.0.1).
+- Nach dem Review:
+  - Ändert sich bei einem KI-Server Schema, Rechner oder Port der Adresse, während der gespeicherte API-Schlüssel bleibt, lehnt der Server das Speichern ab („Adresse geändert: bitte den API-Schlüssel neu eingeben (oder entfernen)“). Das gilt im Reiter „KI“, im allgemeinen Editor der ElageR.ini und für jede Schreibweise. Ein neuer Abschnitt, der sich von einem vorhandenen nur in Groß-/Kleinschreibung unterscheidet (`[KI lokal]` neben `[KI Lokal]`), wird als Doppel abgewiesen. Der Reiter „KI“ zeigt den Hinweis schon beim Ändern der Adresse.
+  - Gibt ein Server den Schlüssel in seiner Fehlermeldung zurück, erscheint er bei Verbindungstest, Modell-Liste und Chat als `***`.
+  - Eine leere Eingabe behält nur echte Geheimnisse (Passwort, API-Schlüssel und Token aus dem Schema sowie `ApiKey` eines KI-Servers). Einträge, die nur nach Geheimnis klingen (z. B. `Hotkey`), lassen sich wieder leeren; angezeigt werden sie weiterhin nicht.
+  - `[KI] Suche` muss auch auf dem Server mit `http://` oder `https://` beginnen.
+  - Formular-IDs und Radiogruppe im Reiter „KI“ sind je Instanz eindeutig (`$props.id()`).
+  - Beim Wechsel des Einstellungs-Reiters mit ungespeicherten Änderungen fragt der eigene Dialog statt `confirm()`.
+  - Kann der KI-Chat die Server nicht laden, sagt er das (mit „Erneut versuchen“), statt „noch kein KI-Server“ zu melden.
 
 ### 2026-12-11 – Fokus-Werkzeuge zum Einsortieren: Codes lesen im Kamera-Fenster, Übersicht und Mikroskop (PR `feat/fokus-scan`)
 

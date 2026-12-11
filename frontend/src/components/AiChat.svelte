@@ -122,7 +122,12 @@
   <!-- no AI server set up yet: say where to do it instead of hiding the chat -->
   <section class="aichat" aria-label={t('aichat.title')}>
     <div class="head"><strong>{t('aichat.title')}</strong></div>
-    <p class="muted small">{t('aichat.not_configured')}</p>
+    {#if chat.loadError}
+      <p class="err small" role="alert">{t('aichat.load_error', { error: chat.loadError })}</p>
+      <div><button type="button" class="btn small" onclick={loadEndpoints}>{t('aichat.retry')}</button></div>
+    {:else}
+      <p class="muted small">{t('aichat.not_configured')}</p>
+    {/if}
     <div><a class="btn small" href="#/settings?tab=ai&part=chat" onclick={() => onsetup?.()}>{t('aichat.setup')}</a></div>
   </section>
 {/if}

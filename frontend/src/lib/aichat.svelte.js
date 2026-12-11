@@ -12,6 +12,8 @@ export const chat = $state({
   endpoints: [],
   endpoint: '',
   loaded: false,
+  /** the list of endpoints could not be loaded (not the same as "none set up") */
+  loadError: '',
   /** text put into the input from outside (code reading: "ask the AI"), taken by the chat */
   draft: '',
   draftN: 0,
@@ -26,10 +28,11 @@ export function prefill(text) {
 let lastImages = [];
 
 export async function loadEndpoints() {
+  chat.loadError = '';
   try {
     chat.endpoints = await api.get('/ai/endpoints');
     if (!chat.endpoints.some((e) => e.name === chat.endpoint)) chat.endpoint = chat.endpoints[0]?.name ?? '';
-  } catch { chat.endpoints = []; }
+  } catch (e) { chat.endpoints = []; chat.loadError = e.message || String(e); }
   chat.loaded = true;
 }
 
