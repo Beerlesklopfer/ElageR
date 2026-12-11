@@ -13,7 +13,8 @@ export const ZIP_MAX_MB = 256;
 export function zipBlocked() {
   const i = app.info;
   if (!i) return t('projectzip.not_configured');
-  if (!i.project_zip_configured) return t('projectzip.not_configured');
+  // project_zip_reason: why the configured folder is unusable (German, from the server)
+  if (!i.project_zip_configured) return t('projectzip.not_configured') + (i.project_zip_reason ? ` (${i.project_zip_reason})` : '');
   if (!i.project_zip_enabled) return t('projectzip.not_allowed');
   return null;
 }

@@ -668,7 +668,8 @@ async fn info(State(st): State<Shared>, access: Access) -> R<J> {
         // project folder as ZIP: configured (ProjektRoot), and allowed for this caller
         "project_zip_configured": st.files.project_root.is_some(),
         "project_zip_enabled": st.files.project_root.is_some() && !st.db.readonly && server_tools_allowed(&st, &access, &[crate::auth::Right::Projekte]).is_ok(),
-        "project_zip_reason": st.files.project_root.is_none().then(|| domain::projectzip::not_configured(&st.files)),
+        // why a configured ProjektRoot is unusable (None: not configured at all, or fine)
+        "project_zip_reason": st.files.project_root_error,
         // ElageR runs on this machine: desktop actions (open in KiCad) make sense
         "local": st.loopback_only,
         // the read key (photo URLs for the AI) only for token clients: a session
@@ -2007,12 +2008,14 @@ async fn project_move(State(st): State<Shared>, User(a): User, Path(id): Path<i6
     Ok(ok())
 }
 
-/// Removes the uploaded ZIP once it is unpacked (or the upload failed).
-struct ZipTemp(std::path::PathBuf);
+/// Removes a ZIP whose upload did not reach the unpacking job (that job removes it then).
+struct ZipTemp(Option<std::path::PathBuf>);
 
 impl Drop for ZipTemp {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -2031,15 +2034,19 @@ async fn project_folder_zip(
     server_tools_allowed(&st, &access, &[crate::auth::Right::Projekte])?;
     // refuse before the upload is read where that is already clear
     let (root, _) = pz::precheck(&st.db, &st.files, id, None).await?;
-    let _slot = pz::SLOTS.acquire().await.map_err(anyhow::Error::from)?;
+    let slot = pz::SLOTS.acquire().await.map_err(anyhow::Error::from)?;
     let bad = |e: axum::extract::multipart::MultipartError| DomainError::Invalid(format!("Upload abgebrochen: {}", e.body_text()));
-    let tmp = ZipTemp(root.join(format!(".upload-{}.zip", uuid::Uuid::new_v4().simple())));
+    let path = root.join(format!(".upload-{}.zip", uuid::Uuid::new_v4().simple()));
+    let mut tmp = ZipTemp(Some(path.clone()));
     let (mut name, mut replace_link, mut got_file) = (None, false, false);
     while let Some(mut field) = form.next_field().await.map_err(bad)? {
         let key = field.name().unwrap_or("").to_string();
         match key.as_str() {
             "file" => {
-                let mut out = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&tmp.0).await?;
+                if got_file {
+                    return Err(DomainError::Invalid("Mehr als eine Datei im Feld „file“ – je Upload genau ein ZIP".into()).into());
+                }
+                let mut out = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await?;
                 let mut n = 0u64;
                 while let Some(chunk) = field.chunk().await.map_err(bad)? {
                     n += chunk.len() as u64;
@@ -2049,7 +2056,10 @@ async fn project_folder_zip(
                     out.write_all(&chunk).await?;
                 }
                 out.flush().await?;
-                got_file = n > 0;
+                if n == 0 {
+                    return Err(DomainError::Invalid("Die ZIP-Datei ist leer".into()).into());
+                }
+                got_file = true;
             }
             k @ ("name" | "replace_link") => {
                 let mut v = Vec::new();
@@ -2072,8 +2082,10 @@ async fn project_folder_zip(
     if !got_file {
         return Err(DomainError::Invalid("Keine ZIP-Datei im Feld „file“ erhalten".into()).into());
     }
-    let zip = std::fs::File::open(&tmp.0)?;
-    let r = pz::store(&st.db, &st.files, &a, id, zip, &pz::Options { name, replace_link }).await?;
+    // from here on a job of its own: a client that goes away does not stop it halfway
+    tmp.0 = None;
+    let opts = pz::Options { name, replace_link };
+    let r = pz::store_detached(st.db.clone(), st.files.clone(), a, id, pz::Source::File(path), opts, slot).await?;
     Ok(Json(serde_json::to_value(r)?))
 }
 
@@ -3156,6 +3168,11 @@ mod login_tests {
         let r = post_multipart(addr, &path, &h, &z, &[("name", "Netzteil 5V Rev B"), ("replace_link", "true")]).await;
         assert_eq!(r.status, 200, "{}", r.body);
         assert!(docs.join("projekte/Netzteil 5V Rev B/Netzteil.kicad_pro").is_file());
+        // two files in one upload: 400
+        let r = post_multipart(addr, &format!("/api/projects/{other}/folder-zip"), &h, &z, &[("file", "erste"), ("name", "Zwei Dateien")]).await;
+        assert_eq!(r.status, 400, "{}", r.body);
+        assert!(r.body.contains("Mehr als eine Datei"), "{}", r.body);
+        assert!(!docs.join("projekte/Zwei Dateien").exists());
         // the GUI learns whether to offer it
         let r = http(addr, "GET", "/api/info", &[("Cookie", anna.as_str())], "").await;
         assert_eq!((r.json()["project_zip_enabled"].as_bool(), r.json()["project_zip_configured"].as_bool()), (Some(true), Some(true)));

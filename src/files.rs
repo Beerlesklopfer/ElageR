@@ -187,7 +187,11 @@ impl FileAccess {
                 Some(r) if !hidden(&r) => {}
                 _ => return Err(format!("ProjektRoot {shown} liegt nicht in einem DocRoot-Ordner (oder ist versteckt)")),
             }
-            std::fs::create_dir_all(&full).map_err(|e| format!("ProjektRoot {shown} lässt sich nicht anlegen: {e}"))?;
+            let mut b = std::fs::DirBuilder::new();
+            b.recursive(true);
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o750);
+            b.create(&full).map_err(|e| format!("ProjektRoot {shown} lässt sich nicht anlegen: {e}"))?;
         }
         let c = std::fs::canonicalize(dir).map_err(|e| format!("ProjektRoot {shown}: {e}"))?;
         if !c.is_dir() {

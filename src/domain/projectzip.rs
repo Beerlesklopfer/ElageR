@@ -23,8 +23,9 @@ use std::path::{Path, PathBuf};
 
 /// Largest ZIP accepted over REST (bytes).
 pub const UPLOAD_MAX: u64 = 256 * 1024 * 1024;
-/// Largest ZIP accepted over MCP (decoded base64, bytes).
-pub const MCP_MAX: usize = 32 * 1024 * 1024;
+/// Largest ZIP accepted over MCP (decoded base64, bytes): its base64 text must fit
+/// into the 16 MiB body limit of `/mcp` together with the JSON-RPC envelope.
+pub const MCP_MAX: usize = 11 * 1024 * 1024;
 /// Largest sum of the unpacked files.
 pub const TOTAL_MAX: u64 = 1024 * 1024 * 1024;
 /// Most entries an archive may have (directories and skipped ones included).
@@ -33,6 +34,8 @@ pub const ENTRIES_MAX: usize = 20_000;
 /// compress well, but not by a factor of hundreds; zip bombs do.
 const RATIO_MAX: u64 = 250;
 const RATIO_FROM: u64 = 1024 * 1024;
+/// Largest central directory read (bytes): 20 000 entries with long names fit easily.
+const CD_MAX: u64 = 16 * 1024 * 1024;
 /// Longest folder name (characters).
 const NAME_MAX: usize = 100;
 /// EleLa's `Handbuch` columns are VARCHAR(250).
@@ -122,37 +125,127 @@ pub async fn precheck(db: &Db, fa: &FileAccess, id: i64, replace_link: Option<bo
         )));
     }
     if replace_link == Some(false) {
+        // any stored folder counts, even one that cannot be resolved here
         if let Some(h) = p.text("handbuch").filter(|h| !h.trim().is_empty()) {
-            let ph = projects::placeholders(db).await?;
-            let fa2 = fa.clone();
-            let h2 = h.clone();
-            let used = tokio::task::spawn_blocking(move || {
-                fa2.resolve(&h2, &ph).filter(|d| d.is_dir()).is_some_and(|d| std::fs::read_dir(d).is_ok_and(|mut r| r.next().is_some()))
-            })
-            .await?;
-            if used {
-                return Err(conflict(format!(
-                    "Das Projekt hat schon einen Projektordner mit Inhalt ({h}). Mit „Verknüpfung ersetzen“ (replace_link) \
-                     zeigt es auf den neuen Ordner; der alte bleibt unverändert liegen"
-                )));
-            }
+            return Err(conflict(format!(
+                "Das Projekt hat schon einen Projektordner ({h}). Mit „Verknüpfung ersetzen“ (replace_link) \
+                 zeigt es auf den neuen Ordner; der alte bleibt unverändert liegen"
+            )));
         }
     }
     Ok((root, p))
 }
 
+/// Where the ZIP of one upload comes from.
+pub enum Source {
+    /// A file in the project root (REST); removed when the job ends.
+    File(PathBuf),
+    /// Decoded bytes (MCP).
+    Bytes(Vec<u8>),
+}
+
+/// Removes the uploaded ZIP when the job ends, whatever happened.
+struct ZipFileGuard(Option<PathBuf>);
+
+impl Drop for ZipFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Runs [`store`] as a task of its own that holds the upload slot and the ZIP:
+/// a caller that goes away (client disconnect) does not stop it halfway, so
+/// unpacking and linking finish (or are cleaned up) and the slot stays taken
+/// until then.
+pub async fn store_detached(
+    db: Db,
+    fa: FileAccess,
+    actor: Actor,
+    id: i64,
+    src: Source,
+    opts: Options,
+    slot: tokio::sync::SemaphorePermit<'static>,
+) -> Result<Stored> {
+    let job = tokio::spawn(async move {
+        let _slot = slot;
+        match src {
+            Source::File(path) => {
+                let _guard = ZipFileGuard(Some(path.clone()));
+                let zip = std::fs::File::open(&path)?;
+                store(&db, &fa, &actor, id, zip, &opts).await
+            }
+            Source::Bytes(b) => store(&db, &fa, &actor, id, std::io::Cursor::new(b), &opts).await,
+        }
+    });
+    job.await?
+}
+
 /// Unpacks `zip` into a new folder below the project root and makes it the
-/// project's folder. Callers hold a [`SLOTS`] permit.
+/// project's folder. Callers hold a [`SLOTS`] permit; use [`store_detached`]
+/// where the caller may be cancelled.
 pub async fn store<R: Read + Seek + Send + 'static>(db: &Db, fa: &FileAccess, actor: &Actor, id: i64, zip: R, opts: &Options) -> Result<Stored> {
     let (root, p) = precheck(db, fa, id, Some(opts.replace_link)).await?;
     let raw = opts.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).or_else(|| p.text("bezeichnung")).unwrap_or_default();
     let name = folder_name(&raw).ok_or_else(|| invalid(format!("„{raw}“ ergibt keinen gültigen Ordnernamen – einen Namen angeben")))?;
+    let dir = root.join(&name);
+    // before anything is unpacked: the value fits EleLa's column, no other project links it
+    let ph = projects::placeholders(db).await?;
+    let value = handbuch_value(fa, &ph, &dir);
+    check_length(&value)?;
+    if let Some(other) = linked_elsewhere(db, fa, &ph, id, &dir).await? {
+        return Err(conflict(format!(
+            "Projekt {other} verweist schon auf den Ordner „{name}“ – einen anderen Namen wählen"
+        )));
+    }
     let (root2, name2) = (root.clone(), name.clone());
     let extracted = tokio::task::spawn_blocking(move || extract(zip, &root2, &name2)).await??;
-    let dir = root.join(&name);
     let handbuch = link(db, fa, actor, id, &dir).await?;
     let project = projects::detail(db, id).await?;
     Ok(Stored { project, extracted, handbuch })
+}
+
+/// Same path, as text (no file system access: the folder may not exist yet).
+fn same_path(a: &Path, b: &Path) -> bool {
+    let t = |p: &Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string();
+    if cfg!(windows) {
+        t(a).eq_ignore_ascii_case(&t(b))
+    } else {
+        t(a) == t(b)
+    }
+}
+
+/// The value stored for folder `dir`: EleLa's form (`\\PDC\…` via PathMap,
+/// `($P)\…`) where it leads back to the same folder, else the local path.
+fn handbuch_value(fa: &FileAccess, ph: &crate::files::Placeholders, dir: &Path) -> String {
+    let local = dir.to_string_lossy().into_owned();
+    fa.stored(&local, ph).filter(|s| fa.translate(s, ph).is_some_and(|t| same_path(&t, dir))).unwrap_or(local)
+}
+
+fn check_length(value: &str) -> Result<()> {
+    if value.chars().count() > HANDBUCH_MAX {
+        return Err(invalid(format!(
+            "Pfad zu lang für EleLa ({} von höchstens {HANDBUCH_MAX} Zeichen): {value} – kürzeren Ordnernamen wählen",
+            value.chars().count()
+        )));
+    }
+    Ok(())
+}
+
+/// Another project whose folder is `dir` (in any stored form), as „Name“ (#id).
+async fn linked_elsewhere(db: &Db, fa: &FileAccess, ph: &crate::files::Placeholders, id: i64, dir: &Path) -> Result<Option<String>> {
+    let rows = db
+        .query(
+            "SELECT ID, Bezeichnung, Handbuch FROM projekt WHERE Handbuch IS NOT NULL AND Handbuch <> '' AND ID <> ?",
+            &[crate::db::Value::Int(id)],
+        )
+        .await?;
+    Ok(rows.iter().find_map(|r| {
+        let h = r.text("handbuch")?;
+        let t = fa.translate(&h, ph)?;
+        same_path(&t, dir).then(|| format!("„{}“ (#{})", r.text("bezeichnung").unwrap_or_default(), r.int("id").unwrap_or(0)))
+    }))
 }
 
 /// Sets the project's folder to `dir`; when that fails the folder is removed again
@@ -160,18 +253,8 @@ pub async fn store<R: Read + Seek + Send + 'static>(db: &Db, fa: &FileAccess, ac
 pub async fn link(db: &Db, fa: &FileAccess, actor: &Actor, id: i64, dir: &Path) -> Result<String> {
     let r = async {
         let ph = projects::placeholders(db).await?;
-        let local = dir.to_string_lossy().into_owned();
-        // EleLa's form (`\\PDC\…` via PathMap) where it leads back to the same folder
-        let stored = fa
-            .stored(&local, &ph)
-            .filter(|s| fa.resolve(s, &ph).is_some_and(|c| std::fs::canonicalize(dir).is_ok_and(|d| d == c)))
-            .unwrap_or(local);
-        if stored.chars().count() > HANDBUCH_MAX {
-            return Err(invalid(format!(
-                "Pfad zu lang für EleLa ({} von höchstens {HANDBUCH_MAX} Zeichen): {stored} – kürzeren Ordnernamen wählen",
-                stored.chars().count()
-            )));
-        }
+        let stored = handbuch_value(fa, &ph, dir);
+        check_length(&stored)?;
         projects::update(db, actor, id, crate::data! {"handbuch" => stored.clone()}).await?;
         Ok(stored)
     }
@@ -181,6 +264,70 @@ pub async fn link(db: &Db, fa: &FileAccess, actor: &Actor, id: i64, dir: &Path) 
         let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(d)).await;
     }
     r
+}
+
+/// Reads the end-of-central-directory records (classic and Zip64) from the file's
+/// tail and refuses archives that announce more entries than allowed or a huge
+/// central directory, before the zip crate allocates and parses it.
+fn check_directory<R: Read + Seek>(r: &mut R, entries_max: usize) -> Result<()> {
+    use std::io::SeekFrom;
+    let unreadable = || invalid("Keine lesbare ZIP-Datei (Verzeichnisende fehlt)");
+    let len = r.seek(SeekFrom::End(0))?;
+    let tail_len = len.min(22 + 65_535 + 20);
+    r.seek(SeekFrom::Start(len - tail_len))?;
+    let mut tail = vec![0u8; tail_len as usize];
+    r.read_exact(&mut tail)?;
+    let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as u64;
+    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as u64;
+    let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    let too_many = |n: u64| invalid(format!("Das ZIP kündigt {n} Einträge an – höchstens {entries_max} sind erlaubt"));
+    let too_big = || invalid(format!("Das Inhaltsverzeichnis des ZIP ist größer als {} MiB", CD_MAX >> 20));
+    let mut found = false;
+    // every candidate counts: the zip crate may settle on any of them
+    for i in (0..tail.len().saturating_sub(21)).rev() {
+        if tail[i..i + 4] != [0x50, 0x4b, 0x05, 0x06] {
+            continue;
+        }
+        found = true;
+        let (entries, cd_size) = (u16_at(&tail, i + 10).max(u16_at(&tail, i + 8)), u32_at(&tail, i + 12));
+        if entries != 0xFFFF && entries as usize > entries_max {
+            return Err(too_many(entries));
+        }
+        if cd_size != 0xFFFF_FFFF && cd_size > CD_MAX {
+            return Err(too_big());
+        }
+        // Zip64: the locator sits right before the classic record
+        let tail_start = len - tail_len;
+        let Some(loc) = i.checked_sub(20) else { continue };
+        if tail[loc..loc + 4] != [0x50, 0x4b, 0x06, 0x07] {
+            if entries == 0xFFFF {
+                return Err(too_many(entries));
+            }
+            continue;
+        }
+        let at = u64_at(&tail, loc + 8);
+        if at + 56 > tail_start + loc as u64 {
+            return Err(unreadable());
+        }
+        let mut rec = [0u8; 56];
+        r.seek(SeekFrom::Start(at))?;
+        r.read_exact(&mut rec)?;
+        if rec[0..4] != [0x50, 0x4b, 0x06, 0x06] {
+            return Err(unreadable());
+        }
+        let (n64, size64) = (u64_at(&rec, 24).max(u64_at(&rec, 32)), u64_at(&rec, 40));
+        if n64 > entries_max as u64 {
+            return Err(too_many(n64));
+        }
+        if size64 > CD_MAX {
+            return Err(too_big());
+        }
+    }
+    if !found {
+        return Err(unreadable());
+    }
+    r.seek(SeekFrom::Start(0))?;
+    Ok(())
 }
 
 /// What to do with one archive entry.
@@ -302,11 +449,12 @@ fn too_big(lim: Limits) -> anyhow::Error {
     }
 }
 
-fn extract_limited<R: Read + Seek>(zip: R, root: &Path, name: &str, lim: Limits) -> Result<Extracted> {
+fn extract_limited<R: Read + Seek>(mut zip: R, root: &Path, name: &str, lim: Limits) -> Result<Extracted> {
     let target = root.join(name);
     if target.symlink_metadata().is_ok() && !(target.is_dir() && empty_dir(&target)) {
         return Err(exists_message(name));
     }
+    check_directory(&mut zip, lim.entries)?;
     let mut ar = zip::ZipArchive::new(zip).map_err(|e| invalid(format!("Keine lesbare ZIP-Datei: {e}")))?;
     if ar.len() > lim.entries {
         return Err(invalid(format!("Das ZIP hat {} Einträge – höchstens {} sind erlaubt", ar.len(), lim.entries)));
@@ -575,10 +723,138 @@ mod tests {
         let mut z2 = z.clone();
         patch_sizes32(&mut z2, 3);
         let e = extract(Cursor::new(z2), &r, "P").unwrap_err().to_string();
-        assert!(e.contains("Größe") || e.contains("beschädigt") || e.contains("nicht lesbar") || e.contains("Keine lesbare"), "{e}");
+        assert!(e.contains("ZIP-Eintrag a.txt beschädigt"), "{e}");
         only(&r, &[]);
         assert!(extract(Cursor::new(b"kein zip".to_vec()), &r, "P").is_err());
         only(&r, &[]);
+    }
+
+    /// The end records are read before the zip crate parses the directory: an
+    /// archive announcing more entries (classic or Zip64) or a huge directory is
+    /// refused without allocating for it.
+    #[test]
+    fn central_directory_announcements() {
+        let (_d, r) = root();
+        let eocd = |entries: u16, cd_size: u32| {
+            let mut e = vec![0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0];
+            e.extend_from_slice(&entries.to_le_bytes());
+            e.extend_from_slice(&entries.to_le_bytes());
+            e.extend_from_slice(&cd_size.to_le_bytes());
+            e.extend_from_slice(&0u32.to_le_bytes());
+            e.extend_from_slice(&0u16.to_le_bytes());
+            e
+        };
+        // a real ZIP whose end record claims 60 000 entries
+        let mut z = make_zip(&[("p/a.txt", b"a")]);
+        let n = z.len();
+        z[n - 22 + 8..n - 22 + 12].copy_from_slice(&[0x60, 0xea, 0x60, 0xea]);
+        let e = extract(Cursor::new(z), &r, "P").unwrap_err().to_string();
+        assert!(e.contains("kündigt 60000 Einträge an"), "{e}");
+        // a central directory of 1 GiB announced
+        let e = extract(Cursor::new(eocd(3, 1 << 30)), &r, "P").unwrap_err().to_string();
+        assert!(e.contains("Inhaltsverzeichnis"), "{e}");
+        // Zip64: 5 million entries behind 0xFFFF
+        let mut z = Vec::new();
+        let mut rec = vec![0x50, 0x4b, 0x06, 0x06];
+        rec.extend_from_slice(&44u64.to_le_bytes());
+        rec.extend_from_slice(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        rec.extend_from_slice(&5_000_000u64.to_le_bytes());
+        rec.extend_from_slice(&5_000_000u64.to_le_bytes());
+        rec.extend_from_slice(&1000u64.to_le_bytes());
+        rec.extend_from_slice(&0u64.to_le_bytes());
+        assert_eq!(rec.len(), 56);
+        z.extend_from_slice(&rec);
+        z.extend_from_slice(&[0x50, 0x4b, 0x06, 0x07, 0, 0, 0, 0]);
+        z.extend_from_slice(&0u64.to_le_bytes());
+        z.extend_from_slice(&1u32.to_le_bytes());
+        z.extend_from_slice(&eocd(0xFFFF, 0xFFFF_FFFF));
+        let e = extract(Cursor::new(z), &r, "P").unwrap_err().to_string();
+        assert!(e.contains("kündigt 5000000 Einträge an"), "{e}");
+        // no end record at all
+        let e = extract(Cursor::new(vec![0u8; 100]), &r, "P").unwrap_err().to_string();
+        assert!(e.contains("Verzeichnisende fehlt"), "{e}");
+        // an ordinary ZIP passes
+        extract(Cursor::new(make_zip(&[("p/a.txt", b"a")])), &r, "P").unwrap();
+        only(&r, &["P"]);
+    }
+
+    /// The caller goes away (client disconnect) right after the job started: the
+    /// job still unpacks, links and removes the uploaded ZIP.
+    #[tokio::test]
+    async fn detached_job_survives_a_dropped_caller() {
+        use crate::data;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("tester");
+        let docs = dir.path().join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        let fa = FileAccess::new(std::slice::from_ref(&docs), &[]).unwrap().with_project_root(&docs.join("projekte"));
+        let root = fa.project_root.clone().unwrap();
+        let p = projects::create(&db, &a, data! {"bezeichnung" => "Abgebrochen"}).await.unwrap();
+        let upload = root.join(".upload-test.zip");
+        std::fs::write(&upload, make_zip(&[("x/a.kicad_sch", b"(kicad_sch)")])).unwrap();
+        let slot = SLOTS.acquire().await.unwrap();
+        let fut = store_detached(db.clone(), fa.clone(), a.clone(), p, Source::File(upload.clone()), Options::default(), slot);
+        // polled once (the job is spawned), then dropped like a request future
+        assert!(tokio::time::timeout(std::time::Duration::ZERO, fut).await.is_err());
+        let mut linked = None;
+        for _ in 0..250 {
+            linked = crate::db::crud::get(&db, "projekt", p).await.unwrap().unwrap().text("handbuch");
+            if linked.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(linked.unwrap().ends_with("Abgebrochen"));
+        assert!(root.join("Abgebrochen/a.kicad_sch").is_file());
+        for _ in 0..50 {
+            if !upload.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!upload.exists(), "uploaded ZIP removed by the job");
+    }
+
+    /// Refused before anything is unpacked: a stored folder without replace_link
+    /// (even one that does not resolve), a folder another project links, a path too
+    /// long for EleLa's column.
+    #[tokio::test]
+    async fn refused_before_unpacking() {
+        use crate::data;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("tester");
+        let docs = dir.path().join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        let fa = FileAccess::new(std::slice::from_ref(&docs), &[]).unwrap().with_project_root(&docs.join("projekte"));
+        let root = fa.project_root.clone().unwrap();
+        let z = make_zip(&[("x/a.txt", b"1")]);
+        // stored folder that does not exist: still needs replace_link
+        let p = projects::create(&db, &a, data! {"bezeichnung" => "Alt", "handbuch" => "\\\\PDC\\weg\\Alt"}).await.unwrap();
+        let e = store(&db, &fa, &a, p, Cursor::new(z.clone()), &Options::default()).await.unwrap_err();
+        assert!(e.to_string().contains("schon einen Projektordner"), "{e}");
+        // another project links the (not yet existing) target folder
+        let target = root.join("Ziel");
+        projects::create(&db, &a, data! {"bezeichnung" => "Andere", "handbuch" => target.display().to_string()}).await.unwrap();
+        let q = projects::create(&db, &a, data! {"bezeichnung" => "Ziel"}).await.unwrap();
+        let e = store(&db, &fa, &a, q, Cursor::new(z.clone()), &Options::default()).await.unwrap_err();
+        assert!(matches!(e.downcast_ref::<super::super::DomainError>(), Some(super::super::DomainError::Conflict(_))));
+        assert!(e.to_string().contains("„Andere“"), "{e}");
+        assert!(!target.exists());
+        // too long for EleLa's VARCHAR(250): refused, nothing unpacked
+        let deep = docs.join("t".repeat(150));
+        std::fs::create_dir(&deep).unwrap();
+        let fl = FileAccess::new(std::slice::from_ref(&deep), &[]).unwrap().with_project_root(&deep.join("projekte"));
+        let e = store(&db, &fl, &a, q, Cursor::new(z.clone()), &Options { name: Some("n".repeat(100)), ..Default::default() }).await.unwrap_err();
+        assert!(e.to_string().contains("Pfad zu lang"), "{e}");
+        assert_eq!(std::fs::read_dir(deep.join("projekte")).unwrap().count(), 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m = std::fs::metadata(deep.join("projekte")).unwrap().permissions().mode();
+            assert_eq!(m & 0o007, 0, "ProjektRoot created without access for others: {m:o}");
+        }
     }
 
     /// Sets the 32-bit uncompressed size in the local and central headers.
