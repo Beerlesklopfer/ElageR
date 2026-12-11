@@ -199,6 +199,9 @@ A diferencia de la opción de línea de órdenes
 no bloquea la página de ajustes, de modo que puede volver a desactivarse
 desde la interfaz.
 .TP
+.BR Proxy " (predeterminado: 0)"
+ElageR funciona detrás de un proxy inverso como nginx: cada petición cuenta como procedente de la red, aunque Bind sea una dirección de bucle local. Establecer también un Token. Surte efecto tras reiniciar.
+.TP
 .BR Token " (secreto; predeterminado: vacío)"
 Token Bearer exigido para
 .B /api

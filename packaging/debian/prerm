@@ -5,5 +5,7 @@
 set -e
 if [ "$1" = remove ] && command -v systemctl >/dev/null 2>&1; then
     systemctl --global disable elager.service >/dev/null 2>&1 || true
+    # the server service, if an admin switched it on; /var/lib/elager stays
+    systemctl disable --now elager-server.service >/dev/null 2>&1 || true
 fi
 exit 0

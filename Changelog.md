@@ -4,6 +4,22 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Server hinter nginx (PR `feat/server-nginx`)
+
+- **Proxy-Modus:** neue Option `--behind-proxy` (Umgebung `ELAGER_BEHIND_PROXY`, ElageR.ini `[Server] Proxy=1`, auch auf der Einstellungsseite). Hinter nginx kommt jede Anfrage von 127.0.0.1. Mit der Option gilt sie trotzdem als aus dem Netz: Token nötig, Server-Werkzeuge (Verbindungstests, Import, KI-Fernsteuerung) nur mit Token, und die Origin eines Browsers muss zum weitergereichten Host passen statt zu einer Loopback-Adresse. Ohne die Option hielte ElageR jeden Rechner, den nginx durchlässt, für „lokal“. Ohne Token warnt das Log.
+- **System-Dienst `elager-server.service`** (`/usr/lib/systemd/system`, nicht eingeschaltet): Benutzer `elager` über `sysusers.d`, alles in `/var/lib/elager` (ElageR.ini, EleLa.ini und die Ordner der alten EleLa-Freigabe mit englischen Namen: `datasheets`, `pictures`, `docs`, `devices`, `manuals`, `library`, `projects`, `templates`). Startet mit `--behind-proxy` auf 127.0.0.1:8484 und ist abgehärtet (`ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges` …).
+- **nginx-Site** `/etc/nginx/sites-available/elager.conf` (Konfigurationsdatei des Pakets, nicht aktiviert): HTTPS mit Weiterleitung von HTTP, `Host $http_host` für die Origin-Prüfung, WebSocket für `/api/ui/ws`, kein Puffern für MCP, 660 s für den KI-Chat, Uploads bis 80 MB.
+- **Beispiele** unter `/usr/share/doc/elager/examples`: `ElageR-server.ini` (Proxy, Handbuch-Ordner `datasheets`, Dateiordner, Pfad-Zuordnungen für `\\PDC\…` und `H:\…`) und `sudoers-elager`. Die sudo-Rechte gelten für die Gruppe `elager-admin`, ausdrücklich ohne `ALL` (Stand nach dem Review, siehe unten).
+- Nach dem Review:
+  - **sudoers ohne nginx-Site:** `sudoedit` der Site führte zu Root, weil nginx Logs als Root schreibt (z. B. `access_log /root/.ssh/authorized_keys`). Die Site bearbeitet nur noch Root.
+  - **Nur signierte ElageR-Pakete:** Statt `dpkg -i` erlaubt sudoers nur `/usr/sbin/elager-install-deb`. Das Skript kopiert Paket und Signatur in einen Ordner, der nur Root gehört, prüft die Kopie per `gpgv` gegen `/etc/elager/deb-signing.gpg` (muss Root gehören und darf nur für Root beschreibbar sein) sowie den Paketnamen `elager` und installiert erst dann, ohne Rückfrage-Dialog. `deploy.sh`/`deploy.fish` signieren das .deb, wenn `ELAGER_SIGN_KEY` gesetzt ist. Mit Wegwerf-Schlüsseln getestet: gutes Paket, fremdes Paket, fremder Schlüssel, verändertes Paket, fehlende Signatur, zwei Argumente, beschreibbarer Schlüsselbund.
+  - Ein Paket-Update startet einen laufenden `elager-server` neu (`try-restart`).
+  - nginx: `listen … ssl http2` für nginx vor 1.25.1, eigenes Zugriffslog ohne Query-Strings (kein `?token=`), `/mcp/ws` mit 1 Tag Zeitgrenze (ElageR pingt dort nicht).
+  - README: Befehle in der Schreibweise, die sudoers erlaubt (`….service`), `chown -R elager:elager` nach dem Kopieren der Dateien, Signaturschlüssel einrichten, Hinweise zu Port im Aufruf, USB-Druckern und `http2`.
+- `postinst` legt den Benutzer an (`systemd-sysusers`) und lädt systemd neu. `prerm` schaltet einen eingeschalteten Server-Dienst beim Entfernen ab; `/var/lib/elager` bleibt. `deploy.sh` und `deploy.fish` packen die Dateien ins .deb und ins tar.gz (`linux/`).
+- README-Abschnitt „Server hinter nginx“, Handbuchseiten (`elager(1)`, `elager.ini(5)`) und Texte der Einstellungsseite in allen fünf Sprachen.
+- Test: Hinter einem Proxy gilt eine Loopback-Adresse nicht mehr als lokal, und `[Server] Proxy=1` schaltet den Modus ein.
+
 ### 2026-12-11 – Knopf „Aufdruck lesen“ im KI-Chat (PR `feat/ocr-knopf`)
 
 - **OCR per Knopf:** Im KI-Chat des Kamerafensters steht neben „Senden“ der Knopf „Aufdruck lesen“, sobald der gewählte KI-Server ein Modell mit der Rolle OCR hat und eine Kamera läuft. Er nimmt das Bild der groß gezeigten Kamera (ein festgehaltenes Bild hat Vorrang, wie beim Senden). Das OCR-Modell liest den Aufdruck, und der Text geht als Frage „Aufdruck (OCR): …“ an den Chat, zusammen mit dem, was im Eingabefeld steht. Das Bild erscheint als Vorschau an der Frage, geht aber nicht an das Chat-Modell. Erkennt das OCR-Modell nichts, wird nichts gesendet und ein Hinweis erscheint.

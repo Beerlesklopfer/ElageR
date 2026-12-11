@@ -1139,6 +1139,8 @@ export default {
   'ini.elager.Server.AiReadonly': "IA somente leitura",
   'ini.elager.Server.Readonly': "Banco somente leitura",
   'ini.elager.Server.Token': "Token de acesso",
+  'ini.elager.Server.Proxy': "Atrás de um proxy reverso (nginx)",
+  'ini.elager.Server.Proxy.hint': "Cada pedido conta como vindo da rede, mesmo em 127.0.0.1: é necessária a chave de acesso. Ative apenas se houver nginx ou semelhante à frente. Tem efeito após reiniciar.",
   'ini.elager.Dateien.DocRoot': "Pastas compartilhadas",
   'ini.elager.Dateien.PathMap': "Tradução de caminhos",
   'ini.elager.Dateien.Handbuch': "Pasta de manuais",

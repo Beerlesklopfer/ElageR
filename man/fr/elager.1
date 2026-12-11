@@ -381,6 +381,10 @@ Vivement recommandé dès que le serveur écoute sur le réseau.
 Environnement\~:
 .BR ELAGER_TOKEN .
 .TP
+.B \-\-behind\-proxy
+ElageR fonctionne derrière un proxy inverse comme nginx : chaque requête compte comme venant du réseau, même sur une adresse de bouclage (jeton requis, outils serveur seulement avec jeton, l’Origin du navigateur doit correspondre au Host transmis).
+.RB "ElageR.ini: " "[Server] Proxy=1" .
+.TP
 .BI \-\-tls\-cert " fichier" ", \-\-tls\-key " fichier
 HTTPS et WSS au lieu de HTTP\~: chaîne de certificats et clé privée, toutes
 deux en PEM (clé PKCS#8, RSA ou EC).

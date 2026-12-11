@@ -197,6 +197,9 @@ Unlike the command line option
 this does not lock the settings page, so it can be switched off again from
 the GUI.
 .TP
+.BR Proxy " (default: 0)"
+ElageR runs behind a reverse proxy such as nginx: every request counts as coming from the network, even when Bind is a loopback address. Set a Token with it. Takes effect after a restart.
+.TP
 .BR Token " (secret; default: empty)"
 Bearer token required for
 .B /api

@@ -197,6 +197,9 @@ Ao contrário da opção de linha de comandos
 não bloqueia a página de definições, pelo que pode voltar a ser desligado a
 partir da interface.
 .TP
+.BR Proxy " (predefinição: 0)"
+O ElageR funciona atrás de um proxy reverso como o nginx: cada pedido conta como vindo da rede, mesmo que Bind seja um endereço de loopback. Definir também um Token. Tem efeito após reiniciar.
+.TP
 .BR Token " (segredo; predefinição: vazio)"
 Token Bearer exigido para
 .B /api

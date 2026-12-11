@@ -5,10 +5,22 @@
 # only on the first installation: an upgrade keeps an admin's
 # "systemctl --global disable elager".
 set -e
+# system user of the server service (elager-server.service, not enabled here)
+if [ "$1" = configure ] && command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers elager.conf >/dev/null 2>&1 || true
+fi
+if [ "$1" = configure ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    # an upgrade: a running server service picks up the new program
+    if [ -n "$2" ]; then
+        systemctl try-restart elager-server.service >/dev/null 2>&1 || true
+    fi
+fi
 if [ "$1" = configure ] && [ -z "$2" ] && command -v systemctl >/dev/null 2>&1; then
     systemctl --global enable elager.service >/dev/null 2>&1 || true
     echo "ElageR-Dienst eingeschaltet: startet bei der nächsten Anmeldung."
     echo "Sofort starten: systemctl --user start elager  ·  Für einen Benutzer abschalten: systemctl --user mask --now elager"
     echo "Mehrere Benutzer: jedem einen eigenen Port geben ([Server] Bind in ~/.config/elager/ElageR.ini)."
+    echo "Als Server hinter nginx: siehe /usr/lib/systemd/system/elager-server.service und /etc/nginx/sites-available/elager.conf."
 fi
 exit 0

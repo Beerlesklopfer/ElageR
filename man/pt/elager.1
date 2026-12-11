@@ -380,6 +380,10 @@ Vivamente recomendado quando se escuta na rede.
 Ambiente:
 .BR ELAGER_TOKEN .
 .TP
+.B \-\-behind\-proxy
+O ElageR funciona atrás de um proxy reverso como o nginx: cada pedido conta como vindo da rede, mesmo num endereço de loopback (token necessário, ferramentas de servidor só com token, a Origin do navegador tem de coincidir com o Host reencaminhado).
+.RB "ElageR.ini: " "[Server] Proxy=1" .
+.TP
 .BI \-\-tls\-cert " ficheiro" ", \-\-tls\-key " ficheiro
 HTTPS e WSS em vez de HTTP: cadeia de certificados e chave privada, ambas
 em PEM (chave PKCS#8, RSA ou EC).

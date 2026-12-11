@@ -43,6 +43,7 @@ Wichtige Optionen von `elager serve`:
 | `--doc-root DIR` | Verzeichnis, aus dem Projektunterlagen, PDFs, KiCad-/Gerber-Dateien und Datenblätter ausgeliefert werden dürfen (mehrfach möglich; ohne Angabe kein Dateizugriff) |
 | `--path-map VON=NACH` | EleLa-Pfade übersetzen, z. B. `'\\PDC\Users=/mnt/pdc'` oder `H:=/mnt/h` (mehrfach möglich; ist das Projektverzeichnis in EleLa leer: `'($P)=/srv/projekte'`) |
 | `--manual-dir DIR` | Handbuch-Ordner auf diesem Rechner, für den EleLas `($H)` steht; ElageR liefert die Handbücher daraus selbst aus, die Clients brauchen keinen Zugriff auf die Freigabe. Gilt als `--doc-root` (schaltet den Dateizugriff also auch ohne `--doc-root` ein). ElageR.ini: `[Dateien] Handbuch`. „Hochladen“ in der Bauteilansicht legt Datenblätter unter `($H)\<Typ-Pfad>\` ab, ohne etwas zu überschreiben |
+| `--behind-proxy` | ElageR läuft hinter einem Reverse-Proxy (nginx): jede Anfrage gilt als aus dem Netz, auch auf 127.0.0.1 (Token nötig, Server-Werkzeuge nur mit Token, Origin muss zum weitergereichten Host passen). ElageR.ini: `[Server] Proxy=1`. Siehe „Server hinter nginx“ |
 
 **Hintergrundbetrieb:** `elager serve` startet sich selbst losgelöst vom Terminal neu (Linux/macOS: eigene Sitzung, Windows: ohne Konsole) und wartet, bis der Server antwortet. Schlägt der Start fehl, zeigt es das Ende der Logdatei. Beenden mit `kill <PID>` bzw. `taskkill /F /PID <PID>`. Für systemd (`Type=simple`) oder zur Fehlersuche `-f` verwenden. `elager mcp`, `db` und `new-db` laufen immer im Vordergrund.
 
@@ -131,6 +132,44 @@ fish deploy.fish --no-install  # dasselbe mit fish
 ```
 
 In `dist/` entstehen `elager-<version>-linux-x86_64.tar.gz` (Programm, README, LICENSE, Changelog, Handbuchseiten aus `man/`), `elager_<version>_amd64.deb` (nur wenn `dpkg-deb` vorhanden ist; `/usr/bin/elager`, Handbuchseiten unter `/usr/share/man`) und `SHA256SUMS`. Ohne `--deb` werden die Handbuchseiten ebenfalls nach `/usr/share/man` installiert. Ohne `--run`/`--rerun` wird ein laufender Server nicht angehalten: ihn danach selbst neu starten (PID mit `ss -ltnp | grep elager` oder aus `~/.local/state/elager/elager.pid`). `--rerun` beendet die laufenden Server aus `/usr/bin/elager` (nur solche, die auf einem Port lauschen – MCP-Instanzen über stdio bleiben unberührt) per PID und startet sie mit denselben Argumenten, im selben Arbeitsordner und mit denselben `ELAGER_*`-Variablen im Hintergrund neu; Argumente nach `--` ersetzen die bisherigen. Das Skript selbst nie mit `sudo` starten. Der in Claude Code eingetragene MCP-Server nutzt `/usr/bin/elager`.
+
+## Server hinter nginx
+
+Für einen zentralen Server (z. B. den PDC) bringt das Debian-Paket alles mit, eingeschaltet wird nichts davon automatisch:
+
+- `/usr/lib/systemd/system/elager-server.service`: System-Dienst unter dem Benutzer `elager` (angelegt über `/usr/lib/sysusers.d/elager.conf`), startet `elager serve --behind-proxy --config /var/lib/elager/ElageR.ini` auf 127.0.0.1:8484. Ein Paket-Update startet den laufenden Dienst neu.
+- `/var/lib/elager`: Daten des Dienstes: `ElageR.ini`, `EleLa.ini` und die Ordner der alten EleLa-Freigabe mit englischen Namen: `datasheets` (Bauteile), `pictures` (Bilder), `docs` (Doku), `devices` (Geräte), `manuals` (Handbuch), `library` (Library), `projects` (Projekte), `templates` (Vorlagen). systemd legt sie beim Start an.
+- `/etc/nginx/sites-available/elager.conf`: nginx-Site (HTTPS, Weiterleitung von HTTP, WebSocket für Oberfläche und MCP, `proxy_buffering off`, 660 s Zeitgrenze für den KI-Chat, Uploads bis 80 MB, Zugriffslog ohne Query-Strings, damit kein Lese-Schlüssel darin landet). Konfigurationsdatei des Pakets: eigene Änderungen bleiben bei Updates erhalten.
+- `/usr/sbin/elager-install-deb`: installiert nur ElageR-Pakete mit gültiger Signatur (`<paket>.deb.asc`) von einem Schlüssel in `/etc/elager/deb-signing.gpg`. Geprüft und installiert wird eine Kopie, die nur Root gehört.
+- `/usr/share/doc/elager/examples/ElageR-server.ini`: Vorlage für `/var/lib/elager/ElageR.ini` mit `Proxy=1`, Handbuch-Ordner, Dateiordnern und Pfad-Zuordnungen für die alten `\\PDC\…`-Pfade.
+- `/usr/share/doc/elager/examples/sudoers-elager`: sudo-Rechte für die Gruppe `elager-admin`, kein `ALL`: Dienst starten/stoppen/einschalten, `nginx -t` und nginx neu laden, signierte Pakete über `elager-install-deb` installieren, `sudoedit` der beiden Ini-Dateien. Nicht enthalten sind die nginx-Site (nginx schreibt Logs als Root, wer eine Site bearbeitet, kann so jede Datei als Root schreiben), `dpkg`/`apt` direkt, `journalctl` und `systemctl status` (Shell über den Pager; beide gehen ohne sudo).
+
+Einrichten (als Root bzw. mit `sudo`):
+
+```sh
+sudo cp /usr/share/doc/elager/examples/ElageR-server.ini /var/lib/elager/ElageR.ini
+sudo chown elager:elager /var/lib/elager/ElageR.ini && sudo chmod 600 /var/lib/elager/ElageR.ini
+sudoedit /var/lib/elager/ElageR.ini            # EleLa.ini bzw. Datenbank, Token setzen
+# Dateien der alten Freigabe kopieren, danach dem Dienst übergeben:
+sudo rsync -a /pfad/zur/freigabe/Bauteile/ /var/lib/elager/datasheets/
+sudo chown -R elager:elager /var/lib/elager
+sudo systemctl enable --now elager-server.service
+sudoedit /etc/nginx/sites-available/elager.conf # server_name und Zertifikat
+sudo ln -s /etc/nginx/sites-available/elager.conf /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx.service
+# sudo-Rechte für die Gruppe elager-admin
+sudo groupadd --system elager-admin && sudo usermod -aG elager-admin <benutzer>
+sudo install -m 0440 -o root -g root /usr/share/doc/elager/examples/sudoers-elager /etc/sudoers.d/elager
+sudo visudo -cf /etc/sudoers.d/elager
+# Signaturschlüssel für Updates hinterlegen (öffentlicher Schlüssel, binär)
+sudo install -d -m 755 /etc/elager
+gpg --export <schlüssel-id> | sudo tee /etc/elager/deb-signing.gpg >/dev/null
+sudo chmod 644 /etc/elager/deb-signing.gpg
+```
+
+Updates: auf dem Build-Rechner mit `ELAGER_SIGN_KEY=<schlüssel-id> ./deploy.sh --no-install` bauen (legt `dist/elager_<version>_amd64.deb.asc` dazu), beide Dateien auf den Server kopieren, dort `sudo elager-install-deb elager_<version>_amd64.deb`.
+
+Hinweise: ElageR prüft, dass die Origin eines Browsers zum Host passt. Deshalb ElageR unter einem eigenen Hostnamen ausliefern, nicht unter einem Unterpfad, und ohne ausdrücklichen Port aufrufen (`https://elager.lan/`). `listen … http2` in der Site funktioniert auch vor nginx 1.25.1; neuere Versionen warnen und bevorzugen `http2 on;`. USB-Etikettendrucker am Server gehen mit dem abgeschotteten Dienst nicht (kein Gerätezugriff), Netzwerkdrucker und CUPS schon; für USB per `systemctl edit elager-server` `PrivateDevices=no`, `DeviceAllow=char-usb_device rw` und `SupplementaryGroups=lp` setzen. Es darf nur ein ElageR je Datenbank laufen: die Instanzen auf den Arbeitsplätzen beenden (`systemctl --user mask --now elager`) und auf dem Server den Benutzerdienst für Anmeldungen abschalten (`sudo systemctl --global disable elager`). Ohne `[Server] Token` kann jeder, den nginx durchlässt, lesen und buchen.
 
 ## Entwicklung
 

@@ -1168,6 +1168,8 @@ export default {
   'ini.elager.Server.Readonly': "Datenbank nur lesend öffnen",
   'ini.elager.Server.Token': "Zugriffsschlüssel",
   'ini.elager.Server.Token.hint': "Wenn gesetzt, für GUI, API und MCP nötig.",
+  'ini.elager.Server.Proxy': "Hinter einem Reverse-Proxy (nginx)",
+  'ini.elager.Server.Proxy.hint': "Jede Anfrage gilt als aus dem Netz, auch auf 127.0.0.1: Zugriffsschlüssel nötig. Nur einschalten, wenn nginx o. ä. davorsteht. Wirkt nach einem Neustart.",
   'ini.elager.Dateien.DocRoot': "Freigegebene Ordner",
   'ini.elager.Dateien.DocRoot.hint': "Projekt-PDFs, Datenblätter, KiCad-Dateien. Außerhalb wird nichts ausgeliefert.",
   'ini.elager.Dateien.PathMap': "Pfadübersetzung",

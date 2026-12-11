@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# sudo rights to run the ElageR server (elager-server.service) behind nginx,
+# for the members of the group "elager-admin" only - no ALL. Example, not
+# installed by the package:
+#   sudo groupadd --system elager-admin && sudo usermod -aG elager-admin <user>
+#   sudo install -m 0440 -o root -g root sudoers-elager /etc/sudoers.d/elager
+#   sudo visudo -cf /etc/sudoers.d/elager
+# Packages: only ElageR packages signed with a key root put into
+# /etc/elager/deb-signing.gpg (elager-install-deb checks signature and name on
+# a root-owned copy, then runs dpkg). Plain dpkg/apt would be root for anything.
+# Deliberately left out:
+#   - editing the nginx site: nginx writes its log files as root, so whoever
+#     edits a site can write any file as root (e.g. access_log into
+#     /root/.ssh/authorized_keys). The site stays with root.
+#   - systemctl status / journalctl: their pager (less) can start a shell;
+#     both work without sudo, the journal for members of "adm" or "systemd-journal"
+#   - an editor run as root: sudoedit edits a copy with the user's own editor;
+#     the two ini files only give the rights of the "elager" user
+
+Cmnd_Alias ELAGER_SERVICE = \
+    /usr/bin/systemctl start elager-server.service, \
+    /usr/bin/systemctl stop elager-server.service, \
+    /usr/bin/systemctl restart elager-server.service, \
+    /usr/bin/systemctl enable elager-server.service, \
+    /usr/bin/systemctl disable elager-server.service, \
+    /usr/bin/systemctl enable --now elager-server.service
+
+Cmnd_Alias ELAGER_NGINX = \
+    /usr/sbin/nginx -t, \
+    /usr/bin/systemctl reload nginx.service
+
+# one argument, checked by the script itself
+Cmnd_Alias ELAGER_DEB = /usr/sbin/elager-install-deb
+
+Cmnd_Alias ELAGER_EDIT = \
+    sudoedit /var/lib/elager/ElageR.ini, \
+    sudoedit /var/lib/elager/EleLa.ini
+
+# no shell escapes from the allowed programs (not for the installer: dpkg runs scripts)
+Defaults!ELAGER_SERVICE, ELAGER_NGINX noexec
+
+%elager-admin ALL = (root) ELAGER_SERVICE, ELAGER_NGINX, ELAGER_DEB, ELAGER_EDIT

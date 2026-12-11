@@ -31,7 +31,7 @@ sudo-Passwort).
 
 Pakete:
   dist/elager-<version>-linux-x86_64.tar.gz   Programm, README, LICENSE, Changelog, man/, linux/
-  dist/elager_<version>_amd64.deb             /usr/bin/elager, Handbuch, Starter, systemd-Dienst (nur mit dpkg-deb)
+  dist/elager_<version>_amd64.deb             /usr/bin/elager, Handbuch, Starter, systemd-Dienste, nginx-Site (nur mit dpkg-deb)
   dist/SHA256SUMS'
 end
 
@@ -72,6 +72,18 @@ function install_desktop
     $cmd packaging/linux/elager.desktop $root/usr/share/applications/elager.desktop
     and $cmd packaging/linux/elager.svg $root/usr/share/icons/hicolor/scalable/apps/elager.svg
     and $cmd packaging/linux/elager.service $root/usr/lib/systemd/user/elager.service
+end
+
+# Server pieces below root $argv[1] (Debian package only): system service, its
+# system user, nginx site (a conffile, not enabled) and the example ElageR.ini.
+function install_server
+    set -l root $argv[1]
+    install -Dm644 packaging/linux/elager-server.service $root/usr/lib/systemd/system/elager-server.service
+    and install -Dm644 packaging/linux/elager.sysusers $root/usr/lib/sysusers.d/elager.conf
+    and install -Dm644 packaging/linux/nginx-elager.conf $root/etc/nginx/sites-available/elager.conf
+    and install -Dm644 packaging/linux/ElageR-server.ini $root/usr/share/doc/elager/examples/ElageR-server.ini
+    and install -Dm644 packaging/linux/sudoers-elager $root/usr/share/doc/elager/examples/sudoers-elager
+    and install -Dm755 packaging/linux/elager-install-deb $root/usr/sbin/elager-install-deb
 end
 
 # Write the gzipped man pages that exist below $argv[1]; prints their relative paths.
@@ -195,6 +207,9 @@ if test $build -eq 1
     # Desktop launcher, icon and systemd user service.
     install -d -m755 $work/$tarname/linux
     and install -m644 packaging/linux/elager.desktop packaging/linux/elager.svg packaging/linux/elager.service $work/$tarname/linux/
+    # server: system service, system user, nginx site, example ElageR.ini
+    and install -m644 packaging/linux/elager-server.service packaging/linux/elager.sysusers packaging/linux/nginx-elager.conf packaging/linux/ElageR-server.ini packaging/linux/sudoers-elager $work/$tarname/linux/
+    and install -m755 packaging/linux/elager-install-deb $work/$tarname/linux/
     or die "Starter können nicht kopiert werden"
     tar -C $work --owner=0 --group=0 --numeric-owner -czf $dist/$tarname.tar.gz $tarname
     or die "tar fehlgeschlagen"
@@ -221,6 +236,7 @@ if test $build -eq 1
         gzip_man $pkg/usr/share/man >/dev/null; or die "Handbuchseiten können nicht gepackt werden"
         rmdir $pkg/usr/share/man 2>/dev/null
         install_desktop $pkg; or die "Starter können nicht ins Paket"
+        install_server $pkg; or die "Serverdateien können nicht ins Paket"
 
         # Minimum glibc version the binary needs (highest GLIBC_x.y symbol).
         set -l glibc (grep -aoE 'GLIBC_[0-9]+(\.[0-9]+)+' $bin | sed 's/GLIBC_//' | sort -uV | tail -n1)
@@ -242,11 +258,21 @@ if test $build -eq 1
             " PostgreSQL, MySQL/MariaDB) und bietet eine Web-Oberfläche sowie eine" \
             " KI-Schnittstelle (MCP)." >$pkg/DEBIAN/control
         chmod 644 $pkg/DEBIAN/control
+        # the nginx site is the admin's to edit: dpkg keeps their changes on upgrades
+        echo /etc/nginx/sites-available/elager.conf >$pkg/DEBIAN/conffiles
+        chmod 644 $pkg/DEBIAN/conffiles
         # maintainer scripts: enable/disable the user service for all users
         install -m755 packaging/debian/postinst packaging/debian/prerm $pkg/DEBIAN/
         or die "Paketskripte können nicht ins Paket"
         dpkg-deb --build --root-owner-group $pkg $debfile >/dev/null; or die "dpkg-deb fehlgeschlagen"
         echo "  $debfile"
+        # signature for elager-install-deb on the server (gpg key from ELAGER_SIGN_KEY)
+        rm -f $debfile.asc
+        if set -q ELAGER_SIGN_KEY; and test -n "$ELAGER_SIGN_KEY"
+            gpg --batch --yes --armor --local-user $ELAGER_SIGN_KEY --detach-sign -o $debfile.asc $debfile
+            or die "Paket kann nicht signiert werden (ELAGER_SIGN_KEY=$ELAGER_SIGN_KEY)"
+            echo "  $debfile.asc"
+        end
     else
         echo "Hinweis: dpkg-deb nicht gefunden – das Debian-Paket wird übersprungen."
         rm -f $debfile

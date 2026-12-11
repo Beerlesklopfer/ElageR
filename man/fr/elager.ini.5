@@ -200,6 +200,9 @@ Contrairement à l'option de ligne de commande
 ce réglage ne verrouille pas la page des paramètres\~; il peut donc être
 désactivé depuis l'interface.
 .TP
+.BR Proxy " (défaut : 0)"
+ElageR fonctionne derrière un proxy inverse comme nginx : chaque requête compte comme venant du réseau, même si Bind est une adresse de bouclage. Définir aussi un Token. Effectif après un redémarrage.
+.TP
 .BR Token " (secret\~; par défaut\~: vide)"
 Jeton Bearer exigé pour
 .B /api
