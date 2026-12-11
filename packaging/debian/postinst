@@ -9,6 +9,23 @@ set -e
 if [ "$1" = configure ] && command -v systemd-sysusers >/dev/null 2>&1; then
     systemd-sysusers elager.conf >/dev/null 2>&1 || true
 fi
+# its configuration (elager.ini, elela.ini) and the signing key of
+# elager-install-deb: owned by root, the service only reads
+if [ "$1" = configure ]; then
+    install -d -m 0755 -o root -g root /etc/elager
+    # move from the place of earlier packages (/var/lib/elager/ElageR.ini and
+    # EleLa.ini): before try-restart below, which starts with the new path
+    old=/var/lib/elager
+    if [ -f "$old/ElageR.ini" ] && [ ! -e /etc/elager/elager.ini ]; then
+        install -m 0640 -o root -g elager "$old/ElageR.ini" /etc/elager/elager.ini
+        if [ -f "$old/EleLa.ini" ] && [ ! -e /etc/elager/elela.ini ]; then
+            install -m 0640 -o root -g elager "$old/EleLa.ini" /etc/elager/elela.ini
+            sed -i 's/^\([[:space:]]*Ini[[:space:]]*=[[:space:]]*\)EleLa\.ini[[:space:]]*$/\1elela.ini/' /etc/elager/elager.ini
+        fi
+        echo "ElageR-Server: Konfiguration nach /etc/elager umgezogen (elager.ini, elela.ini)."
+        echo "Die alten Dateien in $old enthalten weiter Token und Passwort: nach dem Prüfen löschen."
+    fi
+fi
 if [ "$1" = configure ] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
     # an upgrade: a running server service picks up the new program

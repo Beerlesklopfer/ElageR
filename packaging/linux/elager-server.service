@@ -3,13 +3,15 @@
 #
 # ElageR as a system service on a server (e.g. the PDC), behind nginx
 # (/etc/nginx/sites-available/elager.conf). Not enabled by the package:
-#   cp /usr/share/doc/elager/examples/ElageR-server.ini /var/lib/elager/ElageR.ini
-#   (edit: EleLa.ini or database, Token), then
+#   install -m 0640 -o root -g elager /usr/share/doc/elager/examples/elager-server.ini /etc/elager/elager.ini
+#   install -m 0640 -o root -g elager /dev/null /etc/elager/elela.ini
+#   (sudoedit both: database in elela.ini, Token in elager.ini), then
 #   systemctl enable --now elager-server
 #   journalctl -u elager-server             # log
-# Runs as the system user "elager" (sysusers.d/elager.conf). Everything lives in
-# /var/lib/elager: ElageR.ini, EleLa.ini, caches and the file folders of the old
-# EleLa share under English names: datasheets (Bauteile), pictures (Bilder),
+# Runs as the system user "elager" (sysusers.d/elager.conf). Configuration in
+# /etc/elager (elager.ini, elela.ini; root:elager 0640, read-only for the
+# service: the settings page shows them locked). Data in /var/lib/elager:
+# caches and the folders of the old EleLa share under English names: datasheets (Bauteile), pictures (Bilder),
 # docs (Doku), devices (Geräte), manuals (Handbuch), library (Library),
 # projects (Projekte), templates (Vorlagen).
 # Only one ElageR may serve a database: stop the instances on the desktops
@@ -33,7 +35,7 @@ StateDirectory=elager elager/datasheets elager/pictures elager/docs elager/devic
 StateDirectoryMode=0750
 WorkingDirectory=/var/lib/elager
 Environment=HOME=/var/lib/elager
-ExecStart=/usr/bin/elager serve --foreground --no-browser --behind-proxy --config /var/lib/elager/ElageR.ini
+ExecStart=/usr/bin/elager serve --foreground --no-browser --behind-proxy --config /etc/elager/elager.ini
 Restart=on-failure
 RestartSec=5
 # see elager.service: restarting does not help on these exit codes

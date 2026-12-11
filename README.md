@@ -137,19 +137,21 @@ In `dist/` entstehen `elager-<version>-linux-x86_64.tar.gz` (Programm, README, L
 
 Für einen zentralen Server (z. B. den PDC) bringt das Debian-Paket alles mit, eingeschaltet wird nichts davon automatisch:
 
-- `/usr/lib/systemd/system/elager-server.service`: System-Dienst unter dem Benutzer `elager` (angelegt über `/usr/lib/sysusers.d/elager.conf`), startet `elager serve --behind-proxy --config /var/lib/elager/ElageR.ini` auf 127.0.0.1:8484. Ein Paket-Update startet den laufenden Dienst neu.
-- `/var/lib/elager`: Daten des Dienstes: `ElageR.ini`, `EleLa.ini` und die Ordner der alten EleLa-Freigabe mit englischen Namen: `datasheets` (Bauteile), `pictures` (Bilder), `docs` (Doku), `devices` (Geräte), `manuals` (Handbuch), `library` (Library), `projects` (Projekte), `templates` (Vorlagen). systemd legt sie beim Start an.
+- `/usr/lib/systemd/system/elager-server.service`: System-Dienst unter dem Benutzer `elager` (angelegt über `/usr/lib/sysusers.d/elager.conf`), startet `elager serve --behind-proxy --config /etc/elager/elager.ini` auf 127.0.0.1:8484. Ein Paket-Update startet den laufenden Dienst neu.
+- `/etc/elager`: Konfiguration des Dienstes, `elager.ini` und `elela.ini` (Datenbankverbindung). Beide gehören `root:elager` mit Modus 0640: Der Dienst liest sie, ändern kann er sie nicht (die Einstellungsseite zeigt sie gesperrt). Geändert wird per `sudoedit`, danach den Dienst neu starten. Im selben Ordner liegt der Signaturschlüssel von `elager-install-deb`.
+- `/var/lib/elager`: Daten des Dienstes: Zwischenspeicher und die Ordner der alten EleLa-Freigabe mit englischen Namen: `datasheets` (Bauteile), `pictures` (Bilder), `docs` (Doku), `devices` (Geräte), `manuals` (Handbuch), `library` (Library), `projects` (Projekte), `templates` (Vorlagen). systemd legt sie beim Start an.
 - `/etc/nginx/sites-available/elager.conf`: nginx-Site (HTTPS, Weiterleitung von HTTP, WebSocket für Oberfläche und MCP, `proxy_buffering off`, 660 s Zeitgrenze für den KI-Chat, Uploads bis 80 MB, Zugriffslog ohne Query-Strings, damit kein Lese-Schlüssel darin landet). Konfigurationsdatei des Pakets: eigene Änderungen bleiben bei Updates erhalten.
 - `/usr/sbin/elager-install-deb`: installiert nur ElageR-Pakete mit gültiger Signatur (`<paket>.deb.asc`) von einem Schlüssel in `/etc/elager/deb-signing.gpg`. Geprüft und installiert wird eine Kopie, die nur Root gehört.
-- `/usr/share/doc/elager/examples/ElageR-server.ini`: Vorlage für `/var/lib/elager/ElageR.ini` mit `Proxy=1`, Handbuch-Ordner, Dateiordnern und Pfad-Zuordnungen für die alten `\\PDC\…`-Pfade.
+- `/usr/share/doc/elager/examples/elager-server.ini`: Vorlage für `/etc/elager/elager.ini` mit `Proxy=1`, Handbuch-Ordner, Dateiordnern und Pfad-Zuordnungen für die alten `\\PDC\…`-Pfade.
 - `/usr/share/doc/elager/examples/sudoers-elager`: sudo-Rechte für die Gruppe `elager-admin`, kein `ALL`: Dienst starten/stoppen/einschalten, `nginx -t` und nginx neu laden, signierte Pakete über `elager-install-deb` installieren, `sudoedit` der beiden Ini-Dateien. Nicht enthalten sind die nginx-Site (nginx schreibt Logs als Root, wer eine Site bearbeitet, kann so jede Datei als Root schreiben), `dpkg`/`apt` direkt, `journalctl` und `systemctl status` (Shell über den Pager; beide gehen ohne sudo).
 
 Einrichten (als Root bzw. mit `sudo`):
 
 ```sh
-sudo cp /usr/share/doc/elager/examples/ElageR-server.ini /var/lib/elager/ElageR.ini
-sudo chown elager:elager /var/lib/elager/ElageR.ini && sudo chmod 600 /var/lib/elager/ElageR.ini
-sudoedit /var/lib/elager/ElageR.ini            # EleLa.ini bzw. Datenbank, Token setzen
+sudo install -m 0640 -o root -g elager /usr/share/doc/elager/examples/elager-server.ini /etc/elager/elager.ini
+sudo install -m 0640 -o root -g elager /dev/null /etc/elager/elela.ini
+sudoedit /etc/elager/elela.ini                 # Datenbankverbindung (wie EleLa.ini)
+sudoedit /etc/elager/elager.ini                # Token setzen
 # Dateien der alten Freigabe kopieren, danach dem Dienst übergeben:
 sudo rsync -a /pfad/zur/freigabe/Bauteile/ /var/lib/elager/datasheets/
 sudo chown -R elager:elager /var/lib/elager
