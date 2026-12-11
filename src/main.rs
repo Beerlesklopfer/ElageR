@@ -74,6 +74,11 @@ struct Cli {
     /// Do not open the browser (serve).
     #[arg(long, global = true)]
     no_browser: bool,
+    /// A reverse proxy (e.g. nginx) forwards the network to this server (serve): every
+    /// request counts as coming from the network even on a loopback address (token
+    /// needed, no server tools without it, Origin must match the forwarded Host).
+    #[arg(long = "behind-proxy", global = true, env = "ELAGER_BEHIND_PROXY")]
+    behind_proxy: bool,
     /// Serve without HTTP server, only MCP over IPC for `elager --mcp` (serve;
     /// `--mcp` uses it when the configured port is taken by another database).
     #[arg(long, global = true)]
@@ -134,6 +139,13 @@ enum DbCmd {
 }
 
 const DEFAULT_BIND: &str = "127.0.0.1:8484";
+
+/// Requests count as local (no token needed, server tools allowed, loopback Host
+/// required) only on a loopback address without a reverse proxy in front: behind
+/// nginx every request arrives from 127.0.0.1 but comes from the network.
+fn local_only(bind: SocketAddr, behind_proxy: bool) -> bool {
+    bind.ip().is_loopback() && !behind_proxy
+}
 
 /// [`shutdown_signal`], then tells the MCP sessions over IPC that the stop is meant.
 async fn shutdown_announced() {
@@ -238,6 +250,7 @@ fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
         cli.ai_user = Some(ini.get("Server", "AiUser").unwrap_or_else(|| "KI-Agent".into()));
     }
     cli.ai_readonly |= ini.flag("Server", "AiReadonly");
+    cli.behind_proxy |= ini.flag("Server", "Proxy");
     Ok(())
 }
 
@@ -431,15 +444,20 @@ async fn run(mut cli: Cli) -> Result<()> {
                 _ => bail!("Für HTTPS braucht es beides: --tls-cert und --tls-key ([Server] TlsCert und TlsKey)"),
             };
             daemon::set_tls(tls.is_some());
-            if !bind.ip().is_loopback() && token.is_none() {
-                tracing::warn!("Server lauscht im Netzwerk ({bind}) ohne --token – jeder im Netz kann lesen und buchen; KI-Fernsteuerung ist gesperrt");
+            let loopback_only = local_only(bind, cli.behind_proxy);
+            if !loopback_only && token.is_none() {
+                if cli.behind_proxy {
+                    tracing::warn!("Server hinter einem Proxy ({bind}) ohne --token – jeder, den der Proxy durchlässt, kann lesen und buchen; KI-Fernsteuerung ist gesperrt");
+                } else {
+                    tracing::warn!("Server lauscht im Netzwerk ({bind}) ohne --token – jeder im Netz kann lesen und buchen; KI-Fernsteuerung ist gesperrt");
+                }
             }
             if !bind.ip().is_loopback() && tls.is_none() {
                 tracing::warn!("Server lauscht im Netzwerk ({bind}) ohne TLS – Token und Daten gehen unverschlüsselt durchs Netz (--tls-cert/--tls-key)");
             }
             let state = Arc::new(api::AppState {
                 db,
-                loopback_only: bind.ip().is_loopback(),
+                loopback_only,
                 ini_path: ini_path.clone(),
                 files: files.clone(),
                 default_user: user.unwrap_or_else(domain::os_user),
@@ -740,6 +758,25 @@ pub(crate) async fn new_db(path: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::db::RowExt;
+
+    /// Behind a reverse proxy a loopback address no longer means "local".
+    #[test]
+    fn a_proxy_makes_loopback_requests_count_as_network() {
+        let lo = "127.0.0.1:8484".parse().unwrap();
+        let lo6 = "[::1]:8484".parse().unwrap();
+        let lan = "0.0.0.0:8484".parse().unwrap();
+        assert!(super::local_only(lo, false) && super::local_only(lo6, false));
+        assert!(!super::local_only(lo, true) && !super::local_only(lo6, true));
+        assert!(!super::local_only(lan, false) && !super::local_only(lan, true));
+        // [Server] Proxy in the ElageR.ini switches it on, the command line cannot switch it off
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ElageR.ini");
+        std::fs::write(&f, "[Server]\nProxy=1\n").unwrap();
+        let ini = crate::settings::ElagerIni::load(f).unwrap();
+        let mut cli = <super::Cli as clap::Parser>::parse_from(["elager", "serve"]);
+        super::apply_elager_ini(&mut cli, &ini).unwrap();
+        assert!(cli.behind_proxy);
+    }
 
     /// A new database has EleLa's category tree, so the first part can be created.
     #[tokio::test]

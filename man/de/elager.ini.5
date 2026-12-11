@@ -204,6 +204,9 @@ Anders als die Kommandozeilenoption
 sperrt dies die Seite Einstellungen nicht, sodass es sich über die
 Oberfläche wieder ausschalten lässt.
 .TP
+.BR Proxy " (Standard: 0)"
+ElageR läuft hinter einem Reverse-Proxy wie nginx: jede Anfrage gilt als aus dem Netz, auch wenn Bind eine Loopback-Adresse ist. Dazu ein Token setzen. Wirkt nach einem Neustart.
+.TP
 .BR Token " (geheim; Standard: leer)"
 Bearer-Token, das für
 .B /api

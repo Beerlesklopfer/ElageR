@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# ElageR as a system service on a server (e.g. the PDC), behind nginx
+# (/etc/nginx/sites-available/elager.conf). Not enabled by the package:
+#   cp /usr/share/doc/elager/examples/ElageR-server.ini /var/lib/elager/ElageR.ini
+#   (edit: EleLa.ini or database, Token), then
+#   systemctl enable --now elager-server
+#   journalctl -u elager-server             # log
+# Runs as the system user "elager" (sysusers.d/elager.conf). Everything lives in
+# /var/lib/elager: ElageR.ini, EleLa.ini, caches and the file folders of the old
+# EleLa share under English names: datasheets (Bauteile), pictures (Bilder),
+# docs (Doku), devices (Geräte), manuals (Handbuch), library (Library),
+# projects (Projekte), templates (Vorlagen).
+# Only one ElageR may serve a database: stop the instances on the desktops
+# (systemctl --user mask --now elager) and on this server switch off the user
+# service for logins (systemctl --global disable elager).
+
+[Unit]
+Description=ElageR electronics inventory server (behind a reverse proxy)
+Documentation=man:elager(1)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=elager
+Group=elager
+# /var/lib/elager plus the file folders, owned by elager
+StateDirectory=elager elager/datasheets elager/pictures elager/docs elager/devices elager/manuals elager/library elager/projects elager/templates
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/elager
+Environment=HOME=/var/lib/elager
+ExecStart=/usr/bin/elager serve --foreground --no-browser --behind-proxy --config /var/lib/elager/ElageR.ini
+Restart=on-failure
+RestartSec=5
+# see elager.service: restarting does not help on these exit codes
+RestartPreventExitStatus=65 77 78 79
+# hardening: the service only needs its own folder and the network
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/elager
+
+[Install]
+WantedBy=multi-user.target

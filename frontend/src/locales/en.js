@@ -1168,6 +1168,8 @@ export default {
   'ini.elager.Server.Readonly': "Open database read-only",
   'ini.elager.Server.Token': "Access token",
   'ini.elager.Server.Token.hint': "Required for GUI, API and MCP when set.",
+  'ini.elager.Server.Proxy': "Behind a reverse proxy (nginx)",
+  'ini.elager.Server.Proxy.hint': "Every request counts as coming from the network, even on 127.0.0.1: access key required. Only switch on when nginx or similar is in front. Takes effect after a restart.",
   'ini.elager.Dateien.DocRoot': "Folders ElageR may serve",
   'ini.elager.Dateien.DocRoot.hint': "Project PDFs, datasheets, KiCad files. Nothing outside is delivered.",
   'ini.elager.Dateien.PathMap': "Path translation",

@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# sudo rights to run the ElageR server (elager-server.service) behind nginx,
+# for the members of the group "elager-admin" only - no ALL. Example, not
+# installed by the package:
+#   sudo groupadd --system elager-admin && sudo usermod -aG elager-admin <user>
+#   sudo install -m 0440 -o root -g root sudoers-elager /etc/sudoers.d/elager
+#   sudo visudo -cf /etc/sudoers.d/elager
+# Deliberately left out:
+#   - dpkg/apt (installing a package is root for everything): stays with root
+#   - systemctl status / journalctl: their pager (less) can start a shell;
+#     both work without sudo, the journal for members of "adm" or "systemd-journal"
+#   - an editor run as root: sudoedit edits a copy with the user's own editor
+
+Cmnd_Alias ELAGER_SERVICE = \
+    /usr/bin/systemctl start elager-server.service, \
+    /usr/bin/systemctl stop elager-server.service, \
+    /usr/bin/systemctl restart elager-server.service, \
+    /usr/bin/systemctl enable elager-server.service, \
+    /usr/bin/systemctl disable elager-server.service, \
+    /usr/bin/systemctl enable --now elager-server.service
+
+Cmnd_Alias ELAGER_NGINX = \
+    /usr/sbin/nginx -t, \
+    /usr/bin/systemctl reload nginx.service
+
+Cmnd_Alias ELAGER_EDIT = \
+    sudoedit /var/lib/elager/ElageR.ini, \
+    sudoedit /var/lib/elager/EleLa.ini, \
+    sudoedit /etc/nginx/sites-available/elager.conf
+
+# no shell escapes from the allowed programs
+Defaults!ELAGER_SERVICE, ELAGER_NGINX noexec
+
+%elager-admin ALL = (root) ELAGER_SERVICE, ELAGER_NGINX, ELAGER_EDIT

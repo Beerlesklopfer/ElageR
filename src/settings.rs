@@ -444,6 +444,7 @@ pub const ELAGER: &[Param] = &[
     pe("Server", "AiReadonly", BOOL, "0"),
     pe("Server", "Readonly", BOOL, "0"),
     pe("Server", "Token", SECRET, ""),
+    pe("Server", "Proxy", BOOL, "0"),
     pe("Dateien", "DocRoot", Kind::Dirs, ""),
     pe("Dateien", "PathMap", TEXT, ""),
     pe("Dateien", "Handbuch", DIR, ""),

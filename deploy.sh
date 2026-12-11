@@ -32,7 +32,7 @@ sudo-Passwort).
 
 Pakete:
   dist/elager-<version>-linux-x86_64.tar.gz   Programm, README, LICENSE, Changelog, man/, linux/
-  dist/elager_<version>_amd64.deb             /usr/bin/elager, Handbuch, Starter, systemd-Dienst (nur mit dpkg-deb)
+  dist/elager_<version>_amd64.deb             /usr/bin/elager, Handbuch, Starter, systemd-Dienste, nginx-Site (nur mit dpkg-deb)
   dist/SHA256SUMS
 EOF
 }
@@ -120,6 +120,17 @@ install_desktop() {
     $sudo install -Dm644 packaging/linux/elager.service "$root/usr/lib/systemd/user/elager.service"
 }
 
+# Server pieces below root $1 (Debian package only): system service, its system
+# user, nginx site (a conffile, not enabled) and the example ElageR.ini.
+install_server() {
+    local root=$1
+    install -Dm644 packaging/linux/elager-server.service "$root/usr/lib/systemd/system/elager-server.service"
+    install -Dm644 packaging/linux/elager.sysusers "$root/usr/lib/sysusers.d/elager.conf"
+    install -Dm644 packaging/linux/nginx-elager.conf "$root/etc/nginx/sites-available/elager.conf"
+    install -Dm644 packaging/linux/ElageR-server.ini "$root/usr/share/doc/elager/examples/ElageR-server.ini"
+    install -Dm644 packaging/linux/sudoers-elager "$root/usr/share/doc/elager/examples/sudoers-elager"
+}
+
 # Write the gzipped man pages that exist below $1; prints their relative paths.
 gzip_man() {
     local entry src dst
@@ -166,6 +177,8 @@ if [[ $build -eq 1 ]]; then
     # Desktop launcher, icon and systemd user service.
     install -d -m755 "$work/$tarname/linux"
     install -m644 packaging/linux/elager.desktop packaging/linux/elager.svg packaging/linux/elager.service "$work/$tarname/linux/"
+    # server: system service, system user, nginx site, example ElageR.ini
+    install -m644 packaging/linux/elager-server.service packaging/linux/elager.sysusers packaging/linux/nginx-elager.conf packaging/linux/ElageR-server.ini packaging/linux/sudoers-elager "$work/$tarname/linux/"
     tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$dist/$tarname.tar.gz" "$tarname"
     echo "  $dist/$tarname.tar.gz"
 
@@ -190,6 +203,7 @@ if [[ $build -eq 1 ]]; then
         gzip_man "$pkg/usr/share/man" >/dev/null
         rmdir "$pkg/usr/share/man" 2>/dev/null || true
         install_desktop "$pkg"
+        install_server "$pkg"
 
         # Minimum glibc version the binary needs (highest GLIBC_x.y symbol).
         glibc=$(grep -aoE 'GLIBC_[0-9]+(\.[0-9]+)+' "$bin" | sed 's/GLIBC_//' | sort -uV | tail -n1 || true)
@@ -211,6 +225,9 @@ Description: Elektronik-Lagerverwaltung, drop-in kompatibel zu EleLa
  KI-Schnittstelle (MCP).
 EOF
         chmod 644 "$pkg/DEBIAN/control"
+        # the nginx site is the admin's to edit: dpkg keeps their changes on upgrades
+        echo /etc/nginx/sites-available/elager.conf >"$pkg/DEBIAN/conffiles"
+        chmod 644 "$pkg/DEBIAN/conffiles"
         # maintainer scripts: enable/disable the user service for all users
         install -m755 packaging/debian/postinst packaging/debian/prerm "$pkg/DEBIAN/"
         dpkg-deb --build --root-owner-group "$pkg" "$debfile" >/dev/null

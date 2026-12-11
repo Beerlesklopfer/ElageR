@@ -383,6 +383,10 @@ Dringend empfohlen, wenn ins Netz gebunden wird.
 Umgebung:
 .BR ELAGER_TOKEN .
 .TP
+.B \-\-behind\-proxy
+ElageR läuft hinter einem Reverse-Proxy wie nginx: jede Anfrage gilt als aus dem Netz, auch auf einer Loopback-Adresse (Token nötig, Server-Werkzeuge nur mit Token, die Origin eines Browsers muss zum weitergereichten Host passen).
+.RB "ElageR.ini: " "[Server] Proxy=1" .
+.TP
 .BI \-\-tls\-cert " Datei" ", \-\-tls\-key " Datei
 HTTPS und WSS statt HTTP: Zertifikatskette und privater Schlüssel, beide
 PEM (Schlüssel PKCS#8, RSA oder EC).

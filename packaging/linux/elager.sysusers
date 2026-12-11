@@ -1,0 +1,4 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# System user of the ElageR server service (elager-server.service).
+u elager - "ElageR server" /var/lib/elager
