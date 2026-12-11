@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from elager_sync import app, config, sync
+from elager_sync.davclient import Entry
 from elager_sync.gui import UI
 
 from .fake_dav import FakeDav
@@ -142,6 +143,109 @@ class AppTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("https://", ui.shown[0][1])
         self.assertEqual(config.load_settings().server_url, self.dav.url)  # unchanged
+
+
+    # ------------------------------------------------------------ M3: local target stays in the workspace
+
+    def test_m3_browse_drops_unsafe_names(self):
+        class StubClient:
+            def list_dir(self, cur):
+                return [Entry(cur + "/ok", True), Entry(cur + "/../../x", True), Entry(cur + "/a\\b", True),
+                        Entry(cur + "/CON", True), Entry("/elsewhere/y", True), Entry(cur + "/a/b", True)]
+
+        names = [e.path for e in app._children(StubClient(), "/dav/projects")]
+        self.assertEqual(names, ["/dav/projects/ok"])
+        with self.assertRaises(ValueError):
+            app.default_local_folder(config.load_settings(), "/dav/projects/../../.config/autostart")
+
+    def test_m3_pull_refuses_target_outside_workspace(self):
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        ws = os.path.join(self.tmp, "ws")
+        os.makedirs(ws)
+        os.symlink(outside, os.path.join(ws, "projects"))  # workspace/projects leads elsewhere
+        ui = ScriptedUI(picks=["projects/", "amp/", "Dieses Projekt holen", ws])
+        app.action_pull(ui)
+        self.assertEqual(ui.shown[-1][0], "error")
+        self.assertEqual(os.listdir(outside), [])
+        self.assertTrue(app.inside(os.path.join(ws, "a", "b"), ws))
+        self.assertFalse(app.inside(os.path.join(ws, "projects", "amp"), ws))
+
+    # ------------------------------------------------------------ M5: board open in KiCad
+
+    def _synced_with_board(self):
+        local = os.path.join(self.tmp, "ws", "projects", "amp")
+        app.action_pull(ScriptedUI(picks=["projects/", "amp/", "Dieses Projekt holen", os.path.join(self.tmp, "ws")]))
+        self.dav.store.put(f"{P}/amp.kicad_pcb", b"(board by bob)\n")
+        return local, FakeBoard(local)
+
+    def test_m5_unsaved_board_is_not_replaced(self):
+        local, board = self._synced_with_board()
+        ui = ScriptedUI(yes=[False])  # do not save the board
+        with mock.patch.object(app, "_local_project", return_value=(local, board)):
+            app.action_update(ui)
+        with open(os.path.join(local, "amp.kicad_pcb"), "rb") as f:
+            self.assertEqual(f.read(), b"(dummy)\n")
+        self.assertIn("in KiCad geöffnet", ui.shown[-1][1])
+        self.assertEqual(board.reverted, 0)
+
+    def test_m5_saved_and_reloaded_board_is_replaced(self):
+        local, board = self._synced_with_board()
+        ui = ScriptedUI(yes=[True, True])  # save, then replace and reload
+        with mock.patch.object(app, "_local_project", return_value=(local, board)):
+            app.action_update(ui)
+        with open(os.path.join(local, "amp.kicad_pcb"), "rb") as f:
+            self.assertEqual(f.read(), b"(board by bob)\n")
+        self.assertEqual((board.saved, board.reverted), (1, 1))
+
+    def test_m5_failed_reload_puts_old_board_back(self):
+        local, board = self._synced_with_board()
+        board.revert_fails = True
+        ui = ScriptedUI(yes=[True, True])
+        with mock.patch.object(app, "_local_project", return_value=(local, board)):
+            app.action_update(ui)
+        with open(os.path.join(local, "amp.kicad_pcb"), "rb") as f:
+            self.assertEqual(f.read(), b"(dummy)\n")
+        self.assertIn("ACHTUNG", ui.shown[-1][1])
+        copies = [n for n in os.listdir(local) if ".server-" in n]
+        self.assertEqual(len(copies), 1)
+        # the old state saved again is not pushed over bob's version while the copy lies there
+        with open(os.path.join(local, "amp.kicad_pcb"), "wb") as f:
+            f.write(b"(old state, Ctrl+S)\n")
+        app.action_push(ScriptedUI(dirs=[local]))
+        self.assertEqual(self.dav.store.data(f"{P}/amp.kicad_pcb"), b"(board by bob)\n")
+
+    def test_m5_open_schematics_are_protected(self):
+        local, board = self._synced_with_board()
+        with open(os.path.join(local, "amp.kicad_sch"), "wb") as f:
+            f.write(b"(sch)\n")
+        ui = ScriptedUI(yes=[True, True, True])  # save, reload board, schematic editor is open
+        self.assertEqual(app.open_files_to_protect(ui, local, board, saved=True), {"amp.kicad_sch"})
+        ui = ScriptedUI(yes=[False, False])  # not reloadable, schematic editor closed
+        self.assertEqual(app.open_files_to_protect(ui, local, board, saved=True), {"amp.kicad_pcb"})
+
+
+class FakeBoard:
+    """Stands in for kipy's Board: name, get_project().path, save(), revert()."""
+
+    name = "amp.kicad_pcb"
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.saved = 0
+        self.reverted = 0
+        self.revert_fails = False
+
+    def get_project(self):
+        return mock.Mock(path=self.folder)
+
+    def save(self):
+        self.saved += 1
+
+    def revert(self):
+        if self.revert_fails:
+            raise RuntimeError("revert failed")
+        self.reverted += 1
 
 
 if __name__ == "__main__":

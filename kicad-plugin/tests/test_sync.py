@@ -284,9 +284,15 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(r.downloaded, [])
         self.assertEqual(read(self.lp("amp.kicad_pcb")), b"(board by anna)\n")
         self.assertEqual(read(self.lp(r.conflicts[0][2])), b"(board by bob)\n")
-        # seen: the next push uploads anna's merged file over bob's version
+        # while the conflict copy lies next to it, nothing is uploaded (not merged yet)
         r2 = sync.push(self.client, self.local, self.manifest(), False, no)
-        self.assertEqual(r2.uploaded, ["amp.kicad_pcb"])
+        self.assertEqual(r2.uploaded, [])
+        self.assertEqual(self.store.data(f"{P}/amp.kicad_pcb"), b"(board by bob)\n")
+        self.assertIn("Konfliktkopie liegt noch daneben", r2.conflicts[0][1])
+        # merged and copy deleted: the next push uploads anna's file over bob's version
+        os.remove(self.lp(r.conflicts[0][2]))
+        r3 = sync.push(self.client, self.local, self.manifest(), False, no)
+        self.assertEqual(r3.uploaded, ["amp.kicad_pcb"])
 
     def test_update_remote_delete_asks_before_local_delete(self):
         self.pull()
@@ -308,6 +314,145 @@ class SyncTest(unittest.TestCase):
         sync.update(self.client, self.local, self.manifest(), False, lambda f: asked.append(f) or True)
         self.assertEqual(asked, [])
         self.assertEqual(read(self.lp("amp.kicad_sch")), b"(changed)\n")
+
+    # ------------------------------------------------------------ review fixes
+
+    def test_m1_put_records_etag_from_put_response(self):
+        self.pull()
+        write(self.lp("amp.kicad_pcb"), b"(dummy board v2)\n")
+        stats = []
+        self.dav.before = lambda m, path: stats.append(path) if m == "PROPFIND" and path.endswith(".kicad_pcb") else None
+        sync.push(self.client, self.local, self.manifest(), False, no)
+        self.assertEqual(stats, [])  # no separate stat after the PUT
+        put_etag = self.store.etag(f"{P}/amp.kicad_pcb")
+        self.assertEqual(self.manifest()["files"]["amp.kicad_pcb"]["etag"], put_etag)
+        # bob saves right after: anna's next change is a conflict, not an overwrite
+        self.store.put(f"{P}/amp.kicad_pcb", b"(bob, right after)\n")
+        write(self.lp("amp.kicad_pcb"), b"(dummy board v3)\n")
+        r = sync.push(self.client, self.local, self.manifest(), False, no)
+        self.assertEqual(r.uploaded, [])
+        self.assertEqual(self.store.data(f"{P}/amp.kicad_pcb"), b"(bob, right after)\n")
+
+    def test_m1_without_put_etag_concurrent_save_is_not_recorded(self):
+        self.pull()
+        self.dav.put_etag = False
+        write(self.lp("amp.kicad_pcb"), b"(anna v2)\n")
+
+        def sneak(method, path):
+            # bob saves between anna's PUT and the PROPFIND that would read the ETag
+            if method == "PROPFIND" and path == f"{P}/amp.kicad_pcb" and not getattr(self, "_done", False):
+                self._done = True
+                self.store.put(path, b"(bob saved in between, longer)\n")
+
+        self.dav.before = sneak
+        r = sync.push(self.client, self.local, self.manifest(), False, no)
+        self.assertEqual(r.uploaded, ["amp.kicad_pcb"])
+        self.assertNotIn("amp.kicad_pcb", self.manifest()["files"])  # bob's ETag not taken as ours
+        self.assertTrue(any("ohne sicheres ETag" in n for n in r.notes))
+        # next push: both sides "new" with different content -> conflict copy, bob's version stays
+        r2 = sync.push(self.client, self.local, self.manifest(), False, no)
+        self.assertEqual([c[0] for c in r2.conflicts], ["amp.kicad_pcb"])
+        self.assertEqual(self.store.data(f"{P}/amp.kicad_pcb"), b"(bob saved in between, longer)\n")
+
+    def test_m1_without_put_etag_same_size_stat_is_accepted(self):
+        self.pull()
+        self.dav.put_etag = False
+        write(self.lp("amp.kicad_pcb"), b"(dummy board v2)\n")
+        sync.push(self.client, self.local, self.manifest(), False, no)
+        self.assertEqual(self.manifest()["files"]["amp.kicad_pcb"]["etag"], self.store.etag(f"{P}/amp.kicad_pcb"))
+
+    def test_m2_case_and_unicode_collisions_are_skipped(self):
+        import unicodedata
+        self.store.put(f"{P}/Lib/a.txt", b"A")
+        self.store.put(f"{P}/lib/b.txt", b"B")
+        self.store.put(f"{P}/README.txt", b"1")
+        self.store.put(f"{P}/readme.txt", b"2")
+        self.store.put(f"{P}/" + unicodedata.normalize("NFD", "Gehäuse.txt"), b"nfd")
+        self.store.put(f"{P}/" + unicodedata.normalize("NFC", "Gehäuse.txt"), b"nfc")
+        r = self.pull()
+        # lib/ (with two of the dummy files) collides with Lib/ now
+        self.assertEqual(set(r.downloaded), SYNCED - {"lib/amp.kicad_sym", "lib/Gehäuse plan.pdf"})
+        skipped = {rel for rel, _ in r.skipped}
+        for rel in ("Lib", "lib", "README.txt", "readme.txt"):
+            self.assertIn(rel, skipped)
+        self.assertTrue(any("Groß-/Kleinschreibung" in n for n in r.notes))
+        self.assertFalse(os.path.exists(self.lp("README.txt")) or os.path.exists(self.lp("readme.txt")))
+        # a local file of a colliding name is never uploaded either
+        write(self.lp("Readme.txt"), b"anna")
+        r2 = sync.push(self.client, self.local, self.manifest(), False, no)
+        self.assertEqual(r2.uploaded, [])
+        self.assertEqual(self.dav.requests("PUT"), [])
+
+    def test_m5_update_protects_open_files(self):
+        self.pull()
+        self.store.put(f"{P}/amp.kicad_pcb", b"(board by bob)\n")
+        r = sync.update(self.client, self.local, self.manifest(), False, no, protect={"amp.kicad_pcb"})
+        self.assertEqual(r.downloaded, [])
+        self.assertEqual(read(self.lp("amp.kicad_pcb")), DUMMY["amp.kicad_pcb"])
+        self.assertEqual(r.conflicts[0][1], "in KiCad geöffnet")
+        self.assertEqual(read(self.lp(r.conflicts[0][2])), b"(board by bob)\n")
+        # an unmerged Ctrl+S of the old state is not pushed over bob's version
+        write(self.lp("amp.kicad_pcb"), b"(old state saved again)\n")
+        r2 = sync.push(self.client, self.local, self.manifest(), False, no)
+        self.assertEqual(r2.uploaded, [])
+        self.assertEqual(self.store.data(f"{P}/amp.kicad_pcb"), b"(board by bob)\n")
+
+    def test_m5_undo_replace(self):
+        self.pull()
+        old_rec = dict(self.manifest()["files"]["amp.kicad_pcb"])
+        self.store.put(f"{P}/amp.kicad_pcb", b"(board by bob)\n")
+        m = self.manifest()
+        sync.update(self.client, self.local, m, False, no)
+        self.assertEqual(read(self.lp("amp.kicad_pcb")), b"(board by bob)\n")
+        copy = sync.undo_replace(self.local, m, "amp.kicad_pcb", DUMMY["amp.kicad_pcb"], old_rec)
+        self.assertEqual(read(self.lp("amp.kicad_pcb")), DUMMY["amp.kicad_pcb"])
+        self.assertEqual(read(self.lp(copy)), b"(board by bob)\n")
+        r = sync.push(self.client, self.local, self.manifest(), False, no)
+        self.assertEqual(r.uploaded, [])
+        self.assertEqual(self.store.data(f"{P}/amp.kicad_pcb"), b"(board by bob)\n")
+
+    def test_pull_is_resumable(self):
+        self.dav.fail_get.add(f"{P}/lib/amp.kicad_sym")
+        with self.assertRaises(DavError):
+            self.pull()
+        m = self.manifest()  # written although the pull broke off
+        self.assertIn("amp.kicad_pcb", m["files"])
+        self.dav.fail_get.clear()
+        r = sync.update(self.client, self.local, m, False, no)
+        self.assertIn("lib/amp.kicad_sym", r.downloaded)
+        self.assertEqual(self.local_files(), SYNCED | {sync.MANIFEST})
+
+    def test_get_size_cap(self):
+        from elager_sync import davclient
+        old = davclient.GET_MAX
+        davclient.GET_MAX = 12
+        try:
+            r = self.pull()
+        finally:
+            davclient.GET_MAX = old
+        refused = {rel: msg for rel, msg in r.refused}
+        self.assertIn("amp.kicad_pcb", refused)
+        self.assertIn("zu groß", refused["amp.kicad_pcb"])
+
+    def test_propfind_size_cap(self):
+        from elager_sync import davclient
+        old = davclient.PROPFIND_MAX
+        davclient.PROPFIND_MAX = 100
+        try:
+            with self.assertRaises(DavError) as cm:
+                self.client.list_dir(P)
+        finally:
+            davclient.PROPFIND_MAX = old
+        self.assertEqual(cm.exception.status, 413)
+
+    def test_windows_invalid_and_sensitive_server_names_are_skipped(self):
+        for rel in ("aux.txt", "bad?.txt", "trailing.", "COM1", "x.ini", "x.db", "key.pem", "id.key", "a.sqlite3"):
+            self.store.put(f"{P}/{rel}", b"x")
+        r = self.pull()
+        self.assertEqual(set(r.downloaded), SYNCED)
+        skipped = {rel for rel, _ in r.skipped}
+        for rel in ("aux.txt", "bad?.txt", "trailing.", "COM1", "x.ini", "x.db", "key.pem", "id.key", "a.sqlite3"):
+            self.assertIn(rel, skipped)
 
     # ------------------------------------------------------------ client
 
@@ -407,10 +552,21 @@ class PureTest(unittest.TestCase):
         self.assertTrue(e.is_dir)
 
     def test_safe_rel(self):
-        for ok in ("a", "a/b.txt", "Gehäuse plan.pdf"):
-            self.assertTrue(sync.safe_rel(ok))
-        for bad in ("", "/a", "a/../b", "a\\b", "c:x", "a//b"):
+        for ok in ("a", "a/b.txt", "Gehäuse plan.pdf", "console.txt", "com10.txt", "lpt.txt"):
+            self.assertTrue(sync.safe_rel(ok), ok)
+        for bad in ("", "/a", "a/../b", "a\\b", "c:x", "a//b", "a?b", "a*b", "a<b", "a>b", 'a"b', "a|b",
+                    "x.", "x ", "CON", "con.txt", "Nul.kicad_pcb", "COM1", "lpt9.txt", "AUX", "a\x01b"):
             self.assertFalse(sync.safe_rel(bad), bad)
+
+    def test_sensitive_names_skipped(self):
+        for rel in ("elela.ini", "x.INI", "x.ini.bak", "data.sq3", "a.sqlite", "b.db", "prod.env", "c.pem", "d.key",
+                    "sub/x.db/y.txt", "a.elager-tmp.txt"):
+            self.assertTrue(sync.is_skipped(rel), rel)
+
+    def test_original_of_copy(self):
+        self.assertEqual(sync.original_of_copy("a/b.server-20261211-101010.kicad_pcb"), "a/b.kicad_pcb")
+        self.assertEqual(sync.original_of_copy("fp-lib-table.server-20261211-101010"), "fp-lib-table")
+        self.assertIsNone(sync.original_of_copy("b.kicad_pcb"))
 
     def test_manifest_round_trip(self):
         d = tempfile.mkdtemp(prefix="elager-kicad-test-")

@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import sys
 import traceback
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 from . import __version__, config, kicad_link, sync
 from .davclient import AuthError, DavClient, DavError, InsecureUrlError, check_server_url
@@ -95,6 +95,36 @@ def session(ui: UI) -> Tuple[config.Settings, DavClient]:
 # ---------------------------------------------------------------- remote browser
 
 
+def _name(e) -> str:
+    return e.path.rsplit("/", 1)[-1]
+
+
+def _children(client: DavClient, cur: str) -> list:
+    """Direct children of cur whose names are safe as local folder/file names.
+
+    Names come from the server's hrefs: an encoded `/`, `..` or `\\` must not
+    lead the local target out of the workspace.
+    """
+    out = []
+    for e in client.list_dir(cur):
+        if not e.path.startswith(cur + "/"):
+            continue
+        name = e.path[len(cur) + 1:]
+        if sync.safe_segment(name):
+            out.append(e)
+    return out
+
+
+def inside(path: str, base: str) -> bool:
+    """path (after resolving symlinks and ..) lies in base or is base."""
+    p = os.path.realpath(path)
+    b = os.path.realpath(base)
+    try:
+        return os.path.commonpath([p, b]) == b
+    except ValueError:  # other drive on Windows
+        return False
+
+
 def browse(ui: UI, client: DavClient, sync_prl: bool, pick_project: bool) -> Optional[Tuple[str, List[str]]]:
     """Walk /dav/ with PROPFIND Depth 1. Returns (remote folder, its *.kicad_pro names).
 
@@ -103,10 +133,10 @@ def browse(ui: UI, client: DavClient, sync_prl: bool, pick_project: bool) -> Opt
     """
     cur = DAV_ROOT
     while True:
-        entries = client.list_dir(cur)
-        dirs = sorted((e for e in entries if e.is_dir and not sync.is_skipped(e.path.rsplit("/", 1)[-1], True)),
+        entries = _children(client, cur)
+        dirs = sorted((e for e in entries if e.is_dir and not sync.is_skipped(_name(e), True)),
                       key=lambda e: e.path.lower())
-        pros = sorted(e.path.rsplit("/", 1)[-1] for e in entries if not e.is_dir and e.path.endswith(".kicad_pro"))
+        pros = sorted(_name(e) for e in entries if not e.is_dir and e.path.endswith(".kicad_pro"))
         items: List[str] = []
         actions: List[Tuple[str, str]] = []
         if cur != DAV_ROOT:
@@ -119,7 +149,7 @@ def browse(ui: UI, client: DavClient, sync_prl: bool, pick_project: bool) -> Opt
             items.append("» Hier anlegen")
             actions.append(("take", ""))
         for e in dirs:
-            items.append(e.path.rsplit("/", 1)[-1] + "/")
+            items.append(_name(e) + "/")
             actions.append(("into", e.path))
         if not items:
             ui.error(f"{cur}/ ist leer oder nicht lesbar.")
@@ -141,6 +171,8 @@ def browse(ui: UI, client: DavClient, sync_prl: bool, pick_project: bool) -> Opt
 
 def default_local_folder(s: config.Settings, remote: str) -> str:
     rel = remote[len(DAV_ROOT):].strip("/")
+    if not sync.safe_rel(rel):
+        raise ValueError(f"Ungültiger Ordnername auf dem Server: {remote}")
     return os.path.join(s.workspace_dir(), *rel.split("/"))
 
 
@@ -166,6 +198,7 @@ def action_pull(ui: UI, kicad=None) -> None:
             return
         remote, pros = picked
         dest = default_local_folder(s, remote)
+        base = s.workspace_dir()
         choice = ui.choose(f"Projekt {remote}/ holen nach:", [dest, "Anderen Ordner wählen …"], "ElageR – Ziel")
         if choice is None:
             return
@@ -174,6 +207,10 @@ def action_pull(ui: UI, kicad=None) -> None:
             if not parent:
                 return
             dest = os.path.join(parent, remote.rsplit("/", 1)[-1])
+            base = parent
+        if not inside(dest, base) or os.path.realpath(dest) == os.path.realpath(base):
+            ui.error(f"{dest} liegt nicht im Ordner {base} – abgebrochen.")
+            return
         manifest = sync.load_manifest(dest) if os.path.isdir(dest) else None
         if manifest is not None:
             if manifest.get("remote_path") != remote:
@@ -222,11 +259,14 @@ def _check_server(ui: UI, client: DavClient, manifest: dict) -> bool:
     return True
 
 
-def _offer_save(ui: UI, board, verb: str) -> None:
+def _offer_save(ui: UI, board, verb: str) -> bool:
+    """True if the open board was saved (its file on disk is what KiCad shows)."""
     if board is not None and ui.ask_yes_no(f"Die Platine in KiCad vor dem {verb} speichern?\n"
                                            "(Den Schaltplan bitte selbst speichern.)"):
-        if not kicad_link.save_board(board):
-            ui.error("Die Platine ließ sich nicht speichern.")
+        if kicad_link.save_board(board):
+            return True
+        ui.error("Die Platine ließ sich nicht speichern.")
+    return False
 
 
 def action_push(ui: UI, kicad=None) -> None:
@@ -271,7 +311,9 @@ def _connect_new(ui: UI, client: DavClient, s: config.Settings, folder: str) -> 
     parent, _ = picked
     name = os.path.basename(os.path.normpath(folder))
     name = ui.ask_text("Name des Ordners auf dem Server:", default=name)
-    if not name or not sync.safe_rel(name) or sync.is_skipped(name, True):
+    if not name or not sync.safe_segment(name) or sync.is_skipped(name, True):
+        if name:
+            ui.error(f"„{name}“ ist als Ordnername nicht erlaubt.")
         return None
     remote = f"{parent}/{name}"
     existing = client.stat(remote)
@@ -297,13 +339,54 @@ def action_update(ui: UI, kicad=None) -> None:
     try:
         if not _check_server(ui, client, manifest):
             return
-        _offer_save(ui, board, "Aktualisieren")
-        _run_update(ui, client, s, folder, manifest, board)
+        saved = _offer_save(ui, board, "Aktualisieren")
+        protect = open_files_to_protect(ui, folder, board, saved)
+        _run_update(ui, client, s, folder, manifest, board, protect)
     finally:
         client.close()
 
 
-def _run_update(ui: UI, client: DavClient, s: config.Settings, folder: str, manifest: dict, board) -> None:
+def open_files_to_protect(ui: UI, folder: str, board, saved: bool) -> Set[str]:
+    """Files open in KiCad that an update must not replace (server version goes alongside).
+
+    The board may be replaced only if it was just saved and the user agrees to
+    reload it; otherwise a later Ctrl+S would write the old state back and the
+    next push would upload it over the colleague's change.
+    """
+    protect: Set[str] = set()
+    if board is None:
+        return protect
+    _, board_name = kicad_link.project_of_board(board)
+    if board_name:
+        if not saved or not ui.ask_yes_no(
+            "Hat sich die Platine auf dem Server geändert: hier ersetzen und in KiCad neu laden?\n"
+            "(Nein: Die Serverfassung kommt als *.server-<Zeit>.kicad_pcb daneben.)"
+        ):
+            protect.add(board_name)
+    schematics = [r for r in sync.scan_local(folder) if r.endswith(".kicad_sch")]
+    if schematics and ui.ask_yes_no(
+        "Ist ein Schaltplan dieses Projekts im Schaltplan-Editor geöffnet?\n"
+        "(Ja: Neue Schaltpläne vom Server kommen als Kopie daneben, statt die offenen Dateien zu ersetzen –\n"
+        "sonst würde Strg+S dort die Serverfassung wieder überschreiben.)",
+        default=True,
+    ):
+        protect.update(schematics)
+    return protect
+
+
+def _run_update(ui: UI, client: DavClient, s: config.Settings, folder: str, manifest: dict, board,
+                protect: Optional[Set[str]] = None) -> None:
+    protect = protect or set()
+    _, board_name = kicad_link.project_of_board(board)
+    before = None
+    if board is not None and board_name and board_name not in protect:
+        # kept to put back if KiCad cannot reload the board afterwards
+        try:
+            with open(os.path.join(folder, board_name), "rb") as f:
+                before = (f.read(), dict(manifest["files"].get(board_name) or {}))
+        except OSError:
+            before = None
+
     def confirm(files: List[str]) -> bool:
         return ui.ask_yes_no(
             "Diese Dateien wurden auf dem Server gelöscht. Auch hier löschen?\n\n"
@@ -312,18 +395,22 @@ def _run_update(ui: UI, client: DavClient, s: config.Settings, folder: str, mani
         )
 
     with ui.busy("Hole Änderungen vom Server …"):
-        report = sync.update(client, folder, manifest, s.sync_prl, confirm)
+        report = sync.update(client, folder, manifest, s.sync_prl, confirm, protect)
     if report.conflicts:
         report.notes.append("Konflikt: Die lokale Datei blieb unverändert, die Serverfassung liegt als "
                             "*.server-<Zeit>.* daneben.")
     if any(r.endswith(".kicad_sch") for r in report.downloaded):
-        report.notes.append("Schaltpläne wurden erneuert: im Schaltplan-Editor die Datei neu öffnen.")
-    ui.show_report(report.summary(f"Vom Server aktualisiert: {manifest.get('remote_url')}"), "ElageR – Aktualisieren")
-    _, board_name = kicad_link.project_of_board(board)
+        report.notes.append("Schaltpläne wurden erneuert: Ist der Schaltplan-Editor offen, ihn OHNE Speichern "
+                            "schließen und neu öffnen – sonst überschreibt Strg+S die neue Fassung.")
     if board is not None and board_name and board_name in report.downloaded:
-        if ui.ask_yes_no("Die Platine wurde vom Server erneuert. Jetzt in KiCad neu laden?\n"
-                         "(Ungespeicherte Änderungen in KiCad gehen dabei verloren.)"):
-            kicad_link.revert_board(board)
+        if not kicad_link.revert_board(board):
+            copy = sync.undo_replace(folder, manifest, board_name, *before) if before else None
+            report.notes.append(
+                "ACHTUNG: KiCad konnte die Platine nicht neu laden. "
+                + (f"Die lokale Platine ist wiederhergestellt, die Serverfassung liegt als {copy} daneben."
+                   if copy else "Die Platine in KiCad OHNE Speichern schließen und neu öffnen.")
+            )
+    ui.show_report(report.summary(f"Vom Server aktualisiert: {manifest.get('remote_url')}"), "ElageR – Aktualisieren")
 
 
 # ---------------------------------------------------------------- entry

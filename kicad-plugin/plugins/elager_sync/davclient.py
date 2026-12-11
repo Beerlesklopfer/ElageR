@@ -23,6 +23,10 @@ from . import __version__
 
 DAV_NS = "{DAV:}"
 
+# largest PROPFIND answer and largest file accepted (the server takes up to 256 MiB)
+PROPFIND_MAX = 8 * 1024 * 1024
+GET_MAX = 256 * 1024 * 1024
+
 PROPFIND_BODY = (
     b'<?xml version="1.0" encoding="utf-8"?>'
     b'<D:propfind xmlns:D="DAV:"><D:prop>'
@@ -199,9 +203,13 @@ class DavClient:
         return f"{self.scheme}://{host}{port}{self.base_path}{encode_path(path)}"
 
     def request(
-        self, method: str, path: str, body: Optional[bytes] = None, headers: Optional[Dict[str, str]] = None
+        self, method: str, path: str, body: Optional[bytes] = None, headers: Optional[Dict[str, str]] = None,
+        max_body: int = PROPFIND_MAX,
     ) -> Tuple[int, Dict[str, str], bytes]:
-        """Send one request, return (status, lower-case headers, body). Retries once on a dropped connection."""
+        """Send one request, return (status, lower-case headers, body). Retries once on a dropped connection.
+
+        A response body above max_body is refused with status 413 (the connection is dropped).
+        """
         h = {"User-Agent": f"ElageR-KiCad-Plugin/{__version__}"}
         if self._auth:
             h["Authorization"] = self._auth
@@ -217,8 +225,15 @@ class DavClient:
             try:
                 conn.request(method, target, body=body, headers=h)
                 resp = conn.getresponse()
-                data = resp.read()
                 hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                length = hdrs.get("content-length", "")
+                if length.isdigit() and int(length) > max_body:
+                    self.close()
+                    raise DavError(413, f"Antwort zu groß ({int(length) // (1024 * 1024)} MiB)", path)
+                data = resp.read(max_body + 1)
+                if len(data) > max_body:
+                    self.close()
+                    raise DavError(413, f"Antwort zu groß (über {max_body // (1024 * 1024)} MiB)", path)
                 if hdrs.get("connection", "").lower() == "close":
                     self.close()
                 return resp.status, hdrs, data
@@ -248,6 +263,7 @@ class DavClient:
             path,
             PROPFIND_BODY,
             {"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"},
+            max_body=PROPFIND_MAX,
         )
         self._check(status, body, path, (207,))
         return parse_multistatus(body, self.base_path)
@@ -268,7 +284,7 @@ class DavClient:
 
     def get(self, path: str) -> Tuple[bytes, Optional[str]]:
         """Download a file, return (content, ETag)."""
-        status, hdrs, body = self.request("GET", path)
+        status, hdrs, body = self.request("GET", path, max_body=GET_MAX)
         self._check(status, body, path, (200,))
         return body, hdrs.get("etag")
 

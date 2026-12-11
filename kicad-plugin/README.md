@@ -46,7 +46,7 @@ Die Einstellungen liegen in `~/.config/elager-kicad/settings.json` (Linux), `%AP
 
 ### Aus ElageR holen
 
-Zeigt die freigegebenen Ordner des Servers (`/dav/` mit PROPFIND, Ebene für Ebene). Ein Ordner mit einer `*.kicad_pro` lässt sich mit „» Dieses Projekt holen“ wählen. Das Plugin lädt den Ordner samt Unterordnern Byte für Byte in den Arbeitsordner (der Zielordner muss leer sein) und schreibt dort `.elager-sync.json`: Server-Adresse und je Datei ETag, Größe, Änderungszeit auf dem Server und SHA-256 beim Holen. Danach bietet es an, das Projekt in KiCad zu öffnen.
+Zeigt die freigegebenen Ordner des Servers (`/dav/` mit PROPFIND, Ebene für Ebene). Ein Ordner mit einer `*.kicad_pro` lässt sich mit „» Dieses Projekt holen“ wählen. Das Plugin lädt den Ordner samt Unterordnern Byte für Byte in den Arbeitsordner (der Zielordner muss leer sein und im Arbeitsordner bzw. im gewählten Ordner liegen – auch über Symlinks; Ordnernamen vom Server mit `/`, `\`, `..` oder unter Windows ungültigen Zeichen werden nicht angezeigt) und schreibt dort `.elager-sync.json`: Server-Adresse und je Datei ETag, Größe, Änderungszeit auf dem Server und SHA-256 beim Holen. Das Manifest wird gleich zu Beginn und laufend geschrieben: Bricht das Holen ab, holt „Vom Server aktualisieren“ den Rest. Danach bietet es an, das Projekt in KiCad zu öffnen.
 
 ### Nach ElageR speichern
 
@@ -59,14 +59,16 @@ Nimmt den Ordner des im Platineneditor offenen Projekts (über `kicad-python`: `
 
 ### Vom Server aktualisieren
 
-Holt Änderungen in einen schon verbundenen Ordner: neue und auf dem Server geänderte Dateien werden geladen, wenn die lokale Datei seit dem letzten Abgleich unverändert ist. Auf dem Server gelöschte Dateien löscht es lokal nur nach Rückfrage. Wurde die offene Platine erneuert, bietet es an, sie in KiCad neu zu laden; einen erneuerten Schaltplan bitte im Schaltplan-Editor neu öffnen.
+Holt Änderungen in einen schon verbundenen Ordner: neue und auf dem Server geänderte Dateien werden geladen, wenn die lokale Datei seit dem letzten Abgleich unverändert ist. Auf dem Server gelöschte Dateien löscht es lokal nur nach Rückfrage.
+
+Offene Dateien: Die im Platineneditor offene Platine wird nur ersetzt, wenn sie vorher gespeichert wurde und man zustimmt, sie danach neu zu laden. Sonst – oder wenn KiCad sie nicht neu laden kann – bleibt die lokale Platine, und die Serverfassung kommt als Konfliktkopie daneben; ein späteres Strg+S mit dem alten Stand kann so die Änderung der Kollegin nicht still überschreiben. Ebenso fragt das Plugin, ob ein Schaltplan im Schaltplan-Editor offen ist: Dann kommen neue Schaltpläne als Kopie daneben.
 
 ### Konflikte
 
 Das Plugin überschreibt nie still eine Änderung – weder auf dem Server noch lokal:
 
 - Wurde eine Datei **auf beiden Seiten** geändert (ETag auf dem Server weicht vom Stand in `.elager-sync.json` ab, oder der Server antwortet auf `If-Match` mit **412**), bleibt die Serverfassung auf dem Server und die lokale Datei unverändert. Die Serverfassung wird lokal **daneben** gespeichert: `platine.server-20261211-142233.kicad_pcb`.
-- Danach gilt der Konflikt als gesehen: Änderungen zusammenführen (z. B. die Kopie in KiCad öffnen und vergleichen), die Kopie löschen und erneut „Nach ElageR speichern“ – dann ersetzt die lokale Fassung genau die gesehene Serverfassung. Ändert jemand die Datei in der Zwischenzeit noch einmal, gibt es wieder einen Konflikt.
+- Solange die Kopie daneben liegt, lädt „Nach ElageR speichern“ diese Datei **nicht** hoch (Hinweis in der Übersicht). Änderungen zusammenführen (z. B. die Kopie in KiCad öffnen und vergleichen), die Kopie löschen und erneut „Nach ElageR speichern“ – dann ersetzt die lokale Fassung genau die gesehene Serverfassung. Ändert jemand die Datei in der Zwischenzeit noch einmal, gibt es wieder einen Konflikt.
 - Sind beide Fassungen inhaltlich gleich, wird einfach übernommen.
 - Konfliktkopien (`*.server-<Zeit>.*`) werden nie hochgeladen.
 
@@ -74,7 +76,7 @@ Nach jeder Aktion zeigt das Plugin eine Übersicht: heruntergeladen, hochgeladen
 
 ### Was nie abgeglichen wird
 
-Versteckte Dateien und Ordner (alles mit `.` am Anfang, z. B. `.git`, `.local`, `.elager-sync.json`), Sicherungsordner `*-backups/`, KiCad-Sperrdateien `~*.lck`, `fp-info-cache`, `_autosave-*`, `#auto_saved_files#`, `*.kicad_prl` (außer eingeschaltet), Konfliktkopien und eigene temporäre Dateien. Dateien, die der Server ablehnt (**403**, z. B. Einstellungs- oder Datenbankdateien oder ein nur lesbarer Ordner), stehen in der Übersicht unter „Vom Server abgelehnt“; die übrigen Dateien werden trotzdem abgeglichen.
+Versteckte Dateien und Ordner (alles mit `.` am Anfang, z. B. `.git`, `.local`, `.elager-sync.json`), Sicherungsordner `*-backups/`, KiCad-Sperrdateien `~*.lck`, `fp-info-cache`, `_autosave-*`, `#auto_saved_files#`, `*.kicad_prl` (außer eingeschaltet), Konfliktkopien und eigene temporäre Dateien; Einstellungs-, Datenbank- und Schlüsseldateien (`*.ini`, `*.db`, `*.sq3`, `*.sqlite`, `*.env`, `*.pem`, `*.key` …), die ElageR ohnehin sperrt; Namen, die Windows nicht speichern kann (`? * < > | " :`, Punkt oder Leerzeichen am Ende, `CON`, `NUL`, `COM1` …). Namen, die sich auf dem Server nur in Groß-/Kleinschreibung oder Unicode-Form unterscheiden (`Lib/` und `lib/`), würden unter Windows und macOS zu einer Datei: Sie werden auf beiden Seiten übersprungen, mit Hinweis, sie auf dem Server umzubenennen. Dateien, die der Server ablehnt (**403**, z. B. Einstellungs- oder Datenbankdateien oder ein nur lesbarer Ordner), stehen in der Übersicht unter „Vom Server abgelehnt“; die übrigen Dateien werden trotzdem abgeglichen.
 
 ## Grenzen
 
@@ -82,7 +84,7 @@ Versteckte Dateien und Ordner (alles mit `.` am Anfang, z. B. `.git`, `.local`, 
 - **Schaltplan speichern/neu laden:** geht in KiCad 9/10 nicht über die API – vor dem Speichern selbst speichern, nach dem Aktualisieren selbst neu öffnen.
 - **Kein Sperren:** Zwei Leute können dieselbe Datei gleichzeitig bearbeiten; das Plugin erkennt es beim Speichern (Konflikt), verhindert es aber nicht. KiCad-Projektdateien lassen sich nicht automatisch zusammenführen.
 - **Löschen von Ordnern:** Leere Ordner bleiben auf dem Server stehen, wenn ihre Dateien gelöscht werden.
-- **Größe:** Dateien werden im Speicher gehalten; der Server nimmt bis 256 MiB je Datei an. Für KiCad-Projekte reicht das.
+- **Größe:** Dateien werden im Speicher gehalten; der Server nimmt bis 256 MiB je Datei an, größere Antworten lehnt das Plugin ab (Ordnerlisten bis 8 MiB). Für KiCad-Projekte reicht das.
 - **Passwort:** ohne `keyring` bei jeder Aktion neu, denn jede Aktion ist ein eigener Prozess.
 - **„In KiCad öffnen“** startet `kicad <Projekt>.kicad_pro` als neues Programm; der Pfad kommt von KiCad selbst, sonst aus dem Suchpfad bzw. den üblichen Installationsorten (`ELAGER_KICAD_EXE` überschreibt).
 

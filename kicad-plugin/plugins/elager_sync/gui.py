@@ -366,6 +366,11 @@ class TkUI(UI):
 # ---------------------------------------------------------------- zenity
 
 
+def _markup_escape(text: str) -> str:
+    """zenity renders --text of lists and entries as Pango markup (no --no-markup there)."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 class ZenityUI(UI):
     name = "zenity"
 
@@ -378,29 +383,30 @@ class ZenityUI(UI):
         return subprocess.run([self.exe, *args], capture_output=True, text=True)
 
     def info(self, text: str, title: str = TITLE) -> None:
-        self._run("--info", "--no-markup", "--title", title, "--text", text)
+        self._run("--info", "--no-markup", "--title=" + title, "--text=" + text)
 
     def error(self, text: str, title: str = TITLE) -> None:
-        self._run("--error", "--no-markup", "--title", title, "--text", text)
+        self._run("--error", "--no-markup", "--title=" + title, "--text=" + text)
 
     def ask_yes_no(self, text: str, title: str = TITLE, default: bool = True) -> bool:
-        args = ["--question", "--no-markup", "--title", title, "--text", text, "--ok-label", "Ja", "--cancel-label", "Nein"]
+        args = ["--question", "--no-markup", "--title=" + title, "--text=" + text, "--ok-label", "Ja", "--cancel-label", "Nein"]
         if not default:
             args.append("--default-cancel")
         return self._run(*args).returncode == 0
 
     def ask_text(self, prompt: str, title: str = TITLE, default: str = "", secret: bool = False) -> Optional[str]:
-        args = ["--entry", "--title", title, "--text", prompt]
+        args = ["--entry", "--title=" + title, "--text=" + _markup_escape(prompt)]
         if secret:
             args.append("--hide-text")
         else:
-            args += ["--entry-text", default]
+            args.append("--entry-text=" + default)
         r = self._run(*args)
         return r.stdout.rstrip("\n") if r.returncode == 0 else None
 
     def choose(self, prompt: str, items: List[str], title: str = TITLE) -> Optional[int]:
-        args = ["--list", "--title", title, "--text", prompt, "--column", "Nr", "--column", "Eintrag",
-                "--hide-column", "1", "--print-column", "1", "--width", "640", "--height", "460"]
+        args = ["--list", "--title=" + title, "--text=" + _markup_escape(prompt), "--column", "Nr", "--column", "Eintrag",
+                "--hide-column", "1", "--print-column", "1", "--width", "640", "--height", "460", "--"]
+        # after "--" a server-supplied name like "--help" stays a list item, not an option
         for i, it in enumerate(items):
             args += [str(i), it]
         r = self._run(*args)
@@ -408,21 +414,21 @@ class ZenityUI(UI):
         return int(out) if r.returncode == 0 and out.isdigit() else None
 
     def choose_dir(self, prompt: str, initial: str = "") -> Optional[str]:
-        args = ["--file-selection", "--directory", "--title", prompt]
+        args = ["--file-selection", "--directory", "--title=" + prompt]
         if initial:
-            args += ["--filename", initial.rstrip("/") + "/"]
+            args.append("--filename=" + initial.rstrip("/") + "/")
         r = self._run(*args)
         return r.stdout.rstrip("\n") if r.returncode == 0 else None
 
     def choose_file(self, prompt: str, initial: str = "") -> Optional[str]:
-        args = ["--file-selection", "--title", prompt]
+        args = ["--file-selection", "--title=" + prompt]
         if initial:
-            args += ["--filename", initial]
+            args.append("--filename=" + initial)
         r = self._run(*args)
         return r.stdout.rstrip("\n") if r.returncode == 0 else None
 
     def show_report(self, text: str, title: str = TITLE) -> None:
-        subprocess.run([self.exe, "--text-info", "--title", title, "--width", "640", "--height", "480"],
+        subprocess.run([self.exe, "--text-info", "--title=" + title, "--width", "640", "--height", "480"],
                        input=text, text=True, capture_output=True)
 
 

@@ -69,6 +69,8 @@ class FakeDav:
         self.forbidden: Set[str] = set()  # paths (and everything below) refused with 403 on write
         self.log: List[Tuple[str, str, Dict[str, str]]] = []
         self.before: Optional[Callable[[str, str], None]] = None  # hook(method, path) before handling
+        self.put_etag = True  # send the ETag with the PUT response (dav-server does)
+        self.fail_get: Set[str] = set()  # paths answered with 500 on GET
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -163,6 +165,8 @@ class FakeDav:
                 if path is None:
                     return
                 f = fake.store.files.get(path)
+                if path in fake.fail_get:
+                    return self._send(500, b"Serverfehler")
                 if f is None:
                     return self._send(404, b"Nicht gefunden")
                 if self._forbidden(path):
@@ -183,7 +187,7 @@ class FakeDav:
                         return self._send(412, b"Vorbedingung nicht erfuellt")
                     existed = path in st.files
                     etag = st.put(path, self.req_body)
-                self._send(204 if existed else 201, b"", {"ETag": etag})
+                self._send(204 if existed else 201, b"", {"ETag": etag} if fake.put_etag else {})
 
             def do_MKCOL(self):
                 path = self._begin()
@@ -221,6 +225,7 @@ class FakeDav:
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
+        self.httpd.handle_error = lambda *a: None  # a client dropping an oversized answer is expected
         self.port = self.httpd.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
         self.thread = threading.Thread(target=self.httpd.serve_forever, args=(0.05,), daemon=True)
