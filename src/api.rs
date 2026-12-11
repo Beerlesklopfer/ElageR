@@ -2790,11 +2790,26 @@ fn settings_right(id: &str, b: &crate::settings::Save) -> crate::auth::Right {
     }
 }
 
+/// Behind a reverse proxy (server service) the browser may change only the AI
+/// and shop sections of elager.ini. [Server] (token, bind address), [Dateien]
+/// (readable folders) and [EleLa] (database file) stay root's work: with them
+/// an admin could expose /etc/elager (database password) or bypass nginx.
+fn settings_proxy_allowed(id: &str, b: &crate::settings::Save) -> bool {
+    id == "elager"
+        && b.changes.iter().all(|c| {
+            let s = c.section.trim();
+            s.eq_ignore_ascii_case("KI") || crate::settings::ki_endpoint_name(s).is_some() || SETTINGS_SHOPS.iter().any(|x| x.eq_ignore_ascii_case(s))
+        })
+}
+
 async fn settings_put(State(st): State<Shared>, access: Access, User(a): User, Path(id): Path<String>, Json(b): Json<crate::settings::Save>) -> R<J> {
     server_tools_allowed(&st, &access, SETTINGS)?;
     server_tools_allowed(&st, &access, &[settings_right(&id, &b)])?;
     if let Some(why) = &st.settings_locked {
         return Err(DomainError::Conflict(why.clone()).into());
+    }
+    if st.auth.behind_proxy && !settings_proxy_allowed(&id, &b) {
+        return Err(DomainError::Forbidden("Hinter einem Reverse-Proxy sind im Browser nur KI-Server, Websuche und Shop-Zugänge änderbar; alles andere per sudoedit an der Datei".into()).into());
     }
     let (path, schema, private) = settings_file(&st, &id)?;
     let Some(path) = path else {
@@ -2981,6 +2996,22 @@ mod login_tests {
         assert_eq!(r.status, 200, "{}", r.body);
         let c = r.cookie().unwrap();
         c.split(';').next().unwrap().to_string()
+    }
+
+    #[test]
+    fn settings_behind_proxy_only_ai_and_shops() {
+        let save = |sec: &str| crate::settings::Save {
+            fingerprint: String::new(),
+            changes: vec![crate::settings::Change { section: sec.into(), key: "X".into(), value: Some("y".into()) }],
+            renames: vec![],
+        };
+        for ok in ["KI", "KI Eliezer", "ki  lokal", "Mouser", "LCSC"] {
+            assert!(settings_proxy_allowed("elager", &save(ok)), "{ok}");
+        }
+        for no in ["Server", "Dateien", "EleLa", "KI-Schnittstelle", "Etiketten"] {
+            assert!(!settings_proxy_allowed("elager", &save(no)), "{no}");
+        }
+        assert!(!settings_proxy_allowed("elela", &save("KI")), "EleLa.ini never");
     }
 
     /// `einstellungen` without `benutzer`: a printer set up can be edited (the form sends

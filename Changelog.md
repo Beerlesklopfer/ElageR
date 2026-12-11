@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Server: elager.ini im Browser änderbar (PR `fix/server-ini-writable`)
+
+- `elager-server.service` erlaubt dem Dienst jetzt, `/etc/elager/elager.ini` zu schreiben (`ReadWritePaths=-/etc/elager/elager.ini`). Bisher sperrte `ProtectSystem=strict` ganz `/etc`, auch wenn die Datei beschreibbar war; KI-Server ließen sich deshalb auf dem Server nicht im Browser einrichten.
+- Ob geschrieben wird, entscheidet weiter der Dateimodus: Mit 0640 (Vorgabe) bleibt sie schreibgeschützt, mit `chmod 0660` ist sie änderbar. Freigegeben ist nur diese Datei, nicht der Ordner und nicht `elela.ini`: Im Ordner liegt auch der Signaturschlüssel, mit dem `elager-install-deb` als Root Pakete installiert. README und Vorlage `elager-server.ini` beschreiben das.
+- Hinter einem Reverse-Proxy (`--behind-proxy`) nimmt die Einstellungsseite nur noch Änderungen an `[KI]`, `[KI <Name>]` und den Shop-Abschnitten an. `[Server]` (Token, Bind-Adresse), `[Dateien]` (freigegebene Ordner) und `[EleLa]` lehnt sie mit 403 ab: Darüber könnte ein Administrator sonst `/etc/elager` mit dem Datenbankpasswort freigeben oder nginx umgehen.
+
 ### 2026-12-11 – Eliezer-Links auf eliezer.bernau.family (PR `feat/eliezer-domain`)
 
 - Website und README verlinken Eliezer jetzt auf seine eigene Seite https://eliezer.bernau.family/ statt auf das GitHub-Repository.
