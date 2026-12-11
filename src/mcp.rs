@@ -129,6 +129,7 @@ fn tools() -> Vec<Tool> {
         Tool { name: "project_revisions", description: "Revisions of a project (EleLa projektversion, each tagged v<Version>-<Revision> in the project folder's git repository): versions with status, tag and commit, the repository state (branch, uncommitted changes, tags) and whether the project is frozen. With version_id: the BOM positions as frozen in that version.", schema: || obj(json!({"project_id": {"type": "integer"}, "version_id": {"type": "integer"}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "release_project_revision", description: "Release a revision: requires a clean git working tree (without_tag: freeze without tag) in the project folder; creates the annotated tag v<version>-<revision>, a projektversion row and freezes the project and its BOM (no changes until start_new_revision). Projects without a folder are frozen without a tag. Ask the user before calling. Status: 0 not released, 1 release active, 2 released (default), 3 prototype, 4 cancelled, 5 locked.", schema: || obj(json!({"project_id": {"type": "integer"}, "version": {"type": "string", "description": "e.g. 1.0"}, "revision": {"type": "string", "description": "e.g. A"}, "name": {"type": "string"}, "description": {"type": "string"}, "editor": {"type": "string"}, "status": {"type": "integer"}, "without_tag": {"type": "boolean", "description": "freeze in the database only, without git tag (only when the user agreed)"}}), &["project_id", "version", "revision"]), read_only: false, destructive: false },
         Tool { name: "start_new_revision", description: "Make a frozen project editable again (EleLa \"Version ändern\"); the released state stays available as version. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: false, destructive: false },
+        Tool { name: "upload_project_zip", description: "Store a KiCad project folder sent as ZIP (base64, at most 32 MiB decoded) on the server: it is unpacked into a new folder below the server's project root ([Dateien] ProjektRoot) and set as the project's folder (projekt.Handbuch), so project_files and import_bom work on it. name: folder name (default: from the project name); an existing folder of that name is refused (update existing folders over WebDAV). A project whose folder already has content is refused unless replace_link=true (only the link changes, the old folder stays). Frozen projects are refused. Hidden entries (.git, __MACOSX), links and settings files are skipped; a single top-level folder in the ZIP is stripped. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}, "zip_base64": {"type": "string", "description": "the ZIP file, base64 (optionally as data: URL)"}, "name": {"type": "string"}, "replace_link": {"type": "boolean", "default": false}}), &["project_id", "zip_base64"]), read_only: false, destructive: false },
         Tool { name: "init_project_repo", description: "Create a git repository in the project folder (KiCad .gitignore, all files in a first commit). Refused when the folder already is or lies in a repository. Ask the user before calling.", schema: || obj(json!({"project_id": {"type": "integer"}}), &["project_id"]), read_only: false, destructive: false },
         Tool { name: "project_summary", description: "Summed bill of materials (Summenstückliste) for N boards: one line per part variant with designators, values, package, quantity per board and total, stock, shortfall, cheapest supplier offer (supplier, order number, piece price, order quantity, cost) and the total cost of the missing parts.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number", "default": 1}}), &["project_id"]), read_only: true, destructive: false },
         Tool { name: "project_availability", description: "Can we build N boards? Need vs. available stock per variant, incl. related (interchangeable) variants.", schema: || obj(json!({"project_id": {"type": "integer"}, "quantity": {"type": "number", "default": 1}}), &["project_id"]), read_only: true, destructive: false },
@@ -1563,6 +1564,27 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
             let id = need_i(a, "project_id")?;
             json!({"ok": true, "copy_id": domain::revisions::unfreeze(db, &actor, id).await?})
         }
+        "upload_project_zip" => {
+            use base64::Engine;
+            use domain::projectzip as pz;
+            let id = need_i(a, "project_id")?;
+            let raw = arg_s(a, "zip_base64").ok_or_else(|| domain::invalid("zip_base64 fehlt"))?;
+            let b64 = raw.split_once("base64,").map(|(_, d)| d).unwrap_or(&raw).trim();
+            // decoded size from the text length, before anything is decoded
+            if b64.len() / 4 * 3 > pz::MCP_MAX + 3 {
+                return Err(domain::invalid(format!("ZIP zu groß für die KI-Schnittstelle (höchstens {} MiB)", pz::MCP_MAX >> 20)));
+            }
+            pz::precheck(db, &st.files, id, None).await?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64.as_bytes())
+                .map_err(|e| domain::invalid(format!("zip_base64 ist kein gültiges Base64: {e}")))?;
+            if bytes.len() > pz::MCP_MAX {
+                return Err(domain::invalid(format!("ZIP zu groß für die KI-Schnittstelle (höchstens {} MiB)", pz::MCP_MAX >> 20)));
+            }
+            let _slot = pz::SLOTS.acquire().await?;
+            let opts = pz::Options { name: arg_s(a, "name"), replace_link: arg_b(a, "replace_link").unwrap_or(false) };
+            serde_json::to_value(pz::store(db, &st.files, &actor, id, std::io::Cursor::new(bytes), &opts).await?)?
+        }
         "init_project_repo" => {
             let id = need_i(a, "project_id")?;
             let dir = crate::api::project_folder(st, id)
@@ -1961,6 +1983,44 @@ mod tests {
         // the AI interface in read-only mode may not create
         let ro = state(db, true);
         let (err, _) = call(&ro, "create_project", json!({"name": "Y"})).await;
+        assert!(err, "read-only");
+    }
+
+    /// upload_project_zip: unpacks below the project root and sets the folder; refused
+    /// when not configured and in read-only mode.
+    #[tokio::test]
+    async fn upload_project_zip_tool() {
+        use base64::Engine;
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let docs = dir.path().join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zw.start_file("Mini/Mini.kicad_sch", zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"(kicad_sch)").unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(zw.finish().unwrap().into_inner());
+        let st = state(db.clone(), false);
+        let (_, r) = call(&st, "create_project", json!({"name": "Mini"})).await;
+        let id = r["projekt"]["id"].as_i64().unwrap();
+        let (err, r) = call(&st, "upload_project_zip", json!({"project_id": id, "zip_base64": b64})).await;
+        assert!(err && r.to_string().contains("nicht eingerichtet"), "{r}");
+        let files = crate::files::FileAccess::new(std::slice::from_ref(&docs), &[]).unwrap().with_project_root(&docs.join("projekte"));
+        let mut s = (*st).clone();
+        s.files = files;
+        let st = Arc::new(s);
+        let (err, r) = call(&st, "upload_project_zip", json!({"project_id": id, "zip_base64": "!!kein base64"})).await;
+        assert!(err, "{r}");
+        let (err, r) = call(&st, "upload_project_zip", json!({"project_id": id, "zip_base64": format!("data:application/zip;base64,{b64}")})).await;
+        assert!(!err, "{r}");
+        assert_eq!(r["extracted"]["files"], 1);
+        assert!(r["handbuch"].as_str().unwrap().ends_with("Mini"), "{r}");
+        let (err, r) = call(&st, "project_files", json!({"project_id": id})).await;
+        assert!(!err, "{r}");
+        assert_eq!(r["files"][0]["rel"], "Mini.kicad_sch");
+        let mut ro = (*st).clone();
+        ro.ai_readonly = true;
+        let (err, _) = call(&Arc::new(ro), "upload_project_zip", json!({"project_id": id, "zip_base64": b64, "name": "Zwei"})).await;
         assert!(err, "read-only");
     }
 

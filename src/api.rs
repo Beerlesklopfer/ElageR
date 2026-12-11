@@ -497,6 +497,10 @@ pub fn router(state: Shared) -> Router {
         .route("/projects/{id}/revisions/{vid}/snapshot", post(project_revision_snapshot))
         .route("/projects/{id}/repo", post(project_repo_init))
         .route("/projects/{id}/parent", put(project_move))
+        .route(
+            "/projects/{id}/folder-zip",
+            post(project_folder_zip).layer(axum::extract::DefaultBodyLimit::max(domain::projectzip::UPLOAD_MAX as usize + 64 * 1024)),
+        )
         .route("/open-kicad", post(open_kicad))
         .route("/open-gerbview", post(open_gerbview))
         .route("/open-solidcraft", post(open_solidcraft))
@@ -661,6 +665,10 @@ async fn info(State(st): State<Shared>, access: Access) -> R<J> {
         "manuals_enabled": st.files.handbuch.is_some(),
         // the upload writes onto the server: locally or with a token, not read-only
         "upload_enabled": st.files.handbuch.is_some() && !st.db.readonly && server_tools_allowed(&st, &access, &[crate::auth::Right::Teile]).is_ok(),
+        // project folder as ZIP: configured (ProjektRoot), and allowed for this caller
+        "project_zip_configured": st.files.project_root.is_some(),
+        "project_zip_enabled": st.files.project_root.is_some() && !st.db.readonly && server_tools_allowed(&st, &access, &[crate::auth::Right::Projekte]).is_ok(),
+        "project_zip_reason": st.files.project_root.is_none().then(|| domain::projectzip::not_configured(&st.files)),
         // ElageR runs on this machine: desktop actions (open in KiCad) make sense
         "local": st.loopback_only,
         // the read key (photo URLs for the AI) only for token clients: a session
@@ -1999,6 +2007,76 @@ async fn project_move(State(st): State<Shared>, User(a): User, Path(id): Path<i6
     Ok(ok())
 }
 
+/// Removes the uploaded ZIP once it is unpacked (or the upload failed).
+struct ZipTemp(std::path::PathBuf);
+
+impl Drop for ZipTemp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A KiCad project folder as ZIP (multipart: `file`, optional `name`, `replace_link`):
+/// unpacked below the project root and set as the project's folder.
+async fn project_folder_zip(
+    State(st): State<Shared>,
+    access: Access,
+    User(a): User,
+    Path(id): Path<i64>,
+    mut form: axum::extract::Multipart,
+) -> R<J> {
+    use domain::projectzip as pz;
+    use tokio::io::AsyncWriteExt;
+    // writes onto the server: locally, with the token or with the right, never open in the network
+    server_tools_allowed(&st, &access, &[crate::auth::Right::Projekte])?;
+    // refuse before the upload is read where that is already clear
+    let (root, _) = pz::precheck(&st.db, &st.files, id, None).await?;
+    let _slot = pz::SLOTS.acquire().await.map_err(anyhow::Error::from)?;
+    let bad = |e: axum::extract::multipart::MultipartError| DomainError::Invalid(format!("Upload abgebrochen: {}", e.body_text()));
+    let tmp = ZipTemp(root.join(format!(".upload-{}.zip", uuid::Uuid::new_v4().simple())));
+    let (mut name, mut replace_link, mut got_file) = (None, false, false);
+    while let Some(mut field) = form.next_field().await.map_err(bad)? {
+        let key = field.name().unwrap_or("").to_string();
+        match key.as_str() {
+            "file" => {
+                let mut out = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&tmp.0).await?;
+                let mut n = 0u64;
+                while let Some(chunk) = field.chunk().await.map_err(bad)? {
+                    n += chunk.len() as u64;
+                    if n > pz::UPLOAD_MAX {
+                        return Err(DomainError::Invalid(format!("Die ZIP-Datei ist zu groß (höchstens {} MiB)", pz::UPLOAD_MAX >> 20)).into());
+                    }
+                    out.write_all(&chunk).await?;
+                }
+                out.flush().await?;
+                got_file = n > 0;
+            }
+            k @ ("name" | "replace_link") => {
+                let mut v = Vec::new();
+                while let Some(chunk) = field.chunk().await.map_err(bad)? {
+                    v.extend_from_slice(&chunk);
+                    if v.len() > 1024 {
+                        return Err(DomainError::Invalid(format!("Feld {k} ist zu lang")).into());
+                    }
+                }
+                let v = String::from_utf8_lossy(&v).trim().to_string();
+                if k == "name" {
+                    name = Some(v).filter(|v| !v.is_empty());
+                } else {
+                    replace_link = matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "ja");
+                }
+            }
+            _ => while field.chunk().await.map_err(bad)?.is_some() {},
+        }
+    }
+    if !got_file {
+        return Err(DomainError::Invalid("Keine ZIP-Datei im Feld „file“ erhalten".into()).into());
+    }
+    let zip = std::fs::File::open(&tmp.0)?;
+    let r = pz::store(&st.db, &st.files, &a, id, zip, &pz::Options { name, replace_link }).await?;
+    Ok(Json(serde_json::to_value(r)?))
+}
+
 /// A whole document root (e.g. the home folder) is never put under version control.
 pub fn refuse_doc_root(st: &AppState, dir: &std::path::Path) -> Result<(), ApiError> {
     if st.files.roots.iter().any(|r| std::fs::canonicalize(dir).is_ok_and(|d| &d == r)) {
@@ -2996,6 +3074,96 @@ mod login_tests {
         assert_eq!(r.status, 200, "{}", r.body);
         let c = r.cookie().unwrap();
         c.split(';').next().unwrap().to_string()
+    }
+
+    /// Multipart POST with a file field (raw bytes) and text fields.
+    async fn post_multipart(addr: std::net::SocketAddr, path: &str, headers: &[(&str, &str)], file: &[u8], fields: &[(&str, &str)]) -> Resp {
+        let b = "elagerTestGrenze42";
+        let mut body = Vec::new();
+        for (k, v) in fields {
+            body.extend_from_slice(format!("--{b}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
+        }
+        body.extend_from_slice(format!("--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"p.zip\"\r\nContent-Type: application/zip\r\n\r\n").as_bytes());
+        body.extend_from_slice(file);
+        body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+        let mut req = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: multipart/form-data; boundary={b}\r\n",
+            body.len()
+        );
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str("\r\n");
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        tcp.write_all(req.as_bytes()).await.unwrap();
+        tcp.write_all(&body).await.unwrap();
+        let mut buf = Vec::new();
+        tcp.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status = text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        let body = match body.find(['{', '[']) {
+            Some(i) if !body.starts_with(['{', '[']) => body[i..].lines().next().unwrap_or("").to_string(),
+            _ => body.to_string(),
+        };
+        Resp { status, head: head.to_string(), body }
+    }
+
+    /// Project folder as ZIP over REST: `lesen` gets 403, a write without Origin is
+    /// refused (CSRF), `projekte` unpacks and links; the folder name is taken then.
+    #[tokio::test]
+    async fn project_folder_zip_rights_and_round_trip() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let docs = dir.path().join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        let mut s = (*state(db.clone(), false, None)).clone();
+        s.files = crate::files::FileAccess::new(std::slice::from_ref(&docs), &[]).unwrap().with_project_root(&docs.join("projekte"));
+        let st = Arc::new(s);
+        let addr = serve(st.clone()).await;
+        add_user(&db, "Anna", "admin").await;
+        add_user(&db, "Lea", "lesen").await;
+        st.auth.changed();
+        let id = projects::create(&db, &Actor::new("t"), crate::data! {"bezeichnung" => "Netzteil 5V"}).await.unwrap();
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zw.start_file("Netzteil/Netzteil.kicad_pro", zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"{}").unwrap();
+        let z = zw.finish().unwrap().into_inner();
+        let origin = format!("http://{addr}");
+        let path = format!("/api/projects/{id}/folder-zip");
+
+        let lea = login(addr, "Lea").await;
+        let r = post_multipart(addr, &path, &[("Cookie", lea.as_str()), ("Origin", origin.as_str())], &z, &[]).await;
+        assert_eq!(r.status, 403, "{}", r.body);
+        let anna = login(addr, "Anna").await;
+        let r = post_multipart(addr, &path, &[("Cookie", anna.as_str())], &z, &[]).await;
+        assert_eq!(r.status, 403, "no Origin: {}", r.body);
+        assert!(!docs.join("projekte/Netzteil 5V").exists());
+        let h = [("Cookie", anna.as_str()), ("Origin", origin.as_str())];
+        let r = post_multipart(addr, &path, &h, &z, &[]).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = r.json();
+        assert_eq!(v["extracted"]["files"], 1);
+        assert!(docs.join("projekte/Netzteil 5V/Netzteil.kicad_pro").is_file());
+        assert_eq!(v["project"]["projekt"]["handbuch"], v["handbuch"]);
+        // the same name again: 409; a project with a folder needs replace_link
+        let other = projects::create(&db, &Actor::new("t"), crate::data! {"bezeichnung" => "Netzteil 5V"}).await.unwrap();
+        let r = post_multipart(addr, &format!("/api/projects/{other}/folder-zip"), &h, &z, &[]).await;
+        assert_eq!(r.status, 409, "{}", r.body);
+        let r = post_multipart(addr, &path, &h, &z, &[("name", "Netzteil 5V Rev B")]).await;
+        assert_eq!(r.status, 409, "{}", r.body);
+        let r = post_multipart(addr, &path, &h, &z, &[("name", "Netzteil 5V Rev B"), ("replace_link", "true")]).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(docs.join("projekte/Netzteil 5V Rev B/Netzteil.kicad_pro").is_file());
+        // the GUI learns whether to offer it
+        let r = http(addr, "GET", "/api/info", &[("Cookie", anna.as_str())], "").await;
+        assert_eq!((r.json()["project_zip_enabled"].as_bool(), r.json()["project_zip_configured"].as_bool()), (Some(true), Some(true)));
+        let r = http(addr, "GET", "/api/info", &[("Cookie", lea.as_str())], "").await;
+        assert_eq!(r.json()["project_zip_enabled"].as_bool(), Some(false));
+        // no temp files left in the project root
+        let left: Vec<String> = std::fs::read_dir(docs.join("projekte")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.iter().all(|n| !n.starts_with('.')), "{left:?}");
     }
 
     #[test]

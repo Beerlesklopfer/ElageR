@@ -19,7 +19,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
-axum = { version = "0.8", features = ["macros", "ws"] }
+axum = { version = "0.8", features = ["macros", "ws", "multipart"] }
 tower-http = { version = "0.6", features = ["trace"] }
 rust-embed = { version = "8", features = ["include-exclude"] }
 mime_guess = "2"

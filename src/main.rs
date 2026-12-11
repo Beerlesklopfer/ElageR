@@ -56,6 +56,10 @@ struct Cli {
     /// Manuals folder on this machine that EleLa's `($H)` stands for; served like a --doc-root.
     #[arg(long = "manual-dir", global = true, value_name = "DIR")]
     manual_dir: Option<PathBuf>,
+    /// Folder uploaded project ZIPs are unpacked into (inside a --doc-root);
+    /// without it the upload is switched off.
+    #[arg(long = "project-root", global = true, value_name = "DIR")]
+    project_root: Option<PathBuf>,
     /// MCP server on stdin/stdout only (same as the `mcp` command): never starts
     /// the HTTP server and never detaches. For Claude Code, Claude Desktop & co.
     #[arg(short = 'm', long = "mcp", global = true)]
@@ -263,6 +267,9 @@ fn apply_elager_ini(cli: &mut Cli, ini: &settings::ElagerIni) -> Result<()> {
     }
     if cli.manual_dir.is_none() {
         cli.manual_dir = ini.get("Dateien", "Handbuch").filter(|v| !v.trim().is_empty()).map(rel);
+    }
+    if cli.project_root.is_none() {
+        cli.project_root = ini.get("Dateien", "ProjektRoot").filter(|v| !v.trim().is_empty()).map(rel);
     }
     cli.readonly |= ini.flag("Server", "Readonly");
     if cli.cmd.is_none() {
@@ -486,6 +493,9 @@ async fn run(mut cli: Cli) -> Result<()> {
     }
     if files.enabled() {
         files = files.with_snapshots(&kicadapp::cache_dir().join("revisions"));
+    }
+    if let Some(d) = &cli.project_root {
+        files = files.with_project_root(d);
     }
     let settings_locked = cli_readonly.then(|| "Schreibgeschützter Betrieb (--readonly): Einstellungen nicht änderbar".to_string());
     match cli.cmd.expect("set by apply_elager_ini") {
@@ -847,6 +857,9 @@ fn serve_passthrough(cli: &Cli) -> (Vec<std::ffi::OsString>, Vec<(&'static str, 
     }
     if let Some(d) = &cli.manual_dir {
         opt("--manual-dir", abs(d));
+    }
+    if let Some(d) = &cli.project_root {
+        opt("--project-root", abs(d));
     }
     if let Some(b) = cli.bind {
         opt("--bind", b.to_string().into());

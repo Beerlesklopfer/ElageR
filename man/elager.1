@@ -316,6 +316,16 @@ so clients need no access to the share; the folder counts as a
 ElageR.ini:
 .BR "[Dateien] Handbuch" .
 .TP
+.BI \-\-project\-root " dir"
+Project folder storage: "upload project folder (ZIP)" unpacks a KiCad project
+folder into a new folder here and sets it as the project's folder.
+Must lie inside a
+.B \-\-doc\-root
+and must not be hidden; otherwise the upload stays switched off (warning in
+the log).
+ElageR.ini:
+.BR "[Dateien] ProjektRoot" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP on stdin/stdout, the same as the
 .B mcp

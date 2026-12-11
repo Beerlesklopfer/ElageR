@@ -30,6 +30,11 @@ pub struct FileAccess {
     pub snapshots: Option<PathBuf>,
     /// Canonical manuals folder that `($H)` stands for; also a document root.
     pub handbuch: Option<PathBuf>,
+    /// Canonical folder uploaded project ZIPs are unpacked into (`--project-root`,
+    /// `[Dateien] ProjektRoot`); inside a document root, never hidden.
+    pub project_root: Option<PathBuf>,
+    /// Why a configured project root is not usable (shown instead of the upload).
+    pub project_root_error: Option<String>,
 }
 
 /// Directory placeholders EleLa uses at the start of a path.
@@ -140,6 +145,62 @@ impl FileAccess {
         }
         self.handbuch = Some(c);
         Ok(self)
+    }
+
+    /// Sets the folder project ZIPs are unpacked into. It must lie inside a document
+    /// root (so the projects are served and listed) and have no hidden component
+    /// below it; a missing folder is created then. Never fails: an unusable folder
+    /// leaves the upload switched off, with the reason in `project_root_error`.
+    pub fn with_project_root(mut self, dir: &Path) -> FileAccess {
+        match self.check_project_root(dir) {
+            Ok(c) => {
+                self.project_root = Some(c);
+                self.project_root_error = None;
+            }
+            Err(e) => {
+                tracing::warn!("Projektordner-Ablage ausgeschaltet: {e}");
+                self.project_root = None;
+                self.project_root_error = Some(e);
+            }
+        }
+        self
+    }
+
+    fn check_project_root(&self, dir: &Path) -> Result<PathBuf, String> {
+        let shown = dir.display();
+        let hidden = |p: &Path| p.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+        let below_root = |c: &Path| self.roots.iter().find_map(|r| c.strip_prefix(r).ok().map(Path::to_path_buf));
+        if !dir.exists() {
+            // created only where the plain path already names a place inside a root
+            let abs = std::path::absolute(dir).map_err(|e| format!("ProjektRoot {shown}: {e}"))?;
+            if abs.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                return Err(format!("ProjektRoot {shown} enthält „..“"));
+            }
+            let mut existing = abs.as_path();
+            while !existing.exists() {
+                existing = existing.parent().ok_or_else(|| format!("ProjektRoot {shown}: kein vorhandener Oberordner"))?;
+            }
+            let base = std::fs::canonicalize(existing).map_err(|e| format!("ProjektRoot {shown}: {e}"))?;
+            let rest = abs.strip_prefix(existing).unwrap_or(Path::new(""));
+            let full = base.join(rest);
+            match below_root(&full) {
+                Some(r) if !hidden(&r) => {}
+                _ => return Err(format!("ProjektRoot {shown} liegt nicht in einem DocRoot-Ordner (oder ist versteckt)")),
+            }
+            std::fs::create_dir_all(&full).map_err(|e| format!("ProjektRoot {shown} lässt sich nicht anlegen: {e}"))?;
+        }
+        let c = std::fs::canonicalize(dir).map_err(|e| format!("ProjektRoot {shown}: {e}"))?;
+        if !c.is_dir() {
+            return Err(format!("ProjektRoot {shown} ist kein Ordner"));
+        }
+        if Some(&c) == self.snapshots.as_ref() || self.snapshots.as_ref().is_some_and(|s| c.starts_with(s)) {
+            return Err(format!("ProjektRoot {shown} liegt im Zwischenspeicher der Revisionen"));
+        }
+        match below_root(&c) {
+            Some(r) if !hidden(&r) && !hidden_on_windows(&c) => Ok(c),
+            Some(_) => Err(format!("ProjektRoot {shown} ist ein versteckter Ordner")),
+            None => Err(format!("ProjektRoot {shown} liegt nicht in einem DocRoot-Ordner – ihn unter [Dateien] DocRoot (--doc-root) freigeben")),
+        }
     }
 
     /// Enables the revision copies below `dir` (created if missing).
