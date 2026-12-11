@@ -966,7 +966,7 @@ export default {
   'labels.kind_geraet': "Device plate",
   'labels.kind_kanban': "Kanban card",
   'labels.use': "Use",
-  'labels.use_hint': "Kinds of label that go to this printer unless chosen otherwise. Each kind on one printer at most.",
+  'labels.use_hint': "Label kinds that go to this printer when none is chosen. If a kind is set at several printers, ElageR takes the one with the label's medium; otherwise you choose in the print dialog.",
   'labels.feed': "Feed correction (%)",
   'labels.feed_hint': "P-touch (PT) only, no effect on QL. How much tape the printer really feeds, in percent of the nominal length (empty = 100). To measure: print a strip of several labels, measure it cut to cut without the lead before the first one; new value = measured ÷ ordered × current value (empty = 100). ElageR stretches the labels to match.",
   'labels.active': "Active",

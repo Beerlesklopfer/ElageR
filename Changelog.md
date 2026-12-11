@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Eine Etikettenart auf mehreren Druckern (PR `feat/drucker-mehrfach-verwendung`)
+
+- **Verwendung nicht mehr exklusiv:** Eine Etikettenart (Kanban-Karte, Fachetiketten, Kistenetikett …) darf bei mehreren Druckern eingetragen sein, z. B. Kanban auf dem QL-720NW und auf dem PT-P750W. Bisher lehnte das Speichern das ab („dort zuerst abwählen“).
+- **Welcher Drucker ohne eigene Wahl druckt:** der beim Etikett gemerkte, sonst der einzige für die Art eingetragene. Stehen mehrere da, der mit dem Medium des Etiketts (gemerkt oder angegeben) eingerichtet. Passt keiner eindeutig, gibt es eine Fehlermeldung mit den Druckern zur Auswahl, nie einen geratenen Drucker. Gilt für Druckdialog, REST und MCP (`print_kanban`, `print_box_label` …).
+- **Druckdialog:** schlägt bei mehreren Druckern den mit dem gewählten Medium vor. Den gewählten Drucker merkt sich das Etikett, sobald die Art bei mehreren Druckern steht.
+- Hinweistext der Verwendung in allen fünf Sprachen, Beschreibung der MCP-Werkzeuge angepasst.
+- Test: mehrere Drucker für eine Art, Auswahl über das Medium, Fehlermeldung mit Namen, gemerkter Drucker hat Vorrang.
+
 ### 2026-12-11 – Server-Konfiguration nach /etc/elager (PR `fix/server-config-etc`)
 
 - **Konfiguration des System-Diensts in `/etc/elager`** statt in `/var/lib/elager`, Dateinamen klein: `elager.ini` (Start mit `--config /etc/elager/elager.ini`) und `elela.ini` (Datenbankverbindung, `Ini=elela.ini`). Beide gehören `root:elager`, Modus 0640: Der Dienst liest sie, ändern kann er sie nicht. Die Einstellungsseite zeigt sie deshalb gesperrt und nennt den Grund. Geändert wird per `sudoedit`, die sudoers-Vorlage erlaubt genau diese beiden Dateien. `/etc/elager` gehört Root, weil dort auch der Signaturschlüssel von `elager-install-deb` liegt: Ein Ordner, in den der Dienst schreiben darf, hätte ihm erlaubt, den Schlüssel auszutauschen.

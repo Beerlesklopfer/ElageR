@@ -966,7 +966,7 @@ export default {
   'labels.kind_geraet': "Plaque d'appareil",
   'labels.kind_kanban': "Carte Kanban",
   'labels.use': "Usage",
-  'labels.use_hint': "Types d'étiquettes envoyés à cette imprimante sauf autre choix. Chaque type sur une seule imprimante.",
+  'labels.use_hint': "Types d’étiquettes envoyés à cette imprimante sans choix explicite. Si un type figure sur plusieurs imprimantes, ElageR prend celle qui a le support de l’étiquette ; sinon on choisit dans la boîte d’impression.",
   'labels.feed': "Correction d'avance (%)",
   'labels.feed_hint': "P-touch (PT) uniquement, sans effet sur QL. Bande réellement avancée par l'imprimante, en pourcentage de la longueur nominale (vide = 100). Mesure : imprimer une bande de plusieurs étiquettes, la mesurer de coupe à coupe sans l'amorce avant la première ; nouvelle valeur = mesurée ÷ demandée × valeur actuelle (vide = 100). ElageR allonge les étiquettes en conséquence.",
   'labels.active': "Active",

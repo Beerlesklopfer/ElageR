@@ -101,7 +101,7 @@ pub(crate) async fn setup(db: &Db, tabelle: &str, ref_id: i64, printer: Option<i
     let printers: Vec<Row> = all.iter().filter(|p| p.int("aktiv") != Some(0)).cloned().collect();
     let drucker_id = match printer {
         Some(p) => p,
-        None => super::printers::target(&all, art, saved_printer)?,
+        None => super::printers::target(&all, art, saved_printer, medium.or(saved))?,
     };
     let own = printers.iter().find(|p| p.int("id") == Some(drucker_id)).and_then(|p| p.int("medium_id"));
     let blatt = printers.iter().find(|p| p.int("id") == Some(drucker_id)).is_some_and(super::sheet::is_sheet_printer);
