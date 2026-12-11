@@ -36,6 +36,7 @@ export default {
   'common.zoom': "Plein écran",
   'common.resize_hint': "Glisser pour redimensionner ; avec Ctrl symétrique par rapport au centre ; double clic : taille par défaut",
   'common.saved': 'Enregistré',
+  'common.edit_rows_gone': "Saisie non enregistrée de {n} ligne(s) abandonnée : la ligne n’existe plus (déplacée, retirée ou supprimée).",
   'common.deleted': 'Supprimé',
   'common.loading': 'Chargement …',
   'common.name': 'Nom',

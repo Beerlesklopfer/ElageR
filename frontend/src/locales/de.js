@@ -36,6 +36,7 @@ export default {
   'common.zoom': "Vollbild",
   'common.resize_hint': "Ziehen ändert die Größe, mit Strg symmetrisch zur Mitte; Doppelklick: Standardgröße",
   'common.saved': 'Gespeichert',
+  'common.edit_rows_gone': "Ungespeicherte Eingaben in {n} Zeile(n) verworfen: die Zeile gibt es nicht mehr (umgelagert, entfernt oder gelöscht).",
   'common.deleted': 'Gelöscht',
   'common.loading': 'Lädt …',
   'common.name': 'Name',

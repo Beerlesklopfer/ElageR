@@ -7,7 +7,7 @@
   import { t } from '../lib/i18n.svelte.js';
   import { qty, pic } from '../lib/format.js';
   import { untrack } from 'svelte';
-  import { route, go, setLeaveGuard } from '../lib/router.svelte.js';
+  import { route, go, setLeaveGuard, leaveAnyway } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
   import { lookups, loadLookups } from '../lib/lookups.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
@@ -68,10 +68,13 @@
   }
   // the box the loaded contents belong to (a reload of the same box keeps unsaved labels)
   let contentsFor = $state(null);
+  // only the newest request counts: an older answer arriving late would undo a newer one
+  let contentsReq = 0;
   async function loadContents() {
     const want = sel;
+    const n = ++contentsReq;
     if (want === null) { contents = []; contentsFor = null; return; }
-    try { const r = await api.get(`/boxes/${want}/contents`); if (want !== sel) return; contentsFor = want; contents = r; } catch (e) { fail(e); }
+    try { const r = await api.get(`/boxes/${want}/contents`); if (n !== contentsReq || want !== sel) return; contentsFor = want; contents = r; } catch (e) { if (n === contentsReq) fail(e); }
   }
   $effect(() => { loadBoxes(); if (!lookups.boxes.length) loadLookups().catch(() => {}); });
   $effect(() => { sel; untrack(() => { loadContents(); loadKiste(); }); });
@@ -102,15 +105,21 @@
   }
   // compartment labels; reloaded after a booking, PutAway or the "Edit" dialog, unsaved ones stay
   const labels = rowEdits(['bezeichnung']);
-  $effect.pre(() => { const rows = contents, who = contentsFor; untrack(() => labels.sync(rows, who)); });
+  $effect.pre(() => {
+    const rows = contents, who = contentsFor;
+    untrack(() => { const lost = labels.sync(rows, who); if (lost) toast(t('common.edit_rows_gone', { n: lost }), 'error', 7000); });
+  });
   const boxDirty = $derived(sel > 0 && formFor === sel && BOX_KEYS.some((k) => norm(form[k]) !== norm(base[k])));
   const labelsDirty = $derived(labels.dirty);
   const dirty = $derived(boxDirty || labelsDirty);
+  // a changed name must not be empty; an old box without a name still saves its other fields
+  const nameChanged = $derived(boxDirty && norm(form.bezeichnung) !== norm(base.bezeichnung));
+  const nameBlank = $derived(nameChanged && !String(form.bezeichnung ?? '').trim());
   let savingEdit = $state(false);
   async function saveEdit(e) {
     e?.preventDefault();
     if (!dirty || savingEdit) return;
-    if (boxDirty && !String(form.bezeichnung ?? '').trim()) return fail(t('storage.name_required'));
+    if (nameBlank) return fail(t('storage.name_required'));
     const boxId = sel;
     const changes = {};
     for (const k of BOX_KEYS) if (norm(form[k]) !== norm(base[k])) changes[k] = norm(form[k]);
@@ -121,7 +130,7 @@
       if (boxChanged) {
         await api.put(`/t/kiste/${boxId}`, changes);
         // what was sent counts as saved, even if a label below fails
-        if (sel === boxId) base = { ...base, ...Object.fromEntries(Object.keys(changes).map((k) => [k, form[k]])) };
+        if (sel === boxId) base = { ...base, ...changes };
       }
       for (const [id, c] of changedLabels) {
         await api.put(`/stock/${id}`, c);
@@ -135,17 +144,19 @@
     }
   }
   function discard() { form = { ...base }; labels.discard(); }
-  // Leaving the box (another box, another page, back button) with unsaved changes
-  // asks in the app's own dialog. The router asks every guard on a change of the
-  // address; a call without one (closing a part popup over this view) may go on.
+  // Leaving the box (another box, another page, back button) or starting a new box with
+  // unsaved changes asks in the app's own dialog; "Discard" then does what was held back.
+  // The router asks every guard on a change of the address; a call without one may go on.
   let leaveOpen = $state(false);
-  let pendingHash = null;
+  let pendingLeave = null; // what to do once the changes are discarded
+  function askLeave(then) { pendingLeave = then; leaveOpen = true; }
   function guardLeave() {
     if (!dirty) return true;
     const [view, id] = location.hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean);
     if (view === 'storage' && id !== undefined && Number(id) === sel) return true;
-    pendingHash = location.hash;
-    leaveOpen = true;
+    // guards above this one (a part window) have agreed already: go on without asking them again
+    const to = location.hash;
+    askLeave(() => leaveAnyway(to));
     return false;
   }
   $effect(() => {
@@ -156,17 +167,17 @@
     return () => { window.removeEventListener('beforeunload', h); unguard(); };
   });
   function confirmLeave() {
-    const to = pendingHash;
-    pendingHash = null;
+    const then = pendingLeave;
+    pendingLeave = null;
     leaveOpen = false;
-    discard(); // the guard now lets the change through
-    if (to !== null) location.hash = to;
+    discard();
+    then?.();
   }
-  function cancelLeave() { pendingHash = null; leaveOpen = false; }
+  function cancelLeave() { pendingLeave = null; leaveOpen = false; }
   // a box in the list: ask before the address changes at all
   function pickBox(id) {
     if (id === sel) return;
-    if (dirty) { pendingHash = `#/storage/${id}`; leaveOpen = true; return; }
+    if (dirty) { askLeave(() => leaveAnyway(`#/storage/${id}`)); return; }
     go('storage', id);
   }
   const refresh = () => { loadBoxes(); loadContents(); };
@@ -278,7 +289,11 @@
     const p = parseSize(k.groesse);
     return { ...k, g_w: p.w, g_h: p.h, g_cols: p.cols, g_rows: p.rows, g_text: p.text };
   };
-  function newBox() { editId = null; boxValues = {}; boxError = null; boxOpen = true; }
+  // a new box is shown right after saving: unsaved changes of this one are asked about first
+  function newBox() {
+    if (dirty) { askLeave(newBox); return; }
+    editId = null; boxValues = {}; boxError = null; boxOpen = true;
+  }
   async function editBox() {
     try {
       const r = await api.get(`/t/kiste/${sel}`);
@@ -335,7 +350,8 @@
   }
   async function deleteBox() {
     if (!confirm(t('common.confirm_delete', { name: box?.bezeichnung }))) return;
-    try { await api.del(`/t/kiste/${sel}`); toast(t('common.deleted')); go('storage'); loadBoxes(); } catch (e) { fail(e); }
+    // the box is gone: its unsaved header input goes with it, no question about leaving
+    try { await api.del(`/t/kiste/${sel}`); toast(t('common.deleted')); discard(); go('storage'); loadBoxes(); } catch (e) { fail(e); }
   }
   // A drawer opened as a window: box / drawer, and a part from it opens on top as box / drawer / part.
   const drawer = $derived(sorter && drawerNr ? (sorter.cells.find((c) => c.nr === drawerNr) ?? null) : null);
@@ -489,9 +505,10 @@
         {#if box?.foto_id}<Photo id={box.foto_id} size={96} preview={900} alt={box.bezeichnung} />{/if}
         <form id={formId} class="grow edit" onsubmit={saveEdit}>
           {#if sel > 0 && formFor === sel}
+            <h1 class="sr-only">{box?.bezeichnung ?? form.bezeichnung ?? ''}</h1>
             <input id={`${uid}-lagerort`} class="loc" type="text" bind:value={form.lagerort} aria-label={t('storage.location')} placeholder={t('storage.location')} title={t('storage.inline_hint')} />
             <div class="namerow">
-              <input id={`${uid}-name`} class="name" type="text" bind:value={form.bezeichnung} required aria-label={t('common.name')} placeholder={t('common.name')} title={t('storage.inline_hint')} />
+              <input id={`${uid}-name`} class="name" type="text" bind:value={form.bezeichnung} required={nameChanged} aria-label={t('common.name')} placeholder={t('common.name')} title={t('storage.inline_hint')} />
               <input id={`${uid}-nummer`} class="nummer mono" type="number" step="1" bind:value={form.nummer} aria-label={t('storage.number')} placeholder={t('storage.number')} />
             </div>
             <input id={`${uid}-info`} class="info" type="text" bind:value={form.info} aria-label={t('common.info')} placeholder={t('common.info')} />
@@ -507,7 +524,7 @@
           {/if}
         </form>
         {#if dirty}
-          <button class="btn primary" type="submit" form={formId} disabled={savingEdit || (boxDirty && !String(form.bezeichnung ?? '').trim())}>{t('common.save')}</button>
+          <button class="btn primary" type="submit" form={formId} disabled={savingEdit || nameBlank}>{t('common.save')}</button>
           <button class="btn" type="button" onclick={discard}>{t('common.discard')}</button>
         {/if}
         {#if sel > 0}
@@ -620,7 +637,7 @@
   {#if drawer}
     <div class="drawerbar">
       {#if dirty}
-        <button class="btn small primary" type="submit" form={formId} disabled={savingEdit || (boxDirty && !String(form.bezeichnung ?? '').trim())}>{t('common.save')}</button>
+        <button class="btn small primary" type="submit" form={formId} disabled={savingEdit || nameBlank}>{t('common.save')}</button>
         <button class="btn small" type="button" onclick={discard}>{t('common.discard')}</button>
         <span class="grow"></span>
       {/if}
@@ -702,6 +719,7 @@
   .edit .nummer::-webkit-inner-spin-button, .edit .nummer::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
   .lbl { display: block; width: 100%; max-width: 28ch; margin-top: 2px; color: var(--ink-3); font-size: 0.86rem; }
   .drawerbar .grow { flex: 1; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
   /* The compartment tray: a sorting box seen from above. */
   .tray {

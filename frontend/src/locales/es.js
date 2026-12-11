@@ -36,6 +36,7 @@ export default {
   'common.zoom': "Pantalla completa",
   'common.resize_hint': "Arrastrar para cambiar el tamaño; con Ctrl simétrico respecto al centro; doble clic: tamaño predeterminado",
   'common.saved': 'Guardado',
+  'common.edit_rows_gone': "Se descartó la entrada no guardada de {n} fila(s): la fila ya no existe (trasladada, quitada o eliminada).",
   'common.deleted': 'Eliminado',
   'common.loading': 'Cargando …',
   'common.name': 'Nombre',

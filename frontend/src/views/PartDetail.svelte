@@ -7,7 +7,7 @@
   import { qty, money, dateTime } from '../lib/format.js';
   import { go, setLeaveGuard } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
-  import { lookups, opts } from '../lib/lookups.svelte.js';
+  import { lookups, opts, loadLookups } from '../lib/lookups.svelte.js';
   import { createAddress } from '../lib/addressDialog.svelte.js';
   import { app } from '../lib/app.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
@@ -97,15 +97,21 @@
   $effect.pre(() => {
     if (!d) return;
     const vs = d.varianten, ss = d.lieferanten;
-    untrack(() => { varEdits.sync(vs, dFor); supEdits.sync(ss, dFor); });
+    untrack(() => {
+      const lost = varEdits.sync(vs, dFor) + supEdits.sync(ss, dFor);
+      if (lost) toast(t('common.edit_rows_gone', { n: lost }), 'error', 7000);
+    });
   });
   const dirty = $derived(partDirty || varEdits.dirty || supEdits.dirty);
+  // the selects of the variant rows need the packages and addresses
+  $effect(() => { if (d?.varianten.length && !lookups.packages.length) untrack(() => loadLookups().catch(() => {})); });
   // several part windows may be open (page and popup): ids per instance
   const uid = $props.id();
   // leaving the popup (✕, Esc, back, menu) with unsaved changes asks first
   $effect(() => {
     if (!dirty) return;
-    return setLeaveGuard(() => confirm(t('ini.leave')));
+    // scope popup: closing this window asks only this guard, not the page's below it
+    return setLeaveGuard(() => confirm(t('ini.leave')), 'popup');
   });
   // datasheet upload into the manuals folder ($H); the server links it to the part
   let uploading = $state(false);
@@ -405,24 +411,26 @@
                     {#if vf}
                     <div class="rowedit">
                       <div class="row vname">
-                        <input id={`${uid}-v${v.id}-name`} class="ie strong" type="text" form={`${uid}-form`} bind:value={vf.bezeichnung} aria-label={t('variant.name')} placeholder={t('variant.name')} />
-                        <select id={`${uid}-v${v.id}-pkg`} class="ie pkg" form={`${uid}-form`} bind:value={vf.gehause_id} aria-label={t('variant.package')} title={t('variant.package')}>
+                        <input id={`${uid}-v${v.id}-name`} class="ie strong" type="text" form={`${uid}-form`} bind:value={vf.bezeichnung} aria-label={`${t('variant.name')} – ${vlabel(v)}`} placeholder={t('variant.name')} />
+                        <select id={`${uid}-v${v.id}-pkg`} class="ie pkg" form={`${uid}-form`} bind:value={vf.gehause_id} aria-label={`${t('variant.package')} – ${vlabel(v)}`} title={t('variant.package')}>
                           <option value={null}>{t('variant.package')}: —</option>
+                          {#if vf.gehause_id != null && !packageOpts.some((o) => o.value === vf.gehause_id)}<option value={vf.gehause_id}>{v.gehause ?? `#${vf.gehause_id}`}</option>{/if}
                           {#each packageOpts as o}<option value={o.value}>{o.label}</option>{/each}
                         </select>
                       </div>
-                      <input id={`${uid}-v${v.id}-info`} class="ie small muted" type="text" form={`${uid}-form`} bind:value={vf.info} aria-label={t('common.info')} placeholder={t('common.info')} />
-                      <input id={`${uid}-v${v.id}-art`} class="ie mono muted" type="text" form={`${uid}-form`} bind:value={vf.artikelnr} aria-label={t('variant.article_no')} placeholder={t('variant.article_no')} />
-                      <input id={`${uid}-v${v.id}-note`} class="ie small muted" type="text" form={`${uid}-form`} bind:value={vf.bemerkung} aria-label={t('common.note')} placeholder={t('common.note')} />
+                      <input id={`${uid}-v${v.id}-info`} class="ie small muted" type="text" form={`${uid}-form`} bind:value={vf.info} aria-label={`${t('common.info')} – ${vlabel(v)}`} placeholder={t('common.info')} />
+                      <input id={`${uid}-v${v.id}-art`} class="ie mono muted" type="text" form={`${uid}-form`} bind:value={vf.artikelnr} aria-label={`${t('variant.article_no')} – ${vlabel(v)}`} placeholder={t('variant.article_no')} />
+                      <input id={`${uid}-v${v.id}-note`} class="ie small muted" type="text" form={`${uid}-form`} bind:value={vf.bemerkung} aria-label={`${t('common.note')} – ${vlabel(v)}`} placeholder={t('common.note')} />
                     </div>
                     {/if}
                   </td>
-                  <td>{#if vf}<select id={`${uid}-v${v.id}-maker`} class="ie" form={`${uid}-form`} bind:value={vf.adr_id} aria-label={t('variant.manufacturer')}>
+                  <td>{#if vf}<select id={`${uid}-v${v.id}-maker`} class="ie" form={`${uid}-form`} bind:value={vf.adr_id} aria-label={`${t('variant.manufacturer')} – ${vlabel(v)}`}>
                     <option value={null}>—</option>
                     {#if vf.adr_id != null && !manufacturers.some((o) => o.value === vf.adr_id)}<option value={vf.adr_id}>{v.hersteller ?? `#${vf.adr_id}`}</option>{/if}
                     {#each manufacturers as o}<option value={o.value}>{o.label}</option>{/each}
                   </select>{/if}</td>
-                  <td>{#if vf}<select id={`${uid}-v${v.id}-status`} class="chip statussel {statusClass(vf.status)}" form={`${uid}-form`} bind:value={vf.status} aria-label={t('common.status')}>
+                  <td>{#if vf}<select id={`${uid}-v${v.id}-status`} class="chip statussel {statusClass(vf.status)}" form={`${uid}-form`} bind:value={vf.status} aria-label={`${t('common.status')} – ${vlabel(v)}`}>
+                    {#if !statusOpts.some((o) => o.value === vf.status)}<option value={vf.status}>{vf.status ?? '—'}</option>{/if}
                     {#each statusOpts as o}<option value={o.value}>{o.label}</option>{/each}
                   </select>{/if}</td>
                   <td class="num mono">{qty(v.menge)}{#if v.menge_min > 0}<div class="muted small">min {qty(v.menge_min)}</div>{/if}</td>
@@ -501,14 +509,14 @@
                   <td><strong>{s.lieferant ?? '—'}</strong></td>
                   <td>
                     {#if sf}<span class="row bnr">
-                      <input id={`${uid}-s${s.id}-nr`} class="ie mono" type="text" form={`${uid}-form`} bind:value={sf.bestellnr} aria-label={t('supplier.order_no')} placeholder={t('supplier.order_no')} />
+                      <input id={`${uid}-s${s.id}-nr`} class="ie mono" type="text" form={`${uid}-form`} bind:value={sf.bestellnr} aria-label={`${t('supplier.order_no')} – ${s.lieferant ?? '#' + s.id}`} placeholder={t('supplier.order_no')} />
                       {#if (productUrl(s) || shopUrl(s.lieferant_internet, s.bestellnr)) && s.bestellnr}<a href={productUrl(s) ?? shopUrl(s.lieferant_internet, s.bestellnr)} target="_blank" rel="noopener noreferrer" title={t('supplier.open_shop')} aria-label={t('supplier.open_shop')}>↗</a>{/if}
                     </span>{/if}
                     {#if noteText(s)}<div class="muted small note">{noteText(s)}</div>{/if}
                   </td>
                   <td class="muted">{s.variante || variantName(s.bauteilvariante_id)}</td>
-                  <td class="num mono">{#if sf}<input id={`${uid}-s${s.id}-price`} class="ie num mono cellnum" type="number" step="any" min="0" form={`${uid}-form`} bind:value={sf.epreis} aria-label={t('supplier.price')} title={money(s.epreis)} />{/if}</td>
-                  <td class="num mono">{#if sf}<input id={`${uid}-s${s.id}-pack`} class="ie num mono cellnum" type="number" step="any" min="0" form={`${uid}-form`} bind:value={sf.vpemenge} aria-label={t('supplier.pack')} />{/if}</td>
+                  <td class="num mono">{#if sf}<input id={`${uid}-s${s.id}-price`} class="ie num mono cellnum" type="number" step="any" min={supEdits.isChanged(s.id, 'epreis') ? 0 : null} form={`${uid}-form`} bind:value={sf.epreis} aria-label={`${t('supplier.price')} – ${s.lieferant ?? '#' + s.id}`} title={money(s.epreis)} />{/if}</td>
+                  <td class="num mono">{#if sf}<input id={`${uid}-s${s.id}-pack`} class="ie num mono cellnum" type="number" step="any" min={supEdits.isChanged(s.id, 'vpemenge') ? 0 : null} form={`${uid}-form`} bind:value={sf.vpemenge} aria-label={`${t('supplier.pack')} – ${s.lieferant ?? '#' + s.id}`} />{/if}</td>
                   <td class="num mono">{qty(s.epmenge)}</td>
                   <td class="num rowbtns">
                     <button class="btn small quiet" onclick={() => editSupplier(s)}>{t('common.edit')}</button>

@@ -36,6 +36,7 @@ export default {
   'common.zoom': "Zoom",
   'common.resize_hint': "Drag to resize; with Ctrl symmetric about the centre; double click: default size",
   'common.saved': 'Saved',
+  'common.edit_rows_gone': "Unsaved input in {n} row(s) discarded: the row no longer exists (moved, removed or deleted).",
   'common.deleted': 'Deleted',
   'common.loading': 'Loading …',
   'common.name': 'Name',
