@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -43,8 +43,10 @@ const MAX_ROUNDS: usize = 8;
 const MAX_TOOL_CHARS: usize = 6000;
 /// Earlier messages kept.
 const MAX_HISTORY: usize = 30;
-/// The whole turn (all rounds and searches) ends after this.
+/// One request to the model may take this long.
 const DEADLINE: Duration = Duration::from_secs(300);
+/// The whole question (all models tried, OCR, tool rounds, searches) ends after this.
+const TURN_DEADLINE: Duration = Duration::from_secs(600);
 /// Longest text of one message taken from the browser.
 const MAX_TEXT: usize = 4000;
 
@@ -205,10 +207,12 @@ fn role_model(models: &[ModelCfg], role: Role) -> String {
         .unwrap_or_default()
 }
 
-/// What this session knows about models reading images: (address, model) → yes/no,
-/// from the servers' model lists, an image test or a refusal.
-static KNOWN: LazyLock<Mutex<HashMap<(String, String), bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Addresses whose model list was already asked for capabilities in this session.
+/// What this session knows about models reading images: (address, model) → yes/no
+/// and since when, from the servers' model lists, an image test or a refusal.
+static KNOWN: LazyLock<Mutex<HashMap<(String, String), (bool, Instant)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// "Cannot read images" is forgotten after this (the model may have been swapped on the server).
+const FORGET_NO_IMAGES: Duration = Duration::from_secs(30 * 60);
+/// Addresses whose model list was already asked (and answered) for capabilities in this session.
 static PROBED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 fn known_key(url: &str, model: &str) -> (String, String) {
@@ -217,12 +221,18 @@ fn known_key(url: &str, model: &str) -> (String, String) {
 
 /// Known image capability of `model` on the server at `url` (session knowledge).
 pub fn known_vision(url: &str, model: &str) -> Option<bool> {
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&known_key(url, model)).copied()
+    known_vision_at(url, model, Instant::now())
+}
+
+/// Like `known_vision`, as seen at `now`: a "no" older than `FORGET_NO_IMAGES` counts as unknown.
+fn known_vision_at(url: &str, model: &str, now: Instant) -> Option<bool> {
+    let (can, at) = *KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&known_key(url, model))?;
+    (can || now.saturating_duration_since(at) < FORGET_NO_IMAGES).then_some(can)
 }
 
 fn remember_vision(url: &str, model: &str, can: bool) {
     if !model.trim().is_empty() {
-        KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(known_key(url, model), can);
+        KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(known_key(url, model), (can, Instant::now()));
     }
 }
 
@@ -253,10 +263,14 @@ impl Endpoint {
         if wanted.iter().all(|m| known_vision(&self.url, m).is_some()) {
             return;
         }
-        if !PROBED.lock().unwrap_or_else(|e| e.into_inner()).insert(self.url.to_lowercase()) {
+        if PROBED.lock().unwrap_or_else(|e| e.into_inner()).contains(&self.url.to_lowercase()) {
             return;
         }
-        probe_vision(&self.url, self.key.as_deref(), self.ca.as_deref(), &wanted).await;
+        // only a server that answered counts as asked (one that was down is asked again)
+        let (_, answered) = probe(&self.url, self.key.as_deref(), self.ca.as_deref(), &wanted).await;
+        if answered {
+            PROBED.lock().unwrap_or_else(|e| e.into_inner()).insert(self.url.to_lowercase());
+        }
     }
 }
 
@@ -271,6 +285,16 @@ const MAX_PROBE_MODELS: usize = 40;
 /// A plain OpenAI server says nothing: empty map. Errors are ignored. The results
 /// are remembered for this session.
 pub async fn probe_vision(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, models: &[String]) -> BTreeMap<String, bool> {
+    probe(base, key, ca, models).await.0
+}
+
+/// `probe_vision`, and whether the server answered at all (any HTTP status).
+async fn probe(base: &str, key: Option<&str>, ca: Option<&std::path::Path>, models: &[String]) -> (BTreeMap<String, bool>, bool) {
+    let answered_by = |r: &Result<J>| match r {
+        Ok(_) => true,
+        Err(e) => e.chain().any(|c| c.downcast_ref::<crate::httpc::HttpStatus>().is_some()),
+    };
+    let mut answered = false;
     let base = base.trim_end_matches('/');
     let root = match base.len().checked_sub(3).filter(|&i| base.is_char_boundary(i) && base[i..].eq_ignore_ascii_case("/v1")) {
         Some(i) => &base[..i],
@@ -280,7 +304,9 @@ pub async fn probe_vision(base: &str, key: Option<&str>, ca: Option<&std::path::
     let opts = crate::httpc::Opts { timeout: PROBE_TIMEOUT, ca };
     let mut out = BTreeMap::new();
     // LM Studio
-    if let Ok(r) = crate::httpc::get_json(&format!("{root}/api/v0/models"), &headers, opts).await {
+    let lm = crate::httpc::get_json(&format!("{root}/api/v0/models"), &headers, opts).await;
+    answered |= answered_by(&lm);
+    if let Ok(r) = lm {
         for m in r.get("data").and_then(J::as_array).into_iter().flatten() {
             let Some(id) = m.get("id").and_then(J::as_str) else { continue };
             let caps_vision = m.get("capabilities").and_then(J::as_array).is_some_and(|c| c.iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case("vision"))));
@@ -295,10 +321,22 @@ pub async fn probe_vision(base: &str, key: Option<&str>, ca: Option<&std::path::
             }
         }
     }
-    // Ollama: one question per model; stops at the first error (not an Ollama server)
+    // Ollama: one question per model; a model it does not know (404 naming the model)
+    // is skipped, any other error ends it (not an Ollama server, or unreachable)
     if out.is_empty() {
         for m in models.iter().filter(|m| !m.trim().is_empty()).take(MAX_PROBE_MODELS) {
-            let Ok(r) = crate::httpc::post_json(&format!("{root}/api/show"), &headers, &json!({"model": m}), opts).await else { break };
+            let r = crate::httpc::post_json(&format!("{root}/api/show"), &headers, &json!({"model": m}), opts).await;
+            answered |= answered_by(&r);
+            let r = match r {
+                Ok(r) => r,
+                Err(e) => {
+                    let unknown_model = e.chain().filter_map(|c| c.downcast_ref::<crate::httpc::HttpStatus>()).any(|h| h.status == 404 && h.text.to_lowercase().contains(&m.to_lowercase()));
+                    if unknown_model {
+                        continue;
+                    }
+                    break;
+                }
+            };
             let Some(caps) = r.get("capabilities").and_then(J::as_array) else { break };
             out.insert(m.clone(), caps.iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case("vision"))));
         }
@@ -306,7 +344,7 @@ pub async fn probe_vision(base: &str, key: Option<&str>, ca: Option<&std::path::
     for (m, can) in &out {
         remember_vision(base, m, *can);
     }
-    out
+    (out, answered)
 }
 
 /// Endpoints like `endpoints`, after asking servers not asked yet in this session
@@ -548,13 +586,26 @@ pub async fn vision_test(ini: &ElagerIni, name: &str, model: Option<&str>) -> Te
 /// not supported", vLLM: "… is not a multimodal model", Ollama: "… does not support images").
 pub fn is_image_refusal(e: &anyhow::Error) -> bool {
     let Some(h) = e.chain().find_map(|c| c.downcast_ref::<crate::httpc::HttpStatus>()) else { return false };
-    if !(400..=500).contains(&h.status) {
+    // a client error only: a 500 may be anything (overload, crash) and must not mark the model
+    if !(400..500).contains(&h.status) {
         return false;
     }
     let t = h.text.to_lowercase();
-    let about = ["image", "vision", "multimodal", "mmproj", "bild"].iter().any(|w| t.contains(w));
-    let refused = ["not support", "unsupported", "does not", "doesn't", "cannot", "can't", "not a multimodal", "no image", "not enabled", "nicht"].iter().any(|w| t.contains(w));
-    about && refused
+    [
+        "does not support image",
+        "doesn't support image",
+        "does not support vision",
+        "image input is not supported",
+        "image input not supported",
+        "images are not supported",
+        "image_url is not supported",
+        "vision is not supported",
+        "not a multimodal",
+        "mmproj",
+        "no vision",
+    ]
+    .iter()
+    .any(|p| t.contains(p))
 }
 
 /// One message of the conversation as the browser keeps it.
@@ -590,6 +641,18 @@ pub struct ChatCode {
     #[serde(default)]
     pub format: String,
     pub text: String,
+}
+
+/// Codes taken along as text at most, and characters of each.
+const MAX_CODES: usize = 10;
+const MAX_CODE_CHARS: usize = 500;
+
+impl ChatCode {
+    /// The code with format and text cut to `MAX_CODE_CHARS` characters.
+    fn clipped(&self) -> ChatCode {
+        let cut = |s: &str| if s.chars().count() > MAX_CODE_CHARS { format!("{}…", s.chars().take(MAX_CODE_CHARS).collect::<String>()) } else { s.to_string() };
+        ChatCode { format: cut(&self.format), text: cut(&self.text) }
+    }
 }
 
 /// A place the model proposes to put the part away; the user confirms it.
@@ -736,9 +799,9 @@ async fn putaway(st: &Shared, a: &J) -> Result<Putaway> {
 }
 
 pub async fn chat(st: &Shared, req: ChatReq) -> Result<ChatReply> {
-    match tokio::time::timeout(DEADLINE, chat_turn(st, req)).await {
+    match tokio::time::timeout(TURN_DEADLINE, chat_turn(st, req)).await {
         Ok(r) => r,
-        Err(_) => Err(anyhow!("Die KI hat nicht innerhalb von {} Minuten geantwortet", DEADLINE.as_secs() / 60)),
+        Err(_) => Err(anyhow!("Die KI hat nicht innerhalb von {} Minuten geantwortet – Frage abgebrochen. Bitte kürzer fragen oder ein schnelleres Modell wählen.", TURN_DEADLINE.as_secs() / 60)),
     }
 }
 
@@ -812,7 +875,7 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
         }
     };
     let codes = match &req.codes {
-        Some(c) => c.iter().take(10).cloned().collect(),
+        Some(c) => c.iter().take(MAX_CODES).map(ChatCode::clipped).collect(),
         None => codes_of(&images).await,
     };
     let codes_text = if codes.is_empty() {
@@ -845,12 +908,13 @@ async fn chat_turn(st: &Shared, req: ChatReq) -> Result<ChatReply> {
 const MAX_OCR: usize = 2000;
 const OCR_PROMPT: &str = "Lies den Aufdruck (Bauteil, Etikett, Gehäuse) im Bild und gib nur den gelesenen Text zurück, Zeile für Zeile, ohne Erklärung. Ist nichts lesbar, antworte mit einem leeren Text.";
 
-/// The print on the pictures, read by the endpoint's OCR model (one request per picture).
+/// The print on the first picture, read by the endpoint's OCR model (one request:
+/// the camera window sends one picture; more would multiply the waiting).
 async fn ocr_read(ep: &Endpoint, images: &[String]) -> Result<String> {
     let headers: Vec<(&str, String)> = ep.key.iter().map(|k| ("authorization", format!("Bearer {k}"))).collect();
     let opts = crate::httpc::Opts { timeout: Duration::from_secs(120), ca: ep.ca.as_deref() };
     let mut texts = Vec::new();
-    for img in images {
+    for img in images.iter().take(1) {
         let body = json!({"model": ep.ocr_model, "temperature": 0, "max_tokens": 600, "messages": [{"role": "user", "content": [
             {"type": "text", "text": OCR_PROMPT},
             {"type": "image_url", "image_url": {"url": img}},
@@ -878,13 +942,16 @@ async fn codes_of(images: &[String]) -> Vec<ChatCode> {
     if pngs.is_empty() {
         return vec![];
     }
+    // the same limit as /api/scan: at most two pictures decoded at a time
+    let Ok(permit) = crate::domain::scan::GATE.clone().acquire_owned().await else { return vec![] };
     tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let mut out: Vec<ChatCode> = Vec::new();
         for p in pngs {
             let Ok(g) = crate::domain::scan::load_image(&p) else { continue };
             for c in crate::domain::scan::decode(&g) {
-                let c = ChatCode { format: c.format, text: c.text };
-                if !out.contains(&c) {
+                let c = ChatCode { format: c.format, text: c.text }.clipped();
+                if !out.contains(&c) && out.len() < MAX_CODES {
                     out.push(c);
                 }
             }
@@ -1197,7 +1264,11 @@ mod tests {
     fn image_refusals_are_recognised() {
         let e = |status, text: &str| anyhow::Error::from(crate::httpc::HttpStatus { status, text: text.into() });
         assert!(is_image_refusal(&e(400, "Model does not support image input")));
-        assert!(is_image_refusal(&e(500, "image input is not supported - hint: you may need to provide the mmproj")));
+        assert!(is_image_refusal(&e(400, "image input is not supported - hint: you may need to provide the mmproj")));
+        assert!(!is_image_refusal(&e(500, "image input is not supported")), "a 500 never marks the model");
+        assert!(is_image_refusal(&e(400, "model llama3 does not support images")));
+        assert!(!is_image_refusal(&e(400, "image too large: 9000x9000")), "another problem with the image");
+        assert!(!is_image_refusal(&e(422, "invalid image_url: not a data URL")));
         assert!(is_image_refusal(&e(400, "qwen is not a multimodal model")));
         assert!(!is_image_refusal(&e(400, "context length exceeded")));
         assert!(!is_image_refusal(&e(401, "invalid key")), "no image word");
@@ -1252,6 +1323,7 @@ mod tests {
             }))
             .route("/api/show", post(move |Json(b): Json<J>| async move {
                 match kind {
+                    Kind::Ollama if b["model"] == "missing" => (StatusCode::NOT_FOUND, Json(json!({"error": "model 'missing' not found"}))),
                     Kind::Ollama => {
                         let caps = if b["model"] == "vl" { json!(["completion", "vision"]) } else { json!(["completion", "tools"]) };
                         (StatusCode::OK, Json(json!({"capabilities": caps})))
@@ -1418,5 +1490,39 @@ mod tests {
         assert_eq!(known_vision(&url, "text-other"), Some(false));
         let t = vision_test(&i, "P", Some("vl2")).await;
         assert!(t.ok && t.vision.get("vl2") == Some(&true), "{}", t.message);
+    }
+
+    #[tokio::test]
+    async fn ollama_skips_unknown_models_and_only_answering_servers_count_as_asked() {
+        let (url, _) = ai_server(Kind::Ollama).await;
+        let v = probe_vision(&url, None, None, &["missing".to_string(), "vl".to_string()]).await;
+        assert_eq!(v, BTreeMap::from([("vl".into(), true)]), "an unknown model does not end the questions");
+        // a server that is down is asked again next time; one that answered is not
+        let down = format!("http://127.0.0.1:{}/v1", closed_port());
+        let i = ini(&format!("[KI Aus]\nUrl={down}\nModell=m\n"));
+        endpoints_checked(&i).await;
+        assert!(!PROBED.lock().unwrap().contains(&down.to_lowercase()));
+        let (up, _) = ai_server(Kind::Plain).await;
+        let i = ini(&format!("[KI An]\nUrl={up}\nModell=m\n"));
+        endpoints_checked(&i).await;
+        assert!(PROBED.lock().unwrap().contains(&up.to_lowercase()), "a plain server answered (404): asked");
+    }
+
+    #[test]
+    fn cannot_read_images_is_forgotten_after_a_while() {
+        let url = "http://forget.test/v1";
+        remember_vision(url, "t", false);
+        remember_vision(url, "v", true);
+        let later = Instant::now() + FORGET_NO_IMAGES + Duration::from_secs(1);
+        assert_eq!(known_vision(url, "t"), Some(false));
+        assert_eq!(known_vision_at(url, "t", later), None, "the model may have been swapped meanwhile");
+        assert_eq!(known_vision_at(url, "v", later), Some(true));
+    }
+
+    #[test]
+    fn codes_are_cut() {
+        let c = ChatCode { format: "qrcode".into(), text: "x".repeat(2000) }.clipped();
+        assert_eq!(c.text.chars().count(), MAX_CODE_CHARS + 1);
+        assert!(c.text.ends_with('…'));
     }
 }

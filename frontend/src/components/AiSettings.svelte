@@ -89,7 +89,10 @@
       let seen = false;
       for (const r of rows) if (r.roles.includes(role)) { if (seen) r.roles = r.roles.filter((x) => x !== role); seen = true; }
     }
-    return { rows, legacy, maxNum: Math.max(0, ...nums) };
+    // new models are numbered after every number in use, also of leftover keys like
+    // "Modell7.Name" without "Modell7" (they would otherwise be taken over)
+    const used = file.entries.filter((e) => lc(e.section) === lc(sec)).map((e) => /^modell(\d+)(\..*)?$/i.exec(e.key.trim())?.[1]).filter(Boolean).map(Number);
+    return { rows, legacy, maxNum: Math.max(0, ...used) };
   }
 
   function load() {
@@ -154,7 +157,15 @@
       // "Kann" set by hand without any capability is written as "keine" (not automatic)
       const same = (a, b) => (a || '') === (b || '');
       const origKann = r.orig ? capsText(parseCaps(o.kann)) || (parseCaps(o.kann) ? 'keine' : '') : '';
-      if (!same(want.id, o.id) || r.num == null) out.push({ section: sec, key: `Modell${n}`, value: want.id || null });
+      if (r.num == null) {
+        // a new number: all four keys written (or cleared), nothing left over counts
+        out.push({ section: sec, key: `Modell${n}`, value: want.id || null });
+        out.push({ section: sec, key: `Modell${n}.Name`, value: want.name || null });
+        out.push({ section: sec, key: `Modell${n}.Kann`, value: want.kann || null });
+        out.push({ section: sec, key: `Modell${n}.Rollen`, value: want.rollen || null });
+        continue;
+      }
+      if (!same(want.id, o.id)) out.push({ section: sec, key: `Modell${n}`, value: want.id || null });
       if (!same(want.name, o.name)) out.push({ section: sec, key: `Modell${n}.Name`, value: want.name || null });
       if (!same(want.kann, origKann)) out.push({ section: sec, key: `Modell${n}.Kann`, value: want.kann || null });
       if (!same(want.rollen, r.orig ? parseRoles(o.rollen).join(',') : '')) out.push({ section: sec, key: `Modell${n}.Rollen`, value: want.rollen || null });
@@ -594,7 +605,6 @@
   .hint { color: var(--ink-3); font-size: 0.8rem; }
   .ok { color: var(--green); margin: 0; }
   .bad { color: var(--red); margin: 0; }
-  .muted { margin: 0; }
   .rowarn { padding: var(--s3) var(--s4); border-color: #c99a2e; background: #fff8e6; color: #6d4c06; display: grid; gap: var(--s1); }
   .rowarn p { margin: 0; }
   .uses .row { gap: var(--s4); flex-wrap: wrap; }

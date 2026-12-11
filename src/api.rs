@@ -956,12 +956,10 @@ async fn boxes(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
 /// Codes in a camera frame (PNG or PGM as body) with what they are in the inventory.
 /// At most two pictures are decoded at the same time (CPU); the rest wait.
 async fn scan(State(st): State<Shared>, body: axum::body::Bytes) -> R<Vec<domain::scan::ScanHit>> {
-    // shared, so the decoding thread can own its permit beyond this request
-    static GATE: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
     if body.is_empty() {
         return Err(DomainError::Invalid("Kein Bild geschickt".into()).into());
     }
-    let permit = GATE.clone().acquire_owned().await.map_err(anyhow::Error::from)?;
+    let permit = domain::scan::GATE.clone().acquire_owned().await.map_err(anyhow::Error::from)?;
     Ok(Json(domain::scan::scan(&st.db, body, permit).await?))
 }
 

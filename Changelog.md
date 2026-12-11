@@ -12,6 +12,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Gespeichert als nummerierte Schlüssel im Abschnitt `[KI <Name>]`: `Modell<N>`, `Modell<N>.Name`, `Modell<N>.Kann` (`text,bild,ocr`; fehlt = automatisch), `Modell<N>.Rollen` (`chat,bild,ocr,suche`). Das alte `Modell=` bleibt lesbar (Chat-Modell) und wird beim Speichern auf das Chat-Modell gehalten.
 - Server lassen sich jetzt umbenennen (Schlüssel und Modelle ziehen mit, der Standard-Server folgt); oben steht „KI-Chat verwendet: Server / Modell“. Ist die ElageR.ini schreibgeschützt, sagt ein Hinweis warum (Datei bzw. Ordner, Eigentümer, Rechte, Benutzer) und wie man es behebt; die Knöpfe bleiben sichtbar, aber gesperrt.
 - Im Kopf des Chats lassen sich Server und Modell für die Sitzung wählen (nur im Browser gemerkt, ohne die Einstellungen zu ändern). Kann das gewählte Modell keine Bilder, sagt ein Hinweis unter „Kamerabild mitsenden“, was stattdessen gesendet wird.
+- Nach dem Review:
+  - Als „kann keine Bilder“ gilt nur noch eine passende Ablehnung mit HTTP 4xx (nicht 500) und engen Formulierungen; gemerkt wird das 30 Minuten lang.
+  - Ein Server gilt erst als abgefragt, wenn er geantwortet hat; bei Ollama beendet ein unbekanntes Modell (404) die Abfrage der übrigen nicht mehr.
+  - Codes aus Bildern im KI-Chat teilen sich die Begrenzung (zwei Bilder gleichzeitig) mit „Code lesen“; je Code höchstens 500 Zeichen.
+  - Eine Frage endet spätestens nach 10 Minuten mit einer verständlichen Meldung; das OCR-Modell liest nur das erste Bild.
+  - Neue Modelle bekommen eine Nummer hinter allen benutzten Schlüsseln (auch übrig gebliebenen wie `Modell7.Name`), und alle vier Schlüssel werden geschrieben.
+  - KI-Server, die sich nur in Groß-/Kleinschreibung oder mehrfachen Leerzeichen unterscheiden, gelten beim Umbenennen und Speichern als derselbe; doppelte Leerzeichen im neuen Namen werden abgelehnt.
 
 ### 2026-12-11 – Fehler aus der Browser-Prüfung, Teil 1 (PR `fix/audit-teil1`)
 

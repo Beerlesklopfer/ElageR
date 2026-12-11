@@ -167,8 +167,6 @@ impl IniDoc {
         out
     }
 
-    /// Removes the header of `section` if nothing but blank lines follow it up
-    /// to the next section (a comment or an entry keeps it).
     /// Renames every header of `from` (case-insensitive) to `to`.
     pub fn rename_section(&mut self, from: &str, to: &str) -> Result<()> {
         check_name(to, "Abschnitt")?;
@@ -185,6 +183,8 @@ impl IniDoc {
         Ok(())
     }
 
+    /// Removes the header of `section` if nothing but blank lines follow it up
+    /// to the next section (a comment or an entry keeps it).
     pub fn remove_section_if_empty(&mut self, section: &str) {
         let Some(at) = self.lines.iter().position(|l| header(l).is_some_and(|h| h.eq_ignore_ascii_case(section))) else { return };
         let end = self.lines[at + 1..].iter().position(|l| header(l).is_some()).map(|i| at + 1 + i).unwrap_or(self.lines.len());
@@ -471,6 +471,12 @@ pub fn ki_endpoint_name(section: &str) -> Option<&str> {
         return None;
     }
     Some(s[3..].trim()).filter(|n| !n.is_empty())
+}
+
+/// The endpoint a section stands for, compared loosely: name lower case with runs
+/// of blanks as one (`[KI A  B]` and `[ki a b]` are the same server).
+fn ki_identity(section: &str) -> Option<String> {
+    ki_endpoint_name(section).map(|n| n.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
 }
 
 /// A model key of an endpoint section: `modell<N>` or `modell<N>.name|kann|rollen` (lower case).
@@ -846,7 +852,10 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
         if ki_endpoint_name(from).is_none() || ki_endpoint_name(to).is_none() {
             bail!(crate::domain::DomainError::Invalid(format!("Nur KI-Server können umbenannt werden: [{from}] → [{to}]")));
         }
-        if !from.eq_ignore_ascii_case(to) && doc.section_names().iter().any(|w| w.eq_ignore_ascii_case(to)) {
+        if to.split_whitespace().collect::<Vec<_>>().join(" ") != to {
+            bail!(crate::domain::DomainError::Invalid(format!("[{to}]: keine doppelten Leerzeichen im Namen")));
+        }
+        if !from.eq_ignore_ascii_case(to) && doc.section_names().iter().any(|w| !w.eq_ignore_ascii_case(from) && ki_identity(w) == ki_identity(to)) {
             bail!(crate::domain::DomainError::Invalid(format!("KI-Server [{to}] gibt es schon")));
         }
         doc.rename_section(from, to).map_err(|e| crate::domain::DomainError::Invalid(format!("{e:#}")))?;
@@ -864,8 +873,8 @@ pub fn save(path: &Path, schema: &[Param], s: &Save, private: bool) -> Result<us
             }
         }
         if ki_endpoint_name(&c.section).is_some() {
-            if let Some(w) = written.iter().find(|w| w.eq_ignore_ascii_case(c.section.trim()) && w.as_str() != c.section.trim()) {
-                bail!(crate::domain::DomainError::Invalid(format!("KI-Server [{}] gibt es schon als [{w}] (Groß-/Kleinschreibung zählt nicht)", c.section)));
+            if let Some(w) = written.iter().find(|w| ki_identity(w) == ki_identity(&c.section) && w.as_str() != c.section.trim()) {
+                bail!(crate::domain::DomainError::Invalid(format!("KI-Server [{}] gibt es schon als [{w}] (Groß-/Kleinschreibung und mehrfache Leerzeichen zählen nicht)", c.section)));
             }
         }
         if let Some(p) = find_param(schema, &c.section, &c.key) {
@@ -1374,5 +1383,24 @@ mod tests {
         assert_eq!(names, ["b", "a.sq3"]);
         let l = list_dir(Some(&dir.path().join("a.sq3").display().to_string()), false, "").unwrap();
         assert_eq!(l.entries.len(), 1);
+    }
+
+    #[test]
+    fn ki_servers_differing_only_in_blanks_or_case_are_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("ElageR.ini");
+        std::fs::write(&f, "[KI A B]\nUrl=http://a/v1\n[KI C]\nUrl=http://c/v1\n").unwrap();
+        let fp = |f: &Path| fingerprint(&std::fs::read(f).unwrap());
+        let ren = |from: &str, to: &str| Rename { from: from.into(), to: to.into() };
+        let try_save = |changes: Vec<Change>, renames: Vec<Rename>| save(&f, ELAGER, &Save { fingerprint: fp(&f), changes, renames }, true);
+        // a rename onto an existing server spelled with other blanks or case
+        assert!(try_save(vec![], vec![ren("KI C", "KI a b")]).is_err());
+        assert!(try_save(vec![], vec![ren("KI C", "KI A  B")]).is_err(), "double blanks in a new name");
+        // a change to a section that is the same server spelled differently
+        let e = format!("{:#}", try_save(vec![Change { section: "KI A  B".into(), key: "Url".into(), value: Some("http://x/v1".into()) }], vec![]).unwrap_err());
+        assert!(e.contains("gibt es schon als [KI A B]"), "{e}");
+        // a case change of the own name is fine
+        try_save(vec![], vec![ren("KI C", "KI c")]).unwrap();
+        assert!(std::fs::read_to_string(&f).unwrap().contains("[KI c]"));
     }
 }
