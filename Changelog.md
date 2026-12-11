@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Fachetikett drehen, Fachbeschriftung im Fachfenster (PR `fix/fach-label-turn`)
+
+- **Drehen beim Fachetikett:** Der Haken „Text gedreht“ im Dialog „Fachetiketten drucken“ erscheint jetzt auch, wenn nur ein Fach ausgewählt ist (Nachdruck), und auch auf gestanzten Etiketten (z. B. DK-11204, 17 × 54 mm). Bisher gab es ihn nur für eine Serie auf Endlosband.
+- Auf gestanzten Etiketten legt der Server das Feld gedreht längs auf das Etikett (Feldbreite entlang der 54 mm, Feldhöhe quer über die 17 mm), mittig. Ungedreht bleibt alles wie bisher.
+- Die Einstellung wird wie bisher je Etikettenart gemerkt.
+- **Fachbeschriftung im Fachfenster:** Das Fenster eines Fachs (Klick auf ein Fach im Lager) hat neben „Einlagern“ ein sichtbares Feld „Fachbeschriftung“. Gespeichert wird sie wie bisher als Inhaltsbezeichnung des Lagerplatzes, der das Fach benennt (der erste Platz mit Beschriftung, sonst der erste Platz); Speichern/Verwerfen wie bei den anderen Feldern. Ein leeres Fach hat keinen Platz und daher kein Feld.
+- Nach dem Review: Ein geteiltes Fach hat je Hälfte ein Feld (vorne/hinten), wie die Kopfzeile des Fachs. „Fachetikett drucken“ ist gesperrt, solange etwas ungespeichert ist – gedruckt wird der gespeicherte Stand.
+
 ### 2026-12-11 – Keine Inventur ohne eingetippte Menge (PR `fix/phantom-stocktake`)
 
 - **Inventur nur mit eingetippter Menge:** Der Dialog „Zählen“ (Lageransicht, Bauteilfenster, Inventurliste, Ergebnis im Kamera-Fenster) startet mit leerem Feld. Bisher stand dort der Bestand (vorausgewählt), und ein einziges Enter buchte ihn als Inventur – fehlte der Bestand im übergebenen Eintrag, sogar als 0. Jetzt bucht nur eine Zahl, die der Benutzer selbst eingetippt hat; ein fehlender Bestand wird nirgends mehr als 0 angenommen (auch nicht beim Umlagern des ganzen Platzes).
