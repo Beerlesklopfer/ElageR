@@ -389,7 +389,8 @@ async fn template_grid(tx: &mut Tx, input: &LayoutInput, stored: Option<i64>) ->
 
 /// Checks a template before it is saved (generic table editor): Spalten and
 /// Zeilen 1–[`MAX_SIDE`], a layout only with a grid and fitting it (stored
-/// canonical), the supplier an existing address, the price not negative.
+/// canonical), supplier and maker (v12) existing addresses with the matching
+/// flag, the price not negative.
 /// Parts not given are taken as stored.
 pub async fn check_template(tx: &mut Tx, id: Option<i64>, data: &mut crud::Data) -> Result<()> {
     let stored = match id {
@@ -432,22 +433,41 @@ pub async fn check_template(tx: &mut Tx, id: Option<i64>, data: &mut crud::Data)
             data.insert("geteilt".into(), t(l.geteilt_text()));
         }
     }
-    match data.get("lieferant_id") {
-        None | Some(Value::Null | Value::NullOf(_)) => {}
-        Some(v) => {
-            let a = super::parts::whole(v).ok_or_else(|| invalid("Lieferant: eine Adressnummer angeben"))?;
-            // unchanged: kept even if the address is gone meanwhile (EleLa has no FK)
-            let same = stored.as_ref().and_then(|r| r.int("lieferant_id")) == Some(a);
-            if same {
-                data.shift_remove("lieferant_id");
-            } else if a <= 0 {
-                data.insert("lieferant_id".into(), tx.schema.coerce(KINDS, "lieferant_id", Value::Null));
-            } else if crud::lock_ref(tx, "adr", a).await?.is_none() {
-                return Err(not_found(format!("Adresse #{a} nicht gefunden")));
-            } else {
-                data.insert("lieferant_id".into(), Value::Int(a));
+    // supplier and maker (v12) are separate roles: an existing address with the
+    // matching flag (adr.Lieferant / adr.Hersteller), checked only when changed
+    for (key, label, flag) in [("lieferant_id", "Lieferant", "lieferant"), ("hersteller_id", "Hersteller", "hersteller")] {
+        match data.get(key) {
+            None | Some(Value::Null | Value::NullOf(_)) => {}
+            Some(v) => {
+                let a = super::parts::whole(v).ok_or_else(|| invalid(format!("{label}: eine Adressnummer angeben")))?;
+                // unchanged: kept even if the address is gone meanwhile (EleLa has no FK)
+                let same = stored.as_ref().and_then(|r| r.int(key)) == Some(a);
+                if same {
+                    data.shift_remove(key);
+                } else if a <= 0 {
+                    data.insert(key.into(), tx.schema.coerce(KINDS, key, Value::Null));
+                } else {
+                    let Some(adr) = crud::lock_ref(tx, "adr", a).await? else {
+                        return Err(not_found(format!("{label}: Adresse #{a} nicht gefunden")));
+                    };
+                    if adr.int(flag).unwrap_or(0) == 0 {
+                        let name = adr.text("bezeichnung").unwrap_or_default();
+                        return Err(invalid(format!("{label}: Adresse #{a} ({name}) ist nicht als {label} gekennzeichnet")));
+                    }
+                    data.insert(key.into(), Value::Int(a));
+                }
             }
         }
+    }
+    // the maker's product page (v12): trimmed, an http(s) address or none
+    if let Some(v) = data.get("hersteller_url") {
+        let s = v.to_text().map(|s| s.trim().to_string()).unwrap_or_default();
+        let l = s.to_lowercase();
+        if !s.is_empty() && !(l.starts_with("http://") || l.starts_with("https://")) {
+            return Err(invalid("Produkt-Link: eine Adresse mit http:// oder https:// angeben"));
+        }
+        let v = if s.is_empty() { tx.schema.coerce(KINDS, "hersteller_url", Value::Null) } else { Value::Text(s) };
+        data.insert("hersteller_url".into(), v);
     }
     if let Some(p) = data.get("preis").and_then(Value::as_f64) {
         if p < 0.0 || !p.is_finite() {
@@ -658,23 +678,31 @@ mod tests {
             let (db, actor) = (db.clone(), actor.clone());
             async move { super::super::misc::generic_save(&db, &actor, KINDS, id, crud::data_from_json(&v).unwrap()).await }
         };
-        let adr = super::super::misc::generic_save(&db, &actor, "adr", None, crud::data_from_json(&serde_json::json!({"bezeichnung": "Reichelt"})).unwrap()).await.unwrap();
+        let adr = super::super::misc::generic_save(&db, &actor, "adr", None, crud::data_from_json(&serde_json::json!({"bezeichnung": "Reichelt", "lieferant": 1})).unwrap()).await.unwrap();
+        let maker = super::super::misc::generic_save(&db, &actor, "adr", None, crud::data_from_json(&serde_json::json!({"bezeichnung": "Lockweiler", "hersteller": 1})).unwrap()).await.unwrap();
         let tpl = save_t(
             None,
             serde_json::json!({"bezeichnung": "Grüne Kiste", "spalten": 4, "zeilen": 3, "gesperrt": "2", "verbunden": "3-4 5-6 7-8 9-12", "geteilt": "1",
-                "lieferant_id": adr, "produkttyp": "ProfiBox 4x3", "bestellnr": "SK 4x3", "url": "https://example.org/sk", "preis": 4.5}),
+                "lieferant_id": adr, "hersteller_id": maker, "hersteller_url": " https://www.lockweiler-werke.com/to2 ", "produkttyp": "ProfiBox 4x3", "bestellnr": "SK 4x3", "url": "https://example.org/sk", "preis": 4.5}),
         )
         .await
         .unwrap();
         let row = crud::get(&db, KINDS, tpl).await.unwrap().unwrap();
         assert_eq!((row.text("verbunden").as_deref(), row.int("lieferant_id")), (Some("3-4 5-6 7-8 9-12"), Some(adr)));
         assert_eq!(row.text("produkttyp").as_deref(), Some("ProfiBox 4x3"));
+        assert_eq!(row.int("hersteller_id"), Some(maker));
+        assert_eq!(row.text("hersteller_url").as_deref(), Some("https://www.lockweiler-werke.com/to2"));
         // checked: a layout that does not fit, none without a grid, an unknown supplier, a negative price
         for (v, msg) in [
             (serde_json::json!({"gesperrt": "13"}), "gibt es nicht"),
             (serde_json::json!({"spalten": null}), "Spalten und Zeilen"),
             (serde_json::json!({"zeilen": 0}), "Zeilen"),
             (serde_json::json!({"lieferant_id": 9999}), "9999"),
+            (serde_json::json!({"hersteller_id": 9998}), "Hersteller: Adresse #9998"),
+            (serde_json::json!({"hersteller_url": "ftp://x"}), "Produkt-Link"),
+            // separate roles: the maker is no supplier, the supplier no maker
+            (serde_json::json!({"lieferant_id": maker}), "nicht als Lieferant gekennzeichnet"),
+            (serde_json::json!({"hersteller_id": adr}), "nicht als Hersteller gekennzeichnet"),
             (serde_json::json!({"preis": -1}), "negativ"),
         ] {
             let e = save_t(Some(tpl), v.clone()).await.unwrap_err().to_string();
@@ -683,8 +711,12 @@ mod tests {
         // the supplier cannot be deleted while a template names it
         let e = super::super::misc::generic_delete(&db, &actor, "adr", adr).await.unwrap_err().to_string();
         assert!(e.contains("Kistenvorlage"), "{e}");
+        // nor the maker
+        let e = super::super::misc::generic_delete(&db, &actor, "adr", maker).await.unwrap_err().to_string();
+        assert!(e.contains("Kistenvorlage (als Hersteller)"), "{e}");
         let kinds = super::super::misc::box_kinds(&db).await.unwrap();
         assert_eq!(kinds[0].text("lieferant").as_deref(), Some("Reichelt"));
+        assert_eq!(kinds[0].text("hersteller").as_deref(), Some("Lockweiler"));
 
         // a new box from the template: grid into Groesse, layout copied
         let k = super::super::misc::generic_save(&db, &actor, "kiste", None, crud::data_from_json(&serde_json::json!({"bezeichnung": "D-Sub", "groesse": "Fächer, 230x420 mm"})).unwrap()).await.unwrap();
@@ -692,9 +724,12 @@ mod tests {
         assert_eq!((l.gesperrt_text().as_str(), l.verbunden_text().as_str(), l.geteilt_text().as_str()), ("2", "3-4 5-6 7-8 9-12", "1"));
         let kiste = crud::get(&db, "kiste", k).await.unwrap().unwrap();
         assert_eq!(kiste.text("groesse").as_deref(), Some("4x3 Fächer, 230x420 mm"));
+        // where to get it: the template's supplier offer (v12), the maker from the template
+        super::super::boxoffers::create(&db, &actor, tpl, crud::data_from_json(&serde_json::json!({"lieferant_id": adr, "bestellnr": "SK 4x3"})).unwrap()).await.unwrap();
         let bx = super::super::misc::boxes(&db).await.unwrap();
         let r = bx.iter().find(|r| r.int("id") == Some(k)).unwrap();
         assert_eq!((r.text("bezug_lieferant").as_deref(), r.text("bezug_bestellnr").as_deref()), (Some("Reichelt"), Some("SK 4x3")));
+        assert_eq!(r.text("bezug_hersteller").as_deref(), Some("Lockweiler"));
 
         // a box with stock where the template has none: refused, nothing changes
         let k2 = super::super::misc::generic_save(&db, &actor, "kiste", None, crud::data_from_json(&serde_json::json!({"bezeichnung": "Alt", "groesse": "4x6"})).unwrap()).await.unwrap();

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 ElageR contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 // Part popup over any page: links to a part open it in place instead of switching to Parts.
-import { mayLeave } from './router.svelte.js';
+import { mayClosePopup } from './router.svelte.js';
 
 // trail: where the part was opened from, shown as a path above it ([{ label, onclick? }, …]).
 export const partPopup = $state({ id: null, onchange: null, trail: [] });
@@ -13,9 +13,9 @@ export function openPart(id, onchange = null, trail = []) {
   partPopup.id = Number(id);
 }
 
-/** Close it, unless the user keeps unsaved changes in it. */
+/** Close it, unless the user keeps unsaved changes in it (only its own are asked about). */
 export function closePart() {
-  if (partPopup.id && mayLeave()) partPopup.id = null;
+  if (partPopup.id && mayClosePopup()) partPopup.id = null;
 }
 
 /** onclick for an <a href="#/parts/…">: plain left click opens the popup, ctrl/middle click keeps the link. */

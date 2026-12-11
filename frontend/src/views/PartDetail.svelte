@@ -7,7 +7,7 @@
   import { qty, money, dateTime } from '../lib/format.js';
   import { go, setLeaveGuard } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
-  import { lookups, opts } from '../lib/lookups.svelte.js';
+  import { lookups, opts, loadLookups } from '../lib/lookups.svelte.js';
   import { createAddress } from '../lib/addressDialog.svelte.js';
   import { app } from '../lib/app.svelte.js';
   import FormDialog from '../components/FormDialog.svelte';
@@ -23,6 +23,7 @@
   import { partPopup } from '../lib/partpopup.svelte.js';
   import LabelPrint from '../components/LabelPrint.svelte';
   import Datasheets from '../components/Datasheets.svelte';
+  import { rowEdits, norm } from '../lib/rowedits.svelte.js';
 
   let { id, onchange, onclose = null } = $props();
   let d = $state(null);
@@ -76,7 +77,6 @@
   let form = $state({});
   let base = {};
   let formFor = null;
-  const norm = (v) => (v === '' || v === undefined ? null : v);
   $effect(() => {
     if (!d) return;
     const fresh = Object.fromEntries(PART_KEYS.map((k) => [k, d.bauteil[k] ?? null]));
@@ -90,11 +90,28 @@
       formFor = dFor;
     });
   });
-  const dirty = $derived(!!d && PART_KEYS.some((k) => norm(form[k]) !== norm(base[k])));
+  const partDirty = $derived(!!d && PART_KEYS.some((k) => norm(form[k]) !== norm(base[k])));
+  // the variant rows and supplier offers are edited in place too, saved with the same button
+  const varEdits = rowEdits(['bezeichnung', 'gehause_id', 'adr_id', 'artikelnr', 'info', 'bemerkung', 'status'], ['gehause_id', 'adr_id', 'status']);
+  const supEdits = rowEdits(['bestellnr', 'epreis', 'vpemenge'], ['epreis', 'vpemenge']);
+  $effect.pre(() => {
+    if (!d) return;
+    const vs = d.varianten, ss = d.lieferanten;
+    untrack(() => {
+      const lost = varEdits.sync(vs, dFor) + supEdits.sync(ss, dFor);
+      if (lost) toast(t('common.edit_rows_gone', { n: lost }), 'error', 7000);
+    });
+  });
+  const dirty = $derived(partDirty || varEdits.dirty || supEdits.dirty);
+  // the selects of the variant rows need the packages and addresses
+  $effect(() => { if (d?.varianten.length && !lookups.packages.length) untrack(() => loadLookups().catch(() => {})); });
+  // several part windows may be open (page and popup): ids per instance
+  const uid = $props.id();
   // leaving the popup (✕, Esc, back, menu) with unsaved changes asks first
   $effect(() => {
     if (!dirty) return;
-    return setLeaveGuard(() => confirm(t('ini.leave')));
+    // scope popup: closing this window asks only this guard, not the page's below it
+    return setLeaveGuard(() => confirm(t('ini.leave')), 'popup');
   });
   // datasheet upload into the manuals folder ($H); the server links it to the part
   let uploading = $state(false);
@@ -116,16 +133,26 @@
   async function savePart(e) {
     e?.preventDefault();
     if (!dirty || saving) return;
-    const changes = {};
-    for (const k of PART_KEYS) if (norm(form[k]) !== norm(base[k])) changes[k] = k === 'tree_typ_id' ? Number(form[k]) : norm(form[k]);
     saving = true;
-    try { await api.put(`/parts/${id}`, changes); toast(t('common.saved')); base = { ...form }; refresh(); } catch (err) { fail(err); } finally { saving = false; }
+    try {
+      if (partDirty) {
+        const changes = {};
+        for (const k of PART_KEYS) if (norm(form[k]) !== norm(base[k])) changes[k] = k === 'tree_typ_id' ? Number(form[k]) : norm(form[k]);
+        await api.put(`/parts/${id}`, changes);
+        base = { ...form };
+      }
+      // only the changed keys of each row; a saved row counts as saved even if a later one fails
+      for (const [vid, c] of varEdits.changes()) { await api.put(`/variants/${vid}`, c); varEdits.saved(vid, c); }
+      for (const [sid, c] of supEdits.changes()) { await api.put(`/suppliers/${sid}`, c); supEdits.saved(sid, c); }
+      toast(t('common.saved'));
+    } catch (err) { fail(err); } finally { saving = false; refresh(); }
   }
-  const discard = () => (form = { ...base });
+  const discard = () => { form = { ...base }; varEdits.discard(); supEdits.discard(); };
   // a changed variant (e.g. its package) changes its CAD data too
   const refresh = () => { load(); onchange?.(); if (cadFor !== null) loadCad(); };
 
   const statusOpts = Array.from({ length: 8 }, (_, i) => ({ value: i, label: codeText('variante_status', i) }));
+  const packageOpts = $derived(opts(lookups.packages));
   const manufacturers = $derived(opts(lookups.addresses.filter((a) => a.hersteller)));
   const suppliers = $derived(opts(lookups.addresses.filter((a) => a.lieferant)));
   // a variant without a name is known by its package or article number
@@ -200,15 +227,19 @@
 
   async function deletePart() {
     if (!confirm(t('common.confirm_delete', { name: d.bauteil.bezeichnung }))) return;
-    try { await api.del(`/parts/${id}`); toast(t('common.deleted')); form = { ...base }; onchange?.(); if (onclose) onclose(); else go('parts'); } catch (e) { fail(e); }
+    try { await api.del(`/parts/${id}`); toast(t('common.deleted')); discard(); onchange?.(); if (onclose) onclose(); else go('parts'); } catch (e) { fail(e); }
   }
 
   function newVariant() { varId = null; varValues = { status: 0, smd: 0 }; varOpen = true; }
-  function editVariant(v) { varId = v.id; varValues = { ...v }; varOpen = true; }
+  // the dialog shows the row's unsaved inline edits and saves them with its own changes
+  function editVariant(v) { varId = v.id; varValues = { ...v, ...varEdits.rowChanges(v.id) }; varOpen = true; }
   async function saveVariant(v) {
     try {
-      if (varId) await api.put(`/variants/${varId}`, v);
-      else await api.post('/variants', { ...v, bauteil_id: id });
+      if (varId) {
+        const body = { ...varEdits.rowChanges(varId), ...v };
+        if (Object.keys(body).length) await api.put(`/variants/${varId}`, body);
+        varEdits.reset(varId);
+      } else await api.post('/variants', { ...v, bauteil_id: id });
       toast(t('common.saved')); refresh();
     } catch (e) { fail(e); throw e; }
   }
@@ -249,10 +280,14 @@
   }
 
   function newSupplier() { supId = null; supValues = { bauteilvariante_id: d.varianten[0]?.id ?? null, vpemenge: 1, epmenge: 1, mengeep: 1 }; supOpen = true; }
-  function editSupplier(s) { supId = s.id; supValues = { ...s }; supOpen = true; }
+  function editSupplier(s) { supId = s.id; supValues = { ...s, ...supEdits.rowChanges(s.id) }; supOpen = true; }
   async function saveSupplier(v) {
     try {
-      if (supId) await api.put(`/suppliers/${supId}`, v);
+      if (supId) {
+        const body = { ...supEdits.rowChanges(supId), ...v };
+        if (Object.keys(body).length) await api.put(`/suppliers/${supId}`, body);
+        supEdits.reset(supId);
+      }
       else await api.post('/suppliers', { ...v, bauteil_id: id });
       toast(t('common.saved')); refresh();
     } catch (e) { fail(e); throw e; }
@@ -311,7 +346,7 @@
   <article class="part">
     <header class="head">
       <Photo id={[d.bauteil.foto_id, ...d.fotos.map((f) => f.id)]} size={88} preview={380} alt={d.bauteil.bezeichnung} />
-      <form class="grow edit" onsubmit={savePart}>
+      <form id={`${uid}-form`} class="grow edit" onsubmit={savePart}>
         <select class="typ" bind:value={form.tree_typ_id} aria-label={t('parts.type')} title={d.typ_pfad}>
           {#each lookups.types as o}<option value={o.value}>{o.label}</option>{/each}
         </select>
@@ -346,8 +381,8 @@
     <div class="row actions">
       <button class="btn primary" onclick={() => stock('in', null, d.varianten[0] ?? null)} disabled={!d.varianten.length}>{t('storage.book_in')}</button>
       {#if dirty}
-        <button class="btn primary" onclick={savePart} disabled={saving || !form.bezeichnung}>{t('common.save')}</button>
-        <button class="btn" onclick={discard}>{t('common.discard')}</button>
+        <button class="btn primary" type="submit" form={`${uid}-form`} disabled={saving || !form.bezeichnung}>{t('common.save')}</button>
+        <button class="btn" type="button" onclick={discard}>{t('common.discard')}</button>
       {/if}
       <span class="grow"></span>
       <button class="btn quiet" onclick={mergePart} disabled={!d.varianten.length} title={t('move.title_part')}>{t('move.action_part')}</button>
@@ -369,17 +404,35 @@
             <thead><tr><th>{t('variant.name')}</th><th>{t('variant.manufacturer')}</th><th>{t('common.status')}</th><th class="num">{t('variant.stock')}</th><th class="num">{t('variant.available')}</th><th></th></tr></thead>
             <tbody>
               {#each d.varianten as v (v.id)}
+                {@const vf = varEdits.form[v.id]}
                 <tr>
                   <td class="withpic">
                     <Photo id={[v.foto_id, v.gehause_foto_id]} alt={v.bezeichnung || v.gehause} />
-                    <div>
-                    <strong>{v.bezeichnung || v.gehause || '—'}</strong> {#if v.gehause && v.bezeichnung}<span class="chip">{v.gehause}</span>{/if}
-                    {#if v.info}<div class="small muted">{v.info}</div>{/if}
-                    {#if v.artikelnr}<div class="mono muted">{v.artikelnr}</div>{/if}
+                    {#if vf}
+                    <div class="rowedit">
+                      <div class="row vname">
+                        <input id={`${uid}-v${v.id}-name`} class="ie strong" type="text" form={`${uid}-form`} bind:value={vf.bezeichnung} aria-label={`${t('variant.name')} – ${vlabel(v)}`} placeholder={t('variant.name')} />
+                        <select id={`${uid}-v${v.id}-pkg`} class="ie pkg" form={`${uid}-form`} bind:value={vf.gehause_id} aria-label={`${t('variant.package')} – ${vlabel(v)}`} title={t('variant.package')}>
+                          <option value={null}>{t('variant.package')}: —</option>
+                          {#if vf.gehause_id != null && !packageOpts.some((o) => o.value === vf.gehause_id)}<option value={vf.gehause_id}>{v.gehause ?? `#${vf.gehause_id}`}</option>{/if}
+                          {#each packageOpts as o}<option value={o.value}>{o.label}</option>{/each}
+                        </select>
+                      </div>
+                      <input id={`${uid}-v${v.id}-info`} class="ie small muted" type="text" form={`${uid}-form`} bind:value={vf.info} aria-label={`${t('common.info')} – ${vlabel(v)}`} placeholder={t('common.info')} />
+                      <input id={`${uid}-v${v.id}-art`} class="ie mono muted" type="text" form={`${uid}-form`} bind:value={vf.artikelnr} aria-label={`${t('variant.article_no')} – ${vlabel(v)}`} placeholder={t('variant.article_no')} />
+                      <input id={`${uid}-v${v.id}-note`} class="ie small muted" type="text" form={`${uid}-form`} bind:value={vf.bemerkung} aria-label={`${t('common.note')} – ${vlabel(v)}`} placeholder={t('common.note')} />
                     </div>
+                    {/if}
                   </td>
-                  <td>{v.hersteller ?? ''}</td>
-                  <td><span class="chip {statusClass(v.status)}">{codeText('variante_status', v.status)}</span></td>
+                  <td>{#if vf}<select id={`${uid}-v${v.id}-maker`} class="ie" form={`${uid}-form`} bind:value={vf.adr_id} aria-label={`${t('variant.manufacturer')} – ${vlabel(v)}`}>
+                    <option value={null}>—</option>
+                    {#if vf.adr_id != null && !manufacturers.some((o) => o.value === vf.adr_id)}<option value={vf.adr_id}>{v.hersteller ?? `#${vf.adr_id}`}</option>{/if}
+                    {#each manufacturers as o}<option value={o.value}>{o.label}</option>{/each}
+                  </select>{/if}</td>
+                  <td>{#if vf}<select id={`${uid}-v${v.id}-status`} class="chip statussel {statusClass(vf.status)}" form={`${uid}-form`} bind:value={vf.status} aria-label={`${t('common.status')} – ${vlabel(v)}`}>
+                    {#if !statusOpts.some((o) => o.value === vf.status)}<option value={vf.status}>{vf.status ?? '—'}</option>{/if}
+                    {#each statusOpts as o}<option value={o.value}>{o.label}</option>{/each}
+                  </select>{/if}</td>
                   <td class="num mono">{qty(v.menge)}{#if v.menge_min > 0}<div class="muted small">min {qty(v.menge_min)}</div>{/if}</td>
                   <td class="num mono">{qty(v.menge_verfuegbar)}</td>
                   <td class="num rowbtns">
@@ -451,15 +504,19 @@
             <thead><tr><th>{t('supplier.supplier')}</th><th>{t('supplier.order_no')}</th><th>{t('variant.name')}</th><th class="num">{t('supplier.price')}</th><th class="num">{t('supplier.pack')}</th><th class="num">{t('supplier.from_qty')}</th><th></th></tr></thead>
             <tbody>
               {#each d.lieferanten as s (s.id)}
+                {@const sf = supEdits.form[s.id]}
                 <tr>
                   <td><strong>{s.lieferant ?? '—'}</strong></td>
                   <td>
-                    {#if (productUrl(s) || shopUrl(s.lieferant_internet, s.bestellnr)) && s.bestellnr}<a class="mono" href={productUrl(s) ?? shopUrl(s.lieferant_internet, s.bestellnr)} target="_blank" rel="noopener noreferrer">{s.bestellnr}</a>{:else}<span class="mono">{s.bestellnr ?? ''}</span>{/if}
+                    {#if sf}<span class="row bnr">
+                      <input id={`${uid}-s${s.id}-nr`} class="ie mono" type="text" form={`${uid}-form`} bind:value={sf.bestellnr} aria-label={`${t('supplier.order_no')} – ${s.lieferant ?? '#' + s.id}`} placeholder={t('supplier.order_no')} />
+                      {#if (productUrl(s) || shopUrl(s.lieferant_internet, s.bestellnr)) && s.bestellnr}<a href={productUrl(s) ?? shopUrl(s.lieferant_internet, s.bestellnr)} target="_blank" rel="noopener noreferrer" title={t('supplier.open_shop')} aria-label={t('supplier.open_shop')}>↗</a>{/if}
+                    </span>{/if}
                     {#if noteText(s)}<div class="muted small note">{noteText(s)}</div>{/if}
                   </td>
                   <td class="muted">{s.variante || variantName(s.bauteilvariante_id)}</td>
-                  <td class="num mono">{money(s.epreis)}</td>
-                  <td class="num mono">{qty(s.vpemenge)}</td>
+                  <td class="num mono">{#if sf}<input id={`${uid}-s${s.id}-price`} class="ie num mono cellnum" type="number" step="any" min={supEdits.isChanged(s.id, 'epreis') ? 0 : null} form={`${uid}-form`} bind:value={sf.epreis} aria-label={`${t('supplier.price')} – ${s.lieferant ?? '#' + s.id}`} title={money(s.epreis)} />{/if}</td>
+                  <td class="num mono">{#if sf}<input id={`${uid}-s${s.id}-pack`} class="ie num mono cellnum" type="number" step="any" min={supEdits.isChanged(s.id, 'vpemenge') ? 0 : null} form={`${uid}-form`} bind:value={sf.vpemenge} aria-label={`${t('supplier.pack')} – ${s.lieferant ?? '#' + s.id}`} />{/if}</td>
                   <td class="num mono">{qty(s.epmenge)}</td>
                   <td class="num rowbtns">
                     <button class="btn small quiet" onclick={() => editSupplier(s)}>{t('common.edit')}</button>
@@ -558,6 +615,17 @@
   .descfield { display: grid; gap: 2px; margin-top: var(--s2); }
   .edit .descfield textarea { margin-left: 0; border-color: var(--line-2); background: var(--silk); color: var(--ink); resize: vertical; field-sizing: content; min-height: 4.5em; }
   .ds { gap: var(--s2); }
+  .rowedit { display: grid; gap: 1px; min-width: 0; }
+  .rowedit .vname { gap: var(--s2); flex-wrap: wrap; }
+  .rowedit .strong { font-weight: 700; }
+  .rowedit .muted { color: var(--ink-3); }
+  .rowedit .small { font-size: 0.86rem; }
+  .rowedit .pkg { color: var(--ink-2); font-size: 0.86rem; }
+  .statussel { font: inherit; font-size: 0.86rem; cursor: pointer; }
+  .statussel:hover { border-color: var(--line-2); }
+  .statussel:focus { border-color: var(--copper); outline: none; }
+  .bnr { gap: 4px; flex-wrap: nowrap; }
+  .cellnum { width: 9ch; }
   .total { display: grid; justify-items: end; padding: var(--s2) var(--s4); border-left: 3px solid var(--copper); }
   .total strong { font-size: 2rem; line-height: 1; font-variant-numeric: tabular-nums; }
   .actions { flex-wrap: wrap; }

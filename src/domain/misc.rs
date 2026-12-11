@@ -68,17 +68,23 @@ pub async fn overview(db: &Db) -> Result<Overview> {
 }
 
 /// Box templates with their grid, lid size and procurement (v10: supplier name
-/// as `lieferant`), and how many boxes use each. Empty without extension v7.
+/// as `lieferant`; v12: maker's name as `hersteller` and the supplier offers as
+/// `angebote`), and how many boxes use each. Empty without extension v7.
 pub async fn box_kinds(db: &Db) -> Result<Vec<Row>> {
     let schema = db.schema().await.clone();
     if !schema.has_table(super::fachraster::KINDS) || !schema.has_col(super::fachraster::TABLE, "Kistenart_ID") {
         return Ok(Vec::new());
     }
-    let (col, join) = match schema.has_col(super::fachraster::KINDS, "Lieferant_ID") {
-        true => (", l.Bezeichnung AS lieferant", " LEFT JOIN adr l ON l.ID = a.Lieferant_ID"),
-        false => ("", ""),
-    };
-    db.query(
+    let (mut col, mut join) = (String::new(), String::new());
+    if schema.has_col(super::fachraster::KINDS, "Lieferant_ID") {
+        col.push_str(", l.Bezeichnung AS lieferant");
+        join.push_str(" LEFT JOIN adr l ON l.ID = a.Lieferant_ID");
+    }
+    if schema.has_col(super::fachraster::KINDS, "Hersteller_ID") {
+        col.push_str(", h.Bezeichnung AS hersteller");
+        join.push_str(" LEFT JOIN adr h ON h.ID = a.Hersteller_ID");
+    }
+    let mut kinds = db.query(
         // only rows of boxes that still exist (and are the same box, IDGUID)
         &format!(
             "SELECT a.*{col}, (SELECT COUNT(*) FROM elager_fachraster r JOIN kiste x ON x.ID = r.Kiste_ID AND (r.Kiste_GUID IS NULL OR r.Kiste_GUID = x.IDGUID) \
@@ -86,7 +92,21 @@ pub async fn box_kinds(db: &Db) -> Result<Vec<Row>> {
         ),
         &[],
     )
-    .await
+    .await?;
+    // the supplier offers of each template (v12)
+    let mut offers: std::collections::HashMap<i64, Vec<serde_json::Value>> = Default::default();
+    for o in super::boxoffers::list_all(db).await? {
+        if let Some(k) = o.int("kistenart_id") {
+            offers.entry(k).or_default().push(serde_json::to_value(&o)?);
+        }
+    }
+    if schema.has_table(super::boxoffers::TABLE) {
+        for k in kinds.iter_mut() {
+            let list = k.int("id").and_then(|id| offers.remove(&id)).unwrap_or_default();
+            k.insert("angebote".into(), Value::Json(serde_json::Value::Array(list)));
+        }
+    }
+    Ok(kinds)
 }
 
 pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
@@ -100,10 +120,24 @@ pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
         if schema.has_col(super::fachraster::TABLE, "Kistenart_ID") && schema.has_table(super::fachraster::KINDS) {
             cols.push_str(", r.Kistenart_ID AS kistenart_id, a.Bezeichnung AS kistenart, a.Deckel_Breite AS deckel_breite, a.Deckel_Hoehe AS deckel_hoehe");
             join.push_str(" LEFT JOIN elager_kistenart a ON a.ID = r.Kistenart_ID");
-            // where to get another box like it (template, v10)
-            if schema.has_col(super::fachraster::KINDS, "Lieferant_ID") {
+            // where to get another box like it: the template's cheapest supplier
+            // offer per piece, offers naming a supplier first (v12), before that
+            // its single fields (v10)
+            if schema.has_table(super::boxoffers::TABLE) {
+                cols.push_str(", o.Bestellnr AS bezug_bestellnr, a.Produkttyp AS bezug_produkttyp, o.Url AS bezug_url, o.Preis AS bezug_preis, l.Bezeichnung AS bezug_lieferant, a.Hersteller_Url AS bezug_hersteller_url");
+                join.push_str(
+                    " LEFT JOIN elager_kistenart_angebot o ON o.ID = (SELECT o2.ID FROM elager_kistenart_angebot o2 WHERE o2.Kistenart_ID = a.ID \
+                     ORDER BY CASE WHEN o2.Lieferant_ID IS NULL THEN 1 ELSE 0 END, CASE WHEN o2.Preis IS NULL THEN 1 ELSE 0 END, \
+                     o2.Preis / COALESCE(NULLIF(o2.VPE, 0), 1), o2.ID LIMIT 1) LEFT JOIN adr l ON l.ID = o.Lieferant_ID",
+                );
+            } else if schema.has_col(super::fachraster::KINDS, "Lieferant_ID") {
                 cols.push_str(", a.Bestellnr AS bezug_bestellnr, a.Produkttyp AS bezug_produkttyp, a.Url AS bezug_url, a.Preis AS bezug_preis, l.Bezeichnung AS bezug_lieferant");
                 join.push_str(" LEFT JOIN adr l ON l.ID = a.Lieferant_ID");
+            }
+            // the maker of the box (template, v12)
+            if schema.has_col(super::fachraster::KINDS, "Hersteller_ID") {
+                cols.push_str(", h.Bezeichnung AS bezug_hersteller");
+                join.push_str(" LEFT JOIN adr h ON h.ID = a.Hersteller_ID");
             }
         }
     }
@@ -624,6 +658,8 @@ fn references(table: &str) -> &'static [Ref] {
             ("projekteinzel", "AdrK_ID", "", "Einzelgerät (Kontakt)", "Einzelgeräte (Kontakt)"),
             ("foto", "ID_ID", "LOWER(Tabelle) = 'adr'", "Foto", "Fotos"),
             ("elager_kistenart", "Lieferant_ID", "", "Kistenvorlage (als Lieferant)", "Kistenvorlagen (als Lieferant)"),
+            ("elager_kistenart", "Hersteller_ID", "", "Kistenvorlage (als Hersteller)", "Kistenvorlagen (als Hersteller)"),
+            ("elager_kistenart_angebot", "Lieferant_ID", "", "Kistenvorlagen-Angebot", "Kistenvorlagen-Angebote"),
         ],
         "tree_typ" => &[
             ("bauteil", "tree_typ_ID", "", "Bauteil", "Bauteile"),
@@ -685,6 +721,10 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
     // A box kind: layouts left behind by boxes EleLa deleted no longer point at it.
     if table == super::fachraster::KINDS && tx.schema.has_col(super::fachraster::TABLE, "Kistenart_ID") {
         tx.execute("UPDATE elager_fachraster SET Kistenart_ID = NULL WHERE Kistenart_ID = ?", &[Value::Int(id)]).await?;
+    }
+    // its supplier offers go with it (the foreign key is not enforced everywhere)
+    if table == super::fachraster::KINDS && tx.schema.has_table(super::boxoffers::TABLE) {
+        tx.execute("DELETE FROM elager_kistenart_angebot WHERE Kistenart_ID = ?", &[Value::Int(id)]).await?;
     }
     // Project documents carry EleLa's "Geloescht" flag: mark instead of removing.
     let n = if table == "projektdoku" {
@@ -847,6 +887,7 @@ mod adr_tests {
                     ("BildTyp", "'JPG'"),
                     ("Bauteil_ID", "1"),
                     ("BauteilVariante_ID", "1"),
+                    ("Kistenart_ID", "1"),
                 ];
                 let schema = db.schema().await.clone();
                 for (fc, fv) in filler {
