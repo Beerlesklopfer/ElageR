@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Screenshot gallery of the home page (demo database with made-up data).
+# Images live in site/static/img/screens/; the first one is also the
+# thumbnail next to the introduction.
+
+[[bild]]
+datei = "uebersicht.png"
+titel = "Übersicht mit Lagerwert, Mindestmengen und letzten Buchungen"
+
+[[bild]]
+datei = "bauteile.png"
+titel = "Bauteile mit Kategoriebaum"
+
+[[bild]]
+datei = "bauteil-detail.png"
+titel = "Bauteil mit Varianten, Bestand und Kanban-Karte"
+
+[[bild]]
+datei = "kiste-detail.png"
+titel = "Kiste mit Fächern, Mengen und Wert"
+
+[[bild]]
+datei = "lager.png"
+titel = "Lager: Kisten nach Ort"
+
+[[bild]]
+datei = "projekt.png"
+titel = "Projekt mit Stückliste und Verfügbarkeit"
+
+[[bild]]
+datei = "ki-mcp.png"
+titel = "Einstellungen der KI-Schnittstelle (MCP)"

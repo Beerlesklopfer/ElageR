@@ -16,7 +16,9 @@ path = [
   "**/*.jpg",
   "**/*.svg",
   "**/*.ico",
+  "**/*.bmp",
   "**/*.woff2",
+  "site/static/CNAME",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 ElageR contributors"

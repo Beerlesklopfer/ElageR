@@ -1,0 +1,299 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Build the release packages and attach them to the GitHub release
+# v<version from Cargo.toml>:
+#  - push of a tag v*: the tag must match Cargo.toml. Packages carry the plain
+#    version; the release is created when missing (notes from the Changelog
+#    section of that version); assets of the same name are replaced; SHA256SUMS.
+#  - push to main: packages of the version "<version>+git<N>.<hash>" (N =
+#    commits since the tag v<version>), so they sort after the tag build and
+#    before the next version (deb and rpm). They are added to the existing
+#    release v<version> (file names with ".git<N>.<hash>", SHA256SUMS-main);
+#    earlier main builds of that release are removed, the tag's own assets
+#    stay. Without that release the run fails (no tag or release is created).
+# Packages:
+#   elager-<v>-linux-x86_64.tar.gz, elager_<v>_amd64.deb, elager-<v>-1.x86_64.rpm,
+#   elager-<v>-windows-x86_64-setup.exe, elager-<v>-windows-x86_64.zip
+# Afterwards the Website workflow (pages.yml) rebuilds the apt and dnf
+# repositories, which take the packages of all releases.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# one release run at a time: two runs for the same release must not upload
+# over each other
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Version bestimmen
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      kind: ${{ steps.version.outputs.kind }}
+      suffix: ${{ steps.version.outputs.suffix }}
+      pkgversion: ${{ steps.version.outputs.pkgversion }}
+      filever: ${{ steps.version.outputs.filever }}
+      numeric: ${{ steps.version.outputs.numeric }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # commits since the tag
+      - id: version
+        name: Version aus Cargo.toml
+        run: |
+          version=$(awk -F'"' '/^\[/{p=($0=="[package]")} p && /^version *=/{print $2; exit}' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::Version in Cargo.toml nicht gefunden"
+            exit 1
+          fi
+          tag="v$version"
+          # Windows version info: numbers only, without a pre-release part
+          base=${version%%[-+]*}
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME passt nicht zur Version $version in Cargo.toml (erwartet $tag)"
+              exit 1
+            fi
+            kind=tag
+            suffix=
+            numeric=$base
+          else
+            if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::error::Kein Release $tag für die Version $version aus Cargo.toml – ein Push auf $GITHUB_REF_NAME ergänzt nur ein bestehendes Release. Erst den Tag $tag setzen (legt das Release an) oder die Version in Cargo.toml anpassen."
+              exit 1
+            fi
+            if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              echo "::error::Tag $tag fehlt im Repository"
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$tag" HEAD; then
+              echo "::error::$GITHUB_REF_NAME enthält den Tag $tag nicht – die Zahl der Commits seit dem Tag ist nicht bestimmbar"
+              exit 1
+            fi
+            n=$(git rev-list --count "$tag..HEAD")
+            kind=main
+            suffix="+git$n.$(git rev-parse --short=7 HEAD)"
+            numeric="$base.$n"
+          fi
+          pkgversion="$version$suffix"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "kind=$kind"
+            echo "suffix=$suffix"
+            echo "pkgversion=$pkgversion"
+            echo "filever=${pkgversion//+/.}"
+            echo "numeric=$numeric"
+          } >>"$GITHUB_OUTPUT"
+          echo "Paketversion: $pkgversion ($kind)"
+
+  frontend:
+    name: Oberfläche bauen
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: npm ci, npm run build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
+
+  linux:
+    name: Linux (tar.gz, deb, rpm)
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      FILEVER: ${{ needs.check.outputs.filever }}
+      # deploy.sh and build.rs append it to the version
+      ELAGER_VERSION_SUFFIX: ${{ needs.check.outputs.suffix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-11
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: rpmbuild installieren
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
+      # same packages as a local ./deploy.sh --no-install (builds the GUI too)
+      - name: deploy.sh --no-install
+        run: ./deploy.sh --no-install
+      - name: RPM aus dem Debian-Paket
+        run: packaging/rpm/build-rpm.sh "dist/elager_${FILEVER}_amd64.deb" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
+  windows:
+    name: Windows (Setup, zip)
+    needs: [check, frontend]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PKGVERSION: ${{ needs.check.outputs.pkgversion }}
+      FILEVER: ${{ needs.check.outputs.filever }}
+      NUMERIC: ${{ needs.check.outputs.numeric }}
+      ELAGER_VERSION_SUFFIX: ${{ needs.check.outputs.suffix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-11
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo build --release
+        run: cargo build --release --locked
+      - name: Inno Setup bereitstellen
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup konnte nicht installiert werden' }
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe fehlt: $iscc" }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Setup bauen
+        shell: pwsh
+        run: |
+          $root = (Get-Location).Path
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          & $env:ISCC "/DAppVersion=$env:PKGVERSION" "/DAppVersionNumeric=$env:NUMERIC" "/DFileVersion=$env:FILEVER" "/DExe=$root\target\release\elager.exe" "/DOutDir=$root\dist" packaging\windows\elager.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC fehlgeschlagen ($LASTEXITCODE)" }
+      - name: zip packen
+        shell: pwsh
+        run: |
+          $name = "elager-$env:FILEVER-windows-x86_64"
+          $dir = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item target\release\elager.exe, README.md, Changelog.md -Destination $dir
+          Copy-Item LICENSE -Destination (Join-Path $dir 'LICENSE.txt')
+          Compress-Archive -Path $dir -DestinationPath "dist\$name.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Release veröffentlichen
+    needs: [check, linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ needs.check.outputs.tag }}
+      KIND: ${{ needs.check.outputs.kind }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # only the packages, not the frontend-dist artifact
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: upload
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: upload
+      - name: Prüfsummen
+        working-directory: upload
+        run: |
+          # the tag build keeps SHA256SUMS, a main build gets its own file
+          sums=SHA256SUMS
+          [ "$KIND" = main ] && sums=SHA256SUMS-main
+          sha256sum -- * >"$RUNNER_TEMP/$sums"
+          mv "$RUNNER_TEMP/$sums" .
+          cat "$sums"
+      # notes: the "## [<version>]" section of Changelog.md, else a pointer to it
+      - name: Release anlegen, falls es fehlt
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG existiert."
+            exit 0
+          fi
+          if [ "$KIND" != tag ]; then
+            echo "::error::Release $TAG fehlt"
+            exit 1
+          fi
+          awk -v v="$VERSION" '
+            /^## / { if (p) exit; p = ($0 ~ "^## \\[v?" v "\\]") ; next }
+            p
+          ' Changelog.md >"$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "Änderungen siehe [Changelog.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/Changelog.md)." >"$RUNNER_TEMP/notes.md"
+          fi
+          gh release create "$TAG" --verify-tag --title "ElageR $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+      - name: Dateien hochladen
+        run: gh release upload "$TAG" upload/* --clobber
+      # earlier main builds of this release: file names "<version>.git<N>.<hash>"
+      # and their SHA256SUMS-main; the tag build's files are never touched
+      - name: Ältere main-Builds entfernen
+        if: needs.check.outputs.kind == 'main'
+        run: |
+          ls upload >"$RUNNER_TEMP/new"
+          prefix=$(printf '%s' "$VERSION" | sed 's/[.[\*^$+?(){}|]/\\&/g')
+          gh release view "$TAG" --json assets --jq '.assets[].name' >"$RUNNER_TEMP/assets"
+          { grep -E "^elager[-_]${prefix}\.git[0-9]+\.[0-9a-f]+[-_.]" "$RUNNER_TEMP/assets" || true; } \
+            | { grep -vxF -f "$RUNNER_TEMP/new" || true; } >"$RUNNER_TEMP/old"
+          while read -r old; do
+            echo "entferne $old"
+            gh release delete-asset "$TAG" "$old" --yes
+          done <"$RUNNER_TEMP/old"
+      # release events of the workflow token start no workflow, a dispatch does
+      - name: Paketquellen neu bauen (Website)
+        run: gh workflow run pages.yml --ref "$DEFAULT_BRANCH"

@@ -164,11 +164,16 @@ cd $root; or die "Verzeichnis $root nicht erreichbar"
 # Version from the [package] section of Cargo.toml.
 set -l ver (awk -F'"' '/^\[/{p=($0=="[package]")} p && /^version *=/{print $2; exit}' Cargo.toml)
 test -n "$ver"; or die "Version in Cargo.toml nicht gefunden"
+# builds between two releases (release.yml on main): "+git<N>.<hash>", also
+# compiled into the program by build.rs
+set -q ELAGER_VERSION_SUFFIX; and set ver $ver$ELAGER_VERSION_SUFFIX
+# file names without "+" (GitHub turns it into "." in release assets)
+set -l filever (string replace -a + . -- $ver)
 
 set -l bin target/release/elager
 set -l dist dist
-set -l tarname elager-$ver-linux-x86_64
-set -l debfile $dist/elager_$ver"_amd64.deb"
+set -l tarname elager-$filever-linux-x86_64
+set -l debfile $dist/elager_$filever"_amd64.deb"
 
 set -g work (mktemp -d (set -q TMPDIR; and echo $TMPDIR; or echo /tmp)/elager-deploy.XXXXXX)
 or die "mktemp fehlgeschlagen"

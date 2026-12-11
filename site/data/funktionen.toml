@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Feature list of the home page. Facts only from README.md and Changelog.md.
+
+[[eintrag]]
+titel = "Dieselbe Datenbank wie EleLa"
+text = "ElageR arbeitet direkt auf einer bestehenden EleLa-Datenbank – SQLite, PostgreSQL oder MySQL/MariaDB. Tabellen, IDs, Zeitstempel und Lagerbuchungen schreibt es so, wie EleLa sie erwartet; EleLa kann parallel weiterlaufen. Nichts muss umgezogen werden."
+
+[[eintrag]]
+titel = "KI-Schnittstelle (MCP)"
+text = "Über das Model Context Protocol sucht, prüft, bucht und bestellt eine KI mit 70 Werkzeugen – über HTTP, WebSocket oder lokal über stdin/stdout, etwa für Claude Code. Jede Änderung der KI steht unter eigenem Benutzernamen im Protokoll; auf Wunsch darf die KI nur lesen."
+
+[[eintrag]]
+titel = "Kamera und KI-Chat"
+text = "Ein USB-Mikroskop am Arbeitsplatz liefert der KI Bilder zum Erkennen von Bauteilen. Im Kamera-Fenster fragt ElageR selbst ein lokales Sprachmodell über eine OpenAI-kompatible Schnittstelle und liest Etiketten-Codes wie QR, Data Matrix und EAN."
+
+[[eintrag]]
+titel = "Etiketten und Kanban-Karten"
+text = "Fach- und Kistenetiketten auf Brother-Druckern (QL und P-touch) an USB, seriell oder im Netz. Eine Kanban-Karte je Variante: gescannt zeigt sie Bestand, Lagerplätze und offene Bestellungen, Nachbestellen und Einlagern gehen von dort aus."
+
+[[eintrag]]
+titel = "Projekte mit KiCad-Stückliste"
+text = "Die Stückliste kommt direkt aus dem KiCad-Schaltplan oder als BOM-Export. ElageR prüft die Verfügbarkeit, bucht die Produktion, bestellt Fehlteile und gibt Revisionen als Git-Tags frei."
+
+[[eintrag]]
+titel = "Lager, Bestellungen, Inventur"
+text = "Kisten mit Fächer-Raster, Bestellungen nach Lieferant, Einlagern mit Verpackungseinheit und gewichtetem Einkaufspreis, Lagerwert und Inventurliste."
+
+[[eintrag]]
+titel = "Anmeldung mit Rollen"
+text = "Eigene Benutzer mit Rollen – admin, lager, entwickler, buchhaltung, lesen – oder selbst angelegten. Der Server prüft jede ändernde Anfrage gegen die Rechte der Rolle; Kennwörter liegen nur als argon2id-Hash vor."
+
+[[eintrag]]
+titel = "Server hinter nginx"
+text = "Für einen zentralen Server bringt das Debian-Paket einen System-Dienst, einen eigenen Systembenutzer und eine nginx-Site mit HTTPS und WebSocket mit. Eingeschaltet wird davon nichts automatisch."
+
+[[eintrag]]
+titel = "Ein Programm, fünf Sprachen"
+text = "Eine Datei enthält Datenbank-Kern, REST-API, Web-Oberfläche und MCP-Server. Die Oberfläche spricht Englisch, Deutsch, Französisch, Spanisch und Portugiesisch."

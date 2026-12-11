@@ -21,6 +21,7 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=ELAGER_GIT_HASH");
     println!("cargo:rerun-if-env-changed=ELAGER_GIT_BRANCH");
+    println!("cargo:rerun-if-env-changed=ELAGER_VERSION_SUFFIX");
 
     let from_env = std::env::var("ELAGER_GIT_HASH").ok().filter(|s| !s.is_empty());
     // only our own repository: an unpacked source tree inside another checkout
@@ -59,7 +60,38 @@ fn main() {
     println!("cargo:rustc-env=ELAGER_GIT_DIRTY={}", if dirty { "1" } else { "" });
     println!("cargo:rustc-env=ELAGER_GIT_DATE={}", date.unwrap_or_default());
     println!("cargo:rustc-env=ELAGER_BUILD_TIME={built}");
+    // package builds between two releases append "+git<N>.<hash>" to the
+    // version from Cargo.toml (release.yml, push to main)
+    let suffix = std::env::var("ELAGER_VERSION_SUFFIX").unwrap_or_default();
+    if !suffix.chars().all(|c| c.is_ascii_alphanumeric() || "+.~-".contains(c)) {
+        panic!("ELAGER_VERSION_SUFFIX enthält unzulässige Zeichen: {suffix:?}");
+    }
+    println!("cargo:rustc-env=ELAGER_VERSION_SUFFIX={suffix}");
+
+    windows_resources();
 }
+
+/// Icon and version info for elager.exe. The build dependency exists only on
+/// Windows hosts; a missing resource compiler costs the icon, not the build.
+#[cfg(windows)]
+fn windows_resources() {
+    println!("cargo:rerun-if-changed=packaging/windows/elager.ico");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon("packaging/windows/elager.ico")
+        .set("ProductName", "ElageR")
+        .set("FileDescription", "ElageR – Elektronik-Lagerverwaltung")
+        .set("CompanyName", "ElageR contributors")
+        .set("LegalCopyright", "© 2026 ElageR contributors, AGPL-3.0-only");
+    if let Err(e) = res.compile() {
+        println!("cargo:warning=ElageR: Windows-Ressourcen (Symbol, Versionsangaben) nicht eingebunden: {e}");
+    }
+}
+
+#[cfg(not(windows))]
+fn windows_resources() {}
 
 /// Is the crate folder the top level of the git repository git finds?
 fn own_repo() -> bool {
