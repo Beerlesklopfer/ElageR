@@ -193,7 +193,7 @@ export default {
   'storage.content_label': 'Conteúdo (etiqueta)',
   'storage.content_label_hint': 'Descrição do conteúdo do compartimento, como na etiqueta',
   'storage.drawer_label_field': "Rótulo da gaveta",
-  'storage.drawer_label_field_hint': "Impresso na etiqueta da gaveta; guardado no primeiro local da gaveta ou da metade (EleLa: Bezeichnung)",
+  'storage.drawer_label_field_hint': "Impresso na única etiqueta da gaveta, também se dividida; guardado no primeiro local, em todos os de uma gaveta dividida (EleLa: Bezeichnung)",
   'storage.save_before_print': "Guardar primeiro, depois imprimir",
   'storage.box_pos_x': "Pos. X (prateleira)",
   'storage.box_pos_y': "Pos. Y (prateleira)",

@@ -193,7 +193,7 @@ export default {
   'storage.content_label': 'Inhalt (Etikett)',
   'storage.content_label_hint': 'Inhaltsbezeichnung des Fachs, wie auf dem Etikett (EleLa: Bezeichnung)',
   'storage.drawer_label_field': "Fachbeschriftung",
-  'storage.drawer_label_field_hint': "Steht auf dem Fachetikett; gespeichert am ersten Lagerplatz des Fachs bzw. der Hälfte (EleLa: Bezeichnung)",
+  'storage.drawer_label_field_hint': "Steht auf dem einen Fachetikett des Fachs, auch bei einem geteilten; gespeichert am ersten Lagerplatz, bei einem geteilten Fach an allen (EleLa: Bezeichnung)",
   'storage.save_before_print': "Erst speichern, dann drucken",
   'storage.box_pos_x': "Pos. X (Regal)",
   'storage.box_pos_y': "Pos. Y (Regal)",
