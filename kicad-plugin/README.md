@@ -3,7 +3,7 @@
 Gleicht KiCad-Projektordner zwischen dem eigenen Rechner und dem ElageR-Server ab. ElageR stellt die Projektordner unter `/dav/` per WebDAV bereit (siehe Abschnitt „Projektordner über WebDAV (KiCad)“ im [Haupt-README](../README.md)); das Plugin holt ein Projekt in einen lokalen Arbeitsordner, lädt Änderungen wieder hoch und holt Änderungen anderer – ohne den Ordner als Netzlaufwerk einzubinden. KiCad arbeitet so immer auf lokalen Dateien, schnell und auch ohne Netz.
 
 - **KiCad 9.0.1 und neuer, KiCad 10** – IPC-API-Plugin (kein altes SWIG-Plugin), installierbar über den Plugin- und Inhaltsmanager.
-- **Knöpfe in der Leiste des Platineneditors:** „Aus ElageR holen“, „Nach ElageR speichern“, „Vom Server aktualisieren“, „ElageR-Einstellungen“.
+- **Knöpfe in der Leiste des Platineneditors (und des Schaltplan-Editors, sobald KiCad dort IPC-Plugins anbietet):** „Aus ElageR holen“, „Nach ElageR speichern“, „Vom Server aktualisieren“, „ElageR-Einstellungen“.
 - **Ohne Fremdpakete:** HTTP, TLS und XML nur mit der Python-Standardbibliothek; einzige Abhängigkeit ist `kicad-python` (fragt KiCad nach dem offenen Projekt).
 
 ## Installieren
@@ -80,9 +80,9 @@ Versteckte Dateien und Ordner (alles mit `.` am Anfang, z. B. `.git`, `.local`, 
 
 ## Grenzen
 
-- **Knöpfe nur im Platineneditor:** KiCad 9 und 10 zeigen IPC-Plugin-Knöpfe nur dort (erst KiCad 11 auch im Schaltplan-Editor). Für ein Projekt ohne Platine: Platineneditor allein öffnen oder `python3 -m elager_sync …` im Terminal.
+- **Wo die Knöpfe erscheinen:** Alle Aktionen melden sich für den Platineneditor und den Schaltplan-Editor an (`"scopes": ["pcb", "schematic"]` in `plugin.json`). KiCad 9 und 10 zeigen IPC-Plugin-Knöpfe nur im Platineneditor, der Schaltplan-Editor folgt mit KiCad 11. Die Projektverwaltung (Hauptfenster) fragt in KiCad 10.0.6 Plugin-Aktionen überhaupt nicht ab; dort gibt es deshalb keine Knöpfe. Für ein Projekt ohne Platine: Platineneditor allein öffnen oder `python3 -m elager_sync …` im Terminal.
 - **Schaltplan speichern/neu laden:** geht in KiCad 9/10 nicht über die API – vor dem Speichern selbst speichern, nach dem Aktualisieren selbst neu öffnen.
-- **Kein Sperren:** Zwei Leute können dieselbe Datei gleichzeitig bearbeiten; das Plugin erkennt es beim Speichern (Konflikt), verhindert es aber nicht. KiCad-Projektdateien lassen sich nicht automatisch zusammenführen.
+- **Kein Sperren:** Zwei Leute können dieselbe Datei gleichzeitig bearbeiten; das Plugin erkennt es beim Speichern (Konflikt), verhindert es aber nicht. KiCad-Projektdateien lassen sich nicht automatisch zusammenführen. Hat jemand das Projekt über das eingebundene Laufwerk in KiCad offen (Sperre durch die KiCad-Sperrdateien, ab ElageR mit Projektsperre), lehnt der Server Schreibzugriffe anderer mit 423 ab; das Plugin meldet diese Dateien dann als nicht hochgeladen.
 - **Löschen von Ordnern:** Leere Ordner bleiben auf dem Server stehen, wenn ihre Dateien gelöscht werden.
 - **Größe:** Dateien werden im Speicher gehalten; der Server nimmt bis 256 MiB je Datei an, größere Antworten lehnt das Plugin ab (Ordnerlisten bis 8 MiB). Für KiCad-Projekte reicht das.
 - **Passwort:** ohne `keyring` bei jeder Aktion neu, denn jede Aktion ist ein eigener Prozess.
