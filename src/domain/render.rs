@@ -739,7 +739,7 @@ pub struct At {
 /// along the tape). PT and die-cut media: one label per page. Endless QL: the
 /// fields as a grid to cut out (`turn`: fields across the tape, text turned),
 /// pages of at most `page_len` dots (300 mm on tape, the printable height on a
-/// sheet).
+/// sheet). Die-cut with `turn`: the field along the label, text turned.
 #[allow(clippy::too_many_arguments)]
 pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: Option<u32>, fw: f64, fh: f64, turn: bool, outline: bool, page_len: u32) -> Result<(Vec<Canvas>, Vec<At>)> {
     let mut pages = Vec::new();
@@ -763,6 +763,20 @@ pub fn fach_pages(cells: &[Cell], across: u32, dpi: u32, pt: bool, die_length: O
         for (i, c) in cells.iter().enumerate() {
             let pw = if pt { pt_w } else { across };
             let ph = if pt { across } else { dl };
+            if turn && !pt {
+                // die-cut, turned: the field lies along the label, its text turned
+                let tw = fw_d.min(dl).max(1);
+                let th = fh_d.min(across).max(1);
+                let mut sub = Canvas::new(tw, th);
+                draw_fach(&mut sub, 0.0, 0.0, tw as f64, th as f64, dpi, &c.nr, &c.text, outline);
+                let mut cv = Canvas::new(pw, ph);
+                let x = (pw - th) / 2;
+                let y = (ph - tw) / 2;
+                cv.blit_turned(&sub, x, y);
+                pages.push(cv);
+                at.push(At { page: i, x, y, w: th, h: tw });
+                continue;
+            }
             let w = if pt { pt_w } else { fw_d.min(across) };
             let h = if pt { across } else { fh_d.min(dl) };
             let mut cv = Canvas::new(pw, ph);
@@ -1443,7 +1457,7 @@ pub fn render(job: &Job, g: Geometry, spread: u32) -> Result<Rendered> {
     let outline = job.umriss.unwrap_or(!matches!(job.layout, Layout::Projekt { .. }));
     let (canvases, at, turn_card) = match &job.layout {
         Layout::Fach { cells, fw, fh, turn } => {
-            let (p, at) = fach_pages(cells, across, g.dpi, pt, g.length, fw.unwrap_or(27.0).clamp(5.0, 300.0), fh.unwrap_or(12.0).clamp(5.0, 300.0), *turn && !pt && g.length.is_none(), outline, dots(300.0, g.dpi))?;
+            let (p, at) = fach_pages(cells, across, g.dpi, pt, g.length, fw.unwrap_or(27.0).clamp(5.0, 300.0), fh.unwrap_or(12.0).clamp(5.0, 300.0), *turn && !pt, outline, dots(300.0, g.dpi))?;
             (p, at, false)
         }
         layout => {
@@ -1739,6 +1753,19 @@ mod tests {
         assert_eq!(r.send.len(), 1);
         let png = r.shown[0].png().unwrap();
         assert!(png.starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn die_cut_fach_can_be_turned() {
+        // 17 x 54 mm die-cut: a single drawer label turned lies along the label
+        let g = || Geometry { serie: "QL", dots: 165, length: Some(dots(54.0, 300)), dpi: 300 };
+        let job = |turn: bool| -> Job { serde_json::from_value(serde_json::json!({"art": "fach", "fw": 27, "fh": 12, "turn": turn, "cells": [{"nr": "17", "text": "Quarz 0.032768"}]})).unwrap() };
+        let flat = render(&job(false), g(), 0).unwrap();
+        assert_eq!((flat.at[0].w, flat.at[0].h), (165, dots(12.0, 300)));
+        let turned = render(&job(true), g(), 0).unwrap();
+        assert_eq!((turned.at[0].w, turned.at[0].h), (dots(12.0, 300), dots(27.0, 300)));
+        assert_eq!((turned.shown[0].w, turned.shown[0].h), (flat.shown[0].w, flat.shown[0].h));
+        assert!(black(&turned.send[0]) > 100);
     }
 
     #[test]

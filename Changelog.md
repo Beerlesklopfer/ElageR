@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Fachetikett drehen auch einzeln und gestanzt (PR `fix/fach-label-turn`)
+
+- **Drehen beim Fachetikett:** Der Haken „Text gedreht“ im Dialog „Fachetiketten drucken“ erscheint jetzt auch, wenn nur ein Fach ausgewählt ist (Nachdruck), und auch auf gestanzten Etiketten (z. B. DK-11204, 17 × 54 mm). Bisher gab es ihn nur für eine Serie auf Endlosband.
+- Auf gestanzten Etiketten legt der Server das Feld gedreht längs auf das Etikett (Feldbreite entlang der 54 mm, Feldhöhe quer über die 17 mm), mittig. Ungedreht bleibt alles wie bisher.
+- Die Einstellung wird wie bisher je Etikettenart gemerkt.
+
 ### 2026-12-11 – Sperre für Projektordner (PR `feat/project-lock`)
 
 - **Projektordner sperren:** Ein Projektordner (der oberste Ordner unter einem `[Dateien] DavSchreibbar`-Ordner, mit allem darin) lässt sich für einen ElageR-Benutzer sperren.

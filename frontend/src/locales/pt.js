@@ -934,7 +934,7 @@ export default {
   'print.drawer_label': "Imprimir etiqueta",
   'print.field_width': "Largura do campo (mm)",
   'print.field_height': "Altura do campo (mm)",
-  'print.turn': "Campos na transversal da fita (texto rodado)",
+  'print.turn': "Texto rodado (campo ao longo da etiqueta ou na transversal da fita)",
   'print.drawers': "{n} de {of} gavetas",
   'print.all': "Todas",
   'print.none': "Nenhuma",

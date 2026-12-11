@@ -934,7 +934,7 @@ export default {
   'print.drawer_label': "Imprimir etiqueta",
   'print.field_width': "Ancho del campo (mm)",
   'print.field_height': "Alto del campo (mm)",
-  'print.turn': "Campos a lo ancho de la cinta (texto girado)",
+  'print.turn': "Texto girado (campo a lo largo de la etiqueta o a lo ancho de la cinta)",
   'print.drawers': "{n} de {of} cajones",
   'print.all': "Todos",
   'print.none': "Ninguno",

@@ -99,8 +99,6 @@
   const across = $derived(geo?.dots ?? 0);
   const along = $derived(geo ? (geo.length ?? dots(Math.min(300, Math.max(13, Number(lengthMm) || 0)), geo.dpi)) : 0);
   const cells = $derived(fach ? (v.cells ?? []).filter((c) => picked.includes(c.nr)) : []);
-  // a series (several drawers) may lie across the tape; a reprint of one drawer comes normal
-  const series = $derived(cells.length > 1);
   // default: a Kanban card lies with its long side level, the others across
   const alongText = $derived(orient ? orient === 'laengs' : (kind === 'kanban' || kind === 'kiste') && along > across);
 
@@ -386,7 +384,7 @@
 
   // the label as the server draws it: layout, texts, frame, length, orientation
   function jobOf() {
-    if (fach) return { art: 'fach', cells: $state.snapshot(cells), fw: mmIn(fw, 27), fh: mmIn(fh, 12), turn: series && turn, umriss: outline };
+    if (fach) return { art: 'fach', cells: $state.snapshot(cells), fw: mmIn(fw, 27), fh: mmIn(fh, 12), turn: !pt && turn, umriss: outline };
     const { lid, ...texts } = $state.snapshot(v);
     if (sheet) return { ...texts, art: kind, umriss: outline, breite: sheetMm(sheetW, 100), hoehe: sheetMm(sheetH, 60) };
     return {
@@ -537,7 +535,7 @@
           <label>{t('print.field_width')}<input type="number" min="5" max="300" step="0.5" bind:value={fw} oninput={() => mark('fw')} /></label>
           <label>{t('print.field_height')}<input type="number" min="5" max="300" step="0.5" bind:value={fh} oninput={() => mark('fh')} /></label>
         </div>
-        {#if geo && !pt && !geo.length && !sheet && series}<label class="row"><input type="checkbox" bind:checked={turn} onchange={() => mark('turn')} /> {t('print.turn')}</label>{/if}
+        {#if geo && !pt && !sheet}<label class="row"><input type="checkbox" bind:checked={turn} onchange={() => mark('turn')} /> {t('print.turn')}</label>{/if}
         {#if defaults.hint && !fromMemory}<p class="muted small" role="status">{defaults.hint}</p>{/if}
         <div class="drawers">
           <div class="dhead small">

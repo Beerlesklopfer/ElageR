@@ -934,7 +934,7 @@ export default {
   'print.drawer_label': "Imprimer l'étiquette",
   'print.field_width': "Largeur du champ (mm)",
   'print.field_height': "Hauteur du champ (mm)",
-  'print.turn': "Champs en travers du ruban (texte tourné)",
+  'print.turn': "Texte tourné (champ dans la longueur de l’étiquette ou en travers du ruban)",
   'print.drawers': "{n} tiroirs sur {of}",
   'print.all': "Tous",
   'print.none': "Aucun",

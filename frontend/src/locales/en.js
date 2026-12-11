@@ -934,7 +934,7 @@ export default {
   'print.drawer_label': "Print label",
   'print.field_width': "Field width (mm)",
   'print.field_height': "Field height (mm)",
-  'print.turn': "Fields across the tape (text turned)",
+  'print.turn': "Text turned (field along the label or across the tape)",
   'print.drawers': "{n} of {of} drawers",
   'print.all': "All",
   'print.none': "None",

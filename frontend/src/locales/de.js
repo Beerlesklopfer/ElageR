@@ -934,7 +934,7 @@ export default {
   'print.drawer_label': "Etikett drucken",
   'print.field_width': "Feldbreite (mm)",
   'print.field_height': "Feldhöhe (mm)",
-  'print.turn': "Felder quer zum Band (Text gedreht)",
+  'print.turn': "Text gedreht (Feld längs zum Etikett bzw. quer zum Band)",
   'print.drawers': "{n} von {of} Fächern",
   'print.all': "Alle",
   'print.none': "Keine",
