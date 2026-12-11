@@ -803,6 +803,8 @@ export default {
   'print.frame': "Imprimir marco",
   'print.copies': "Copias",
   'print.remember_printer': "Recordar la impresora de esta etiqueta",
+  'print.reset': "Restablecer",
+  'print.reset_hint': "Olvidar los ajustes recordados de esta etiqueta (y la selección de compartimentos de esta caja) y usar los valores predeterminados",
   'print.choose_printer': "– elegir impresora –",
   'print.no_target': "No hay impresora definida para este tipo de etiqueta: elija una y recuérdela, o márquela en Uso de una impresora en Ajustes → Etiquetas.",
   'print.remember': "Recordar impresora, soporte y ajustes de esta etiqueta",

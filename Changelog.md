@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Druckdialog merkt sich Einstellungen und Fachauswahl (PR `feat/druckdialog-merken`)
+
+- **Einstellungen je Etikettenart:** Der Druckdialog (Kanban-Karte, Kistenetikett, Inhaltsliste, Fachetiketten, Projektetikett) merkt sich im Browser (localStorage, Schlüssel `elager.print.v1.<art>`) Drucker, Medium, Rahmen/Umriss, Kopien, Schnitt, Ausrichtung, Feld- und Etikettengröße und „Merken“. Beim nächsten Öffnen derselben Art sind sie vorgewählt. Ein am Etikett gespeicherter Drucker bzw. ein gespeichertes Medium geht weiterhin vor. Gespeichert wird erst, wenn man etwas ändert, Texte (Bauteil, Kiste, Beschriftung) werden nie gemerkt.
+- **Stille Rückfallebene:** Gibt es den gemerkten Drucker nicht mehr (oder ist er inaktiv), gilt wieder der für die Art vorgesehene Drucker. Das gemerkte Medium wird nur für den Drucker übernommen, für den es gewählt wurde, und nur, wenn es noch existiert und zur Druckerart (Etikettendrucker/Bürodrucker) passt. Ungültige Werte werden ohne Meldung durch die Vorgaben ersetzt.
+- **Fachauswahl je Kiste:** Bei den Fachetiketten merkt sich der Dialog die angehakten Fächer je Kiste (`elager.print.v1.fach.kiste.<id>`). Beim Öffnen wird die Auswahl wiederhergestellt, gefiltert auf Fächer, die es noch gibt. Ohne gemerkte Auswahl gilt die Vorgabe aus PR #79 (nur belegte oder beschriftete Fächer, sonst der Hinweis). Der Nachdruck eines einzelnen Fachs ändert die gemerkte Auswahl nicht.
+- **„Zurücksetzen“:** Ein kleiner Link im Dialog vergisst die gemerkten Einstellungen der Art (und die Fachauswahl der Kiste) und stellt die Vorgaben wieder her. Neue Texte in allen fünf Sprachen.
+
 ### 2026-12-11 – Fehler aus der Browser-Prüfung, Teil 1 (PR `fix/audit-teil1`)
 
 - **Einbuchen mit Variantenwahl:** „Einbuchen“ im Kopf des Bauteil-Fensters buchte immer auf die erste Variante, ohne sie zu zeigen. Der Buchungsdialog hat jetzt eine Variantenauswahl, sobald das Bauteil mehr als eine Variante hat; ohne Wahl wird nicht gebucht („Bitte zuerst die Variante wählen …“). Mit nur einer Variante ist sie vorgewählt und wird genannt. „Einbuchen“ in einer Variantenzeile wählt diese Variante vor, sie lässt sich im Dialog noch ändern.

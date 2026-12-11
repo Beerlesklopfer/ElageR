@@ -57,10 +57,11 @@
         : { title: box?.bezeichnung ?? '', subtitle: '', code: sel > 0 ? `EL-K${sel}` : '' },
   );
   // compartment labels: without a given choice only drawers with content or a label are
-  // ticked; empty ones stay in the list (to be ticked by hand). No filled drawer: a hint says so
+  // ticked; empty ones stay in the list (to be ticked by hand). No filled drawer: a hint says so.
+  // Without a given choice the dialog restores (and keeps) the choice made for this box last time
   function fachDefaults(cells, drawers) {
     const filled = cells.filter((c) => String(c.text ?? '').trim()).map((c) => c.nr);
-    return { cells, selected: drawers ?? filled, hint: !drawers && !filled.length ? t('print.no_filled_drawers') : null };
+    return { cells, selected: drawers ?? filled, keep: !drawers, hint: !drawers && !filled.length ? t('print.no_filled_drawers') : null };
   }
   function printLabel(kind, drawers = null) { printKind = kind; printDrawers = drawers; printOpen = true; }
   let boxError = $state(null);

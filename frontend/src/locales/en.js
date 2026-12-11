@@ -803,6 +803,8 @@ export default {
   'print.frame': "Print frame",
   'print.copies': "Copies",
   'print.remember_printer': "Remember the printer for this label",
+  'print.reset': "Reset",
+  'print.reset_hint': "Forget the remembered settings of this label (and this box's compartment selection) and use the defaults",
   'print.choose_printer': "– choose a printer –",
   'print.no_target': "No printer is set for this kind of label: choose one and remember it, or tick it under Use at a printer in Settings → Labels.",
   'print.remember': "Remember printer, medium and settings for this label",
