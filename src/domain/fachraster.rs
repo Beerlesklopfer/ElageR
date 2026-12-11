@@ -846,6 +846,52 @@ mod tests {
         assert_eq!(refusal(&l, 8, "A1"), None);
     }
 
+    /// `/t/kiste` with `kistenart_id` (misc::save_box): stored with the layout and the
+    /// template's grid applied, not silently dropped; an unknown template creates no box.
+    #[tokio::test]
+    async fn generic_box_create_keeps_its_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("test");
+        let data = |v: serde_json::Value| crud::data_from_json(&v).unwrap();
+        let save_box = |id: Option<i64>, v: serde_json::Value| {
+            let (db, actor) = (db.clone(), actor.clone());
+            async move { super::super::misc::save_box(&db, &actor, id, data(v)).await }
+        };
+        let kind = super::super::misc::generic_save(&db, &actor, KINDS, None, data(serde_json::json!({"bezeichnung": "Assortment", "spalten": 4, "zeilen": 3, "gesperrt": "12"})))
+            .await
+            .unwrap();
+        let kind_of_box = |k: i64| {
+            let db = db.clone();
+            async move { db.query(&format!("SELECT * FROM {TABLE} WHERE Kiste_ID = ?"), &[Value::Int(k)]).await.unwrap().first().and_then(|r| r.int("kistenart_id")) }
+        };
+        let k = save_box(None, serde_json::json!({"bezeichnung": "USB Stecker/Buchse", "kistenart_id": kind})).await.unwrap();
+        assert_eq!(kind_of_box(k).await, Some(kind), "kind stored");
+        let r = crud::get(&db, "kiste", k).await.unwrap().unwrap();
+        assert_eq!(r.text("groesse").as_deref().and_then(grid_of), Some((4, 3)), "template grid applied: {r:?}");
+        // update: fields and kind together; null clears it
+        save_box(Some(k), serde_json::json!({"info": "Regal 2", "kistenart_id": null})).await.unwrap();
+        assert_eq!(kind_of_box(k).await, None);
+        assert_eq!(crud::get(&db, "kiste", k).await.unwrap().unwrap().text("info").as_deref(), Some("Regal 2"));
+        // missing: kept
+        save_box(Some(k), serde_json::json!({"kistenart_id": kind})).await.unwrap();
+        save_box(Some(k), serde_json::json!({"info": "Regal 3"})).await.unwrap();
+        assert_eq!(kind_of_box(k).await, Some(kind));
+        // unknown or nonsense template: refused, no box left behind
+        let boxes = || {
+            let db = db.clone();
+            async move { db.scalar("SELECT COUNT(*) FROM kiste", &[]).await.unwrap().as_i64().unwrap() }
+        };
+        let n = boxes().await;
+        let e = save_box(None, serde_json::json!({"bezeichnung": "X", "kistenart_id": 9999})).await.unwrap_err().to_string();
+        assert!(e.contains("9999"), "{e}");
+        assert!(save_box(None, serde_json::json!({"bezeichnung": "Y", "kistenart_id": "abc"})).await.is_err());
+        assert_eq!(boxes().await, n);
+        // without the field: a plain box as before
+        let plain = save_box(None, serde_json::json!({"bezeichnung": "Plain"})).await.unwrap();
+        assert_eq!(kind_of_box(plain).await, None);
+    }
+
     /// Saved per box, refused without grid or over a stock entry, places
     /// refused in blocked/covered compartments, removed with the box.
     #[tokio::test]

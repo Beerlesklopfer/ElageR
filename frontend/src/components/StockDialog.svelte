@@ -8,6 +8,7 @@
   import { qty } from '../lib/format.js';
   import { toast } from '../lib/toast.svelte.js';
   import { untrack } from 'svelte';
+  import { knownStock, parseAmount, initialAmount, scanGuard } from '../lib/stockinput.js';
 
   // variant mode (no entry): `variants` are the part's variants to choose from (a selector
   // appears with more than one), `places` its storage entries (to book onto an existing place)
@@ -28,6 +29,11 @@
   // 'k:<box id>' = new place in a box, '' = without box)
   let variantId = $state(null);
   let target = $state('');
+  // the stock of the place as shown when the dialog opened (null: not known); a count
+  // sends it along, so the server refuses it if the place holds another stock by now
+  let seen = $state(null);
+  // a barcode scanner typing into the dialog never books (see stockinput.js)
+  const guard = scanGuard();
 
   const variantMode = $derived(!entry && mode === 'in');
   const vlabel = (v) => [v.bezeichnung, v.gehause, v.artikelnr].filter(Boolean).join(' · ') || v.info || `#${v.id}`;
@@ -48,8 +54,12 @@
   $effect(() => {
     if (open) {
       untrack(() => {
-        // a move takes the whole place by default (also an empty one, which has nothing to book)
-        amount = mode === 'count' || (mode === 'move' && entry) ? (entry?.menge ?? 0) : '';
+        // a count starts empty: only a number the user typed is booked (one Enter used to
+        // confirm the prefilled stock, a missing one as 0); a move takes the whole place
+        // by default (also an empty one, which has nothing to book)
+        amount = initialAmount(mode, entry);
+        seen = knownStock(entry);
+        guard.reset();
         reason = '';
         boxId = entry?.kiste_id ?? null;
         compartment = '';
@@ -71,14 +81,33 @@
     { in: t('storage.book_in'), out: t('storage.book_out'), count: t('storage.count'), move: t('storage.transfer') }[mode],
   );
 
+  // scanned text in a field: nothing is booked, the fields are cleared
+  function rejectScan() {
+    amount = '';
+    reason = '';
+    guard.reset();
+    error = t('storage.scan_rejected');
+    setTimeout(() => input?.focus(), 0);
+  }
+  // Enter books only from the quantity field and never after scanner input
+  function keydown(e) {
+    if (e.isComposing) return;
+    const scanned = guard.key(e.key, e.timeStamp);
+    if (e.key !== 'Enter' || e.target?.tagName !== 'INPUT') return;
+    if (scanned) { e.preventDefault(); rejectScan(); }
+    else if (e.target !== input) { e.preventDefault(); input?.focus(); input?.select(); }
+  }
+
   async function submit(e) {
     e.preventDefault();
-    const n = Number(String(amount).replace(',', '.'));
+    // one booking at a time (Enter while the first one is on its way)
+    if (busy) return;
+    if (guard.scanned) { rejectScan(); return; }
+    const n = parseAmount(amount);
     // moving the whole place (stock 0 included) moves the entry itself when the variant has
     // no place at the target yet (decided by the server like any move)
-    const whole = mode === 'move' && entry && n === Number(entry.menge ?? 0);
-    const text = String(amount).trim();
-    if (!text || !isFinite(n) || n < 0 || (n === 0 && mode !== 'count' && !whole)) {
+    const whole = mode === 'move' && entry && seen != null && n === seen;
+    if (n == null || (n === 0 && mode !== 'count' && !whole)) {
       error = mode === 'count' ? t('storage.qty_invalid_count') : t('storage.qty_invalid');
       setTimeout(() => input?.select(), 0);
       return;
@@ -89,7 +118,7 @@
     try {
       let r;
       if (mode === 'count') {
-        r = (await api.post('/stock/count', { bauteilkiste_id: entry.id, quantity: n, reason: reason || null })).booking;
+        r = (await api.post('/stock/count', { bauteilkiste_id: entry.id, quantity: n, reason: reason || null, expected: seen })).booking;
       } else if (mode === 'move') {
         r = await api.post('/stock/transfer', { from_bauteilkiste_id: entry.id, to_kiste_id: Number(boxId), quantity: n, to_lagernr: compartment.trim() || null, whole_place: whole });
         // the entry itself moved (no booking)
@@ -114,14 +143,19 @@
       if (r) toast(t('storage.booked', { before: qty(r.menge_vorher), after: qty(r.menge_nachher) }));
       open = false;
       ondone?.();
-    } catch (err) { error = err?.message || String(err); } finally { busy = false; }
+    } catch (err) {
+      error = err?.message || String(err);
+      // the place holds another stock than shown: the message names it, the lists
+      // reload; booking the typed count again is the user's informed choice
+      if (mode === 'count' && err?.status === 409 && seen != null) { seen = null; ondone?.(); }
+    } finally { busy = false; }
   }
 </script>
 
 <Modal bind:open {title} width={420} name="stock">
-  <form id={formId} class="form" onsubmit={submit}>
+  <form id={formId} class="form" onsubmit={submit} onkeydown={keydown}>
     <p class="muted">
-      {#if entry}{entry.variante ?? ''} · {entry.kiste ?? t('storage.without_box')} {entry.lagernr ?? ''} · {t('storage.quantity')} <strong>{qty(entry.menge)}</strong>
+      {#if entry}{entry.variante ?? ''} · {entry.kiste ?? t('storage.without_box')} {entry.lagernr ?? ''} · {t('storage.quantity')} <strong>{seen == null ? '?' : qty(seen)}</strong>
       {:else if chosen && variantList.length === 1}{vlabel(chosen)}{/if}
     </p>
     {#if variantMode && variantList.length > 1}
@@ -133,7 +167,7 @@
       </label>
     {/if}
     <label class="field">{mode === 'count' ? t('storage.counted') : t('common.quantity')}
-      <input bind:this={input} class="big" type="text" inputmode="decimal" bind:value={amount} required />
+      <input bind:this={input} class="big" type="text" inputmode="decimal" autocomplete="off" bind:value={amount} required placeholder={mode === 'count' ? t('storage.count_placeholder') : ''} />
     </label>
     {#if variantMode}
       <label class="field">{t('storage.place')}

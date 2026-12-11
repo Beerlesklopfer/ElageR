@@ -88,10 +88,28 @@
     countEntry = { id: p.id, kiste_id: p.kiste_id, kiste: p.kiste, lagernr: p.lagernr, menge: p.menge, variante: [c.part, c.variant].filter(Boolean).join(' ') };
     countOpen = true;
   }
-  function done() {
-    window.dispatchEvent(new Event('elager:stock'));
-    refreshHits();
-  }
+  // a booking anywhere (this panel, the storage view, the part window, the AI chat's
+  // put-away) shows the new stock here: a count never starts from an old number
+  function done() { window.dispatchEvent(new Event('elager:stock')); }
+  $effect(() => {
+    const on = () => refreshHits();
+    window.addEventListener('elager:stock', on);
+    return () => window.removeEventListener('elager:stock', on);
+  });
+  // a closed dialog gives the focus back to the button that opened it; there Enter or
+  // Space (the camera window's "read now") would open the booking again: let it go
+  let resEl = $state();
+  let wasOpen = false;
+  $effect(() => {
+    const now = putOpen || countOpen;
+    if (wasOpen && !now) {
+      setTimeout(() => {
+        const a = document.activeElement;
+        if (a?.tagName === 'BUTTON' && resEl?.contains(a)) a.blur();
+      }, 0);
+    }
+    wasOpen = now;
+  });
   function openBox(id) { onleave?.(); go('storage', id); }
   function openPart(id) { onleave?.(); go('parts', id); }
   function askAi(h) {
@@ -109,7 +127,7 @@
 
 {#if scan.hits.length}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions (hover and focus only pause continuous reading) -->
-  <section class="scanres" class:flash aria-live="polite" aria-label={t('scan.result')}
+  <section class="scanres" bind:this={resEl} class:flash aria-live="polite" aria-label={t('scan.result')}
     onpointerenter={(e) => { if (e.pointerType !== 'touch') hoverIn = true; }} onpointerleave={() => (hoverIn = false)} onfocusin={focusin} onfocusout={focusout}>
     {#each scan.hits.slice(0, 4) as h, hi (hi + h.text)}
       <div class="hit">

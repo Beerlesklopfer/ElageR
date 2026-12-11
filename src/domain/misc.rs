@@ -514,6 +514,59 @@ pub async fn generic_save(db: &Db, actor: &Actor, table: &str, id: Option<i64>, 
     })
 }
 
+/// A box through the generic endpoints (`/t/kiste`). Its template
+/// (`kistenart_id`) is no column of `kiste` but kept with the box's layout
+/// (`elager_fachraster`): it is applied like `PUT /boxes/{id}/raster` (and the
+/// MCP tool `set_box_grid` with `box_kind_id`), a template with a grid brings
+/// its grid along. Missing: the template stays; null: cleared. Before, the
+/// field was silently dropped.
+pub async fn save_box(db: &Db, actor: &Actor, id: Option<i64>, mut data: Data) -> Result<i64> {
+    use super::fachraster::{self, LayoutInput};
+    let kind = match data.shift_remove("kistenart_id") {
+        None => return generic_save(db, actor, "kiste", id, data).await,
+        Some(Value::Null | Value::NullOf(_)) => None,
+        Some(v) => Some(
+            super::parts::whole(&v)
+                .filter(|k| *k > 0)
+                .ok_or_else(|| invalid("kistenart_id: die Nummer einer Kistenvorlage oder null"))?,
+        ),
+    };
+    let kinds_here = {
+        let s = db.schema().await;
+        s.has_col(fachraster::TABLE, "Kistenart_ID") && s.has_table(fachraster::KINDS)
+    };
+    if !kinds_here {
+        // nothing to clear without the extension; a template asked for is refused, not dropped
+        if kind.is_some() {
+            return Err(invalid("Kistenvorlagen gibt es erst mit der ElageR-Erweiterung v7 (Server neu starten)"));
+        }
+        return generic_save(db, actor, "kiste", id, data).await;
+    }
+    match id {
+        Some(id) => {
+            // the box's fields and its template in one transaction
+            let kiste = (!data.is_empty()).then(|| serde_json::Value::Object(data.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()));
+            fachraster::save(db, actor, id, &LayoutInput { kistenart_id: Some(kind), kiste, ..Default::default() }).await?;
+            Ok(id)
+        }
+        None => {
+            let Some(k) = kind else { return generic_save(db, actor, "kiste", None, data).await };
+            if crud::get(db, fachraster::KINDS, k).await?.is_none() {
+                return Err(not_found(format!("Kistenvorlage #{k} nicht gefunden")));
+            }
+            let id = generic_save(db, actor, "kiste", None, data).await?;
+            if let Err(e) = fachraster::save(db, actor, id, &LayoutInput { kistenart_id: Some(Some(k)), ..Default::default() }).await {
+                // no new box without the template it was asked for
+                if let Err(d) = generic_delete(db, actor, "kiste", id).await {
+                    return Err(e.context(format!("Kiste #{id} wurde ohne Vorlage angelegt ({d:#})")));
+                }
+                return Err(e);
+            }
+            Ok(id)
+        }
+    }
+}
+
 /// Checks before a generic save that need no database: the table may be
 /// edited here, secret address columns are dropped, the name is trimmed and
 /// not empty (present for a new row). Returns the name column.

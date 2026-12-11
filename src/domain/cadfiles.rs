@@ -548,19 +548,64 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn crud_leaves_maintenance_fields_to_triggers() {
+    async fn crud_stamps_maintenance_fields() {
         let dir = tempfile::tempdir().unwrap();
         let (db, _) = elela_db(dir.path()).await;
         // without extension: the application stamps
         let (a, g, t, u) = crud_round(&db).await;
         assert!(a.is_some() && g.is_some() && t.is_some() && u.is_some() && u != a);
-        // with extension: crud sends none of the fields, the triggers fill them
+        // with extension: IDGUID from the trigger, the change time from ElageR
         crate::db::ddl::install(&db).await.unwrap();
         let (a, g, t, u) = crud_round(&db).await;
-        assert!(a.is_some(), "AendDatum from the INSERT trigger");
+        assert!(a.is_some(), "AendDatum set on INSERT");
         assert!(g.is_some_and(|g| g.starts_with('{') && g.len() == 38), "IDGUID from the trigger");
-        assert!(t.is_some(), "IDGUIDT from the trigger");
-        assert!(u.is_some() && u != a, "UPDATE trigger renews AendDatum: {a:?} → {u:?}");
+        assert!(t.is_some(), "IDGUIDT set on INSERT");
+        assert!(u.is_some() && u != a, "UPDATE renews AendDatum: {a:?} → {u:?}");
+        // a row written by another program (no stamp) is still completed by the trigger
+        db.execute_raw("INSERT INTO tree_typ (Bezeichnung) VALUES ('Fremd')").await.unwrap();
+        let r = db.query_one("SELECT * FROM tree_typ WHERE Bezeichnung = 'Fremd'", &[]).await.unwrap().unwrap();
+        assert!(r.text("aenddatum").is_some() && r.text("idguid").is_some() && r.float("idguidt").is_some(), "{r:?}");
+    }
+
+    /// The database server's clock does not stamp ElageR's rows: a trigger that
+    /// fills a wrong time (a server clock in 2020, as seen on a PDC) is not used,
+    /// AendDatum and IDGUIDT come from ElageR's clock like `Datum` of a booking.
+    #[tokio::test]
+    async fn change_time_from_the_application_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _) = elela_db(dir.path()).await;
+        crate::db::ddl::install(&db).await.unwrap();
+        // the extension's triggers, but with a database clock stuck in 2020
+        let wrong = "'2020-06-22 15:49:34.961'";
+        db.execute_raw("DROP TRIGGER elager_tree_typ_ai").await.unwrap();
+        db.execute_raw("DROP TRIGGER elager_tree_typ_au").await.unwrap();
+        db.execute_raw(&format!(
+            "CREATE TRIGGER elager_tree_typ_ai AFTER INSERT ON tree_typ BEGIN \
+             UPDATE tree_typ SET AendDatum = COALESCE(NEW.AendDatum, {wrong}), IDGUIDT = COALESCE(NEW.IDGUIDT, 44004.659), \
+               IDGUID = COALESCE(NEW.IDGUID, '{{00000000-0000-4000-8000-000000000000}}') \
+             WHERE ID = NEW.ID AND (NEW.AendDatum IS NULL OR NEW.IDGUID IS NULL OR NEW.IDGUIDT IS NULL); END"
+        ))
+        .await
+        .unwrap();
+        db.execute_raw(&format!(
+            "CREATE TRIGGER elager_tree_typ_au AFTER UPDATE ON tree_typ WHEN NOT (OLD.IDGUID IS NULL AND NEW.IDGUID IS NOT NULL) BEGIN \
+             UPDATE tree_typ SET AendDatum = {wrong}, IDGUIDT = 44004.659 WHERE ID = NEW.ID AND NEW.AendDatum IS OLD.AendDatum; END"
+        ))
+        .await
+        .unwrap();
+        db.reload_schema().await.unwrap();
+        assert!(db.schema().await.table("tree_typ").unwrap().stamped);
+        let close_to_now = |a: &Option<String>, t: Option<f64>| {
+            let a = a.as_deref().and_then(crate::db::value::parse_datetime).expect("AendDatum");
+            let age = (crate::db::value::now() - a).num_seconds().abs();
+            assert!(age < 60, "AendDatum from ElageR's clock, not the database's: {a}");
+            let t = t.expect("IDGUIDT");
+            assert!((t - crate::db::value::delphi_datetime(a)).abs() < 1e-6, "IDGUIDT matches AendDatum: {t} / {a}");
+        };
+        let (a, _, t, u) = crud_round(&db).await;
+        close_to_now(&a, t);
+        let u = u.as_deref().and_then(crate::db::value::parse_datetime).expect("AendDatum after update");
+        assert!((crate::db::value::now() - u).num_seconds().abs() < 60, "update stamped by ElageR: {u}");
     }
 
     /// Stamping is decided per table: a table without the ElageR trigger (added by a

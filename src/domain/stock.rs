@@ -317,16 +317,49 @@ pub async fn book(db: &Db, actor: &Actor, b: &Booking) -> Result<BookingResult> 
 /// unless it starts with "Inventur"), also when the count matches the stock
 /// (PMMenge 0), so the inventory list knows when a place was last counted.
 pub async fn set_count(db: &Db, actor: &Actor, bauteilkiste_id: i64, menge: f64, grund: Option<String>) -> Result<Option<BookingResult>> {
-    if menge < 0.0 {
-        return Err(invalid("Menge darf nicht negativ sein"));
-    }
-    retrying(|| set_count_once(db, actor, bauteilkiste_id, menge, grund.clone())).await
+    set_count_seen(db, actor, bauteilkiste_id, menge, grund, None).await
 }
 
-async fn set_count_once(db: &Db, actor: &Actor, bauteilkiste_id: i64, menge: f64, grund: Option<String>) -> Result<Option<BookingResult>> {
+/// [`set_count`] for a count made against a shown stock: `seen` is the stock the
+/// user saw when counting. If the place holds another quantity now (booked
+/// meanwhile, or the screen was stale), nothing is booked and the conflict names
+/// the current stock, so an old number is never written back over a newer one.
+pub async fn set_count_seen(
+    db: &Db,
+    actor: &Actor,
+    bauteilkiste_id: i64,
+    menge: f64,
+    grund: Option<String>,
+    seen: Option<f64>,
+) -> Result<Option<BookingResult>> {
+    if !menge.is_finite() || menge < 0.0 {
+        return Err(invalid("Menge darf nicht negativ sein"));
+    }
+    if seen.is_some_and(|s| !s.is_finite()) {
+        return Err(invalid("Angezeigter Bestand ist keine Zahl"));
+    }
+    retrying(|| set_count_once(db, actor, bauteilkiste_id, menge, grund.clone(), seen)).await
+}
+
+async fn set_count_once(
+    db: &Db,
+    actor: &Actor,
+    bauteilkiste_id: i64,
+    menge: f64,
+    grund: Option<String>,
+    seen: Option<f64>,
+) -> Result<Option<BookingResult>> {
     let mut tx = db.begin_stock(&actor.user).await?;
     let e = lock_entry(&mut tx, bauteilkiste_id).await?;
     let vorher = e.float("menge").unwrap_or(0.0);
+    if let Some(s) = seen {
+        if (s - vorher).abs() > 1e-9 {
+            let text = entry_text(&mut tx, &e).await;
+            return Err(conflict(format!(
+                "Der Bestand von {text} hat sich geändert: jetzt {vorher}, angezeigt waren {s} – nichts gebucht, bitte die gezählte Menge noch einmal bestätigen"
+            )));
+        }
+    }
     let delta = menge - vorher;
     let reason = count_reason(grund);
     if delta.abs() < 1e-9 {
@@ -1809,6 +1842,40 @@ mod tests {
 mod entry_tests {
     use super::*;
     use crate::data;
+
+    /// A count made against a shown stock books only while the place still holds
+    /// that stock: a stale screen (the scan result, a list not reloaded) never
+    /// writes an old number back over a newer one (journal 30 → 0 on a PDC).
+    #[tokio::test]
+    async fn count_against_a_stale_stock_books_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("tester");
+        let mut tx = db.begin("t").await.unwrap();
+        let part = crud::insert(&mut tx, "bauteil", &data! {"tree_typ_id" => 0, "bezeichnung" => "USB-C Buchse"}).await.unwrap();
+        let var = crud::insert(&mut tx, "bauteilvariante", &data! {"bauteil_id" => part}).await.unwrap();
+        let kiste = crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "USB Stecker/Buchse"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let place = create_entry(&db, &a, var, kiste, Some("01".into()), None, None).await.unwrap();
+        // the screen showed 0, then 30 were put away elsewhere
+        book(&db, &a, &Booking { bauteilkiste_id: Some(place), delta: 30.0, ..Default::default() }).await.unwrap();
+        let journal = || async {
+            db.query("SELECT PMMenge, Menge FROM bauteilbewegung WHERE BauteilKiste_ID = ? ORDER BY ID", &[Value::Int(place)]).await.unwrap().len()
+        };
+        let before = journal().await;
+        let e = set_count_seen(&db, &a, place, 0.0, None, Some(0.0)).await.unwrap_err().to_string();
+        assert!(e.contains("jetzt 30") && e.contains("nichts gebucht"), "{e}");
+        assert_eq!(crud::get(&db, "bauteilkiste", place).await.unwrap().unwrap().float("menge"), Some(30.0));
+        assert_eq!(journal().await, before, "no journal row for a refused count");
+        // against the current stock it books
+        let r = set_count_seen(&db, &a, place, 28.0, None, Some(30.0)).await.unwrap().unwrap();
+        assert_eq!((r.menge_vorher, r.menge_nachher), (30.0, 28.0));
+        // without a shown stock (MCP, old clients) as before
+        let r = set_count(&db, &a, place, 28.0, None).await.unwrap().unwrap();
+        assert_eq!((r.menge_vorher, r.menge_nachher), (28.0, 28.0));
+        assert!(set_count_seen(&db, &a, place, f64::NAN, None, None).await.is_err());
+        assert!(set_count_seen(&db, &a, place, 1.0, None, Some(f64::INFINITY)).await.is_err());
+    }
 
     #[tokio::test]
     async fn booking_without_box_only_takes_the_place_without_box() {

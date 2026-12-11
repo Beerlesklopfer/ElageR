@@ -4,6 +4,16 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Keine Inventur ohne eingetippte Menge (PR `fix/phantom-stocktake`)
+
+- **Inventur nur mit eingetippter Menge:** Der Dialog „Zählen“ (Lageransicht, Bauteilfenster, Inventurliste, Ergebnis im Kamera-Fenster) startet mit leerem Feld. Bisher stand dort der Bestand (vorausgewählt), und ein einziges Enter buchte ihn als Inventur – fehlte der Bestand im übergebenen Eintrag, sogar als 0. Jetzt bucht nur eine Zahl, die der Benutzer selbst eingetippt hat; ein fehlender Bestand wird nirgends mehr als 0 angenommen (auch nicht beim Umlagern des ganzen Platzes).
+- **Kein veralteter Bestand:** Der Dialog schickt den angezeigten Bestand mit (`expected` bei `POST /api/stock/count`, ebenso optional im MCP-Werkzeug `set_stock_count`). Hat der Platz inzwischen einen anderen Bestand, bucht der Server nichts und antwortet mit 409 („jetzt 30, angezeigt waren 0“); die Listen laden neu, erst ein erneutes Bestätigen bucht die gezählte Menge. So schreibt ein altes Scan-Ergebnis keinen alten Wert mehr über einen neueren. Das Ergebnis im Kamera-Fenster wird beim Öffnen und nach jeder Buchung neu gelesen.
+- **Scanner bucht nie:** Tippt ein Barcode-Scanner (Tastatur-Emulation) einen Code in den Buchungsdialog, bucht weder sein Enter noch ein späteres; die Felder werden geleert, der Dialog sagt „Scanner-Eingabe erkannt – nichts gebucht“. Enter bucht nur noch aus dem Mengenfeld (im Feld „Grund“ springt es ins Mengenfeld), und ein zweites Enter, solange die erste Buchung unterwegs ist, bucht nicht doppelt.
+- Nach dem Schließen eines Buchungsdialogs im Kamera-Fenster bleibt der Fokus nicht auf „Zählen“/„Einlagern“ stehen: Leertaste („Codes lesen“) oder Enter öffnen die Buchung nicht wieder.
+- **Änderungszeit von ElageRs Uhr:** `AendDatum` und `IDGUIDT` neuer und geänderter Zeilen setzt jetzt immer ElageR (dieselbe Uhr wie `Datum` einer Buchung). Bisher füllten das bei installierter Erweiterung die Trigger mit der Uhr des Datenbankservers; geht die falsch, standen neue Zeilen mit `AendDatum` 2020 neben `Datum` von heute. Die Trigger ergänzen die Felder weiterhin, wenn ein anderes Programm sie leer lässt. `IDGUID` kommt wie bisher vom Trigger.
+- **Kistenvorlage über `/api/t/kiste`:** `kistenart_id` beim Anlegen oder Ändern einer Kiste über die generische Schnittstelle wird jetzt gespeichert (wie `PUT /api/boxes/{id}/raster` und MCP `set_box_grid`), eine Vorlage mit Raster bringt ihr Raster mit; `null` entfernt die Vorlage. Bisher wurde das Feld stillschweigend verworfen. Eine unbekannte Vorlage wird abgelehnt, ohne dass eine Kiste übrig bleibt.
+- Neue Frontend-Tests (`npm test`, Node-Testrunner ohne zusätzliche Abhängigkeit) für die Eingaberegeln der Buchungsdialoge; CI führt sie vor dem Bauen aus.
+
 ### 2026-12-11 – Sperre für Projektordner (PR `feat/project-lock`)
 
 - **Projektordner sperren:** Ein Projektordner (der oberste Ordner unter einem `[Dateien] DavSchreibbar`-Ordner, mit allem darin) lässt sich für einen ElageR-Benutzer sperren.
