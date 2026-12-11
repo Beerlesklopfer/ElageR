@@ -9,7 +9,8 @@
   // where to get another one: one maker (address, type designation, product
   // page) and any number of supplier offers (elager_kistenart_angebot, edited
   // inline and stored with the template). A box given a template takes its
-  // grid; its contents list is printed at the real size of the lid.
+  // grid; its contents list is printed at the real size of the lid. Pictures
+  // (EleLa's table foto, extension v13) once the template has been saved.
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { askDelete } from '../lib/confirm.svelte.js';
@@ -21,6 +22,8 @@
   import { boxFromTemplate } from '../lib/boxtemplate.svelte.js';
   import Modal from './Modal.svelte';
   import GridEditor from './GridEditor.svelte';
+  import Photo from './Photo.svelte';
+  import PhotoManager from './PhotoManager.svelte';
 
   let kinds = $state([]);
   let loaded = $state(false);
@@ -138,10 +141,11 @@
   <p class="muted small">{t('boxkind.intro')}</p>
   {#if kinds.length}
     <table class="data">
-      <thead><tr><th>{t('common.name')}</th><th>{t('boxkind.grid')}</th><th>{t('boxkind.lid')}</th><th>{t('boxkind.source')}</th><th>{t('boxkind.boxes')}</th><th></th></tr></thead>
+      <thead><tr><th class="pic"></th><th>{t('common.name')}</th><th>{t('boxkind.grid')}</th><th>{t('boxkind.lid')}</th><th>{t('boxkind.source')}</th><th>{t('boxkind.boxes')}</th><th></th></tr></thead>
       <tbody>
         {#each kinds as k (k.id)}
           <tr>
+            <td class="pic">{#if k.foto_id}<Photo id={k.foto_id} size={40} preview={480} alt={k.bezeichnung} />{/if}</td>
             <td><button class="link" onclick={() => edit(k)}>{k.bezeichnung}</button>{#if k.info}<div class="small muted">{k.info}</div>{/if}</td>
             <td><span class="mono">{k.spalten && k.zeilen ? `${k.spalten} × ${k.zeilen}` : ''}</span>{#if special(k)}<div class="small muted">{special(k)}</div>{/if}</td>
             <td class="mono">{k.deckel_breite && k.deckel_hoehe ? `${num(k.deckel_breite)} × ${num(k.deckel_hoehe)} mm` : ''}</td>
@@ -237,6 +241,15 @@
       <div><button class="btn small" type="button" onclick={addOffer}>{t('boxkind.add_offer')}</button></div>
     </fieldset>
     <label class="field wide">{t('common.note')}<input type="text" bind:value={v.info} maxlength="255" /></label>
+    <fieldset class="wide">
+      <legend>{t('boxkind.photos')}</legend>
+      {#if editId}
+        <!-- stored right away, independent of Save: the list follows -->
+        <PhotoManager kind="box_kind" id={editId} label={v.bezeichnung || t('photos.box_kind')} onchange={load} />
+      {:else}
+        <p class="muted small">{t('boxkind.photos_after_save')}</p>
+      {/if}
+    </fieldset>
   </form>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#snippet actions()}
@@ -260,4 +273,5 @@
   .offers input { width: 100%; min-width: 0; box-sizing: border-box; }
   .offers td.num input { width: 6em; text-align: right; }
   .hint { color: var(--ink-3); font-size: 0.8rem; }
+  .pic { width: 44px; padding-right: 0; }
 </style>

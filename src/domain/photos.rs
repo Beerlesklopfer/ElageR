@@ -6,6 +6,10 @@
 //! row is its `Foto_ID` and has `ID_ID` NULL; further pictures of that row
 //! point to the main picture (`ID_ID` = main picture's `ID`, not the row's).
 //! `Tabelle` names the owner kind (EleLa's short names, e.g. `bvari`).
+//!
+//! Box templates (`elager_kistenart`, ElageR's own table, `Foto_ID` from
+//! extension v13) follow the same convention; their pictures carry the table
+//! name `elager_kistenart` in `Tabelle`, a name EleLa does not know.
 
 use super::{invalid, not_found, Actor};
 use anyhow::Result;
@@ -23,7 +27,20 @@ pub const KINDS: &[(&str, &str, &str, &str)] = &[
     ("address", "adr", "adr", "Adresse"),
     ("project", "projekt", "projekt", "Projekt"),
     ("category", "tree_typ", "tree_Typ", "Kategorie"),
+    ("box_kind", "elager_kistenart", "elager_kistenart", "Kistenvorlage"),
 ];
+
+/// The owner table must have its `Foto_ID` column (box templates only from
+/// extension v13 on).
+fn check_table(schema: &crate::db::Schema, table: &str, label: &str) -> Result<()> {
+    if schema.has_col(table, "foto_id") {
+        Ok(())
+    } else if table.starts_with("elager_") {
+        Err(invalid(format!("Bilder zur {label} brauchen die ElageR-Erweiterung v13 (Spalte {table}.Foto_ID)")))
+    } else {
+        Err(invalid(format!("Die Tabelle {table} hat keine Spalte Foto_ID")))
+    }
+}
 
 
 pub fn kind(name: &str) -> Result<(&'static str, &'static str, &'static str)> {
@@ -97,6 +114,7 @@ pub async fn add(db: &Db, actor: &Actor, kind_name: &str, id: i64, p: NewPhoto) 
     }
     let typ = sniff(&p.bytes)?;
     let mut tx = db.begin(&actor.user).await?;
+    check_table(&tx.schema, table, label)?;
     let row = crud::lock_row(&mut tx, table, id)
         .await?
         .ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
@@ -141,6 +159,7 @@ pub async fn assign(db: &Db, actor: &Actor, kind_name: &str, id: i64, photo: Opt
 }
 
 async fn assign_in_tx(tx: &mut crate::db::Tx, table: &str, tabelle: &str, label: &str, id: i64, photo: Option<i64>) -> Result<()> {
+    check_table(&tx.schema, table, label)?;
     let row = crud::lock_row(tx, table, id)
         .await?
         .ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
@@ -191,6 +210,7 @@ async fn assign_in_tx(tx: &mut crate::db::Tx, table: &str, tabelle: &str, label:
 /// `id` None: a row about to be created.
 pub async fn precheck(db: &Db, kind_name: &str, id: Option<i64>, photo: Option<i64>) -> Result<()> {
     let (table, _, label) = kind(kind_name)?;
+    check_table(&*db.schema().await, table, label)?;
     match (photo, id) {
         (Some(f), _) => {
             if crud::get(db, "foto", f).await?.is_none() {
@@ -271,6 +291,7 @@ pub async fn delete(db: &Db, actor: &Actor, photo: i64) -> Result<()> {
 /// Pictures of a row (main picture first), without the image data.
 pub async fn list(db: &Db, kind_name: &str, id: i64) -> Result<Vec<crate::db::Row>> {
     let (table, _, label) = kind(kind_name)?;
+    check_table(&*db.schema().await, table, label)?;
     let row = crud::get(db, table, id)
         .await?
         .ok_or_else(|| not_found(format!("{label} #{id} nicht gefunden")))?;
@@ -426,5 +447,65 @@ mod tests {
         assert!(add(&db, &actor, "part", part, NewPhoto { bytes: b"<svg/>".to_vec(), ..Default::default() }).await.is_err());
         assert!(add(&db, &actor, "kunde", part, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.is_err());
         assert!(add(&db, &actor, "package", 999_999, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn box_template_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("tester");
+        let kinds = super::super::fachraster::KINDS;
+        let tpl = super::super::misc::generic_save(&db, &actor, kinds, None, crate::data! {"bezeichnung" => "Sortimentskoffer"}).await.unwrap();
+        let f1 = add(&db, &actor, "box_kind", tpl, NewPhoto { bytes: PNG.to_vec(), name: Some("offen".into()), ..Default::default() }).await.unwrap();
+        let f2 = add(&db, &actor, "box_kind", tpl, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        // EleLa's convention: main picture in Foto_ID, the further one points to it
+        let row = crud::get(&db, kinds, tpl).await.unwrap().unwrap();
+        assert_eq!(row.int("foto_id"), Some(f1));
+        let f = crud::get(&db, "foto", f2).await.unwrap().unwrap();
+        assert_eq!((f.int("id_id"), f.text("tabelle").as_deref()), (Some(f1), Some("elager_kistenart")));
+        // the template list shows the main picture
+        let listed = super::super::misc::box_kinds(&db).await.unwrap();
+        assert_eq!(listed.iter().find(|k| k.int("id") == Some(tpl)).unwrap().int("foto_id"), Some(f1));
+        assign(&db, &actor, "box_kind", tpl, Some(f2)).await.unwrap();
+        assert_eq!(list(&db, "box_kind", tpl).await.unwrap().iter().map(|r| r.int("id").unwrap()).collect::<Vec<_>>(), vec![f2, f1]);
+        // a picture of a box template copied to a part leaves the template's alone
+        let tt = super::super::misc::generic_save(&db, &actor, "tree_typ", None, crate::data! {"bezeichnung" => "Fotos"}).await.unwrap();
+        let part = super::super::parts::create_part(&db, &actor, crate::data! {"bezeichnung" => "Koffer-Teil", "tree_typ_id" => tt}).await.unwrap();
+        assign(&db, &actor, "part", part, Some(f2)).await.unwrap();
+        let copy = crud::get(&db, "bauteil", part).await.unwrap().unwrap().int("foto_id").unwrap();
+        assert_ne!(copy, f2);
+        // deleting the main picture promotes the further one
+        delete(&db, &actor, f2).await.unwrap();
+        assert_eq!(crud::get(&db, kinds, tpl).await.unwrap().unwrap().int("foto_id"), Some(f1));
+        // deleting the template takes its pictures along, the part's copy stays
+        let f3 = add(&db, &actor, "box_kind", tpl, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        super::super::misc::generic_delete(&db, &actor, kinds, tpl).await.unwrap();
+        for f in [f1, f3] {
+            assert!(crud::get(&db, "foto", f).await.unwrap().is_none(), "picture {f} left behind");
+        }
+        assert!(crud::get(&db, "foto", copy).await.unwrap().is_some());
+        assert!(add(&db, &actor, "box_kind", tpl, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.is_err());
+    }
+
+    /// A v12 database has no `elager_kistenart.Foto_ID`: pictures of templates are
+    /// refused with a clear message until the upgrade to v13 adds the column.
+    #[tokio::test]
+    async fn box_template_pictures_need_v13() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = Actor::new("tester");
+        db.execute_raw("ALTER TABLE elager_kistenart DROP COLUMN Foto_ID; UPDATE elager_meta SET val = 12 WHERE name = 'ddl_version'").await.unwrap();
+        db.reload_schema().await.unwrap();
+        let tpl = super::super::misc::generic_save(&db, &actor, super::super::fachraster::KINDS, None, crate::data! {"bezeichnung" => "Alt"}).await.unwrap();
+        let e = add(&db, &actor, "box_kind", tpl, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap_err().to_string();
+        assert!(e.contains("v13"), "{e}");
+        assert!(list(&db, "box_kind", tpl).await.unwrap_err().to_string().contains("v13"));
+        assert!(super::super::misc::box_kinds(&db).await.unwrap()[0].get("foto_id").is_none());
+        // the upgrade adds the column, existing templates keep their data
+        assert_eq!(crate::db::ddl::upgrade(&db).await.unwrap(), Some(12));
+        assert!(db.schema().await.has_col(super::super::fachraster::KINDS, "Foto_ID"));
+        let f = add(&db, &actor, "box_kind", tpl, NewPhoto { bytes: PNG.to_vec(), ..Default::default() }).await.unwrap();
+        assert_eq!(crud::get(&db, super::super::fachraster::KINDS, tpl).await.unwrap().unwrap().int("foto_id"), Some(f));
+        assert_eq!(crud::get(&db, super::super::fachraster::KINDS, tpl).await.unwrap().unwrap().text("bezeichnung").as_deref(), Some("Alt"));
     }
 }

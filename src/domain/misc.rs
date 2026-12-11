@@ -761,6 +761,18 @@ pub async fn generic_delete(db: &Db, actor: &Actor, table: &str, id: i64) -> Res
     if table == super::fachraster::KINDS && tx.schema.has_table(super::boxoffers::TABLE) {
         tx.execute("DELETE FROM elager_kistenart_angebot WHERE Kistenart_ID = ?", &[Value::Int(id)]).await?;
     }
+    // its pictures (v13) go with it: EleLa knows nothing of them, and pictures
+    // are never shared between rows (photos::assign copies)
+    if table == super::fachraster::KINDS && tx.schema.has_col(table, "Foto_ID") {
+        let main = tx.query_one("SELECT Foto_ID FROM elager_kistenart WHERE ID = ?", &[Value::Int(id)]).await?;
+        if let Some(f) = main.and_then(|r| r.int("foto_id")).filter(|f| *f > 0) {
+            tx.execute(
+                "DELETE FROM foto WHERE (ID = ? OR ID_ID = ?) AND LOWER(Tabelle) = 'elager_kistenart'",
+                &[Value::Int(f), Value::Int(f)],
+            )
+            .await?;
+        }
+    }
     // Project documents carry EleLa's "Geloescht" flag: mark instead of removing.
     let n = if table == "projektdoku" {
         let mut d = crud::Data::new();

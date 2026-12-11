@@ -4,6 +4,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Fotos für Kistenvorlagen (PR `feat/vorlagen-fotos`)
+
+- **Bilder an Kistenvorlagen:** Neue Bildart `box_kind` für `elager_kistenart`. REST (`/api/photos/box_kind/{id}`, `…/main`, `DELETE /api/photos/{id}`) und MCP (`add_photo`, `list_photos`, `set_photo`, `delete_photo`) kennen sie; die Konvention ist dieselbe wie bei EleLas Tabellen (Hauptbild in `Foto_ID` mit `ID_ID` NULL, weitere Bilder zeigen auf das Hauptbild). `/api/boxes/kinds` bzw. MCP `list_box_kinds` liefern `foto_id`.
+- **DDL v13** (rein ergänzend): Spalte `elager_kistenart.Foto_ID` (INTEGER). EleLa-Tabellen bleiben unverändert. Ohne v13 werden Vorlagenbilder mit „Bilder zur Kistenvorlage brauchen die ElageR-Erweiterung v13 …“ abgelehnt.
+- **`foto.Tabelle = 'elager_kistenart'`:** Die Bilder liegen in EleLas Tabelle `foto` (Spalte `Tabelle` ist VARCHAR(30), der Name passt). EleLa kennt den Wert nicht; es liest Bilder über das `Foto_ID` seiner eigenen Tabellen, ein fremder `Tabelle`-Wert wird dort nie angezeigt. Restrisiko: eine EleLa-Aufräumfunktion für „verwaiste“ Bilder könnte sie als unbenutzt ansehen.
+- **Löschen einer Vorlage** entfernt ihre Bilder mit (nur Zeilen mit `Tabelle = 'elager_kistenart'`; Bilder werden nie geteilt, eine Übernahme in andere Zeilen ist eine Kopie).
+- **Oberfläche:** Im Dialog „Kistenvorlage bearbeiten“ neuer Abschnitt „Bilder“ mit dem PhotoManager (wie bei Kisten; bei einer neuen Vorlage erst nach dem ersten Speichern), Hauptbild als Vorschau in der Vorlagenliste. Neue Texte in allen fünf Sprachen.
+- Tests: Bilder einer Vorlage (Hauptbild, Gruppe, Kopie, Löschen mit der Vorlage), Upgrade v12 → v13, REST-Endpunkte.
+
 ### 2026-12-11 – KI-Server: Fähigkeiten von Eliezer erkennen, Modellwahl setzt die Haken (PR `fix/ki-faehigkeiten`)
 
 - **Erkennung über `/api/v1/models`:** Antwortet ein Server auf LM Studios `GET /api/v0/models` nicht (wie Eliezer mit 404), fragt ElageR zusätzlich `GET /api/v1/models`. Die Liste darf in `data` oder `models` stehen (ist `data` leer, gilt `models`), die Modell-ID in `id`, `key` oder `model`. `capabilities` wird als Liste (LM Studio v0, Ollama) oder als Objekt (`{"vision": true, "ocr": true}`) gelesen; im Objekt hat `vision` Vorrang vor `type` (Eliezer kennt kein `vlm`). Ollama (`/api/show`) und reine OpenAI-Server bleiben unverändert.
