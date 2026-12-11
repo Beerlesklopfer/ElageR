@@ -656,7 +656,9 @@ async fn info(State(st): State<Shared>, access: Access) -> R<J> {
         "upload_enabled": st.files.handbuch.is_some() && !st.db.readonly && server_tools_allowed(&st, &access, &[crate::auth::Right::Teile]).is_ok(),
         // ElageR runs on this machine: desktop actions (open in KiCad) make sense
         "local": st.loopback_only,
-        "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
+        // the read key (photo URLs for the AI) only for token clients: a session
+        // user would keep it after logout or being disabled
+        "read_token": st.token.as_ref().filter(|_| matches!(access, Access::Token)).map(|_| st.read_token.clone()),
         "exe_path": std::env::current_exe().ok().map(|p| p.display().to_string()),
     })))
 }
@@ -2733,8 +2735,25 @@ async fn settings_get(State(st): State<Shared>, access: Access) -> R<J> {
     Ok(Json(json!({ "elela": elela, "elager": elager, "path_maps": maps })))
 }
 
+/// Sections of elager.ini a session user with `einstellungen` may change: the
+/// shop API keys. Everything else is admin work (`benutzer`): [Server] holds the
+/// token, [EleLa]/EleLa.ini the database, [Dateien] the readable folders, [KI …]
+/// the endpoints the stored AI keys are sent to.
+const SETTINGS_SHOPS: &[&str] = &["DigiKey", "Farnell", "LCSC", "Mouser", "TME"];
+
+/// The right a settings write needs from a session user.
+fn settings_right(id: &str, b: &crate::settings::Save) -> crate::auth::Right {
+    let shops_only = id == "elager" && b.renames.is_empty() && b.changes.iter().all(|c| SETTINGS_SHOPS.iter().any(|s| s.eq_ignore_ascii_case(c.section.trim())));
+    if shops_only {
+        crate::auth::Right::Einstellungen
+    } else {
+        crate::auth::Right::Benutzer
+    }
+}
+
 async fn settings_put(State(st): State<Shared>, access: Access, User(a): User, Path(id): Path<String>, Json(b): Json<crate::settings::Save>) -> R<J> {
     server_tools_allowed(&st, &access, SETTINGS)?;
+    server_tools_allowed(&st, &access, &[settings_right(&id, &b)])?;
     if let Some(why) = &st.settings_locked {
         return Err(DomainError::Conflict(why.clone()).into());
     }
@@ -2763,7 +2782,8 @@ struct TestDb {
 
 /// Tries a read-only connection with the values from the form (nothing is saved).
 async fn settings_test_db(State(st): State<Shared>, access: Access, Json(b): Json<TestDb>) -> R<J> {
-    server_tools_allowed(&st, &access, SETTINGS)?;
+    // the database connection is admin work (see SETTINGS_SHOPS)
+    server_tools_allowed(&st, &access, &[crate::auth::Right::Benutzer])?;
     let mut ini = match &st.ini_path {
         Some(p) => crate::config::EleLaIni::load(std::path::Path::new(p)).unwrap_or_else(|_| crate::config::EleLaIni { path: p.into(), ..Default::default() }),
         None => crate::config::EleLaIni::default(),
@@ -2811,8 +2831,31 @@ struct FsQ {
 
 async fn fs_list(State(st): State<Shared>, access: Access, Query(q): Query<FsQ>) -> R<crate::settings::FsListing> {
     server_tools_allowed(&st, &access, PATH_RIGHTS)?;
-    let l = tokio::task::spawn_blocking(move || crate::settings::list_dir(q.path.as_deref(), q.files, &q.ext)).await??;
+    // A session user without `einstellungen` only browses the shared folders
+    // (Dateien roots, manuals), not the whole file system of the server.
+    let path = match &access {
+        Access::Session(u) if !u.may(crate::auth::Right::Einstellungen) => Some(fs_path_in_roots(&st, q.path.as_deref())?),
+        _ => q.path,
+    };
+    let l = tokio::task::spawn_blocking(move || crate::settings::list_dir(path.as_deref(), q.files, &q.ext)).await??;
     Ok(Json(l))
+}
+
+/// The folder to list for a restricted user: inside a root of the file access
+/// (no path: the first root), else 403.
+fn fs_path_in_roots(st: &AppState, path: Option<&str>) -> Result<String, ApiError> {
+    let denied = || -> ApiError { DomainError::Forbidden("Ordner außerhalb der freigegebenen Verzeichnisse".into()).into() };
+    let roots: Vec<&std::path::PathBuf> = st.files.roots.iter().chain(st.files.handbuch.iter()).collect();
+    let dir = match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => std::path::PathBuf::from(p),
+        None => roots.first().map(|r| r.to_path_buf()).ok_or_else(denied)?,
+    };
+    let canon = std::fs::canonicalize(&dir).map_err(|_| denied())?;
+    let inside = roots.iter().any(|r| std::fs::canonicalize(r).is_ok_and(|r| canon.starts_with(r)));
+    if !inside {
+        return Err(denied());
+    }
+    Ok(canon.display().to_string())
 }
 
 #[cfg(test)]
@@ -2960,8 +3003,10 @@ mod login_tests {
             let r = http(addr, m, p, &lars_hdr, "{}").await;
             assert_eq!(r.status, 403, "{m} {p}: {}", r.body);
         }
-        // server tools checked in the handler too (fs: needs teile, projekte or einstellungen: lager has teile)
-        assert_ne!(http(addr, "GET", "/api/fs", &lars_hdr, "").await.status, 403);
+        // server tools checked in the handler too (fs: needs teile, projekte or einstellungen:
+        // lager has teile, but only inside the shared folders, and there are none here)
+        assert_eq!(http(addr, "GET", "/api/fs", &lars_hdr, "").await.status, 403);
+        assert_eq!(http(addr, "GET", "/api/fs?path=/", &lars_hdr, "").await.status, 403);
 
         // CSRF: a cookie POST without Origin, or from a foreign page, is refused
         let r = http(addr, "POST", "/api/stock/book", &[("Cookie", lars.as_str())], "{}").await;
@@ -3011,6 +3056,67 @@ mod login_tests {
         let r = http(addr, "POST", "/api/logout", &anna_hdr, "").await;
         assert!(r.cookie().unwrap().contains("Max-Age=0"));
         assert_eq!(http(addr, "GET", "/api/overview", &anna_hdr, "").await.status, 401);
+    }
+
+    /// After the review: `einstellungen` is no admin, fs stays in the shared
+    /// folders, the read key only for the token, 404 for a missing user.
+    #[tokio::test]
+    async fn review_rights() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(root.join("projekte")).unwrap();
+        let mut s = Arc::try_unwrap(state(db.clone(), false, Some("geheim"))).ok().unwrap();
+        s.files.roots = vec![root.clone()];
+        let st = Arc::new(s);
+        let addr = serve(st.clone()).await;
+        add_user(&db, "Anna", "admin").await;
+        crate::auth::create_role(&db, &Actor::new("t"), &crate::auth::RoleInput { name: Some("Werkstatt".into()), rechte: Some(vec!["einstellungen".into()]), info: None }).await.unwrap();
+        add_user(&db, "Wera", "Werkstatt").await;
+        add_user(&db, "Lars", "lager").await;
+        st.auth.changed();
+        let origin = format!("http://{addr}");
+        let hdr = |c: &str| vec![("Cookie".to_string(), c.to_string()), ("Origin".to_string(), origin.clone())];
+        let wera = login(addr, "Wera").await;
+        let wera_h = hdr(&wera);
+        let wera_hdr: Vec<(&str, &str)> = wera_h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+
+        // settings: shop keys yes, server/DB/files/AI and EleLa.ini only with `benutzer`
+        let save = |section: &str| json!({"fingerprint": "", "changes": [{"section": section, "key": "X", "value": "1"}]}).to_string();
+        for section in ["Server", "Dateien", "EleLa", "KI Eliezer"] {
+            let r = http(addr, "PUT", "/api/settings/elager", &wera_hdr, &save(section)).await;
+            assert_eq!(r.status, 403, "{section}: {}", r.body);
+        }
+        assert_eq!(http(addr, "PUT", "/api/settings/elela", &wera_hdr, &save("Programm")).await.status, 403);
+        assert_ne!(http(addr, "PUT", "/api/settings/elager", &wera_hdr, &save("Mouser")).await.status, 403);
+        assert_eq!(http(addr, "POST", "/api/settings/test-db", &wera_hdr, "{}").await.status, 403);
+        // with `einstellungen` the whole file system, as the folder chooser of the settings needs it
+        assert_eq!(http(addr, "GET", "/api/fs?path=/", &wera_hdr, "").await.status, 200);
+
+        // teile without einstellungen: inside the shared folders only
+        let lars = login(addr, "Lars").await;
+        let lars_h = hdr(&lars);
+        let lars_hdr: Vec<(&str, &str)> = lars_h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(http(addr, "GET", "/api/fs", &lars_hdr, "").await.status, 200);
+        let inside = format!("/api/fs?path={}", root.join("projekte").display());
+        assert_eq!(http(addr, "GET", &inside, &lars_hdr, "").await.status, 200);
+        let up = format!("/api/fs?path={}/projekte/../..", root.display());
+        assert_eq!(http(addr, "GET", &up, &lars_hdr, "").await.status, 403);
+        assert_eq!(http(addr, "GET", "/api/fs?path=/etc", &lars_hdr, "").await.status, 403);
+
+        // the read key: for the token, not for a session
+        let r = http(addr, "GET", "/api/info", &[("Authorization", "Bearer geheim")], "").await;
+        assert_eq!(r.json()["read_token"], "lesekey", "{}", r.body);
+        let r = http(addr, "GET", "/api/info", &lars_hdr, "").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(r.json()["read_token"].is_null(), "{}", r.body);
+
+        // password of a user that does not exist: 404
+        let anna = login(addr, "Anna").await;
+        let anna_h = hdr(&anna);
+        let anna_hdr: Vec<(&str, &str)> = anna_h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let r = http(addr, "POST", "/api/users/9999/password", &anna_hdr, r#"{"password":"neu123456"}"#).await;
+        assert_eq!(r.status, 404, "{}", r.body);
     }
 
     /// With a token: the token works as before (also next to users), and the
