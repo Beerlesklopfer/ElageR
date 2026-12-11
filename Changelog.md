@@ -11,6 +11,11 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Neue Kategorie im „Neues Bauteil“-Dialog:** Das „+“ neben „Kategorie“ öffnet einen kleinen Eingabedialog (Enter legt an) statt der Browser-Eingabe; die Texte sprechen jetzt von „Kategorie“ statt „Typ“.
 - **Verlassen mit ungespeicherten Änderungen:** Die Wächter des Bauteilfensters und der Einstellungen fragen im eigenen Dialog. Der Router reicht dazu jedem Wächter eine Wiederholung mit (`retry`): Nach „Verwerfen“ wird der zurückgehaltene Seitenwechsel bzw. das Schließen des Bauteilfensters wiederholt, darunterliegende Wächter (z. B. die Kiste) fragen danach selbst. Beim Schließen des Browser-Tabs bleibt die Abfrage des Browsers (`beforeunload`), die sich nicht ersetzen lässt.
 - Neue und geänderte Texte in allen fünf Sprachen.
+- Nach dem Review:
+  - Verlauf bleibt heil: Jeder Eintrag trägt seine Position (`history.state.n`). Bleibt man nach Zurück/Vorwärts, springt der Router zum eigenen Eintrag zurück statt ihn zu überschreiben; ein abgelehnter Link wird wieder verlassen. Nach „Verwerfen“ wiederholt er denselben Schritt (Link bzw. Zurück/Vorwärts), ohne Einträge anzulegen oder zu doppeln. Die Kiste nutzt dieselbe Wiederholung; `mayLeave` (ungenutzt) entfällt.
+  - Nach der Antwort bekommt das auslösende Element den Fokus zurück; eine offene Frage (außer der Verlassen-Frage) wird abgebrochen, wenn Seite oder Bauteil wechseln.
+  - Einstellungen: Ein Wechsel innerhalb der Einstellungen fragt nur noch einmal (im eigenen Tab-Dialog).
+  - Bild ohne Namen heißt in der Rückfrage `#<id>`; die Größe des Bestätigungsfensters wird nicht gemerkt (`Window` mit `remember={false}`).
 
 ### 2026-12-11 – Druckdialog merkt sich Einstellungen und Fachauswahl (PR `feat/druckdialog-merken`)
 

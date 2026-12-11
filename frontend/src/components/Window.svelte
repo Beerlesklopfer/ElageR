@@ -14,10 +14,11 @@
 
   let {
     open = $bindable(false), title = '', trail = [], width = 720, zoomed = $bindable(false),
-    onclose = null, passive = false, flush = false, bench = false, onshow = null, name = '', children, actions, toolbar,
+    onclose = null, passive = false, flush = false, bench = false, onshow = null, name = '', remember = true, children, actions, toolbar,
   } = $props();
   const KEY = 'elager.window.';
-  const sizeKey = $derived(name || title || trail.map((c) => c.label).join('/'));
+  // remember = false: the size set by the user lasts while the window is open only
+  const sizeKey = $derived(remember ? name || title || trail.map((c) => c.label).join('/') : '');
   /** size set by the user (px); null = the default (width prop, height of the content) */
   let w = $state(null), h = $state(null);
   let rs = null;

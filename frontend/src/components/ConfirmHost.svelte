@@ -5,7 +5,9 @@
   // Esc and × cancel; a destructive question starts on Cancel, others on the action,
   // a text question in its field.
   import Window from './Window.svelte';
-  import { question, settle } from '../lib/confirm.svelte.js';
+  import { untrack } from 'svelte';
+  import { question, settle, cancelUnlessLeave } from '../lib/confirm.svelte.js';
+  import { route } from '../lib/router.svelte.js';
 
   const q = $derived(question.current);
   let open = $state(false);
@@ -14,6 +16,8 @@
   $effect(() => {
     if (q) { text = q.kind === 'text' ? (q.value ?? '') : ''; open = true; } else open = false;
   });
+  // another page or part: a question about the old one no longer applies
+  $effect(() => { route.view; route.id; untrack(cancelUnlessLeave); });
   function focus(dlg) {
     const el = q?.kind === 'text' ? dlg.querySelector('.ask-input') : dlg.querySelector(q?.danger ? '.ask-cancel' : '.ask-ok');
     el?.focus();
@@ -27,7 +31,7 @@
 
 {#if q}
   {#key q}
-    <Window bind:open title={q.title} width={440} name="confirm" onclose={cancel} onshow={focus}>
+    <Window bind:open title={q.title} width={440} remember={false} onclose={cancel} onshow={focus}>
       {#if q.kind === 'text'}
         <form class="ask" id="ask-form" onsubmit={(e) => { e.preventDefault(); confirm(); }}>
           {#if q.text}<p>{q.text}</p>{/if}

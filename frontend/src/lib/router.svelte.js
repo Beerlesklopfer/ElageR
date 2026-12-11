@@ -58,11 +58,6 @@ export function hasUnsaved() {
   return guards.length > 0;
 }
 
-/** True if nothing unsaved holds the user back (asks if something does; `then` runs once agreed later). */
-export function mayLeave(then = null) {
-  return !guards.length || ask(guards, location.hash, () => { if (mayLeave(then)) then?.(); });
-}
-
 /** True if the part window may close (asks only its own guard, not the page's below). */
 export function mayClosePopup(then = null) {
   const list = guards.filter((g) => g.scope === 'popup');
@@ -76,23 +71,52 @@ export function leaveAnyway(h) {
   location.hash = h;
 }
 
+// Every history entry of the app carries its position (history.state.n), so a change of
+// the address tells a new entry (link, no n) from back/forward (n of that entry).
+const posOf = () => (Number.isInteger(history.state?.n) ? history.state.n : null);
+const stamp = (n) => history.replaceState({ ...(history.state ?? {}), n }, '');
+let index = posOf() ?? 0;
+stamp(index);
+
+// the address shown is the page now: forget the agreements, follow it
+function commit() {
+  index = posOf() ?? index + 1;
+  stamp(index);
+  agreed = new Set();
+  agreedFor = null;
+  current = location.hash;
+  Object.assign(route, { id: null, sub: null, query: {} }, parse());
+}
+// stay on the page shown: step back to its own history entry (back/forward), drop a new
+// entry (link) by going back to it; the entries keep their places and addresses
+function stay(n) {
+  if (n === null) history.back();
+  else if (n !== index) history.go(index - n);
+  else history.replaceState(history.state, '', current || location.pathname + location.search);
+}
+
+// Guards are asked while the address shows the target (they may read location.hash).
+// A guard that agrees later (app dialog) repeats the step: the same link again, or the
+// same step back/forward through the history, without adding or overwriting entries.
 window.addEventListener('hashchange', () => {
   const pass = release !== null && location.hash === release;
   release = null;
   const target = location.hash;
-  if (!pass && target !== current && guards.length && !ask(guards, target, () => { location.hash = target; })) {
-    // stay: put the old address back without another hashchange
-    history.replaceState(null, '', current || location.pathname + location.search);
+  const n = posOf();
+  const retry = () => {
+    if (n === null) location.hash = target;
+    else history.go(n - index);
+  };
+  if (!pass && target !== current && guards.length && !ask(guards, target, retry)) {
+    stay(n);
     return;
   }
-  if (pass) { agreed = new Set(); agreedFor = null; }
-  current = location.hash;
-  Object.assign(route, { id: null, sub: null, query: {} }, parse());
+  commit();
 });
 
 /** Changes the address without a new history entry or hashchange (keeps the leave guard's view in step). */
 export function replaceHash(h) {
-  history.replaceState(null, '', h);
+  history.replaceState(history.state, '', h);
   current = location.hash;
 }
 

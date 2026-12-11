@@ -127,7 +127,7 @@
     try { photos = await api.put(`/photos/${kind}/${id}/main`, { photo_id: f.id }); onchange?.(); } catch (e) { fail(e); }
   }
   async function remove(f) {
-    if (!(await askDelete(f.bezeichnung || label, t('photos.delete_confirm', { name: f.bezeichnung || label })))) return;
+    if (!(await askDelete(f.bezeichnung || label || `#${f.id}`, t('photos.delete_confirm', { name: f.bezeichnung || label || `#${f.id}` })))) return;
     try { await api.del(`/photos/${f.id}`); toast(t('common.deleted')); await load(); onchange?.(); } catch (e) { fail(e); }
   }
 </script>

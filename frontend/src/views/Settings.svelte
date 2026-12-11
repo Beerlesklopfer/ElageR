@@ -64,7 +64,9 @@
     if (!dirty) return;
     const h = (e) => { e.preventDefault(); e.returnValue = ''; };
     window.addEventListener('beforeunload', h);
-    const unguard = setLeaveGuard(leaveGuard(t('settings.leave_q')));
+    // another tab of the settings: switchTab asks in its own dialog, not twice
+    const ask = leaveGuard(t('settings.leave_q'));
+    const unguard = setLeaveGuard((retry) => /^#\/?(settings|ai)(?=[/?]|$)/.test(location.hash) || ask(retry));
     return () => { window.removeEventListener('beforeunload', h); unguard(); };
   });
   let files = $state(null);
