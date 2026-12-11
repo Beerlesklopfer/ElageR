@@ -16,6 +16,16 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Kopf des Bauteil-Fensters:** Beschreibung und Datenblatt sehen aus wie Name und Info: ohne Rahmen, beim Überfahren ein Rahmen, beim Bearbeiten ein Kupferrahmen, kein weißer Hintergrund mehr. Die Bezeichnungen „Beschreibung“ und „Datenblatt“ stehen als Platzhalter im Feld (für Bildschirmleser als `aria-label`). Die Beschreibung wächst mit dem Text, leer ist sie eine Zeile. Der Knopf „…“ zur Dateiwahl bleibt unauffällig rechts. Im Namensfeld ist die Rechtschreibprüfung aus, Enter speichert.
 - **Keine leere neue Variante:** „Neue Variante“ speichert nicht mehr ohne Bezeichnung und Artikelnummer; der Dialog sagt, was fehlt.
 - Neue Texte in den fünf Sprachen.
+- Nach dem Review:
+  - „Neuer Lagerplatz“ bucht nicht mehr still auf einen vorhandenen Platz. Bei einer Kiste legt der Dialog den Platz zuerst an (`POST /api/stock/entries`, mit Fach-Feld) und bucht dann genau darauf; einen schon vorhandenen Platz meldet er als Fehler. „Ohne Kiste“ sendet `ohne_kiste: true`: Der Server nimmt dann nur den Platz der Variante ohne Kiste oder legt ihn an, statt mit „liegt an n Lagerplätzen“ abzubrechen. Ohne das Feld bleibt `book_stock` (MCP) wie bisher; dazu gibt es einen Rust-Test. Gibt es den Platz ohne Kiste schon, steht er nur unter den vorhandenen Plätzen.
+  - Eine neue Variante gilt als nicht leer, sobald Bezeichnung, Gehäuse, Hersteller, Artikelnr., zweite Artikelnr. oder Barcode angegeben ist.
+  - Enter im Namen sendet das Kopfformular ab (`requestSubmit`), damit der Browser die Pflichtfelder prüft.
+  - Offener Bestellwert: Bei Offen, Bestellt, Später und Teillieferung wird ein schon eingelagerter Anteil abgezogen.
+  - Fachetiketten: Ist in der Kiste kein Fach belegt oder beschriftet, nennt der Dialog das.
+  - Das gesperrte „Entfernen“ ist `aria-disabled`, damit der Hinweis beim Überfahren sichtbar bleibt; ein Klick darauf bewirkt nichts.
+  - Ohne `field-sizing` passt sich die Höhe der Beschreibung auch einer neuen Breite an (ResizeObserver).
+  - Fehler im Buchungsdialog erscheinen nur noch im Dialog, nicht zusätzlich als Meldung am Rand.
+  - `PathField`: `label` gilt auch für mehrzeilige Felder; das ungenutzte `inputClass` ist entfernt.
 
 ### 2026-12-11 – Kamera-Dialog: Chat an der Seite (PR `feat/kamera-chat-seite`)
 
@@ -23,7 +33,6 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Das Kamera-Fenster ist breiter (bis 1400 px bzw. 96 % der Fensterbreite). Eine früher von Hand eingestellte Größe des Kamera-Fensters gilt dafür nicht mehr.
 - Ist das Kamera-Fenster schmal (unter 860 px, auch wenn es von Hand schmal gezogen wird), stehen Kamera und Chat untereinander; der Chat behält mindestens 12 rem Höhe, Kamera und Chatverlauf scrollen für sich, das Chat-Eingabefeld bleibt sichtbar.
 - Nach dem Review: Umschalten nach Fensterbreite statt Bildschirmbreite (Container-Query); Chat-Spalte darf schmaler werden, bei sehr niedrigem Fenster scrollt sie als Ganzes; die alte gespeicherte Fenstergröße (`elager.window.camera`) wird entfernt; das Chat-Eingabefeld ist während der KI-Antwort nur gesperrt (readonly) statt deaktiviert, damit Weitertippen nicht die Tastenkürzel 1/2/Leertaste auslöst; Klassenname der Rückfrage-Nachricht kollidiert nicht mehr mit dem Eingabeformular.
-
 
 ### 2026-12-11 – Direkt bearbeiten: Kiste und Fach-Inhalt im Lager, Varianten und Lieferanten im Bauteil-Fenster (PR `feat/kiste-inline`)
 

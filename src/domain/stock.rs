@@ -29,6 +29,11 @@ pub struct Booking {
     /// Neuen Lagereintrag anlegen, wenn für Variante/Kiste keiner existiert.
     #[serde(default)]
     pub anlegen: bool,
+    /// With `variante_id` and no `kiste_id`: only the variant's place without a box
+    /// counts (created if missing), never one in a box. Without it a booking that
+    /// names no box goes to the variant's only place, wherever it is (MCP book_stock).
+    #[serde(default)]
+    pub ohne_kiste: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,6 +120,9 @@ async fn resolve_entry(tx: &mut Tx, b: &Booking) -> Result<i64> {
             &[Value::Int(vid)],
         )
         .await?;
+    if b.kiste_id.is_none() && b.ohne_kiste {
+        entries.retain(|e| matches!(e.int("kiste_id"), None | Some(0)));
+    }
     if let Some(kid) = b.kiste_id {
         entries.retain(|e| e.int("kiste_id") == Some(kid));
         // Several places in the chosen box (e.g. an extra place with a
@@ -1769,6 +1777,43 @@ mod tests {
 mod entry_tests {
     use super::*;
     use crate::data;
+
+    #[tokio::test]
+    async fn booking_without_box_only_takes_the_place_without_box() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("tester");
+        let mut tx = db.begin("t").await.unwrap();
+        let part = crud::insert(&mut tx, "bauteil", &data! {"tree_typ_id" => 0, "bezeichnung" => "R"}).await.unwrap();
+        let var = crud::insert(&mut tx, "bauteilvariante", &data! {"bauteil_id" => part}).await.unwrap();
+        let kiste = crud::insert(&mut tx, "kiste", &data! {"bezeichnung" => "Sorter"}).await.unwrap();
+        tx.commit().await.unwrap();
+        let boxed = create_entry(&db, &a, var, kiste, Some("3".into()), None, None).await.unwrap();
+
+        // without the flag a booking naming no box goes to the only place (in the box)
+        let r = book(&db, &a, &Booking { variante_id: Some(var), delta: 1.0, anlegen: true, ..Default::default() }).await.unwrap();
+        assert_eq!(r.bauteilkiste_id, boxed);
+        // with it a place without box is created instead of booking into the box
+        let r = book(&db, &a, &Booking { variante_id: Some(var), delta: 2.0, anlegen: true, ohne_kiste: true, ..Default::default() }).await.unwrap();
+        assert_ne!(r.bauteilkiste_id, boxed);
+        let loose = r.bauteilkiste_id;
+        let e = crud::get(&db, "bauteilkiste", loose).await.unwrap().unwrap();
+        assert_eq!(e.int("kiste_id"), None);
+        assert_eq!(e.float("menge"), Some(2.0));
+        // and the next one finds that place (two places in all: no "several places" error)
+        let r = book(&db, &a, &Booking { variante_id: Some(var), delta: 3.0, anlegen: true, ohne_kiste: true, ..Default::default() }).await.unwrap();
+        assert_eq!(r.bauteilkiste_id, loose);
+        assert_eq!(r.menge_nachher, 5.0);
+        // the place in the box is untouched
+        assert_eq!(crud::get(&db, "bauteilkiste", boxed).await.unwrap().unwrap().float("menge"), Some(1.0));
+        // a withdrawal without box place is refused, not taken from the box
+        let mut tx = db.begin("t").await.unwrap();
+        let var2 = crud::insert(&mut tx, "bauteilvariante", &data! {"bauteil_id" => part}).await.unwrap();
+        tx.commit().await.unwrap();
+        let only = create_entry(&db, &a, var2, kiste, None, None, None).await.unwrap();
+        book(&db, &a, &Booking { bauteilkiste_id: Some(only), delta: 4.0, ..Default::default() }).await.unwrap();
+        assert!(book(&db, &a, &Booking { variante_id: Some(var2), delta: -1.0, ohne_kiste: true, ..Default::default() }).await.is_err());
+    }
 
     #[tokio::test]
     async fn create_entry_without_booking() {

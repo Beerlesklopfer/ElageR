@@ -52,12 +52,16 @@
           lid: box?.deckel_breite > 0 && box?.deckel_hoehe > 0 ? [box.deckel_breite, box.deckel_hoehe] : null,
         }
       : printKind === 'fach' && sorter
-        // without a given choice only drawers with content or a label are ticked: empty ones
-        // stay in the list (to be ticked by hand) but are not printed blank by default
-        ? { cells: fachCells(sorter.cells), selected: printDrawers ?? fachCells(sorter.cells).filter((c) => String(c.text ?? '').trim()).map((c) => c.nr) }
+        ? fachDefaults(fachCells(sorter.cells), printDrawers)
         // the QR code EL-K<box> opens the box when scanned (global search)
         : { title: box?.bezeichnung ?? '', subtitle: '', code: sel > 0 ? `EL-K${sel}` : '' },
   );
+  // compartment labels: without a given choice only drawers with content or a label are
+  // ticked; empty ones stay in the list (to be ticked by hand). No filled drawer: a hint says so
+  function fachDefaults(cells, drawers) {
+    const filled = cells.filter((c) => String(c.text ?? '').trim()).map((c) => c.nr);
+    return { cells, selected: drawers ?? filled, hint: !drawers && !filled.length ? t('print.no_filled_drawers') : null };
+  }
   function printLabel(kind, drawers = null) { printKind = kind; printDrawers = drawers; printOpen = true; }
   let boxError = $state(null);
 

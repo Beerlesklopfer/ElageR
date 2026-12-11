@@ -65,17 +65,15 @@
       })
       .sort((a, b) => (a.last ? 1 : 0) - (b.last ? 1 : 0) || String(b.last ?? '').localeCompare(String(a.last ?? '')) || a.name.localeCompare(b.name) || a.nr.localeCompare(b.nr));
   });
-  // open order value: only lines not received yet (open, ordered, later) and the missing
-  // rest of a partial delivery; delivered, stored and cancelled lines are left out
+  // open order value: lines not received yet (open, ordered, later, partial delivery), each
+  // without what is stored already; delivered, stored and cancelled lines are left out
   const openValue = (o) => {
     const st = o.status ?? 0;
-    const v = total(o) ?? 0;
-    if (st === 0 || st === 1 || st === 4) return v;
-    if (st === 5) {
-      const ordered = o.menge ?? 0;
-      return ordered > 0 ? v * Math.max(ordered - (o.lager_mengevpesum ?? 0), 0) / ordered : 0;
-    }
-    return 0;
+    if (![0, 1, 4, 5].includes(st)) return 0;
+    // a part already stored (also on a line set back by hand) is not open any more
+    const ordered = o.menge ?? 0;
+    if (ordered <= 0) return 0;
+    return (total(o) ?? 0) * Math.max(ordered - (o.lager_mengevpesum ?? 0), 0) / ordered;
   };
   const sumAll = $derived(rows.reduce((s, o) => s + openValue(o), 0));
   // expanded orders; while filtering every hit is shown expanded (and can't be folded)

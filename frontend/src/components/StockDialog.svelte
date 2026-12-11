@@ -6,7 +6,7 @@
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { qty } from '../lib/format.js';
-  import { toast, fail } from '../lib/toast.svelte.js';
+  import { toast } from '../lib/toast.svelte.js';
   import { untrack } from 'svelte';
 
   // variant mode (no entry): `variants` are the part's variants to choose from (a selector
@@ -34,6 +34,8 @@
   const variantList = $derived(variants.length ? variants : variant ? [variant] : []);
   const chosen = $derived(variantList.find((v) => v.id === variantId) ?? null);
   const ownPlaces = $derived(variantId == null ? [] : places.filter((e) => e.bauteilvariante_id === variantId));
+  // a place without box that exists already is listed among the existing ones
+  const hasLoose = $derived(ownPlaces.some((e) => !e.kiste_id));
   const placeLabel = (e) => [e.kiste ?? t('storage.without_box'), e.lagernr ? `${t('storage.compartment')} ${e.lagernr}` : '', `${t('storage.quantity')} ${qty(e.menge)}`].filter(Boolean).join(' · ');
   // an existing place first: the one with the most stock
   function defaultTarget(vid) {
@@ -93,12 +95,17 @@
         // the entry itself moved (no booking)
         if (r.from.bewegung_id === 0) { toast(t('common.saved')); r = null; } else r = r.from;
       } else {
-        const placeId = !entry && target.startsWith('e:') ? Number(target.slice(2)) : null;
-        const newBox = !entry && target.startsWith('k:') ? Number(target.slice(2)) : null;
+        let placeId = !entry && target.startsWith('e:') ? Number(target.slice(2)) : null;
+        // a new place in a box is created first (refused if the variant has that place
+        // already), so the booking never lands silently on another place of the variant
+        if (!entry && target.startsWith('k:')) {
+          placeId = (await api.post('/stock/entries', { variante_id: chosen.id, kiste_id: Number(target.slice(2)), lagernr: compartment.trim() || null })).id;
+        }
         r = await api.post('/stock/book', {
           bauteilkiste_id: entry?.id ?? placeId,
-          variante_id: entry ? null : chosen?.id,
-          kiste_id: entry || placeId ? null : newBox,
+          variante_id: entry || placeId ? null : chosen?.id,
+          // "without box": only the variant's place without box (created if missing)
+          ohne_kiste: !entry && !placeId,
           delta: mode === 'out' ? -n : n,
           reason: reason || null,
           anlegen: true,
@@ -107,7 +114,7 @@
       if (r) toast(t('storage.booked', { before: qty(r.menge_vorher), after: qty(r.menge_nachher) }));
       open = false;
       ondone?.();
-    } catch (err) { error = err.message; fail(err); } finally { busy = false; }
+    } catch (err) { error = err?.message || String(err); } finally { busy = false; }
   }
 </script>
 
@@ -137,7 +144,7 @@
             </optgroup>
           {/if}
           <optgroup label={t('storage.place_new')}>
-            <option value="">{t('storage.without_box')}</option>
+            {#if !hasLoose}<option value="">{t('storage.without_box')}</option>{/if}
             {#each boxes as b (b.id)}<option value={`k:${b.id}`}>{b.bezeichnung}</option>{/each}
           </optgroup>
         </select>
@@ -150,9 +157,10 @@
         </select>
       </label>
     {/if}
-    {#if mode === 'move'}
+    {#if mode === 'move' || (variantMode && target.startsWith('k:'))}
       <label class="field">{t('storage.compartment')}<input type="text" bind:value={compartment} /></label>
-    {:else}
+    {/if}
+    {#if mode !== 'move'}
       <label class="field">{t('storage.reason')}<input type="text" bind:value={reason} /></label>
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}

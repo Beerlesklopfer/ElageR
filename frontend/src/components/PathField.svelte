@@ -8,9 +8,9 @@
 
   // toServer: stored value → path to open the chooser at; fromServer: chosen path → stored value (both may be async)
   // placeholder: a default path (also where the chooser starts); label: a name shown in the
-  // empty field and read by screen readers instead (not a path). inputClass/buttonClass: styling
+  // empty field and read by screen readers instead (not a path). buttonClass: the chooser button
   let { value = $bindable(), mode = 'dir', ext = '', multi = false, disabled = false, placeholder = '', id,
-    label: fieldLabel = '', inputClass = '', buttonClass = 'btn small',
+    label: fieldLabel = '', buttonClass = 'btn small',
     toServer = (v) => v, fromServer = (p) => p } = $props();
 
   let open = $state(false);
@@ -48,9 +48,9 @@
   <div class="multi">
     {#each rows as r, i (i + r)}
       <div class="row">
-        <input type="text" class="mono grow" value={r} {disabled} spellcheck="false"
+        <input type="text" class="mono grow" value={r} {disabled} spellcheck="false" aria-label={fieldLabel ? `${fieldLabel} ${i + 1}` : null}
           onchange={(e) => setRows(rows.map((x, j) => (j === i ? e.currentTarget.value.trim() : x)).filter(Boolean))} />
-        <button type="button" class="btn small" {disabled} onclick={() => openPicker(i)} title={label} aria-label={label}>…</button>
+        <button type="button" class={buttonClass} {disabled} onclick={() => openPicker(i)} title={label} aria-label={label}>…</button>
         <button type="button" class="btn small quiet" {disabled} onclick={() => setRows(rows.filter((_, j) => j !== i))} aria-label={t('common.delete')}>✕</button>
       </div>
     {/each}
@@ -58,7 +58,7 @@
   </div>
 {:else}
   <div class="row">
-    <input {id} type="text" class="mono grow {inputClass}" bind:value {disabled} placeholder={placeholder || fieldLabel} aria-label={fieldLabel || null} spellcheck="false" />
+    <input {id} type="text" class="mono grow" bind:value {disabled} placeholder={placeholder || fieldLabel} aria-label={fieldLabel || null} spellcheck="false" />
     <button type="button" class={buttonClass} {disabled} onclick={() => openPicker(-1)} title={label} aria-label={label}>…</button>
   </div>
 {/if}

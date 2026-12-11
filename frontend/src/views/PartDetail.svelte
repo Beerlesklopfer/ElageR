@@ -148,20 +148,32 @@
       toast(t('common.saved'));
     } catch (err) { fail(err); } finally { saving = false; refresh(); }
   }
-  // Enter in the name saves the part like the other header fields (the name must not be empty)
+  // Enter in the name submits the header form like the other fields (the browser checks
+  // the required name and the inline fields first)
   function enterSaves(e) {
     if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault();
-    if (!e.currentTarget.reportValidity()) return;
-    savePart();
+    e.currentTarget.form?.requestSubmit();
   }
-  // the description grows with its text (one line when empty); field-sizing where supported
+  // the description grows with its text (one line when empty); field-sizing where supported,
+  // else measured again on every change of text or width
   let descEl = $state();
-  $effect(() => {
-    form.beschreibung;
-    if (!descEl || CSS.supports?.('field-sizing', 'content')) return;
+  const fitDesc = () => {
+    if (!descEl) return;
     descEl.style.height = 'auto';
     descEl.style.height = `${descEl.scrollHeight + 2}px`;
+  };
+  $effect(() => {
+    form.beschreibung;
+    if (descEl && !CSS.supports?.('field-sizing', 'content')) fitDesc();
+  });
+  $effect(() => {
+    if (!descEl || CSS.supports?.('field-sizing', 'content') || typeof ResizeObserver === 'undefined') return;
+    let w = descEl.clientWidth;
+    // only a change of width re-wraps the text (own height changes would loop)
+    const ro = new ResizeObserver(() => { if (descEl && descEl.clientWidth !== w) { w = descEl.clientWidth; fitDesc(); } });
+    ro.observe(descEl);
+    return () => ro.disconnect();
   });
   const discard = () => { form = { ...base }; varEdits.discard(); supEdits.discard(); };
   // a changed variant (e.g. its package) changes its CAD data too
@@ -251,8 +263,10 @@
   function editVariant(v) { varId = v.id; varError = null; varValues = { ...v, ...varEdits.rowChanges(v.id) }; varOpen = true; }
   async function saveVariant(v) {
     varError = null;
-    // a new variant needs at least a name or an article number (else it saves as an empty row)
-    if (!varId && !String(v.bezeichnung ?? '').trim() && !String(v.artikelnr ?? '').trim()) {
+    // a new variant needs something that tells it apart: name, package, manufacturer,
+    // article numbers or barcode (else it saves as an empty row)
+    const filled = (x) => x !== null && x !== undefined && String(x).trim() !== '';
+    if (!varId && !['bezeichnung', 'gehause_id', 'adr_id', 'artikelnr', 'artikelnr2', 'barcode'].some((k) => filled(v[k]))) {
       varError = t('variant.empty');
       throw new Error(varError);
     }
@@ -508,7 +522,7 @@
                     <button class="btn small quiet" onclick={() => stock('count', e)}>{t('storage.count')}</button>
                     <button class="btn small quiet" onclick={() => stock('move', e)}>{t('storage.transfer')}</button>
                     <button class="btn small quiet" onclick={() => editEntry(e)} aria-label={t('storage.entry_settings')}>⋯</button>
-                    <button class="btn small quiet danger" onclick={() => deleteEntry(e)} disabled={!removable(e)} title={removable(e) ? t('storage.remove_place_hint') : t('storage.remove_place_blocked')}>{t('storage.remove_place')}</button>
+                    <button class="btn small quiet danger" onclick={() => deleteEntry(e)} aria-disabled={!removable(e)} class:blocked={!removable(e)} title={removable(e) ? t('storage.remove_place_hint') : t('storage.remove_place_blocked')}>{t('storage.remove_place')}</button>
                   </td>
                 </tr>
               {/each}
@@ -635,6 +649,8 @@
   .edit .info { font-weight: 700; color: var(--ink-2); }
   .edit .desc { resize: none; field-sizing: content; min-height: calc(1lh + 6px); overflow: hidden; color: var(--ink); }
   .ds { gap: var(--s2); }
+  /* blocked "Remove": looks disabled but keeps its tooltip (aria-disabled, the click is ignored) */
+  .rowbtns .blocked { opacity: 0.5; cursor: not-allowed; }
   /* the datasheet path field (PathField) looks like the other header fields: no box until hover */
   .ds :global(input[type=text]) { border: 1px solid transparent; background: transparent; box-shadow: none; border-radius: var(--r-s); padding: 2px var(--s2); margin-left: calc(-1 * var(--s2)); font: inherit; color: inherit; height: auto; }
   .ds :global(input[type=text]:hover) { border-color: var(--line-2); background: var(--silk); }
