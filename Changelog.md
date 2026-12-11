@@ -7,11 +7,34 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 ### 2026-12-11 – KI-Chat: Modelle ohne Bildeingabe (PR `feat/ki-ohne-bild`)
 
 - Kann das Chat-Modell keine Bilder lesen (z. B. `qwen/qwen4-35b-a3b`), scheitert die Frage mit „Kamerabild mitsenden“ nicht mehr an „HTTP 400: Model does not support image input“. Das Kamerabild geht der Reihe nach an: das Chat-Modell, wenn es Bilder liest; sonst ein eigenes Bildmodell des Servers; sonst liest ein OCR-Modell den Aufdruck und das Chat-Modell bekommt diesen Text; sonst gehen nur die mit rxing erkannten Codes als Text mit. Im Chat steht, was passiert ist, z. B. „Dieses Modell kann keine Bilder lesen – Frage ohne Bild gesendet (erkannte Codes: …)“ bzw. „Aufdruck (OCR): …“. Fehler des OCR-Modells werden gemeldet, die Frage geht dann mit den Codes weiter.
-- Lehnt ein Server ein Bild ab, fragt ElageR einmal ohne Bild nach und merkt sich das für dieses Modell bis zum Neustart. Fähigkeiten werden außerdem beim Server erfragt (LM Studio `/api/v0/models`, Ollama `/api/show`; kurzer Timeout, Fehler werden übergangen).
+- Lehnt ein Server ein Bild ab, fragt ElageR einmal ohne Bild nach und merkt sich das für dieses Modell 30 Minuten lang. Fähigkeiten werden außerdem beim Server erfragt (LM Studio `/api/v0/models`, Ollama `/api/show`; kurzer Timeout, Fehler werden übergangen).
 - KI-Einstellungen: jeder Server hat jetzt eine Modellliste (anlegen, bearbeiten, löschen mit eigener Rückfrage) mit Modell-ID (Auswahl aus der Abfrage mit „– Bild“/„– nur Text“ oder frei), Anzeigename, Fähigkeiten Text/Bild/OCR (automatisch oder von Hand) und Rollen Chat/Bild/OCR/Suche (je Rolle ein Modell). „Bildeingabe testen“ schickt nur auf Knopfdruck ein winziges Testbild. Kann das Chat-Modell keine Bilder, erscheint eine Warnung mit den Bild- und OCR-Modellen des Servers als Vorschlag.
 - Gespeichert als nummerierte Schlüssel im Abschnitt `[KI <Name>]`: `Modell<N>`, `Modell<N>.Name`, `Modell<N>.Kann` (`text,bild,ocr`; fehlt = automatisch), `Modell<N>.Rollen` (`chat,bild,ocr,suche`). Das alte `Modell=` bleibt lesbar (Chat-Modell) und wird beim Speichern auf das Chat-Modell gehalten.
 - Server lassen sich jetzt umbenennen (Schlüssel und Modelle ziehen mit, der Standard-Server folgt); oben steht „KI-Chat verwendet: Server / Modell“. Ist die ElageR.ini schreibgeschützt, sagt ein Hinweis warum (Datei bzw. Ordner, Eigentümer, Rechte, Benutzer) und wie man es behebt; die Knöpfe bleiben sichtbar, aber gesperrt.
 - Im Kopf des Chats lassen sich Server und Modell für die Sitzung wählen (nur im Browser gemerkt, ohne die Einstellungen zu ändern). Kann das gewählte Modell keine Bilder, sagt ein Hinweis unter „Kamerabild mitsenden“, was stattdessen gesendet wird.
+
+### 2026-12-11 – Fehler aus der Browser-Prüfung, Teil 1 (PR `fix/audit-teil1`)
+
+- **Einbuchen mit Variantenwahl:** „Einbuchen“ im Kopf des Bauteil-Fensters buchte immer auf die erste Variante, ohne sie zu zeigen. Der Buchungsdialog hat jetzt eine Variantenauswahl, sobald das Bauteil mehr als eine Variante hat; ohne Wahl wird nicht gebucht („Bitte zuerst die Variante wählen …“). Mit nur einer Variante ist sie vorgewählt und wird genannt. „Einbuchen“ in einer Variantenzeile wählt diese Variante vor, sie lässt sich im Dialog noch ändern.
+- **Lagerplatz vorgewählt:** Beim Einbuchen einer Variante steht nicht mehr „Ohne Kiste“ vor, sondern ihr vorhandener Lagerplatz (bei mehreren der mit dem größten Bestand). Die Auswahl „Lagerplatz“ nennt je Platz Kiste, Fach und Bestand und bucht direkt auf diesen Eintrag; darunter stehen „Ohne Kiste“ und die Kisten für einen neuen Platz.
+- **Ungültige Menge:** Eine Eingabe wie „abc“ oder 0 blockierte das Buchen still. Der Dialog zeigt jetzt eine Fehlermeldung; auch Fehler des Servers stehen im Dialog.
+- **Bauteil-Fenster, Reiter Lager:** Die Schaltflächen einer Zeile verrutschen nicht mehr. „Entfernen“ steht immer da wie im Lager (PR #75) und ist bei Bestand oder Reservierung gesperrt, mit dem Hinweis „Nur leere Lagerplätze lassen sich entfernen …“.
+- **Tabellenzellen mit Bild:** `td.withpic` war `display: flex` und damit keine Tabellenzelle mehr: Die Trennlinie saß mitten in der Zeile, die gelbe Markierung „unter Mindestbestand“ füllte die Zeile nicht. Die Zelle bleibt jetzt Tabellenzelle, Bild und Text liegen in einem inneren Flex-Block (Bauteil-Fenster, Bestellungen, Projekte; Lager und Adressen hatten das schon).
+- **Fachetiketten:** Der Dialog wählt nur noch Fächer mit Inhalt oder Etikett vor, statt alle (auch leere) Fächer; leere bleiben in der Liste und lassen sich von Hand ankreuzen.
+- **Offener Bestellwert:** zählt nur noch nicht eingegangene Positionen (Offen, Bestellt, Später) und bei einer Teillieferung den noch fehlenden Rest. Gelieferte, eingelagerte und stornierte Positionen zählen nicht mehr mit.
+- **Kopf des Bauteil-Fensters:** Beschreibung und Datenblatt sehen aus wie Name und Info: ohne Rahmen, beim Überfahren ein Rahmen, beim Bearbeiten ein Kupferrahmen, kein weißer Hintergrund mehr. Die Bezeichnungen „Beschreibung“ und „Datenblatt“ stehen als Platzhalter im Feld (für Bildschirmleser als `aria-label`). Die Beschreibung wächst mit dem Text, leer ist sie eine Zeile. Der Knopf „…“ zur Dateiwahl bleibt unauffällig rechts. Im Namensfeld ist die Rechtschreibprüfung aus, Enter speichert.
+- **Keine leere neue Variante:** „Neue Variante“ speichert nicht mehr ohne Bezeichnung und Artikelnummer; der Dialog sagt, was fehlt.
+- Neue Texte in den fünf Sprachen.
+- Nach dem Review:
+  - „Neuer Lagerplatz“ bucht nicht mehr still auf einen vorhandenen Platz. Bei einer Kiste legt der Dialog den Platz zuerst an (`POST /api/stock/entries`, mit Fach-Feld) und bucht dann genau darauf; einen schon vorhandenen Platz meldet er als Fehler. „Ohne Kiste“ sendet `ohne_kiste: true`: Der Server nimmt dann nur den Platz der Variante ohne Kiste oder legt ihn an, statt mit „liegt an n Lagerplätzen“ abzubrechen. Ohne das Feld bleibt `book_stock` (MCP) wie bisher; dazu gibt es einen Rust-Test. Gibt es den Platz ohne Kiste schon, steht er nur unter den vorhandenen Plätzen.
+  - Eine neue Variante gilt als nicht leer, sobald Bezeichnung, Gehäuse, Hersteller, Artikelnr., zweite Artikelnr. oder Barcode angegeben ist.
+  - Enter im Namen sendet das Kopfformular ab (`requestSubmit`), damit der Browser die Pflichtfelder prüft.
+  - Offener Bestellwert: Bei Offen, Bestellt, Später und Teillieferung wird ein schon eingelagerter Anteil abgezogen.
+  - Fachetiketten: Ist in der Kiste kein Fach belegt oder beschriftet, nennt der Dialog das.
+  - Das gesperrte „Entfernen“ ist `aria-disabled`, damit der Hinweis beim Überfahren sichtbar bleibt; ein Klick darauf bewirkt nichts.
+  - Ohne `field-sizing` passt sich die Höhe der Beschreibung auch einer neuen Breite an (ResizeObserver).
+  - Fehler im Buchungsdialog erscheinen nur noch im Dialog, nicht zusätzlich als Meldung am Rand.
+  - `PathField`: `label` gilt auch für mehrzeilige Felder; das ungenutzte `inputClass` ist entfernt.
 
 ### 2026-12-11 – Kamera-Dialog: Chat an der Seite (PR `feat/kamera-chat-seite`)
 
