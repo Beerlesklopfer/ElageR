@@ -85,6 +85,7 @@
     {{- $v := . }}
     {{- $base := printf "%s/releases/download/v%s/" site.Params.repo $v }}
     <p>Aktuelle Version: <strong>{{ $v }}</strong>, alles für 64-Bit-Systeme (x86_64).</p>
+    <div class="tabelle">
     <table class="downloads">
       <thead><tr><th scope="col">System</th><th scope="col">Datei</th><th scope="col">Hinweis</th></tr></thead>
       <tbody>
@@ -96,12 +97,12 @@
         <tr>
           <td>Windows ohne Installation</td>
           <td><a href="{{ $base }}elager-{{ $v }}-windows-x86_64.zip">Programm als .zip</a></td>
-          <td>auspacken, <code>elager.exe</code> starten</td>
+          <td>Inhalt neben die <code>EleLa.ini</code> kopieren, siehe <a href="#windows">Windows</a></td>
         </tr>
         <tr>
           <td>Debian, Ubuntu</td>
           <td><a href="{{ $base }}elager_{{ $v }}_amd64.deb">Paket (.deb)</a></td>
-          <td>besser über die <a href="#debian-und-ubuntu-apt">apt-Quelle</a>, dann kommen Updates von selbst</td>
+          <td>besser über die <a href="#debian-und-ubuntu-apt">apt-Quelle</a>, dann kommen Updates mit <code>apt upgrade</code></td>
         </tr>
         <tr>
           <td>Fedora, RHEL</td>
@@ -120,6 +121,7 @@
         </tr>
       </tbody>
     </table>
+    </div>
     <p>
       Versionshinweise und Zwischenstände stehen beim <a href="{{ site.Params.releases }}">Release auf GitHub</a>,
       frühere Versionen unter <a href="{{ site.Params.repo }}/releases">alle Releases</a>.

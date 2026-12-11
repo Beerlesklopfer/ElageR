@@ -282,6 +282,10 @@ jobs:
           if [ "$(wc -c <"$RUNNER_TEMP/notes.md")" -gt 120000 ]; then
             LC_ALL=C awk '{ n += length($0) + 1; if (n > 118000) exit; print }' \
               "$RUNNER_TEMP/notes.md" >"$RUNNER_TEMP/notes-cut.md"
+            # cut inside a code block: close it
+            if [ $(( $(grep -c '^ *```' "$RUNNER_TEMP/notes-cut.md" || true) % 2 )) -eq 1 ]; then
+              echo '```' >>"$RUNNER_TEMP/notes-cut.md"
+            fi
             printf '\n…\n\nVollständige Liste der Änderungen: [Changelog.md](https://github.com/%s/blob/%s/Changelog.md)\n' \
               "$GITHUB_REPOSITORY" "$TAG" >>"$RUNNER_TEMP/notes-cut.md"
             mv "$RUNNER_TEMP/notes-cut.md" "$RUNNER_TEMP/notes.md"

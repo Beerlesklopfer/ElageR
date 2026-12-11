@@ -48,7 +48,9 @@ ElageR braucht die Datenbank von EleLa. Es liest dazu die `EleLa.ini`: neben dem
 Ini=C:\EleLa\EleLa.ini
 ```
 
-Ohne Installation geht es mit dem `.zip`: auspacken, zum Beispiel direkt in den EleLa-Ordner neben die `EleLa.ini`, und `elager.exe` starten. Ein neueres Setup ersetzt eine frühere Installation; entfernt wird ElageR über „Apps und Features“. Die Datenbank bleibt dabei unberührt.
+Ohne Installation geht es mit dem `.zip`. Es enthält einen Ordner `elager-<version>-windows-x86_64`; dessen Inhalt in den EleLa-Ordner neben die `EleLa.ini` kopieren und dort `elager.exe` starten. Bleibt der Ordner für sich, findet ElageR die `EleLa.ini` über eine `ElageR.ini` neben `elager.exe` mit demselben Eintrag `[EleLa] Ini=…` wie oben.
+
+Ein neueres Setup ersetzt eine frühere Installation; entfernt wird ElageR unter Einstellungen › Apps. Die Datenbank bleibt dabei unberührt. ElageR läuft ohne Fenster im Hintergrund; beenden mit `taskkill /F /IM elager.exe` (die Prozessnummer steht auch in `%LOCALAPPDATA%\ElageR\elager.pid`).
 
 Unter Windows ElageR nur für einen Benutzer je Rechner einsetzen (Einzelheiten im README).
 
@@ -76,11 +78,11 @@ cd elager-<version>-linux-x86_64
 sudo install -m 0755 elager /usr/local/bin/elager
 ```
 
-Die Handbuchseiten liegen in `man/`, Starter und systemd-Dienste in `linux/`.
+Die Handbuchseiten liegen in `man/`, Starter und systemd-Dienste in `linux/`. Die Dienste rufen `/usr/bin/elager` auf; bei `/usr/local/bin` die Zeile `ExecStart` anpassen.
 
 ### Download prüfen {#download-pruefen}
 
-Jedes Release hat eine Datei `SHA256SUMS`. Unter Linux im Download-Ordner:
+Jedes Release hat eine Datei `SHA256SUMS`, die Builds vom Zweig `main` stehen in `SHA256SUMS-main`. Unter Linux im Download-Ordner:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
