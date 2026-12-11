@@ -16,6 +16,7 @@
   import BomImport from '../components/BomImport.svelte';
   import DocLink from '../components/DocLink.svelte';
   import FileBrowser from '../components/FileBrowser.svelte';
+  import DavAddress from '../components/DavAddress.svelte';
   import SumBom from '../components/SumBom.svelte';
   import PartAssign from '../components/PartAssign.svelte';
   import Board3D from '../components/Board3D.svelte';
@@ -462,6 +463,7 @@
           {#key viewPath}<GerberView path={viewPath} />{/key}
         {:else}
           <p class="muted small mono">{viewPath}</p>
+          {#if !ver}<DavAddress path={viewPath} />{/if}
           {#key viewPath}<FileBrowser root={viewPath} />{/key}
         {/if}
       {/if}

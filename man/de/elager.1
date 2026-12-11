@@ -332,6 +332,17 @@ ausgeschaltet (Warnung im Log).
 ElageR.ini:
 .BR "[Dateien] ProjektRoot" .
 .TP
+.BI \-\-dav\-writable " ordner"
+Ordner innerhalb eines
+.BR \-\-doc\-root ,
+unterhalb dessen WebDAV
+.RB ( /dav/ )
+schreiben darf; mehrfach möglich.
+Ohne ihn ist WebDAV nur lesbar.
+Ordner außerhalb der freigegebenen Ordner oder versteckte werden mit Warnung ignoriert.
+ElageR.ini:
+.BR "[Dateien] DavSchreibbar" .
+.TP
 .BR \-m ", " \-\-mcp
 MCP über stdin/stdout, gleichbedeutend mit dem Befehl
 .BR mcp :

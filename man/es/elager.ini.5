@@ -232,6 +232,20 @@ Todas las carpetas deben existir; de lo contrario, ElageR no arranca.
 Línea de órdenes:
 .BR \-\-doc\-root .
 .TP
+.BR DavSchreibbar " (lista de carpetas; predeterminado: vacío)"
+Carpetas dentro de
+.BR DocRoot ,
+separadas por
+.BR ; ,
+en las que WebDAV
+.RB ( /dav/ ,
+KiCad en los equipos de los usuarios) puede escribir; escribir requiere además el derecho
+.BR projekte .
+Vacío: WebDAV es de solo lectura.
+Las carpetas fuera de las carpetas compartidas u ocultas se ignoran con un aviso.
+Línea de órdenes:
+.BR \-\-dav\-writable .
+.TP
 .BR PathMap " (lista; predeterminado: vacío)"
 Traducciones de rutas
 .IB origen = destino\fR,\fP

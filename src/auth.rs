@@ -54,6 +54,9 @@ const BRAKE_TRUST: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Entries kept at most (failures and trusted addresses each); beyond that nothing
 /// new is noted (the limits per address still hold).
 const BRAKE_CAP: usize = 10_000;
+/// A good Basic login (WebDAV sends name and password with every request) is
+/// remembered this long, so not every request runs argon2.
+const BASIC_TTL: Duration = Duration::from_secs(300);
 
 /// The account brake (see `BRAKE_FREE`).
 #[derive(Default)]
@@ -741,6 +744,15 @@ pub struct Auth {
     pub behind_proxy: bool,
     /// this server speaks HTTPS itself
     pub tls: bool,
+    /// good Basic logins (WebDAV), see [`BASIC_TTL`]
+    basic: Mutex<BasicCache>,
+}
+
+/// Keys: SHA-256 over a per-process salt, the name and the password; never stored.
+#[derive(Default)]
+struct BasicCache {
+    salt: Option<[u8; 32]>,
+    map: HashMap<[u8; 32], (SessionUser, Instant, u64)>,
 }
 
 fn key_of(id: &str) -> [u8; 32] {
@@ -952,6 +964,42 @@ impl Auth {
     /// The password of a logged-in user (before changing it), under the rate limit.
     pub async fn check_own_password(&self, db: &Db, user: &SessionUser, password: &str) -> bool {
         self.verify(db, &user.name, password, &format!("user:{}", user.id), false).await.is_ok_and(|(u, _)| u.id == user.id)
+    }
+
+    /// Name and password sent with a request (HTTP Basic, WebDAV clients): the same
+    /// checks and limits as the login, without a session. A good login is
+    /// remembered for [`BASIC_TTL`] or until users or roles change.
+    pub async fn login_basic(&self, db: &Db, name: &str, password: &str, ip: &str) -> std::result::Result<SessionUser, LoginError> {
+        let gen = self.generation.load(Ordering::SeqCst);
+        let key: [u8; 32] = {
+            let mut c = self.basic.lock().unwrap();
+            let salt = *c.salt.get_or_insert_with(|| {
+                use rand_core::RngCore;
+                let mut b = [0u8; 32];
+                rand_core::OsRng.fill_bytes(&mut b);
+                b
+            });
+            let mut h = Sha256::new();
+            h.update(salt);
+            h.update(name.trim().to_lowercase().as_bytes());
+            h.update([0u8]);
+            h.update(password.as_bytes());
+            let key = h.finalize().into();
+            if let Some((u, t, g)) = c.map.get(&key) {
+                if t.elapsed() < BASIC_TTL && *g == gen {
+                    return Ok(u.clone());
+                }
+            }
+            key
+        };
+        let (u, rechte) = self.verify(db, name, password, ip, true).await?;
+        let su = SessionUser { id: u.id, name: u.name, rolle: u.rolle, rechte };
+        let mut c = self.basic.lock().unwrap();
+        if c.map.len() > 1000 {
+            c.map.retain(|_, (_, t, g)| t.elapsed() < BASIC_TTL && *g == gen);
+        }
+        c.map.insert(key, (su.clone(), Instant::now(), gen));
+        Ok(su)
     }
 
     /// Checks name and password and opens a session (id for the cookie).

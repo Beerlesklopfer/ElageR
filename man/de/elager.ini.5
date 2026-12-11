@@ -238,6 +238,21 @@ Jeder Ordner muss existieren, sonst startet ElageR nicht.
 Kommandozeile:
 .BR \-\-doc\-root .
 .TP
+.BR DavSchreibbar " (Liste von Ordnern; Standard: leer)"
+Durch
+.B ;
+getrennte Ordner innerhalb von
+.BR DocRoot ,
+unterhalb derer WebDAV
+.RB ( /dav/ ,
+KiCad auf den Arbeitsplätzen) schreiben darf; Schreiben braucht zudem das Recht
+.BR projekte .
+Leer: WebDAV ist nur lesbar.
+Ordner außerhalb der freigegebenen Ordner oder versteckte werden mit Warnung ignoriert.
+Nie das ganze Heimatverzeichnis des Dienstes.
+Kommandozeile:
+.BR \-\-dav\-writable .
+.TP
 .BR PathMap " (Liste; Standard: leer)"
 Durch
 .B ;

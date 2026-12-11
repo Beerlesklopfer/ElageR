@@ -230,6 +230,20 @@ Todas as pastas têm de existir, caso contrário o ElageR não arranca.
 Linha de comandos:
 .BR \-\-doc\-root .
 .TP
+.BR DavSchreibbar " (lista de pastas; predefinição: vazio)"
+Pastas dentro de
+.BR DocRoot ,
+separadas por
+.BR ; ,
+onde o WebDAV
+.RB ( /dav/ ,
+KiCad nos computadores dos usuários) pode gravar; gravar requer também o direito
+.BR projekte .
+Vazio: o WebDAV é somente leitura.
+Pastas fora das pastas compartilhadas ou ocultas são ignoradas com um aviso.
+Linha de comando:
+.BR \-\-dav\-writable .
+.TP
 .BR PathMap " (lista; predefinição: vazio)"
 Traduções de caminhos
 .IB de = para\fR,\fP
