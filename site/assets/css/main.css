@@ -92,6 +92,15 @@ strong { color: inherit; }
 }
 .gross { font-size: 1.15rem; font-weight: bold; }
 
+.downloads { border-collapse: collapse; margin: 0 0 0.85rem; width: 100%; }
+.downloads th, .downloads td { border: 1px solid var(--line); padding: 0.35rem 0.6rem; text-align: left; vertical-align: top; }
+.downloads th { background: var(--box); }
+@media (max-width: 40rem) {
+  .downloads thead { display: none; }
+  .downloads tr { display: block; border: 1px solid var(--line); margin-bottom: 0.5rem; }
+  .downloads td { display: block; border: 0; padding: 0.15rem 0.6rem; }
+}
+
 .funktionen { padding-left: 1.25rem; margin: 0; }
 .funktionen li { margin-bottom: 0.6rem; }
 .funktionen strong { color: var(--red-dark); }

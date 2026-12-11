@@ -277,6 +277,15 @@ jobs:
           if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
             echo "Änderungen siehe [Changelog.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/Changelog.md)." >"$RUNNER_TEMP/notes.md"
           fi
+          # GitHub refuses release notes over 125000 characters: cut at a line
+          # end below that (bytes >= characters) and point to the Changelog
+          if [ "$(wc -c <"$RUNNER_TEMP/notes.md")" -gt 120000 ]; then
+            LC_ALL=C awk '{ n += length($0) + 1; if (n > 118000) exit; print }' \
+              "$RUNNER_TEMP/notes.md" >"$RUNNER_TEMP/notes-cut.md"
+            printf '\n…\n\nVollständige Liste der Änderungen: [Changelog.md](https://github.com/%s/blob/%s/Changelog.md)\n' \
+              "$GITHUB_REPOSITORY" "$TAG" >>"$RUNNER_TEMP/notes-cut.md"
+            mv "$RUNNER_TEMP/notes-cut.md" "$RUNNER_TEMP/notes.md"
+          fi
           gh release create "$TAG" --verify-tag --title "ElageR $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
       - name: Dateien hochladen
         run: gh release upload "$TAG" upload/* --clobber

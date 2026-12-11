@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Website: Download-Anleitung (PR `feat/site-download`)
+
+- **Download-Tabelle** auf elager.bernau.family: direkte Links zu Windows-Setup, Windows-.zip, .deb, .rpm, tar.gz und `SHA256SUMS` des neuesten Release. Die Version trägt der Website-Workflow aus `gh release view` ein; ohne Release bleibt der Verweis auf die Release-Liste.
+- **Installation** ergänzt um Windows (Setup, SmartScreen-Hinweis bei unsigniertem Programm, `EleLa.ini` über `[EleLa] Ini` in `%APPDATA%\ElageR\ElageR.ini`, .zip ohne Installation), das tar.gz-Archiv und das Prüfen des Downloads (`sha256sum --check`, `Get-FileHash`). Feste Anker für die Abschnitte.
+- **Release-Workflow:** Versionshinweise über 120 000 Zeichen werden an einem Zeilenende gekürzt und verweisen auf den Changelog. GitHub lehnt längere Texte ab; beim Release 0.2.0 (238 KB) musste das Release deshalb von Hand angelegt werden.
+
 ## [0.2.0] – 2026-12-11
 
 Zweite Veröffentlichung. Anmeldung mit Benutzern und Rollen, Server-Betrieb hinter nginx (Debian-Paket mit systemd-Dienst), Etikettendruck auf mehreren Druckern, KI-Chat mit Kamera und Kontextverwaltung, Datenbankerweiterung v14. Pakete: .deb, .rpm, tar.gz (Linux x86_64) und Windows-Installer; dazu apt- und dnf-Paketquellen auf elager.bernau.family.

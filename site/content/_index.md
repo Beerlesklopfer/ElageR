@@ -2,7 +2,7 @@
 title: "ElageR – Elektronik-Lagerverwaltung für EleLa-Datenbanken"
 ---
 
-### Debian und Ubuntu (apt)
+### Debian und Ubuntu (apt) {#debian-und-ubuntu-apt}
 
 Paketquelle mit signierten Paketen. Den Schlüssel nach `/etc/apt/keyrings`, die Quelle als `.sources`-Datei eintragen:
 
@@ -25,7 +25,7 @@ Architectures: amd64
 Signed-By: /etc/apt/keyrings/elager.gpg
 ```
 
-### Fedora und RHEL (dnf)
+### Fedora und RHEL (dnf) {#fedora-und-rhel-dnf}
 
 ```sh
 sudo curl -fsSLo /etc/yum.repos.d/elager.repo https://elager.bernau.family/rpm/elager.repo
@@ -34,7 +34,25 @@ sudo dnf install elager
 
 Pakete und Paketliste sind signiert (`gpgcheck=1`, `repo_gpgcheck=1`); dnf fragt beim ersten Mal, ob es den Schlüssel von `https://elager.bernau.family/elager.asc` übernehmen soll. Die nginx-Site liegt wie bei Debian unter `/etc/nginx/sites-available/elager.conf`; ein nginx, das nur `conf.d/` liest, braucht dort einen Verweis darauf.
 
-### Paket von Hand
+### Windows {#windows}
+
+1. Das Installationsprogramm `elager-<version>-windows-x86_64-setup.exe` aus dem Download laden und starten.
+2. Das Programm ist noch nicht signiert. Windows SmartScreen meldet deshalb „Der Computer wurde durch Windows geschützt“: auf **Weitere Informationen** und dann **Trotzdem ausführen** klicken. Wer sichergehen will, prüft vorher die Prüfsumme (siehe unten).
+3. Das Setup fragt, ob ElageR nur für den eigenen Benutzer (ohne Administratorrechte) oder für alle Benutzer installiert wird, und bietet auf Wunsch eine Verknüpfung auf dem Desktop an.
+4. ElageR aus dem Startmenü starten. Es läuft im Hintergrund und öffnet die Oberfläche im Browser unter `http://127.0.0.1:8484`.
+
+ElageR braucht die Datenbank von EleLa. Es liest dazu die `EleLa.ini`: neben dem Programm, sonst im Arbeitsordner. Liegt sie woanders, den Pfad in der eigenen Einstellungsdatei `%APPDATA%\ElageR\ElageR.ini` eintragen:
+
+```ini
+[EleLa]
+Ini=C:\EleLa\EleLa.ini
+```
+
+Ohne Installation geht es mit dem `.zip`: auspacken, zum Beispiel direkt in den EleLa-Ordner neben die `EleLa.ini`, und `elager.exe` starten. Ein neueres Setup ersetzt eine frühere Installation; entfernt wird ElageR über „Apps und Features“. Die Datenbank bleibt dabei unberührt.
+
+Unter Windows ElageR nur für einen Benutzer je Rechner einsetzen (Einzelheiten im README).
+
+### Paket von Hand {#paket-von-hand}
 
 Jedes Release auf GitHub enthält:
 
@@ -47,6 +65,34 @@ Jedes Release auf GitHub enthält:
 Zwischen zwei Versionen kommen Builds vom Zweig `main` zum Release der aktuellen Version dazu: Paketversion `<version>+git<N>.<hash>` (N Commits nach dem Tag), in den Dateinamen `<version>.git<N>.<hash>`, Prüfsummen in `SHA256SUMS-main`. Sie gelten für apt und dnf als neuer als die Version selbst und älter als die nächste; die Paketquellen bieten deshalb immer den neuesten Stand an. `elager --version` nennt dieselbe Version.
 
 Das Debian- und das RPM-Paket bringen `/usr/bin/elager`, die Handbuchseiten, einen Starter im Menü und einen systemd-Benutzerdienst mit. Bei der ersten Installation wird der Dienst für alle Benutzer eingeschaltet; er startet mit der nächsten Anmeldung. Für einen Benutzer abschalten: `systemctl --user mask --now elager`.
+
+### Archiv (.tar.gz) {#archiv-tar-gz}
+
+Für Linux-Systeme ohne apt oder dnf:
+
+```sh
+tar xzf elager-<version>-linux-x86_64.tar.gz
+cd elager-<version>-linux-x86_64
+sudo install -m 0755 elager /usr/local/bin/elager
+```
+
+Die Handbuchseiten liegen in `man/`, Starter und systemd-Dienste in `linux/`.
+
+### Download prüfen {#download-pruefen}
+
+Jedes Release hat eine Datei `SHA256SUMS`. Unter Linux im Download-Ordner:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Unter Windows in PowerShell die Prüfsumme anzeigen und mit der Zeile in `SHA256SUMS` vergleichen:
+
+```powershell
+Get-FileHash .\elager-<version>-windows-x86_64-setup.exe -Algorithm SHA256
+```
+
+Die Pakete aus den Paketquellen prüfen apt und dnf selbst über die Signatur.
 
 ### Erster Start
 
