@@ -251,6 +251,9 @@
     }
     const labelOf = (x) => x.items.map((e) => e.bezeichnung?.trim()).find(Boolean) ?? '';
     for (const c of cells) {
+      // a split drawer: front half first (the contents come sorted by number, "13h" before
+      // "13v"), as the server does for the drawer label
+      if (c.halves) c.items = c.halves.flatMap((x) => x.items);
       c.label = labelOf(c);
       for (const x of c.halves ?? []) x.label = labelOf(x);
     }

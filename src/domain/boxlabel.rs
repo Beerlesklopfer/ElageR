@@ -151,7 +151,7 @@ async fn load(db: &Db, box_id: i64) -> Result<(Row, Raster, Vec<Row>, Option<(f6
 
 /// A label of the box: `kiste` (front), `inhalt` (contents list for the lid)
 /// or `fach` (compartment labels; `drawers`: the compartment numbers to print,
-/// e.g. "07" or "15v", empty = all).
+/// e.g. "07", "15v" meaning drawer 15 (one label per drawer, a split one too), empty = all).
 pub async fn job(db: &Db, box_id: i64, art: &str, drawers_wanted: &[String]) -> Result<Job> {
     let (k, raster, contents, lid) = load(db, box_id).await?;
     // the lid size is that of the contents list only
@@ -174,7 +174,10 @@ pub async fn job(db: &Db, box_id: i64, art: &str, drawers_wanted: &[String]) -> 
             // with the plain number); none for a blocked one
             let all: Vec<Cell> = ds.iter().filter(|d| !d.blocked).map(|d| Cell { nr: d.nr.clone(), text: d.label.clone(), ..Default::default() }).collect();
             // "13v" / "13h" ask for the label of drawer 13
-            let norm = |s: &str| s.trim().trim_end_matches(['v', 'V', 'h', 'H']).trim_start_matches('0').to_lowercase();
+            let norm = |s: &str| {
+                let s = s.trim();
+                s.strip_suffix(['v', 'V', 'h', 'H']).unwrap_or(s).trim_start_matches('0').to_lowercase()
+            };
             let cells: Vec<Cell> = if drawers_wanted.is_empty() {
                 all
             } else {
@@ -238,6 +241,15 @@ mod tests {
         assert_eq!((by(7).w, by(7).h), (2, 2));
         assert!(ds.iter().all(|d| ![8, 11, 12].contains(&d.n)));
         assert!(drawers("ohne Raster", &raster, &contents).is_none());
+    }
+
+    #[test]
+    fn split_drawer_label_takes_the_front_half_first() {
+        let raster = Raster::parse(None, None, Some("2")).unwrap();
+        // sorted by number like box_contents: the back half comes first
+        let contents = vec![data! {"lagernr" => "02h", "bauteil" => "D", "bezeichnung" => "Dioden"}, data! {"lagernr" => "02v", "bauteil" => "R", "bezeichnung" => "Widerstände"}];
+        let (_, _, ds) = drawers("2x1 Fächer", &raster, &contents).unwrap();
+        assert_eq!(ds.iter().find(|d| d.n == 2).unwrap().label, "Widerstände");
     }
 
     #[test]
