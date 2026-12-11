@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Screenshot gallery of the home page. Images live in site/static/img/screens/.
+# One entry per image:
+#   [[bild]]
+#   datei = "uebersicht.png"
+#   titel = "Übersicht mit Lagerwert"
+# TODO: add the screenshots of the GUI (taken on a demo database) here.
+bild = []

@@ -1,47 +1,85 @@
 {{- /* SPDX-FileCopyrightText: 2026 ElageR contributors */ -}}
 {{- /* SPDX-License-Identifier: AGPL-3.0-only */ -}}
 {{ define "main" }}
-<main id="inhalt" class="platine">
-  <section class="held" aria-labelledby="titel">
-    <div class="held-text">
-      <h1 id="titel">ElageR</h1>
-      <p class="unterzeile">Elektronik-Lagerverwaltung für EleLa-Datenbanken</p>
-      <p class="lead">
-        ElageR arbeitet direkt auf Ihrer bestehenden EleLa-Datenbank, mit einer Web-Oberfläche
-        für Lager, Bestellungen und Projekte und einer KI-Schnittstelle, über die ein Sprachmodell
-        Bauteile sucht, Bestand bucht und Etiketten druckt.
-      </p>
-      <div class="aktionen">
-        <a class="knopf knopf-voll" href="{{ site.Params.releases }}">Neueste Version herunterladen</a>
-        <a class="knopf" href="{{ site.Params.repo }}">Quelltext auf GitHub</a>
-      </div>
-      <p class="hinweis">Für Linux (.deb, .rpm, tar.gz) und Windows (Setup, .zip), freie Software unter AGPL-3.0.</p>
-    </div>
-    <figure class="bauteil" aria-hidden="true">
-      <svg viewBox="0 0 240 120" width="240" height="120">
-        <g fill="none" stroke="#d8e6e2" stroke-width="1.5">
-          <rect x="44" y="34" width="152" height="52" rx="4"/>
-        </g>
-        <text x="44" y="24" fill="#d8e6e2" font-size="13" font-family="inherit">R1</text>
-        <rect x="8" y="48" width="32" height="24" rx="3" fill="#b8692e"/>
-        <rect x="200" y="48" width="32" height="24" rx="3" fill="#b8692e"/>
-        <rect x="56" y="44" width="128" height="32" rx="16" fill="#b8692e"/>
-        <rect x="92" y="44" width="10" height="32" fill="#f7f9f8"/>
-        <rect x="124" y="44" width="10" height="32" fill="#f7f9f8"/>
-      </svg>
-    </figure>
+<main id="inhalt">
+  <section class="abschnitt" aria-labelledby="start-titel">
+    <h1 id="start-titel">Was ist ElageR?</h1>
+    <p>
+      ElageR arbeitet direkt auf einer bestehenden <strong>EleLa-Datenbank</strong> (SQLite, PostgreSQL,
+      MySQL/MariaDB). EleLa kann parallel weiterlaufen: Tabellen, Spalten, IDs und Lagerbuchungen werden
+      so geschrieben, wie EleLa sie erwartet.
+    </p>
+    <p>
+      Dazu kommen eine Web-Oberfläche für Lager, Bestellungen und Projekte und eine
+      <strong>KI-Schnittstelle (MCP)</strong>, über die ein Sprachmodell Bauteile sucht, Bestand bucht
+      und Etiketten druckt. Ein einzelnes Programm enthält Datenbank-Kern, REST-API, Web-Oberfläche und MCP-Server.
+    </p>
+    <p class="kasten">
+      <a class="gross" href="{{ site.Params.releases }}">Neueste Version herunterladen</a><br>
+      Für Linux (.deb, .rpm, tar.gz) und Windows (Setup, .zip), freie Software unter AGPL-3.0.
+    </p>
   </section>
 
   <section id="funktionen" class="abschnitt" aria-labelledby="funktionen-titel">
-    <h2 id="funktionen-titel">Was ElageR kann</h2>
-    <div class="funktionen">
+    <h2 id="funktionen-titel">Funktionen</h2>
+    <ul class="funktionen">
       {{- range hugo.Data.funktionen.eintrag }}
-      <article class="funktion">
-        <h3>{{ .titel }}</h3>
-        <p>{{ .text }}</p>
-      </article>
+      <li><strong>{{ .titel }}:</strong> {{ .text }}</li>
       {{- end }}
+    </ul>
+  </section>
+
+  <section id="galerie" class="abschnitt" aria-labelledby="galerie-titel">
+    <h2 id="galerie-titel">Galerie</h2>
+    {{- $bilder := hugo.Data.galerie.bild }}
+    {{- if $bilder }}
+    <p>Zum Vergrößern ein Bild anklicken.</p>
+    <ul class="galerie">
+      {{- range $i, $b := $bilder }}
+      <li>
+        <a href="#bild-{{ add $i 1 }}">
+          <img src="{{ printf "img/screens/%s" $b.datei | relURL }}" alt="{{ $b.titel }}" loading="lazy" width="320" height="200">
+          <span>{{ $b.titel }}</span>
+        </a>
+      </li>
+      {{- end }}
+    </ul>
+    {{- $n := len $bilder }}
+    {{- range $i, $b := $bilder }}
+    {{- $nr := add $i 1 }}
+    <div class="lightbox" id="bild-{{ $nr }}" role="dialog" aria-label="{{ $b.titel }}">
+      <a class="lb-hintergrund" href="#galerie" tabindex="-1" aria-hidden="true"></a>
+      <figure>
+        <img src="{{ printf "img/screens/%s" $b.datei | relURL }}" alt="{{ $b.titel }}" loading="lazy">
+        <figcaption>
+          {{ $b.titel }} ({{ $nr }} von {{ $n }})
+          <span class="lb-knoepfe">
+            {{- if gt $nr 1 }}<a href="#bild-{{ sub $nr 1 }}">Voriges Bild</a>{{ end }}
+            {{- if lt $nr $n }}<a href="#bild-{{ add $nr 1 }}">Nächstes Bild</a>{{ end }}
+            <a href="#galerie">Schließen</a>
+          </span>
+        </figcaption>
+      </figure>
     </div>
+    {{- end }}
+    <script>
+      // Escape closes the enlarged picture (the lightbox itself is plain CSS :target)
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && location.hash.indexOf('#bild-') === 0) location.hash = '#galerie';
+      });
+    </script>
+    {{- else }}
+    <p>Bildschirmfotos der Oberfläche folgen.</p>
+    {{- end }}
+  </section>
+
+  <section id="download" class="abschnitt" aria-labelledby="download-titel">
+    <h2 id="download-titel">Download</h2>
+    <p>
+      Alle Pakete liegen bei den <a href="{{ site.Params.releases }}">Releases auf GitHub</a>
+      (<a href="{{ site.Params.repo }}/releases">ältere Versionen</a>). Unter Debian, Ubuntu, Fedora
+      und RHEL geht es bequemer über die Paketquellen, siehe Installation.
+    </p>
   </section>
 
   <section id="installation" class="abschnitt" aria-labelledby="installation-titel">

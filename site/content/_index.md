@@ -25,7 +25,7 @@ Architectures: amd64
 Signed-By: /etc/apt/keyrings/elager.gpg
 ```
 
-### Fedora, RHEL und openSUSE (dnf)
+### Fedora und RHEL (dnf)
 
 ```sh
 sudo curl -fsSLo /etc/yum.repos.d/elager.repo https://elager.bernau.family/rpm/elager.repo
