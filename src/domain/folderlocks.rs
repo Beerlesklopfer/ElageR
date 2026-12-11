@@ -66,27 +66,56 @@ pub fn is_lock_file(name: &str) -> bool {
 /// Most entries [`lock_files`] looks at (a project folder is far smaller).
 const SCAN_MAX: usize = 50_000;
 
-/// The KiCad lock files in `folder` and below (no hidden folders, no symlinks
-/// followed; hidden folders are not reachable over WebDAV anyway).
-pub fn lock_files(folder: &Path) -> Vec<PathBuf> {
+/// The KiCad lock files of the project folder `folder` (a [`key`]): in it and
+/// below, without hidden folders (not reachable over WebDAV), without following
+/// symlinks and without nested `DavSchreibbar` folders (their project folders
+/// have locks of their own). None when the scan is incomplete (a folder not
+/// readable, too many entries) or `folder` is no real project folder (any more).
+pub fn lock_files(fa: &FileAccess, folder: &Path) -> Option<Vec<PathBuf>> {
+    if !std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) || key(fa, folder).as_deref() != Some(folder) {
+        return None;
+    }
     let mut out = Vec::new();
     let mut todo = vec![folder.to_path_buf()];
     let mut seen = 0usize;
     while let Some(dir) = todo.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
+        for e in std::fs::read_dir(&dir).ok()? {
+            let e = e.ok()?;
             seen += 1;
             if seen > SCAN_MAX {
-                return out;
+                return None;
             }
             let name = e.file_name().to_string_lossy().into_owned();
-            let Ok(t) = e.file_type() else { continue };
-            if t.is_dir() && !name.starts_with('.') {
+            let t = e.file_type().ok()?;
+            if t.is_dir() && !name.starts_with('.') && !fa.dav_writable.contains(&e.path()) {
                 todo.push(e.path());
             } else if t.is_file() && is_lock_file(&name) {
                 out.push(e.path());
             }
         }
+    }
+    Some(out)
+}
+
+/// Serializes the steps that take or give back a lock with KiCad lock files on
+/// one project folder (take → write the file → check what is left), so that a
+/// lock file written meanwhile is never left without its lock. One mutex per
+/// folder: a slow upload holds up only its own folder.
+pub async fn guard(folders: &[PathBuf]) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static MAP: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let mut keys: Vec<PathBuf> = folders.to_vec();
+    // always in the same order: no deadlock between two requests on two folders
+    keys.sort();
+    keys.dedup();
+    let mutexes: Vec<Arc<tokio::sync::Mutex<()>>> = {
+        let mut map = MAP.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        keys.into_iter().map(|k| map.entry(k).or_default().clone()).collect()
+    };
+    let mut out = Vec::with_capacity(mutexes.len());
+    for m in mutexes {
+        out.push(m.lock_owned().await);
     }
     out
 }
@@ -338,15 +367,14 @@ pub async fn release(db: &Db, fa: &FileAccess, folder: &Path, by: &Releaser, cle
             .into())
         }
     };
-    let mut tx = db.begin(who).await?;
-    tx.execute(&format!("DELETE FROM {TABLE} WHERE ID = ?"), &[Value::Int(l.id)]).await?;
-    tx.commit().await?;
-    tracing::info!("Sperre des Projektordners {} (von {}) aufgehoben durch {who}", folder.display(), l.user);
+    // lock files go while the lock still keeps others out, and no KiCad of the
+    // next holder can create one in between ([`guard`])
+    let _g = if clean { guard(std::slice::from_ref(&l.folder)).await } else { Vec::new() };
     if clean {
-        let f = folder.to_path_buf();
+        let (f, fa) = (folder.to_path_buf(), fa.clone());
         let removed = tokio::task::spawn_blocking(move || {
             let mut n = Vec::new();
-            for p in lock_files(&f) {
+            for p in lock_files(&fa, &f).unwrap_or_default() {
                 match std::fs::remove_file(&p) {
                     Ok(()) => n.push(p),
                     Err(e) => tracing::warn!("KiCad-Sperrdatei {} nicht löschbar: {e}", p.display()),
@@ -360,6 +388,10 @@ pub async fn release(db: &Db, fa: &FileAccess, folder: &Path, by: &Releaser, cle
             tracing::info!("KiCad-Sperrdatei {} entfernt (Sperre aufgehoben durch {who})", p.display());
         }
     }
+    let mut tx = db.begin(who).await?;
+    tx.execute(&format!("DELETE FROM {TABLE} WHERE ID = ?"), &[Value::Int(l.id)]).await?;
+    tx.commit().await?;
+    tracing::info!("Sperre des Projektordners {} (von {}) aufgehoben durch {who}", folder.display(), l.user);
     Ok(Some(l))
 }
 
@@ -449,10 +481,11 @@ mod tests {
         for n in ["~Netzteil.kicad_pro.lck", "sub/~Netzteil.kicad_sch.lck", "Netzteil.kicad_pcb"] {
             std::fs::write(f.join(n), b"{}").unwrap();
         }
-        assert_eq!(lock_files(&f).len(), 2);
+        assert_eq!(lock_files(&fa, &f).map(|v| v.len()), Some(2));
+        assert_eq!(lock_files(&fa, &f.join("sub")), None, "no project folder");
         assert!(release(&db, &fa, &f, &Releaser::Admin("Chef".into()), true).await.unwrap().is_some());
         assert!(list(&db, &fa).await.unwrap().is_empty());
-        assert!(lock_files(&f).is_empty());
+        assert_eq!(lock_files(&fa, &f), Some(Vec::new()));
         assert!(f.join("Netzteil.kicad_pcb").exists());
     }
 }

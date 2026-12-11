@@ -872,7 +872,8 @@ async fn serve(st: Shared, req: Request) -> Response {
             let lck_key = |rel: &Vec<String>| {
                 let full = r.join(rel.iter().collect::<PathBuf>());
                 let entry = real_of(full.parent()?)?.join(full.file_name()?);
-                crate::domain::folderlocks::key(&fa, &entry)
+                // a lock file directly in a writable folder belongs to no project folder
+                crate::domain::folderlocks::key(&fa, &entry).filter(|k| *k != entry)
             };
             let lck_keys = |list: &[Vec<String>]| {
                 let mut out: Vec<PathBuf> = Vec::new();
@@ -965,7 +966,15 @@ async fn serve(st: Shared, req: Request) -> Response {
         }
     }
     // a KiCad lock file locks its project folder for the user, before it is
-    // written: of two users opening the same project only one gets it
+    // written: of two users opening the same project only one gets it. Taking,
+    // writing and the check after a removal run one at a time per folder.
+    let _lck_guard = if lck_new_keys.is_empty() && lck_gone_keys.is_empty() || user.writer().is_none() {
+        Vec::new()
+    } else {
+        let mut all = lck_new_keys.clone();
+        all.extend(lck_gone_keys.iter().cloned());
+        crate::domain::folderlocks::guard(&all).await
+    };
     let mut taken: Vec<PathBuf> = Vec::new();
     if let Some(holder) = user.writer().filter(|_| !lck_new_keys.is_empty()) {
         use crate::domain::folderlocks as fl;
@@ -1061,7 +1070,9 @@ async fn release_without_lock_files(st: &Shared, keys: &[PathBuf], holder: &str)
             }
         }
         let dir = k.clone();
-        let left = tokio::task::spawn_blocking(move || !fl::lock_files(&dir).is_empty()).await.unwrap_or(true);
+        let fa = st.files.clone();
+        // an incomplete scan counts as lock files left: the lock stays
+        let left = tokio::task::spawn_blocking(move || fl::lock_files(&fa, &dir).is_none_or(|v| !v.is_empty())).await.unwrap_or(true);
         if left {
             continue;
         }

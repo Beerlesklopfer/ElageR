@@ -18,6 +18,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
   - Löschen oder Verschieben eines Oberordners wird auch abgelehnt, wenn darin (bei verschachtelten `DavSchreibbar`-Ordnern) ein fremd gesperrter Projektordner liegt.
   - Auch „Repository anlegen“ (`init_project_repo`) und das Freigeben einer Revision mit Tag (`release_project_revision`) schreiben nicht in einen fremd gesperrten Projektordner.
   - Der Zielordner des ZIP-Uploads wird über seinen echten Pfad geprüft (Symlink).
+  - KiCad-Sperrdateien: Setzen, Schreiben und die Prüfung nach dem Löschen laufen je Projektordner nacheinander (eine gleichzeitig angelegte Sperrdatei bleibt nie ohne Sperre); eine Freigabe in ElageR löscht die Sperrdateien, solange die Sperre noch gilt. Eingebettete `DavSchreibbar`-Ordner werden nicht mitgezählt oder mitgelöscht, eine unvollständige Suche gilt als „Sperrdatei noch da“, eine Sperrdatei direkt im beschreibbaren Ordner sperrt nichts.
 
 ### 2026-12-11 – Rechte im Browser mit Token (PR `fix/me-token`)
 

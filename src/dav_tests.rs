@@ -850,6 +850,20 @@ async fn folder_lock_nested_symlink_and_transport() {
         assert!(!f.root.join("x/y/P/neu.txt").exists());
     }
     assert!(f.root.join("x/y/P/a.txt").exists());
+    // KiCad lock files of the nested project P do not count for the outer folder x
+    assert_eq!(call(addr, "PUT", "/dav/proj/x/y/P/~P.kicad_pro.lck", &[basic("Anna")], b"{}").await.status, 201);
+    assert_eq!(call(addr, "PUT", "/dav/proj/x/~x.kicad_pro.lck", &[basic("Ben")], b"{}").await.status, 201);
+    assert_eq!(json(&call(addr, "GET", &lock_url("/dav/proj/x"), &[basic("Ben")], b"").await)["lock"]["user"].as_str(), Some("Ben"));
+    assert_eq!(call(addr, "DELETE", "/dav/proj/x/~x.kicad_pro.lck", &[basic("Ben")], b"").await.status, 204);
+    assert_eq!(json(&call(addr, "GET", &lock_url("/dav/proj/x"), &[basic("Ben")], b"").await)["locked"].as_bool(), Some(false));
+    // a release of x would not touch P's lock file either
+    assert_eq!(call(addr, "POST", &lock_url("/dav/proj/x"), &[basic("Ben")], b"").await.status, 200);
+    assert_eq!(call(addr, "DELETE", &lock_url("/dav/proj/x"), &[basic("Root")], b"").await.status, 200);
+    assert!(f.root.join("x/y/P/~P.kicad_pro.lck").exists());
+    // a lock file directly in a writable folder locks nothing
+    assert_eq!(call(addr, "PUT", "/dav/proj/~frei.lck", &[basic("Ben")], b"{}").await.status, 201);
+    let all = crate::domain::folderlocks::list(&st.db, &st.files).await.unwrap();
+    assert_eq!(all.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), vec!["P"]);
     // Basic over plain HTTP from the network: refused before anything else
     let far = serve_remote(st).await;
     let r = call(far, "POST", &lock_url("/dav/proj/x/y/P"), &[basic("Ben")], b"").await;
