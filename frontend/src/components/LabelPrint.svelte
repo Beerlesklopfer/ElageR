@@ -17,8 +17,9 @@
   /**
    * kind: 'kiste' | 'inhalt' | 'fach' | 'projekt' | 'kanban'; owner: { tabelle, id };
    * defaults: the texts; for 'inhalt' cols, rows, cells; for 'fach' cells
-   * [{ nr, text }], selected (the drawer numbers to print, null = all) and hint (a note shown
-   * above the drawer list);
+   * [{ nr, text }], selected (the drawer numbers to print, null = all), keep (the choice of
+   * drawers is restored from and kept for this box) and hint (a note shown above the drawer
+   * list when nothing is preselected);
    * for 'kanban' title, rows [[label, value, short label]], note and code
    */
   let { open = $bindable(false), kind = 'kiste', owner, defaults = {} } = $props();
@@ -61,6 +62,27 @@
   let cellAt = []; // fach: where each printed cell sits, for picking in the preview
   let side = $state();
 
+  // The settings the user changed in the last dialog of this kind (printer, medium,
+  // frame, copies, sizes, cutting ...) are kept in the browser and preselected next time;
+  // the texts are not. A label saved for the owner on the server still comes first. For
+  // compartment labels the drawers picked are kept per box as well.
+  const STORE = 'elager.print.v1';
+  const readStore = (key) => { try { return key ? JSON.parse(localStorage.getItem(key) ?? 'null') : null; } catch { return null; } };
+  const writeStore = (key, value) => { try { if (key) localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage off */ } };
+  const dropStore = (key) => { try { if (key) localStorage.removeItem(key); } catch { /* storage off */ } };
+  // the keys are fixed when the dialog opens: a later change of kind or owner (the caller
+  // reusing the dialog) must not write one kind's settings under another's key
+  let memKey = null;
+  let selKey = null;
+  let mem = {}; // the remembered settings of this kind, read at opening
+  const changed = new Set(); // the settings the user changed since the dialog opened
+  let rev = $state(0); // bumped with every change of that set
+  let fromMemory = $state(false); // the drawers picked were restored for this box
+  let keepSel = $state(false); // the drawers picked are kept for this box
+  const num = (x, lo, hi) => { const n = Number(x); return Number.isFinite(n) && n >= lo && n <= hi ? n : null; };
+  const CUTS = ['jedes', 'alle', 'ende', 'kein'];
+  const ORIENTS = ['quer', 'laengs'];
+
   const title = $derived(t(`print.title_${kind}`));
   // an office printer (CUPS queue): labels on sheets of paper, its medium's or A4
   const sheet = $derived(!!area?.blatt);
@@ -93,25 +115,124 @@
     if (boxAuto && geoKey) untrack(() => (lengthMm = boxLength()));
   });
 
-  // fresh state each time the window opens
+  // fresh state each time the window opens; the settings remembered for this kind preselected
   $effect(() => {
-    if (!open) return;
+    if (!open) { untrack(() => { rev = 0; changed.clear(); }); return; }
     untrack(() => {
       v = structuredClone($state.snapshot(defaults));
-      picked = fach ? (defaults.selected ?? (defaults.cells ?? []).map((c) => c.nr)) : [];
-      copies = 1;
-      orient = null;
-      cutMode = 'jedes';
-      halfCut = false;
-      error = null;
-      check = null;
-      area = null;
-      mediumSel = null;
-      marea = null;
-      shown = [];
-      init();
+      memKey = `${STORE}.${kind}`;
+      selKey = owner?.tabelle === 'kiste' ? `${STORE}.fach.kiste.${owner.id}` : null;
+      keepSel = kind === 'fach' && !!defaults.keep && selKey != null;
+      start(true);
     });
   });
+
+  // the drawers picked by default: the remembered ones of this box that still exist, else
+  // the caller's choice (filled or labelled drawers), else all
+  function defaultPicks(useMemory) {
+    const all = (defaults.cells ?? []).map((c) => c.nr);
+    const stored = useMemory && keepSel ? readStore(selKey) : null;
+    if (Array.isArray(stored)) {
+      const still = stored.filter((nr) => all.includes(nr));
+      // a choice whose drawers are all gone falls back to the default
+      if (!stored.length || still.length) { fromMemory = true; return still; }
+    }
+    fromMemory = false;
+    return defaults.selected ?? all;
+  }
+
+  // the settings: remembered ones (validated) or the defaults; init() adds printer, medium
+  // and sizes, the medium chosen its length and orientation (see below)
+  function start(useMemory) {
+    const m = useMemory ? readStore(memKey) : null;
+    mem = m && typeof m === 'object' ? m : {};
+    changed.clear();
+    rev = 0;
+    picked = fach ? defaultPicks(useMemory) : [];
+    copies = num(mem.copies, 1, 50) ?? 1;
+    orient = null;
+    cutMode = CUTS.includes(mem.cutMode) ? mem.cutMode : 'jedes';
+    cutN = num(mem.cutN, 1, 255) ?? 2;
+    halfCut = mem.halfCut === true;
+    turn = mem.turn === true;
+    // not remembered: the dialog always opens with it ticked
+    remember = true;
+    error = null;
+    check = null;
+    area = null;
+    mediumSel = null;
+    marea = null;
+    shown = [];
+    init();
+  }
+
+  // a setting changed by the user; choosing a printer chooses its medium too
+  function mark(...keys) {
+    for (const k of keys) changed.add(k);
+    if (keys.includes('printer')) changed.add('medium');
+    rev++;
+  }
+
+  // length and orientation belong to the medium they were set for
+  const layoutOf = (id) => (id != null && mem.layout && typeof mem.layout === 'object' ? mem.layout[id] : null);
+  $effect(() => {
+    const id = mediumSel;
+    if (!open || id == null || fach) return;
+    untrack(() => {
+      const l = layoutOf(id);
+      if (!l) return;
+      // a length saved with the owner's label or typed in this dialog stays
+      const n = num(l.lengthMm, 13, 300);
+      if (n != null && kind !== 'inhalt' && label?.hoehe == null && !changed.has('lengthMm')) { lengthMm = n; boxAuto = false; }
+      if (ORIENTS.includes(l.orient) && !changed.has('orient')) orient = l.orient;
+    });
+  });
+
+  // what is kept: only the settings the user changed (others follow the defaults, e.g. a
+  // kind moved to another printer in the settings), merged into what was kept before
+  $effect(() => {
+    if (!open || !rev) return;
+    const s = {};
+    for (const k of changed) {
+      if (k === 'printer') s.printer = keptPrinter(); // null: the one meant for the kind
+      else if (k === 'medium') {
+        if (asking) continue; // the printer's status is still coming: no medium yet
+        const own = printers.find((p) => p.id === printerId)?.medium_id ?? null;
+        s.medium = mediumSel === own ? null : mediumSel; // null: the printer's own or the loaded one
+        s.mediumPrinter = printerId;
+      } else if (k === 'outline') s.outline = outline;
+      else if (k === 'copies') s.copies = num(copies, 1, 50);
+      else if (k === 'cutMode') s.cutMode = cutMode;
+      else if (k === 'cutN') s.cutN = num(cutN, 1, 255);
+      else if (k === 'halfCut') s.halfCut = halfCut;
+      else if (k === 'fw') s.fw = num(fw, 5, 300);
+      else if (k === 'fh') s.fh = num(fh, 5, 300);
+      else if (k === 'turn') s.turn = turn;
+      // a sheet's size comes from the box kind's lid where it has one; a contents list's
+      // height follows its rows
+      else if (k === 'sheetW' && !defaults.lid) s.sheetW = num(sheetW, 10, 1000);
+      else if (k === 'sheetH' && !defaults.lid && kind !== 'inhalt') s.sheetH = num(sheetH, 10, 1000);
+    }
+    // length (not for a contents list: it follows its rows) and orientation per medium
+    if ((changed.has('lengthMm') || changed.has('orient')) && mediumSel != null) {
+      const l = { ...(layoutOf(mediumSel) ?? {}) };
+      if (changed.has('lengthMm') && kind !== 'inhalt') l.lengthMm = boxAuto ? null : num(lengthMm, 13, 300);
+      if (changed.has('orient')) l.orient = orient;
+      s.layout = { ...(mem.layout ?? {}), [mediumSel]: l };
+    }
+    const key = memKey;
+    untrack(() => {
+      mem = { ...mem, ...s };
+      writeStore(key, mem);
+    });
+  });
+
+  // forget the remembered settings (and this box's drawers): back to the defaults
+  function resetMemory() {
+    dropStore(memKey);
+    if (keepSel) dropStore(selKey);
+    start(false);
+  }
 
   const meant = (p) => String(p.verwendung ?? '').split(/[,; ]/).map((k) => k.trim().toLowerCase()).includes(kind);
   // the printer is kept with the label only where it differs from the one
@@ -127,24 +248,29 @@
       printers = ps.filter((p) => p.aktiv !== 0);
       label = ls.find((l) => l.art === kind) ?? null;
       if (label?.medium_id) mediumSel = label.medium_id;
+      // the owner's saved label first, then the settings remembered for this kind
+      const memOutline = typeof mem.outline === 'boolean' ? mem.outline : null;
       if (fach) {
-        fw = label?.breite ?? 27;
-        fh = label?.hoehe ?? 12;
-        outline = label?.umriss != null ? !!label.umriss : true;
+        fw = label?.breite ?? num(mem.fw, 5, 300) ?? 27;
+        fh = label?.hoehe ?? num(mem.fh, 5, 300) ?? 12;
+        outline = label?.umriss != null ? !!label.umriss : (memOutline ?? true);
       } else {
         // a box label saved with the former default 25 mm follows the medium too
         if (kind === 'kiste' && label?.hoehe === 25) label = { ...label, hoehe: null };
         lengthMm = label?.hoehe ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' ? 30 : kind === 'kanban' ? 30 : kind === 'kiste' ? boxLength() : 25);
         boxAuto = kind === 'kiste' && label?.hoehe == null;
-        // on a sheet: the lid of the box's kind, else the server's defaults (the
-        // saved length belongs to the label printer)
-        sheetW = defaults.lid?.[0] ?? (kind === 'inhalt' ? 100 : 62);
-        sheetH = defaults.lid?.[1] ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' || kind === 'kanban' ? 30 : 25);
-        outline = label?.umriss != null ? !!label.umriss : kind !== 'projekt';
+        // on a sheet: the lid of the box's kind, else the remembered size, else the
+        // server's defaults (the saved length belongs to the label printer)
+        sheetW = defaults.lid?.[0] ?? num(mem.sheetW, 10, 1000) ?? (kind === 'inhalt' ? 100 : 62);
+        sheetH = defaults.lid?.[1] ?? (kind === 'inhalt' ? null : num(mem.sheetH, 10, 1000)) ?? (kind === 'inhalt' ? 12 * (defaults.rows ?? 4) + (defaults.title ? 6 : 0) : kind === 'projekt' || kind === 'kanban' ? 30 : 25);
+        outline = label?.umriss != null ? !!label.umriss : (memOutline ?? kind !== 'projekt');
       }
-      // the printer saved with the label, else the one meant for its kind; no
-      // guess: an office printer picked by chance would print a sheet
-      const pref = printers.find((p) => label?.drucker_id && p.id === label.drucker_id) ?? printers.find(meant);
+      // the printer saved with the label, else the one last used for this kind (if it
+      // still exists), else the one meant for its kind; no guess: an office printer
+      // picked by chance would print a sheet
+      const pref = label
+        ? (printers.find((p) => label.drucker_id && p.id === label.drucker_id) ?? printers.find(meant))
+        : (printers.find((p) => mem.printer != null && p.id === mem.printer) ?? printers.find(meant));
       printerId = pref?.id ?? null;
       if (printerId) await ask();
     } catch (e) { error = e.message; }
@@ -162,10 +288,12 @@
       if (n !== seq) return;
       area = a;
       const own = printers.find((p) => p.id === printerId)?.medium_id ?? null;
+      // the medium remembered for this kind, if it was chosen for this printer and still exists
+      const memMedium = mem.medium != null && mem.mediumPrinter === printerId ? media.find((m) => m.id === mem.medium) : null;
       if (a.blatt) {
         // a sheet: paper from the table (series A4) if one is set up, else A4
         const ok = (id) => isSheetMedium(media.find((m) => m.id === id));
-        mediumSel = ok(mediumSel) ? mediumSel : ok(label?.medium_id) ? label.medium_id : ok(own) ? own : null;
+        mediumSel = ok(mediumSel) ? mediumSel : ok(label?.medium_id) ? label.medium_id : ok(memMedium?.id) ? memMedium.id : ok(own) ? own : null;
         return;
       }
       if (isSheetMedium(media.find((m) => m.id === mediumSel))) mediumSel = null;
@@ -175,7 +303,9 @@
         const matches = a.status?.medien ?? [];
         // a paper medium saved for the label does not go on a label printer
         const saved = isSheetMedium(media.find((m) => m.id === label?.medium_id)) ? null : (label?.medium_id ?? null);
-        mediumSel = saved ?? (matches.includes(own) ? own : (matches[0] ?? own));
+        // likewise a remembered paper medium (the printer was an office one then)
+        const last = memMedium && !isSheetMedium(memMedium) ? memMedium.id : null;
+        mediumSel = saved ?? last ?? (matches.includes(own) ? own : (matches[0] ?? own));
       }
     } catch (e) { if (n === seq) { error = e.message; area = null; } }
     finally { if (n === seq) asking = false; }
@@ -334,14 +464,20 @@
       ? [['name', t('print.name')], ['subtitle', t('print.subtitle')], ['version', t('print.version')]]
       : kind === 'fach' ? [] : kind === 'kanban' ? [['title', t('kanban.part')]] : [['title', t('print.text')], ...(kind === 'kiste' ? [['subtitle', t('print.subtitle')]] : [])],
   );
-  const toggle = (nr) => (picked = picked.includes(nr) ? picked.filter((x) => x !== nr) : [...picked, nr]);
+  // the drawers picked by hand are kept for this box
+  function pick(list) {
+    picked = list;
+    if (keepSel) writeStore(selKey, $state.snapshot(picked));
+  }
+  const toggle = (nr) => pick(picked.includes(nr) ? picked.filter((x) => x !== nr) : [...picked, nr]);
 </script>
 
 <Modal bind:open {title} width={1040} name="label-print">
   <div class="cols">
+    <!-- a setting changed here (mark) is remembered for the kind; texts and drawers are not -->
     <div class="side" bind:this={side}>
       <label>{t('print.printer')}
-        <select bind:value={printerId} onchange={ask}>
+        <select bind:value={printerId} onchange={() => { mark('printer'); ask(); }}>
           {#if printerId == null}<option value={null} disabled>{t('print.choose_printer')}</option>{/if}
           {#each printers as p (p.id)}<option value={p.id}>{p.bezeichnung}{p.medium ? ` · ${p.medium}` : ''}</option>{/each}
         </select>
@@ -353,7 +489,7 @@
           <button class="btn small quiet" onclick={ask} disabled={asking}>{t('labels.ask')}</button></p>
       {:else if asking}<p class="muted small">{t('labels.asking')}</p>{/if}
       <label>{t('print.medium')}
-        <select bind:value={mediumSel}>
+        <select bind:value={mediumSel} onchange={() => mark('medium')}>
           <option value={null} disabled={!sheet}>{sheet ? t('print.paper_default') : t('common.choose')}</option>
           {#each mediaBySeries as [serie, list] (serie)}
             <optgroup label={serie}>
@@ -382,17 +518,17 @@
       {/if}
       {#if fach}
         <div class="size">
-          <label>{t('print.field_width')}<input type="number" min="5" max="300" step="0.5" bind:value={fw} /></label>
-          <label>{t('print.field_height')}<input type="number" min="5" max="300" step="0.5" bind:value={fh} /></label>
+          <label>{t('print.field_width')}<input type="number" min="5" max="300" step="0.5" bind:value={fw} oninput={() => mark('fw')} /></label>
+          <label>{t('print.field_height')}<input type="number" min="5" max="300" step="0.5" bind:value={fh} oninput={() => mark('fh')} /></label>
         </div>
-        {#if geo && !pt && !geo.length && !sheet && series}<label class="row"><input type="checkbox" bind:checked={turn} /> {t('print.turn')}</label>{/if}
-        {#if defaults.hint}<p class="muted small" role="status">{defaults.hint}</p>{/if}
+        {#if geo && !pt && !geo.length && !sheet && series}<label class="row"><input type="checkbox" bind:checked={turn} onchange={() => mark('turn')} /> {t('print.turn')}</label>{/if}
+        {#if defaults.hint && !fromMemory}<p class="muted small" role="status">{defaults.hint}</p>{/if}
         <div class="drawers">
           <div class="dhead small">
             <span>{t('print.drawers', { n: picked.length, of: (v.cells ?? []).length })}</span>
             <span>
-              <button type="button" class="btn small quiet" onclick={() => (picked = (v.cells ?? []).map((c) => c.nr))}>{t('print.all')}</button>
-              <button type="button" class="btn small quiet" onclick={() => (picked = [])}>{t('print.none')}</button>
+              <button type="button" class="btn small quiet" onclick={() => pick((v.cells ?? []).map((c) => c.nr))}>{t('print.all')}</button>
+              <button type="button" class="btn small quiet" onclick={() => pick([])}>{t('print.none')}</button>
             </span>
           </div>
           <ul>
@@ -407,36 +543,37 @@
         </div>
       {:else if sheet}
         <div class="size">
-          <label>{t('print.sheet_width')}<input type="number" min="10" max="1000" step="0.5" bind:value={sheetW} /></label>
-          <label>{t('print.sheet_height')}<input type="number" min="10" max="1000" step="0.5" bind:value={sheetH} /></label>
+          <label>{t('print.sheet_width')}<input type="number" min="10" max="1000" step="0.5" bind:value={sheetW} oninput={() => mark('sheetW')} /></label>
+          <label>{t('print.sheet_height')}<input type="number" min="10" max="1000" step="0.5" bind:value={sheetH} oninput={() => mark('sheetH')} /></label>
         </div>
         {#if kind === 'inhalt'}<p class="muted small">{v.lid ? t('print.lid_of_kind') : t('print.lid_none')}</p>{/if}
       {:else if geo && !geo.length}
-        <label>{t('print.length')}<input type="number" min="13" max="300" step="1" bind:value={lengthMm} oninput={() => (boxAuto = false)} /></label>
+        <label>{t('print.length')}<input type="number" min="13" max="300" step="1" bind:value={lengthMm} oninput={() => { boxAuto = false; mark('lengthMm'); }} /></label>
       {/if}
       {#if geo && !fach && !pt && !sheet}
         <label>{t('print.orientation')}
-          <select value={alongText ? 'laengs' : 'quer'} onchange={(e) => (orient = e.currentTarget.value)}>
+          <select value={alongText ? 'laengs' : 'quer'} onchange={(e) => { orient = e.currentTarget.value; mark('orient'); }}>
             <option value="quer">{t('print.orient_across')}</option>
             <option value="laengs">{t('print.orient_along')}</option>
           </select>
         </label>
       {/if}
-      <label class="row"><input type="checkbox" bind:checked={outline} /> {kind === 'inhalt' || fach ? t('labels.outline') : t('print.frame')}</label>
+      <label class="row"><input type="checkbox" bind:checked={outline} onchange={() => mark('outline')} /> {kind === 'inhalt' || fach ? t('labels.outline') : t('print.frame')}</label>
       {#if !sheet}<div class="size">
         <label>{t('print.cutting')}
-          <select bind:value={cutMode}>
+          <select bind:value={cutMode} onchange={() => mark('cutMode')}>
             <option value="jedes">{t('print.cut_each')}</option>
             <option value="alle">{t('print.cut_every')}</option>
             <option value="ende">{t('print.cut_end')}</option>
             <option value="kein">{pt ? t('print.cut_none_pt') : t('print.cut_none')}</option>
           </select>
         </label>
-        {#if cutMode === 'alle'}<label>{t('print.cut_n')}<input type="number" min="1" max="255" step="1" bind:value={cutN} /></label>{/if}
+        {#if cutMode === 'alle'}<label>{t('print.cut_n')}<input type="number" min="1" max="255" step="1" bind:value={cutN} oninput={() => mark('cutN')} /></label>{/if}
       </div>{/if}
-      {#if canHalf && cutEvery === 0}<label class="row"><input type="checkbox" bind:checked={halfCut} /> {t('print.cut_half')}</label>{/if}
-      <label>{t('print.copies')}<input type="number" min="1" max="50" bind:value={copies} /></label>
+      {#if canHalf && cutEvery === 0}<label class="row"><input type="checkbox" bind:checked={halfCut} onchange={() => mark('halfCut')} /> {t('print.cut_half')}</label>{/if}
+      <label>{t('print.copies')}<input type="number" min="1" max="50" bind:value={copies} oninput={() => mark('copies')} /></label>
       <label class="row small"><input type="checkbox" bind:checked={remember} /> {sheet ? t('print.remember_printer') : t('print.remember')}</label>
+      <p class="small"><button type="button" class="link" onclick={resetMemory} title={t('print.reset_hint')}>{t('print.reset')}</button></p>
     </div>
     <div class="preview">
       {#if geo && shown.length}
@@ -471,5 +608,6 @@
   .empty { padding: var(--s5) var(--s3); border: 1px dashed var(--line, #ccc); border-radius: 6px; text-align: center; }
   .good { color: var(--green, #2e7d32); }
   .bad { color: var(--red); }
+  .link { background: none; border: 0; padding: 0; color: var(--copper); text-decoration: underline; cursor: pointer; font: inherit; }
   @media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
 </style>

@@ -850,6 +850,8 @@ export default {
   'print.frame': "Imprimir moldura",
   'print.copies': "Cópias",
   'print.remember_printer': "Memorizar a impressora desta etiqueta",
+  'print.reset': "Repor",
+  'print.reset_hint': "Esquecer as definições memorizadas deste tipo de etiqueta (e a seleção de compartimentos desta caixa) e usar as predefinições. Uma impressora ou um suporte guardado com a etiqueta continua a ter prioridade.",
   'print.choose_printer': "– escolher impressora –",
   'print.no_target': "Não há impressora definida para este tipo de etiqueta: escolha uma e memorize-a, ou marque-a em Utilização de uma impressora em Definições → Etiquetas.",
   'print.remember': "Memorizar impressora, suporte e definições desta etiqueta",

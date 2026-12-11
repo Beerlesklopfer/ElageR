@@ -850,6 +850,8 @@ export default {
   'print.frame': "Rahmen drucken",
   'print.copies': "Anzahl",
   'print.remember_printer': "Drucker für dieses Etikett merken",
+  'print.reset': "Zurücksetzen",
+  'print.reset_hint': "Gemerkte Einstellungen dieser Etikettenart (und die Fachauswahl dieser Kiste) vergessen und die Vorgaben nehmen. Ein am Etikett gespeicherter Drucker bzw. ein gespeichertes Medium geht weiterhin vor.",
   'print.choose_printer': "– Drucker wählen –",
   'print.no_target': "Für diese Etikettenart ist kein Drucker festgelegt: wählen und merken, oder in den Einstellungen → Etiketten beim Drucker unter Verwendung ankreuzen.",
   'print.remember': "Drucker, Medium und Einstellungen für dieses Etikett merken",
