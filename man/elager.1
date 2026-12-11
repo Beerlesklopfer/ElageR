@@ -31,6 +31,21 @@ elager \- electronics inventory server compatible with EleLa, with web GUI, REST
 .B status
 .YS
 .SY elager
+.RI [ options ]
+.B user
+.BR add " " \fIname\fP " [" \-\-role " " \fIrole\fP ]
+.YS
+.SY elager
+.RI [ options ]
+.B user
+.BR passwd " | " disable " | " enable
+.I name
+.YS
+.SY elager
+.RI [ options ]
+.B user list
+.YS
+.SY elager
 .BR \-h " | " \-\-help " | " \-V " | " \-\-version
 .YS
 .SH DESCRIPTION
@@ -173,6 +188,44 @@ at it.
 .B status
 List the running ElageR instances of this user with PID, address, mode,
 database, state and IPC endpoint.
+.TP
+.BI "user add " name " \fR[\fP\-\-role " role \fR]\fP
+Create a user of the GUI login with the given role (default: admin for the first user, otherwise
+.BR lesen ;
+the database brings
+.BR admin ,
+.BR lager ,
+.BR entwickler ,
+.B buchhaltung
+and
+.BR lesen ).
+The password (at least 8 characters) is read from the terminal without echo and asked twice; without a terminal the first line of standard input is used.
+It is never taken from the command line.
+The first administrator of a new server is created this way:
+.BR "elager user add anna \-\-role admin" .
+.TP
+.BI "user passwd " name
+Set a new password (read like above); the user's open sessions end.
+.TP
+.B user list
+List the users with role, state and last login.
+.TP
+.BI "user disable " name
+Lock a user out; open sessions end at once.
+The last active user who may manage users cannot be locked out.
+.TP
+.BI "user enable " name
+Let a locked user in again.
+.IP
+The user commands go through the running ElageR instance of the database (IPC, same OS user: for the system service run them as its user, e.g.
+.BR "sudo \-u elager elager user list \-\-config /var/lib/elager/ElageR.ini" );
+without a running instance they open the database themselves, like
+.BR "db install" ,
+and raise an older ElageR extension to v14 first.
+The password is hashed (argon2id) by the command itself and never passed on in clear text.
+Users log in to the GUI with name and password and get a session cookie; MCP clients and scripts keep the bearer token
+.RB ( \-\-token ).
+A network server without token stays open as before as long as no active user exists.
 .PP
 .BR mcp ,
 .B db

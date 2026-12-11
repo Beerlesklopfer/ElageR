@@ -69,6 +69,9 @@ pub enum DomainError {
     Invalid(String),
     #[error("{0}")]
     Conflict(String),
+    /// the logged-in user lacks the right (403)
+    #[error("{0}")]
+    Forbidden(String),
 }
 
 pub fn not_found(msg: impl Into<String>) -> anyhow::Error {

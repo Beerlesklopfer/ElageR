@@ -32,6 +32,21 @@ elager \- servidor de inventário de eletrónica compatível com o EleLa, com in
 .B status
 .YS
 .SY elager
+.RI [ opções ]
+.B user
+.BR add " " \fInome\fP " [" \-\-role " " \fIfunção\fP ]
+.YS
+.SY elager
+.RI [ opções ]
+.B user
+.BR passwd " | " disable " | " enable
+.I nome
+.YS
+.SY elager
+.RI [ opções ]
+.B user list
+.YS
+.SY elager
 .BR \-h " | " \-\-help " | " \-V " | " \-\-version
 .YS
 .SH DESCRIÇÃO
@@ -177,6 +192,44 @@ de um
 .B status
 Lista as instâncias do ElageR em execução deste utilizador com PID,
 endereço, modo, base de dados, estado e ponto de ligação IPC.
+.TP
+.BI "user add " nome " \fR[\fP\-\-role " função \fR]\fP
+Cria um utilizador para o início de sessão na interface com a função indicada (por omissão: admin para o primeiro utilizador, caso contrário
+.BR lesen ;
+a base de dados traz
+.BR admin ,
+.BR lager ,
+.BR entwickler ,
+.B buchhaltung
+e
+.BR lesen ).
+A palavra-passe (pelo menos 8 caracteres) é lida do terminal sem eco e pedida duas vezes; sem terminal usa-se a primeira linha da entrada padrão.
+Nunca é passada na linha de comandos.
+É assim que se cria o primeiro administrador de um servidor novo:
+.BR "elager user add anna \-\-role admin" .
+.TP
+.BI "user passwd " nome
+Define uma palavra-passe nova (lida como acima); as sessões abertas do utilizador terminam.
+.TP
+.B user list
+Lista os utilizadores com função, estado e último início de sessão.
+.TP
+.BI "user disable " nome
+Bloqueia um utilizador; as sessões abertas terminam de imediato.
+O último utilizador ativo que pode gerir utilizadores não pode ser bloqueado.
+.TP
+.BI "user enable " nome
+Desbloqueia um utilizador.
+.IP
+Os comandos de utilizador passam pela instância do ElageR em execução da base de dados (IPC, mesmo utilizador do sistema: para o serviço do sistema, executá-los como o seu utilizador, p.\~ex.
+.BR "sudo \-u elager elager user list \-\-config /var/lib/elager/ElageR.ini" );
+sem instância em execução abrem a base de dados eles próprios, como
+.BR "db install" ,
+e antes atualizam uma extensão do ElageR mais antiga para a v14.
+O comando cifra a palavra-passe ele próprio (argon2id); nunca é transmitida em claro.
+Os utilizadores iniciam sessão na interface com nome e palavra-passe e recebem um cookie de sessão; os clientes MCP e os scripts mantêm o token Bearer
+.RB ( \-\-token ).
+Um servidor em rede sem token continua aberto como antes enquanto não existir nenhum utilizador ativo.
 .PP
 .BR mcp ,
 .B db

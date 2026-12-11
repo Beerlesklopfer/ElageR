@@ -35,7 +35,10 @@
 //! `{"op":"hello"}` → one line with [`Hello`];
 //! `{"op":"mcp","readonly":bool,"ai_user":"…","user":"…"}` → `{"ok":true}` (or
 //! `{"error":"…"}`), then the connection is an MCP JSON-RPC stream (one
-//! message per line, as stdio MCP) served by the instance's MCP handler.
+//! message per line, as stdio MCP) served by the instance's MCP handler;
+//! `{"op":"user","user":{"cmd":"add",…}}` → `{"ok":true,"result":"…"}` (or
+//! `{"error":"…"}`): a user command of `elager user …` (passwords hashed by
+//! the CLI), run by the instance so that no second process writes the database.
 
 use crate::api::Shared;
 use crate::mcp::LINE_LIMIT;
@@ -859,31 +862,13 @@ async fn handle_conn<S: Io + 'static>(s: S, ctx: Arc<Ctx>) {
                 let _ = write_line(&mut w, &json!({"error": format!("Diese ElageR-Instanz (Modus {}) bietet hier kein MCP an", ctx.hello.mode)})).await;
                 return;
             }
-            let mut rx = ctx.state.clone();
-            let wait = start_wait();
-            let waited = tokio::time::timeout(wait, rx.wait_for(|s| !matches!(s, State::Connecting | State::Waiting(_))))
-                .await
-                .map(|r| r.map(|s| s.clone()));
-            let st = match waited {
-                Ok(Ok(s)) => s,
-                Ok(Err(_)) => return,
-                Err(_) => {
-                    let why = match &*ctx.state.borrow() {
-                        State::Waiting(note) => format!(" ({note})"),
-                        _ => String::new(),
-                    };
-                    let msg = format!("Die ElageR-Instanz ist nach {} s noch nicht bereit{why}", wait.as_secs());
-                    let _ = write_line(&mut w, &json!({ "error": msg })).await;
+            let st = match ready(&ctx).await {
+                Ok(st) => st,
+                Err(Some(e)) => {
+                    let _ = write_line(&mut w, &json!({ "error": e })).await;
                     return;
                 }
-            };
-            let st = match st {
-                State::Ready(st) => st,
-                State::Failed(e) => {
-                    let _ = write_line(&mut w, &json!({"error": e})).await;
-                    return;
-                }
-                State::Connecting | State::Waiting(_) => unreachable!(),
+                Err(None) => return,
             };
             let session = crate::mcp::Session {
                 readonly: req.get("readonly").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -897,10 +882,77 @@ async fn handle_conn<S: Io + 'static>(s: S, ctx: Arc<Ctx>) {
             serve_mcp(&st, &session, r, w).await;
             tracing::info!("MCP-Sitzung über IPC beendet");
         }
+        "user" => {
+            let op = match serde_json::from_value::<crate::auth::UserOp>(req.get("user").cloned().unwrap_or(J::Null)) {
+                Ok(op) => op,
+                Err(e) => {
+                    let _ = write_line(&mut w, &json!({"error": format!("Ungültiger Benutzerbefehl: {e}")})).await;
+                    return;
+                }
+            };
+            let st = match ready(&ctx).await {
+                Ok(st) => st,
+                Err(Some(e)) => {
+                    let _ = write_line(&mut w, &json!({ "error": e })).await;
+                    return;
+                }
+                Err(None) => return,
+            };
+            let answer = match crate::auth::run_op(&st.db, Some(&st.auth), op).await {
+                Ok(text) => json!({"ok": true, "result": text}),
+                Err(e) => json!({"error": crate::db::user_error(e).to_string()}),
+            };
+            let _ = write_line(&mut w, &answer).await;
+        }
         op => {
             let _ = write_line(&mut w, &json!({"error": format!("Unbekannte Operation '{op}'")})).await;
         }
     }
+}
+
+/// Waits until the instance is ready (Err(None): the state channel closed,
+/// Err(Some): the message for the client).
+async fn ready(ctx: &Ctx) -> std::result::Result<Shared, Option<String>> {
+    let mut rx = ctx.state.clone();
+    let wait = start_wait();
+    let waited = tokio::time::timeout(wait, rx.wait_for(|s| !matches!(s, State::Connecting | State::Waiting(_))))
+        .await
+        .map(|r| r.map(|s| s.clone()));
+    let st = match waited {
+        Ok(Ok(s)) => s,
+        Ok(Err(_)) => return Err(None),
+        Err(_) => {
+            let why = match &*ctx.state.borrow() {
+                State::Waiting(note) => format!(" ({note})"),
+                _ => String::new(),
+            };
+            return Err(Some(format!("Die ElageR-Instanz ist nach {} s noch nicht bereit{why}", wait.as_secs())));
+        }
+    };
+    match st {
+        State::Ready(st) => Ok(st),
+        State::Failed(e) => Err(Some(e)),
+        State::Connecting | State::Waiting(_) => unreachable!(),
+    }
+}
+
+/// Sends a user command (`elager user …`) to the running instance of `kind`;
+/// returns the text to print.
+pub async fn user_request(kind: &Kind, op: &crate::auth::UserOp) -> Result<String> {
+    let req = json!({"op": "user", "user": op});
+    for ep in endpoints(kind) {
+        let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(2), connect(&ep)).await else { continue };
+        let (r, mut w) = tokio::io::split(s);
+        write_line(&mut w, &req).await.context("IPC zur ElageR-Instanz")?;
+        let ans = read_json_line(&mut BufReader::new(r), start_wait() + Duration::from_secs(30))
+            .await
+            .context("Die ElageR-Instanz hat nicht geantwortet")?;
+        if let Some(e) = ans.get("error").and_then(|e| e.as_str()) {
+            bail!("{e}");
+        }
+        return Ok(ans.get("result").and_then(|v| v.as_str()).unwrap_or("").to_string());
+    }
+    bail!("Die laufende ElageR-Instanz ist über IPC nicht erreichbar")
 }
 
 // ---------------------------------------------------------------- MCP client

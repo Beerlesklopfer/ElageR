@@ -1694,6 +1694,7 @@ mod tests {
             elager_ini: f,
             settings_locked: None,
             ui: Default::default(),
+            auth: Default::default(),
         })
     }
 
