@@ -352,7 +352,8 @@ fn mapped_right(method: &axum::http::Method, path: &str) -> Option<Option<crate:
     if matches!(*method, Method::GET | Method::HEAD) {
         // reading; settings and administration lists need their right
         return Some(match seg.as_slice() {
-            ["settings"] | ["printers", "discover"] => Some(Einstellungen),
+            ["settings"] => Some(Einstellungen),
+            ["printers", "discover"] => Some(Benutzer),
             ["users", ..] | ["roles", ..] => Some(Benutzer),
             _ => None,
         });
@@ -387,8 +388,11 @@ fn mapped_right(method: &axum::http::Method, path: &str) -> Option<Option<crate:
         // printing
         ["printers", "print"] | ["printers", "check"] | ["labels", ..] => Some(Drucken),
         // settings and server tools
-        ["printers", "status"] | ["printers", "media", "import"] => Some(Einstellungen),
-        ["ai", "test"] | ["ai", "models"] | ["ai", "vision-test"] => Some(Einstellungen),
+        ["printers", "media", "import"] => Some(Einstellungen),
+        // the server reaches an address of the caller's choice
+        // (the status of a printer set up only needs `einstellungen`: checked in the handler)
+        ["printers", "status"] => Some(Einstellungen),
+        ["ai", "test"] | ["ai", "models"] | ["ai", "vision-test"] => Some(Benutzer),
         ["settings", ..] => Some(Einstellungen),
         // users and roles
         ["users", ..] | ["roles", ..] => Some(Benutzer),
@@ -432,6 +436,9 @@ fn server_tools_allowed(st: &AppState, access: &Access, rights: &[crate::auth::R
 /// Rights that open the folder chooser and the stored-path helpers.
 const PATH_RIGHTS: &[crate::auth::Right] = &[crate::auth::Right::Teile, crate::auth::Right::Projekte, crate::auth::Right::Einstellungen];
 const SETTINGS: &[crate::auth::Right] = &[crate::auth::Right::Einstellungen];
+/// Tools that make the server reach an address of the caller's choice (AI servers,
+/// printer status and search, printer connection): the administration right.
+const PROBE: &[crate::auth::Right] = &[crate::auth::Right::Benutzer];
 
 // ---------------------------------------------------------------------------
 // Router
@@ -1101,7 +1108,7 @@ struct DiscoverQ {
 }
 
 async fn printers_discover(State(st): State<Shared>, access: Access, Query(q): Query<DiscoverQ>) -> R<Vec<domain::printers::Found>> {
-    server_tools_allowed(&st, &access, SETTINGS)?;
+    server_tools_allowed(&st, &access, PROBE)?;
     let wait = std::time::Duration::from_millis(q.wait.unwrap_or(2500).min(10_000));
     Ok(Json(domain::printers::discover(&st.db, wait).await?))
 }
@@ -1113,6 +1120,10 @@ struct PrinterAddr {
 }
 
 async fn printers_status(State(st): State<Shared>, access: Access, Json(b): Json<PrinterAddr>) -> R<domain::printers::StatusReport> {
+    // a printer set up: `einstellungen` (the route's right) is enough; a free address needs `benutzer`
+    if !is_known_printer(&st, &b.anschluss, &b.adresse).await {
+        server_tools_allowed(&st, &access, PROBE)?;
+    }
     server_tools_allowed(&st, &access, SETTINGS)?;
     Ok(Json(domain::printers::status(&st.db, &b.anschluss, &b.adresse).await?))
 }
@@ -1121,7 +1132,7 @@ async fn printers_status(State(st): State<Shared>, access: Access, Json(b): Json
 async fn printers_check(State(st): State<Shared>, access: Access, Json(b): Json<domain::printers::CheckRequest>) -> R<domain::printers::CheckReport> {
     // a printer set up may be asked from anywhere, a free connection only locally
     if b.drucker_id.is_none() {
-        server_tools_allowed(&st, &access, SETTINGS)?;
+        server_tools_allowed(&st, &access, PROBE)?;
     }
     Ok(Json(domain::printers::check_loaded(&st.db, &b).await?))
 }
@@ -1269,7 +1280,7 @@ struct AiVisionTest {
 /// Image test of a model of a stored AI endpoint (button in the settings: sends a
 /// tiny picture, which may load the model). Locally or with a token, like the test.
 async fn ai_vision_test(State(st): State<Shared>, access: Access, Json(b): Json<AiVisionTest>) -> R<crate::aichat::TestResult> {
-    server_tools_allowed(&st, &access, SETTINGS)?;
+    server_tools_allowed(&st, &access, PROBE)?;
     let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
     Ok(Json(crate::aichat::vision_test(&ini, &b.name, b.model.as_deref()).await))
 }
@@ -1277,7 +1288,7 @@ async fn ai_vision_test(State(st): State<Shared>, access: Access, Json(b): Json<
 /// Connection test of a stored AI endpoint (probes a host: like the database test,
 /// only locally or with a token).
 async fn ai_test(State(st): State<Shared>, access: Access, Json(b): Json<AiTest>) -> R<crate::aichat::TestResult> {
-    server_tools_allowed(&st, &access, SETTINGS)?;
+    server_tools_allowed(&st, &access, PROBE)?;
     let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
     Ok(Json(crate::aichat::test_endpoint(&ini, &b.name).await))
 }
@@ -1288,7 +1299,7 @@ async fn ai_test(State(st): State<Shared>, access: Access, Json(b): Json<AiTest>
 /// can make the server ask any http(s) address, like the database test; the stored
 /// key only goes to the stored address (see `aichat::list_models`).
 async fn ai_models(State(st): State<Shared>, access: Access, Json(b): Json<crate::aichat::ModelsReq>) -> R<crate::aichat::TestResult> {
-    server_tools_allowed(&st, &access, SETTINGS)?;
+    server_tools_allowed(&st, &access, PROBE)?;
     let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
     Ok(Json(crate::aichat::list_models(&ini, &b).await))
 }
@@ -1412,23 +1423,50 @@ async fn generic_get(State(st): State<Shared>, Path((t, id)): Path<(String, i64)
     Ok(Json(misc::generic_get(&st.db, &t, id).await?))
 }
 
-/// Connection and address of a printer decide where ElageR sends data: set
-/// only locally or with a token (the status request trusts the table).
-fn printer_target_allowed(st: &AppState, access: &Access, t: &str, b: &J) -> Result<(), ApiError> {
-    if t.eq_ignore_ascii_case("elager_drucker") && b.as_object().is_some_and(|o| o.keys().any(|k| k.eq_ignore_ascii_case("anschluss") || k.eq_ignore_ascii_case("adresse"))) {
-        server_tools_allowed(st, access, SETTINGS)?;
+/// Connection and address of a printer decide where ElageR sends data: changed
+/// only locally, with the token or with the right `benutzer` (the status request
+/// trusts the table). The same values sent along again (the form sends the whole
+/// row) are no change.
+async fn printer_target_allowed(st: &AppState, access: &Access, t: &str, id: Option<i64>, b: &J) -> Result<(), ApiError> {
+    if !t.eq_ignore_ascii_case("elager_drucker") {
+        return Ok(());
     }
-    Ok(())
+    let Some(o) = b.as_object() else { return Ok(()) };
+    let sent: Vec<(&str, String)> = o
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("anschluss") || k.eq_ignore_ascii_case("adresse"))
+        .map(|(k, v)| (if k.eq_ignore_ascii_case("anschluss") { "anschluss" } else { "adresse" }, v.as_str().map(str::trim).unwrap_or_default().to_string()))
+        .collect();
+    if sent.is_empty() {
+        return Ok(());
+    }
+    if let Some(id) = id {
+        use crate::db::RowExt;
+        if let Ok(row) = misc::generic_get(&st.db, "elager_drucker", id).await {
+            if sent.iter().all(|(k, v)| row.text(k).unwrap_or_default().trim() == v) {
+                return Ok(());
+            }
+        }
+    }
+    server_tools_allowed(st, access, PROBE)
+}
+
+/// A connection and address of a printer set up (not one of the caller's choice).
+async fn is_known_printer(st: &AppState, anschluss: &str, adresse: &str) -> bool {
+    st.db
+        .query("SELECT ID FROM elager_drucker WHERE Anschluss = ? AND Adresse = ?", &[crate::db::Value::Text(anschluss.trim().to_string()), crate::db::Value::Text(adresse.trim().to_string())])
+        .await
+        .is_ok_and(|r| !r.is_empty())
 }
 
 async fn generic_create(State(st): State<Shared>, access: Access, User(a): User, Path(t): Path<String>, Json(b): Json<J>) -> R<J> {
-    printer_target_allowed(&st, &access, &t, &b)?;
+    printer_target_allowed(&st, &access, &t, None, &b).await?;
     let id = misc::generic_save(&st.db, &a, &t, None, data_from_json(&b)?).await?;
     Ok(Json(json!({"id": id})))
 }
 
 async fn generic_update(State(st): State<Shared>, access: Access, User(a): User, Path((t, id)): Path<(String, i64)>, Json(b): Json<J>) -> R<J> {
-    printer_target_allowed(&st, &access, &t, &b)?;
+    printer_target_allowed(&st, &access, &t, Some(id), &b).await?;
     misc::generic_save(&st.db, &a, &t, Some(id), data_from_json(&b)?).await?;
     Ok(ok())
 }
@@ -2083,6 +2121,7 @@ async fn login(State(st): State<Shared>, req: axum::extract::Request) -> Respons
             let (code, msg) = match e {
                 LoginError::NotSetUp => (StatusCode::CONFLICT, "Anmeldung ist nicht eingerichtet (ElageR-Erweiterung v14 fehlt)".to_string()),
                 LoginError::TooMany => (StatusCode::TOO_MANY_REQUESTS, crate::auth::TOO_MANY.to_string()),
+                LoginError::Wait(s) => (StatusCode::TOO_MANY_REQUESTS, format!("Zu viele Fehlversuche für diesen Benutzernamen – nächster Versuch in {s} s möglich")),
                 LoginError::Failed => (StatusCode::UNAUTHORIZED, crate::auth::LOGIN_FAILED.to_string()),
                 LoginError::Db(e) => {
                     tracing::error!("Anmeldung: {e}");
@@ -2944,6 +2983,38 @@ mod login_tests {
         c.split(';').next().unwrap().to_string()
     }
 
+    /// `einstellungen` without `benutzer`: a printer set up can be edited (the form sends
+    /// the whole row) and asked for its status; a new address or a free probe needs `benutzer`.
+    #[tokio::test]
+    async fn settings_right_keeps_printers_but_no_free_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let st = state(db.clone(), false, None);
+        let addr = serve(st.clone()).await;
+        add_user(&db, "Anna", "admin").await;
+        crate::auth::create_role(&db, &Actor::new("t"), &crate::auth::RoleInput { name: Some("einsteller".into()), rechte: Some(vec!["einstellungen".into()]), info: None }).await.unwrap();
+        add_user(&db, "Erik", "einsteller").await;
+        st.auth.changed();
+        let id = misc::generic_save(&db, &Actor::new("t"), "elager_drucker", None, data_from_json(&json!({"bezeichnung": "QL", "serie": "QL", "anschluss": "netz", "adresse": "127.0.0.1:9"})).unwrap()).await.unwrap();
+        let erik = login(addr, "Erik").await;
+        let origin = format!("http://{addr}");
+        let h: Vec<(&str, &str)> = vec![("Cookie", erik.as_str()), ("Origin", origin.as_str())];
+        let row = json!({"bezeichnung": "QL neu", "serie": "QL", "anschluss": "netz", "adresse": "127.0.0.1:9"});
+        let r = http(addr, "PUT", &format!("/api/t/elager_drucker/{id}"), &h, &row.to_string()).await;
+        assert_eq!(r.status, 200, "same address sent along: {}", r.body);
+        let r = http(addr, "PUT", &format!("/api/t/elager_drucker/{id}"), &h, &json!({"adresse": "10.0.0.1:9100"}).to_string()).await;
+        assert_eq!(r.status, 403, "a new address: {}", r.body);
+        let r = http(addr, "POST", "/api/t/elager_drucker", &h, &json!({"bezeichnung": "X", "serie": "QL", "anschluss": "netz", "adresse": "10.0.0.2"}).to_string()).await;
+        assert_eq!(r.status, 403, "a new printer with an address: {}", r.body);
+        let r = http(addr, "POST", "/api/printers/status", &h, &json!({"anschluss": "netz", "adresse": "127.0.0.1:9"}).to_string()).await;
+        assert!(r.status != 403 && r.status != 401, "status of a printer set up: {} {}", r.status, r.body);
+        let r = http(addr, "POST", "/api/printers/status", &h, &json!({"anschluss": "netz", "adresse": "10.9.9.9:9100"}).to_string()).await;
+        assert_eq!(r.status, 403, "a free address: {}", r.body);
+        for p in ["/api/ai/test", "/api/ai/models"] {
+            assert_eq!(http(addr, "POST", p, &h, "{}").await.status, 403, "{p}");
+        }
+    }
+
     /// Behind a proxy without a token: login, rights per role, CSRF, logout;
     /// the hash never goes out; the cookie does not open /mcp.
     #[tokio::test]
@@ -3189,5 +3260,8 @@ mod login_tests {
         assert_eq!(route_right(&Method::POST, "/variants/3/cad-files"), Some(crate::auth::Right::Projekte));
         assert_eq!(route_right(&Method::POST, "/orders/3/receive"), Some(crate::auth::Right::Bestand));
         assert_eq!(route_right(&Method::PUT, "/t/elager_drucker/2"), Some(crate::auth::Right::Einstellungen));
+        assert_eq!(route_right(&Method::POST, "/ai/models"), Some(crate::auth::Right::Benutzer), "the server reaches a chosen address");
+        assert_eq!(route_right(&Method::POST, "/printers/status"), Some(crate::auth::Right::Einstellungen), "a free address: benutzer, in the handler");
+        assert_eq!(route_right(&Method::GET, "/printers/discover"), Some(crate::auth::Right::Benutzer));
     }
 }
