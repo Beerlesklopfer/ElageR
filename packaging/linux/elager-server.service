@@ -61,6 +61,9 @@ LockPersonality=yes
 # elager.ini only (written in place; "-": no error if it is missing). The
 # file mode decides: with 0640 it stays read-only. Not the folder and not
 # elela.ini (database password) nor deb-signing.gpg (root installs with it).
+# The mount follows the file present at start: after replacing it (install,
+# sed -i) or creating it later, restart the service. Behind the proxy the
+# settings page only changes the [KI …] and shop sections.
 ReadWritePaths=/var/lib/elager -/etc/elager/elager.ini
 
 [Install]
