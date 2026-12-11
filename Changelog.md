@@ -10,6 +10,7 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - Auf gestanzten Etiketten legt der Server das Feld gedreht längs auf das Etikett (Feldbreite entlang der 54 mm, Feldhöhe quer über die 17 mm), mittig. Ungedreht bleibt alles wie bisher.
 - Die Einstellung wird wie bisher je Etikettenart gemerkt.
 - **Fachbeschriftung im Fachfenster:** Das Fenster eines Fachs (Klick auf ein Fach im Lager) hat neben „Einlagern“ ein sichtbares Feld „Fachbeschriftung“. Gespeichert wird sie wie bisher als Inhaltsbezeichnung des Lagerplatzes, der das Fach benennt (der erste Platz mit Beschriftung, sonst der erste Platz); Speichern/Verwerfen wie bei den anderen Feldern. Ein leeres Fach hat keinen Platz und daher kein Feld.
+- Nach dem Review: Ein geteiltes Fach hat je Hälfte ein Feld (vorne/hinten), wie die Kopfzeile des Fachs. „Fachetikett drucken“ ist gesperrt, solange etwas ungespeichert ist – gedruckt wird der gespeicherte Stand.
 
 ### 2026-12-11 – Sperre für Projektordner (PR `feat/project-lock`)
 

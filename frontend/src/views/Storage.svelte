@@ -672,9 +672,14 @@
         <button class="btn small" type="button" onclick={discard}>{t('common.discard')}</button>
         <span class="grow"></span>
       {/if}
-      {#if labelPlace(drawer)}<input id={`${uid}-drawerlabel`} class="drawerlabel small" type="text" form={formId} bind:value={labels.form[labelPlace(drawer).id].bezeichnung} placeholder={t('storage.drawer_label_field')} aria-label={t('storage.drawer_label_field')} title={t('storage.drawer_label_field_hint')} />{/if}
+      <!-- a split drawer is labelled per half, like its label header -->
+      {#each drawer.halves ?? [drawer] as x (x.half ?? '')}
+        {@const p = labelPlace(x)}
+        {#if p}{@const name = x.half ? `${t('storage.drawer_label_field')} – ${x.half === 'v' ? t('storage.front') : t('storage.back')}` : t('storage.drawer_label_field')}<input id={`${uid}-drawerlabel-${x.half ?? ''}`} class="drawerlabel small" type="text" form={formId} bind:value={labels.form[p.id].bezeichnung} placeholder={name} aria-label={name} title={t('storage.drawer_label_field_hint')} />{/if}
+      {/each}
       <button class="btn small primary" onclick={() => (putOpen = true)}>{t('putaway.title')}</button>
-      <button class="btn small" onclick={() => printLabel('fach', drawerLabels(drawer))}>{t('print.drawer_label')}</button>
+      <!-- the label prints what is stored: save typed labels first -->
+      <button class="btn small" onclick={() => printLabel('fach', drawerLabels(drawer))} disabled={dirty} title={dirty ? t('storage.save_before_print') : undefined}>{t('print.drawer_label')}</button>
     </div>
     {#if drawer.items.length}
       <table class="data">
