@@ -13,6 +13,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 - **Änderungszeit von ElageRs Uhr:** `AendDatum` und `IDGUIDT` neuer und geänderter Zeilen setzt jetzt immer ElageR (dieselbe Uhr wie `Datum` einer Buchung). Bisher füllten das bei installierter Erweiterung die Trigger mit der Uhr des Datenbankservers; geht die falsch, standen neue Zeilen mit `AendDatum` 2020 neben `Datum` von heute. Die Trigger ergänzen die Felder weiterhin, wenn ein anderes Programm sie leer lässt. `IDGUID` kommt wie bisher vom Trigger.
 - **Kistenvorlage über `/api/t/kiste`:** `kistenart_id` beim Anlegen oder Ändern einer Kiste über die generische Schnittstelle wird jetzt gespeichert (wie `PUT /api/boxes/{id}/raster` und MCP `set_box_grid`), eine Vorlage mit Raster bringt ihr Raster mit; `null` entfernt die Vorlage. Bisher wurde das Feld stillschweigend verworfen. Eine unbekannte Vorlage wird abgelehnt, ohne dass eine Kiste übrig bleibt.
 - Neue Frontend-Tests (`npm test`, Node-Testrunner ohne zusätzliche Abhängigkeit) für die Eingaberegeln der Buchungsdialoge; CI führt sie vor dem Bauen aus.
+- Nach dem Review:
+  - Die Ablehnung „Bestand geändert“ ist von einer belegten Sperre (auch 409) unterscheidbar (`code: "stock_changed"`, aktueller `menge`). Der Dialog zeigt dann den aktuellen Bestand und zählt weiter dagegen. Bisher schaltete jede 409 die Prüfung ab.
+  - Jede Buchung aus dem Buchungsdialog meldet `elager:stock`: Lageransicht und Scan-Ergebnis im Kamera-Fenster laden neu, auch bei offenem Kamera-Fenster.
+  - MySQL/PostgreSQL: Wird dieselbe Zeile in derselben Sekunde ein zweites Mal geändert, rückt `AendDatum` um eine Sekunde weiter. Sonst hielte der Update-Trigger den Wert für ungestempelt (bei Spalten ohne Sekundenbruchteile) und nähme die Uhr des Datenbankservers.
 
 ### 2026-12-11 – Sperre für Projektordner (PR `feat/project-lock`)
 

@@ -197,7 +197,7 @@
 {/if}
 
 {#if putBox}<PutAway bind:open={putOpen} box={putBox} places={putPlaces} preset={putPreset} ondone={done} />{/if}
-<StockDialog bind:open={countOpen} mode="count" entry={countEntry} ondone={done} />
+<StockDialog bind:open={countOpen} mode="count" entry={countEntry} />
 
 <style>
   .scanres { display: grid; gap: var(--s2); padding: var(--s2) var(--s3); border: 2px solid var(--line); border-radius: var(--r-m); background: #fff; transition: border-color 0.3s, background 0.3s; }

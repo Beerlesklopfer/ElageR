@@ -703,7 +703,7 @@
 <FormDialog bind:open={boxOpen} title={editId ? t('common.edit') : t('storage.new_box')} fields={boxFields} values={boxValues} error={boxError} onsave={saveBox} />
 {#if sel > 0}<LabelPrint bind:open={printOpen} kind={printKind} owner={{ tabelle: 'kiste', id: sel }} defaults={printDefaults} />{/if}
 {#if drawer}<PutAway bind:open={putOpen} box={box} places={drawer.halves ? drawer.halves.map((x) => x.nr) : [drawer.nr]} ondone={refresh} />{/if}
-<StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} ondone={refresh} />
+<StockDialog bind:open={stockOpen} mode={stockMode} entry={stockEntry} boxes={lookups.boxes} />
 <Modal bind:open={leaveOpen} title={t('settings.leave_title')} width={440} name="storage-leave">
   <p>{t('storage.leave_q')}</p>
   {#snippet actions()}

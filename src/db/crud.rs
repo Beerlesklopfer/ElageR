@@ -167,6 +167,20 @@ pub async fn update(tx: &mut Tx, table: &str, id: i64, data: &Data) -> Result<u6
     if sets.is_empty() {
         return Ok(0);
     }
+    let mut ts = ts;
+    // The UPDATE triggers of MySQL/PostgreSQL take an unchanged AendDatum for "the
+    // writer did not stamp" and stamp with the server's clock. A second change of the
+    // same row within one second (EleLa's DATETIME keeps no fractions) would look
+    // unchanged: such a stamp moves on by a second. (SQLite's trigger runs on the
+    // same machine's clock.)
+    if ti.stamped && !matches!(tx.backend, Backend::Sqlite) {
+        if let Some(c) = ti.col("aenddatum") {
+            let old = tx.query(&format!("SELECT {} AS a FROM {} WHERE ID = ?", c.name, ti.name), &[Value::Int(id)]).await?;
+            if let Some(o) = old.first().and_then(|r| r.get("a")).and_then(Value::to_text).and_then(|s| super::value::parse_datetime(&s)) {
+                ts = distinct_stamp(o, ts);
+            }
+        }
+    }
     if let Some(c) = ti.col("idguidt") {
         sets.push(format!("{} = ?", c.name));
         vals.push(Value::Float(delphi_datetime(ts)));
@@ -182,6 +196,36 @@ pub async fn update(tx: &mut Tx, table: &str, id: i64, data: &Data) -> Result<u6
         bail!("{table} #{id} nicht gefunden");
     }
     Ok(r.rows_affected)
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::distinct_stamp;
+    use crate::db::value::parse_datetime;
+
+    #[test]
+    fn stamp_differs_from_the_last_one_at_second_precision() {
+        let t = |s: &str| parse_datetime(s).unwrap();
+        // another second: as it is
+        assert_eq!(distinct_stamp(t("2026-12-11 18:49:37.900"), t("2026-12-11 18:49:38.120")), t("2026-12-11 18:49:38.120"));
+        // the same second (a DATETIME without fractions would store the same): the next one
+        assert_eq!(distinct_stamp(t("2026-12-11 18:49:38.010"), t("2026-12-11 18:49:38.120")), t("2026-12-11 18:49:39"));
+        // a third change in that second differs from the bumped one again
+        assert_eq!(distinct_stamp(t("2026-12-11 18:49:39"), t("2026-12-11 18:49:38.300")), t("2026-12-11 18:49:38.300"));
+    }
+}
+
+/// The change time for a row last stamped `old`: `ts`, or the next whole second
+/// after `old` when both fall into the same second (a column without fractions
+/// would store the same value, which the UPDATE trigger takes for "not stamped").
+fn distinct_stamp(old: chrono::NaiveDateTime, ts: chrono::NaiveDateTime) -> chrono::NaiveDateTime {
+    use chrono::Timelike;
+    let sec = |d: chrono::NaiveDateTime| d.with_nanosecond(0).unwrap_or(d);
+    if sec(old) == sec(ts) {
+        sec(ts) + chrono::Duration::seconds(1)
+    } else {
+        ts
+    }
 }
 
 pub async fn delete(tx: &mut Tx, table: &str, id: i64) -> Result<u64> {

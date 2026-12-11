@@ -74,6 +74,9 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let ApiError(e) = self;
         let e = crate::db::user_error(e);
+        if let Some(c) = e.downcast_ref::<stock::StockChanged>() {
+            return (StatusCode::CONFLICT, Json(json!({ "error": format!("{e:#}"), "code": "stock_changed", "menge": c.menge }))).into_response();
+        }
         let status = match e.downcast_ref::<DomainError>() {
             Some(DomainError::NotFound(_)) => StatusCode::NOT_FOUND,
             Some(DomainError::Invalid(_)) => StatusCode::BAD_REQUEST,

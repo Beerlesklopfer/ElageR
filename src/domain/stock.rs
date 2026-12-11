@@ -316,8 +316,19 @@ pub async fn book(db: &Db, actor: &Actor, b: &Booking) -> Result<BookingResult> 
 /// Journaled with reason "Inventur" (a given reason follows after a colon
 /// unless it starts with "Inventur"), also when the count matches the stock
 /// (PMMenge 0), so the inventory list knows when a place was last counted.
+#[allow(dead_code)] // the plain count (tests, callers without a shown stock)
 pub async fn set_count(db: &Db, actor: &Actor, bauteilkiste_id: i64, menge: f64, grund: Option<String>) -> Result<Option<BookingResult>> {
     set_count_seen(db, actor, bauteilkiste_id, menge, grund, None).await
+}
+
+/// A count against a stock the place no longer holds (409 with `code`
+/// `stock_changed` and the current `menge`, see `api::ApiError`): unlike a busy
+/// lock (also 409) the client learns the stock to show and to count against.
+#[derive(Debug, thiserror::Error)]
+#[error("{msg}")]
+pub struct StockChanged {
+    pub msg: String,
+    pub menge: f64,
 }
 
 /// [`set_count`] for a count made against a shown stock: `seen` is the stock the
@@ -355,9 +366,13 @@ async fn set_count_once(
     if let Some(s) = seen {
         if (s - vorher).abs() > 1e-9 {
             let text = entry_text(&mut tx, &e).await;
-            return Err(conflict(format!(
-                "Der Bestand von {text} hat sich geändert: jetzt {vorher}, angezeigt waren {s} – nichts gebucht, bitte die gezählte Menge noch einmal bestätigen"
-            )));
+            return Err(StockChanged {
+                msg: format!(
+                    "Der Bestand von {text} hat sich geändert: jetzt {vorher}, angezeigt waren {s} – nichts gebucht, bitte die gezählte Menge noch einmal bestätigen"
+                ),
+                menge: vorher,
+            }
+            .into());
         }
     }
     let delta = menge - vorher;
@@ -1863,7 +1878,10 @@ mod entry_tests {
             db.query("SELECT PMMenge, Menge FROM bauteilbewegung WHERE BauteilKiste_ID = ? ORDER BY ID", &[Value::Int(place)]).await.unwrap().len()
         };
         let before = journal().await;
-        let e = set_count_seen(&db, &a, place, 0.0, None, Some(0.0)).await.unwrap_err().to_string();
+        let err = set_count_seen(&db, &a, place, 0.0, None, Some(0.0)).await.unwrap_err();
+        // told apart from a busy lock (also 409): the client gets the stock to show
+        assert_eq!(err.downcast_ref::<StockChanged>().map(|c| c.menge), Some(30.0));
+        let e = err.to_string();
         assert!(e.contains("jetzt 30") && e.contains("nichts gebucht"), "{e}");
         assert_eq!(crud::get(&db, "bauteilkiste", place).await.unwrap().unwrap().float("menge"), Some(30.0));
         assert_eq!(journal().await, before, "no journal row for a refused count");

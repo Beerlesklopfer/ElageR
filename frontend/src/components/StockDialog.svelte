@@ -142,12 +142,20 @@
       }
       if (r) toast(t('storage.booked', { before: qty(r.menge_vorher), after: qty(r.menge_nachher) }));
       open = false;
+      // everything showing stock (storage view, the camera window's scan result) reloads
+      window.dispatchEvent(new Event('elager:stock'));
       ondone?.();
     } catch (err) {
       error = err?.message || String(err);
-      // the place holds another stock than shown: the message names it, the lists
-      // reload; booking the typed count again is the user's informed choice
-      if (mode === 'count' && err?.status === 409 && seen != null) { seen = null; ondone?.(); }
+      // the place holds another stock than shown: the dialog shows the current one and
+      // counts against it, the lists reload; confirming again books the typed count.
+      // Any other refusal (a busy lock is a 409 too) leaves the shown stock as it is.
+      if (mode === 'count' && err?.code === 'stock_changed') {
+        const m = Number(err.data?.menge);
+        seen = Number.isFinite(m) ? m : seen;
+        window.dispatchEvent(new Event('elager:stock'));
+        ondone?.();
+      }
     } finally { busy = false; }
   }
 </script>
