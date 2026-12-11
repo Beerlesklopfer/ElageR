@@ -797,11 +797,11 @@
   .dlabel { font-size: 0.78rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .cell a.ditem { display: flex; min-width: 0; justify-content: space-between; gap: 4px; align-items: baseline; }
   .ditem:hover .cname { text-decoration: underline; }
-  .ditem .cname { font-weight: 400; font-size: 0.76rem; display: block; white-space: nowrap; min-width: 0; }
+  .ditem .cname { font-weight: 400; font-size: 0.76rem; display: block; white-space: nowrap; min-width: 0; flex: 1 1 0; contain: inline-size; } /* a long part · variant name never widens the drawer columns */
   .ditem.low .cqty { color: var(--amber); font-weight: 700; }
-  .ditem .cqty { font-size: 0.82rem; }
+  .ditem .cqty { font-size: 0.82rem; flex: none; white-space: nowrap; }
   .dgeh { color: var(--ink-3); }
-  .cname { font-size: 0.82rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .cname { font-size: 0.82rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   .cqty { font-size: 1rem; color: var(--copper-2); }
   .pos { font-size: 0.72rem; align-self: end; }
   .strong { font-weight: 700; }
