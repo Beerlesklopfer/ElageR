@@ -231,6 +231,10 @@ Damit KiCad auf den Arbeitsplätzen die Projektordner auf dem Server öffnen und
 - **Freigegebene Ordner:** Nie das Heimatverzeichnis des Dienstes als Ganzes freigeben oder beschreibbar machen (beim System-Dienst `/var/lib/elager` mit `.local/state/elager/backup`), sondern Unterordner wie `/var/lib/elager/projects` (so in der Vorlage `elager-server.ini`, dort auch `DavSchreibbar`). Versteckte Ordner bleiben zwar gesperrt, ein Unterordner ist trotzdem die sichere Wahl.
 - **nginx davor:** Die mitgelieferte `nginx-elager.conf` hat dafür `location /dav` mit `client_max_body_size 260m`, `proxy_request_buffering off` und ohne `limit_except`: nginx muss alle WebDAV-Methoden durchlassen und darf die Dateigröße nicht unter 256 MiB begrenzen. Wer die Site schon angepasst hat, übernimmt den Block von Hand.
 
+### KiCad-Plugin: abgleichen statt einbinden
+
+Statt den Ordner als Netzlaufwerk einzubinden, kann das Plugin in [`kicad-plugin/`](kicad-plugin/README.md) ein Projekt über `/dav/` in einen lokalen Arbeitsordner holen, Änderungen wieder hochladen und Änderungen anderer holen („Aus ElageR holen“, „Nach ElageR speichern“, „Vom Server aktualisieren“ in der Leiste des Platineneditors). Es ist ein IPC-API-Plugin für KiCad 9.0.1+ und 10, installierbar als ZIP über den Plugin- und Inhaltsmanager (`sh kicad-plugin/build.sh`). Konflikte erkennt es über ETags (`If-Match`/`If-None-Match`): Nichts wird still überschrieben, die Serverfassung landet als `*.server-<Zeit>.*` daneben.
+
 ## Entwicklung
 
 ```sh

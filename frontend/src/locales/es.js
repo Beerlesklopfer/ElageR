@@ -704,6 +704,7 @@ export default {
   'dav.hint': "Monte la carpeta por la red y abra el proyecto en KiCad desde allí: Linux – Archivos → Otras ubicaciones → Conectar al servidor; Windows – Explorador → Conectar unidad de red; macOS – Finder → Ir → Conectarse al servidor. Inicie sesión con su usuario y contraseña de ElageR.",
   'dav.https_needed': "El usuario y la contraseña solo se aceptan por HTTPS: abra ElageR mediante https:// para montar la carpeta desde otro equipo.",
   'dav.readonly': "Solo lectura: esta carpeta no figura en [Dateien] DavSchreibbar del servidor, KiCad puede abrir pero no guardar aquí.",
+  'dav.plugin': "Alternativa sin montar: el plugin de ElageR para KiCad 9/10 (kicad-plugin/ en el repositorio de ElageR) descarga el proyecto a una carpeta local y sincroniza los cambios, con protección contra conflictos.",
   'files.disabled': "El servidor aún no entrega archivos. Inícialo con --doc-root (y --path-map para rutas de Windows) para abrir aquí PDF, archivos KiCad y Gerber.",
   'files.view3d': "3D",
   'model3d.size': "{x} × {y} × {z} mm",

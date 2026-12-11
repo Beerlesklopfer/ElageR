@@ -57,3 +57,28 @@ jobs:
 
       - name: cargo test
         run: cargo test --locked
+
+  kicad-plugin:
+    name: KiCad-Plugin testen (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ["3.10", "3.x"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      # sync logic against an in-process fake WebDAV server, standard library only
+      - name: Tests
+        working-directory: kicad-plugin
+        run: python -m unittest -v
+
+      - name: PCM-Paket bauen
+        working-directory: kicad-plugin
+        run: sh build.sh

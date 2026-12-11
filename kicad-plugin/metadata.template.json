@@ -1,0 +1,28 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v2",
+  "name": "ElageR-Abgleich",
+  "description": "KiCad-Projekte per WebDAV mit dem ElageR-Server abgleichen (holen, speichern, aktualisieren).",
+  "description_full": "Plugin für die Lagerverwaltung ElageR: holt Projektordner vom ElageR-Server (WebDAV unter /dav/) in einen lokalen Arbeitsordner, lädt Änderungen wieder hoch und holt Änderungen anderer. Konflikte werden über ETags erkannt: Nichts wird still überschrieben, die Serverfassung landet als *.server-<Zeit>.* daneben. Anmeldung mit ElageR-Benutzer über HTTPS, Passwort optional im Schlüsselbund des Betriebssystems. IPC-API-Plugin für KiCad 9 und 10 (Leiste des Platineneditors).",
+  "identifier": "family.bernau.elager.kicad-sync",
+  "type": "plugin",
+  "author": {
+    "name": "ElageR contributors",
+    "contact": {
+      "web": "https://github.com/Beerlesklopfer/ElageR"
+    }
+  },
+  "license": "AGPL-3.0",
+  "resources": {
+    "homepage": "https://github.com/Beerlesklopfer/ElageR/tree/development/kicad-plugin"
+  },
+  "tags": ["sync", "webdav", "elager"],
+  "versions": [
+    {
+      "version": "@VERSION@",
+      "status": "testing",
+      "kicad_version": "9.0.1",
+      "runtime": "ipc",
+      "platforms": ["linux", "windows", "macos"]
+    }
+  ]
+}

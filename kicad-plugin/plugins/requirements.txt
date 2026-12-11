@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Installed by KiCad into the plugin's venv (pip --only-binary :all:).
+# HTTP and XML use only the standard library; kicad-python finds the open project.
+kicad-python>=0.3.0
