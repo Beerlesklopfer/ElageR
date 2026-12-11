@@ -133,11 +133,12 @@
 {/if}
 
 <style>
-  .aichat { display: grid; gap: var(--s2); border-top: 1px solid var(--line); padding-top: var(--s3); }
+  /* fills the chat column of the camera window: only the log scrolls, the input stays at the bottom */
+  .aichat { display: flex; flex-direction: column; gap: var(--s2); flex: 1; min-height: 0; }
   .head { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
   .head select { max-width: 60%; }
   .head .btn { margin-left: auto; }
-  .log { display: grid; gap: var(--s2); max-height: 45vh; overflow: auto; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r-m); background: #fff; }
+  .log { display: grid; gap: var(--s2); align-content: start; flex: 1 1 auto; min-height: 4rem; overflow: auto; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r-m); background: #fff; }
   .msg { display: grid; gap: 0.3rem; padding: var(--s2) var(--s3); border-radius: var(--r-m); max-width: 92%; }
   .msg.user { justify-self: end; background: var(--copper-tint); }
   .msg.assistant { justify-self: start; background: var(--paper-2, #f3f4f2); }
@@ -149,6 +150,7 @@
   .steps { font-size: 0.8em; }
   .steps ul { margin: 0.2rem 0 0; padding-left: 1.1rem; }
   .ask { display: flex; gap: var(--s2); }
+  form.ask { margin-top: auto; }
   .ask input { flex: 1; }
   .err { color: var(--red); }
 </style>

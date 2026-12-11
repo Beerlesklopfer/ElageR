@@ -84,9 +84,12 @@
 
 <svelte:window onkeydown={onKey} />
 
-<Modal bind:open title={t('camera.title')} width={720} passive name="camera">
+<!-- wide: camera and controls on the left, the AI chat as a column on the right at full height;
+     narrow: stacked, each part scrolls on its own (the window itself never needs scrolling) -->
+<Modal bind:open title={t('camera.title')} width={1400} passive name="camera-chat">
 {#if open}
-  <div class="camwin" hidden></div>
+  <div class="camwin">
+  <div class="camcol">
   {#if !camera.supported}<span class="hint">{t('camera.unsupported')}</span>
   {:else if !camera.secure}<span class="hint">{t('camera.insecure')}</span>
   {:else if !session.remote}
@@ -156,11 +159,25 @@
       <span class="hint" class:copper={askState.state === 'taken'} role="status">{askHint}</span>
     {/if}
   {/if}
-  <AiChat onsetup={() => (open = false)} />
+  </div>
+  <div class="chatcol"><AiChat onsetup={() => (open = false)} /></div>
+  </div>
 {/if}
 </Modal>
 
 <style>
+  /* the window takes its full height (unless resized by the user or zoomed), its body does not
+     scroll: the camera column and the chat log scroll on their own */
+  :global(dialog.win:has(.camwin):not(.zoomed):not(.sized)) { height: 90dvh; }
+  :global(dialog.win:has(.camwin) > .body) { display: flex; flex-direction: column; overflow: hidden; }
+  :global(dialog.win:has(.camwin) > .body > .form) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .camwin { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr); gap: var(--s4); }
+  .camcol { min-height: 0; overflow: auto; display: grid; gap: var(--s3); align-content: start; padding-right: var(--s1); }
+  .chatcol { min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); padding-left: var(--s4); }
+  @media (max-width: 899px) {
+    .camwin { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s3); }
+    .chatcol { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: var(--s3); }
+  }
   .cams { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s3); }
   .cams li { display: flex; flex-direction: column; gap: 0.35rem; }
   .ask { display: flex; gap: var(--s2); }

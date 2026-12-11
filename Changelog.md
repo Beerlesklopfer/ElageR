@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Kamera-Dialog: Chat an der Seite (PR `feat/kamera-chat-seite`)
+
+- Der KI-Chat steht im Kamera-Fenster jetzt als eigene Spalte rechts neben Kamera und Bedienelementen, über die volle Fensterhöhe. Der Verlauf scrollt für sich, das Eingabefeld bleibt unten am Chat stehen; das Fenster selbst muss nicht mehr gescrollt werden.
+- Das Kamera-Fenster ist breiter (bis 1400 px bzw. 96 % der Fensterbreite). Eine früher von Hand eingestellte Größe des Kamera-Fensters gilt dafür nicht mehr.
+- In schmalen Fenstern (unter 900 px) stehen Kamera und Chat untereinander, jede Hälfte scrollt für sich, das Chat-Eingabefeld bleibt sichtbar.
+
 ### 2026-12-11 – Lagertabelle: Knöpfe bleiben in der Spalte (PR `fix/storage-table`)
 
 - **Gleiche Knopfreihe in jeder Zeile:** „Entfernen“ steht jetzt immer da, bei Lagerplätzen mit Bestand ausgegraut mit Hinweis („erst ausbuchen oder umlagern“). Vorher fehlte der Knopf dort, und +, −, Inventur und Umlagern rückten nach rechts.
