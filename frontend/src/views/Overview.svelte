@@ -3,7 +3,7 @@
 <script>
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
-  import { qty, money, dateTime } from '../lib/format.js';
+  import { qty, euro, percent, dateTime } from '../lib/format.js';
   import { go } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
 
@@ -32,7 +32,8 @@
     <dl class="figures">
       <div><dt>{t('overview.parts')}</dt><dd>{qty(o.bauteile)}</dd><span class="muted small">{qty(o.varianten)} {t('overview.variants')}</span></div>
       <div><dt>{t('overview.pieces')}</dt><dd>{qty(o.stueck_gesamt)}</dd><span class="muted small">{qty(o.kisten)} {t('overview.boxes')}</span></div>
-      <div><dt>{t('overview.value')}</dt><dd>{money(o.lagerwert)}</dd></div>
+      <div><dt>{t('overview.value')}</dt><dd><a href="#/inventory" title={t('inventory.title')}>{euro(o.lagerwert)}</a></dd>
+        <span class="muted small">{t('overview.value_coverage', { pct: percent(o.lagerwert_abdeckung) })}</span></div>
       <div class:alert={o.unter_mindestmenge > 0}><dt>{t('overview.below_min')}</dt><dd>{qty(o.unter_mindestmenge)}</dd></div>
       <div><dt>{t('overview.open_orders')}</dt><dd><a href="#/orders">{qty(o.bestellungen_offen)}</a></dd></div>
       <div><dt>{t('overview.projects')}</dt><dd><a href="#/projects">{qty(o.projekte)}</a></dd></div>

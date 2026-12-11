@@ -27,6 +27,7 @@ pub mod scancode;
 pub mod search;
 pub mod sheet;
 pub mod stock;
+pub mod stockvalue;
 pub mod wiki;
 
 use crate::db::{Row, Value};

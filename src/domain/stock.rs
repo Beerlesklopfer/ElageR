@@ -313,6 +313,9 @@ pub async fn book(db: &Db, actor: &Actor, b: &Booking) -> Result<BookingResult> 
 }
 
 /// Inventur: setzt den Bestand eines Lagereintrags auf einen Zählwert.
+/// Journaled with reason "Inventur" (a given reason follows after a colon
+/// unless it starts with "Inventur"), also when the count matches the stock
+/// (PMMenge 0), so the inventory list knows when a place was last counted.
 pub async fn set_count(db: &Db, actor: &Actor, bauteilkiste_id: i64, menge: f64, grund: Option<String>) -> Result<Option<BookingResult>> {
     if menge < 0.0 {
         return Err(invalid("Menge darf nicht negativ sein"));
@@ -323,9 +326,25 @@ pub async fn set_count(db: &Db, actor: &Actor, bauteilkiste_id: i64, menge: f64,
 async fn set_count_once(db: &Db, actor: &Actor, bauteilkiste_id: i64, menge: f64, grund: Option<String>) -> Result<Option<BookingResult>> {
     let mut tx = db.begin_stock(&actor.user).await?;
     let e = lock_entry(&mut tx, bauteilkiste_id).await?;
-    let delta = menge - e.float("menge").unwrap_or(0.0);
+    let vorher = e.float("menge").unwrap_or(0.0);
+    let delta = menge - vorher;
+    let reason = count_reason(grund);
     if delta.abs() < 1e-9 {
-        return Ok(None);
+        // the count confirms the stock: journaled without a change
+        let d: Data = crate::data! {
+            "bauteil_id" => e.int("bauteil_id"),
+            "bauteilvariante_id" => e.int("bauteilvariante_id"),
+            "bauteilkiste_id" => bauteilkiste_id,
+            "username" => actor.user.clone(),
+            "computername" => actor.computer.clone(),
+            "pmmenge" => 0.0,
+            "menge" => vorher,
+            "datum" => now(),
+            "grund" => reason,
+        };
+        let bewegung_id = crud::insert(&mut tx, "bauteilbewegung", &d).await?;
+        tx.commit().await?;
+        return Ok(Some(BookingResult { bauteilkiste_id, bewegung_id, menge_vorher: vorher, menge_nachher: vorher }));
     }
     let r = book_in_tx(
         &mut tx,
@@ -333,13 +352,24 @@ async fn set_count_once(db: &Db, actor: &Actor, bauteilkiste_id: i64, menge: f64
         &Booking {
             bauteilkiste_id: Some(bauteilkiste_id),
             delta,
-            reason: Some(grund.unwrap_or_else(|| "Inventur".into())),
+            reason: Some(reason),
             ..Default::default()
         },
     )
     .await?;
     tx.commit().await?;
     Ok(Some(r))
+}
+
+/// Booking reason of a count: "Inventur", a given reason after it.
+fn count_reason(grund: Option<String>) -> String {
+    let inv = super::stockvalue::INVENTUR;
+    let r: String = match grund.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+        None => inv.into(),
+        Some(g) if g.starts_with(inv) => g.into(),
+        Some(g) => format!("{inv}: {g}"),
+    };
+    r.chars().take(200).collect()
 }
 
 /// Compartment as compared and stored: trimmed, empty = none.

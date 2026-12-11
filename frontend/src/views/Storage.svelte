@@ -5,7 +5,7 @@
   import Window from '../components/Window.svelte';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
-  import { qty, pic } from '../lib/format.js';
+  import { qty, pic, money, euro } from '../lib/format.js';
   import { untrack } from 'svelte';
   import { route, go, setLeaveGuard, leaveAnyway } from '../lib/router.svelte.js';
   import { fail, toast } from '../lib/toast.svelte.js';
@@ -480,6 +480,14 @@
     try { await api.del(`/stock/${removeEntry.id}`); toast(t('common.deleted')); removeOpen = false; refresh(); } catch (e) { fail(e); } finally { removing = false; }
   }
   const low = (e) => e.mengemin > 0 && e.mengemin >= (e.menge ?? 0);
+  // value of places (price per piece: variant, else cheapest supplier offer; see /stock/value)
+  const valueOf = (items) => items.reduce((s, e) => s + (e.wert ?? 0), 0);
+  const priceTitle = (e) => e.preis_stueck == null ? t('inventory.src_none')
+    : `${money(e.preis_stueck)} € / ${t('inventory.piece')} · ${e.preis_quelle === 'variante' ? t('inventory.src_variant') : e.lieferant ? t('inventory.src_offer_from', { name: e.lieferant }) : t('inventory.src_offer')}`;
+  const boxValue = $derived.by(() => {
+    const stocked = contents.filter((e) => (e.menge ?? 0) > 0);
+    return { wert: valueOf(contents), places: stocked.length, priced: stocked.filter((e) => e.preis_stueck != null).length };
+  });
 </script>
 
 <div class="layout" class:has-detail={sel !== null}>
@@ -497,6 +505,7 @@
         {#each list as b (b.id)}
           <button class="boxrow" class:sel={sel === b.id} onclick={() => pickBox(b.id)}>
             <span class="grow"><strong>{b.bezeichnung}</strong>{#if b.nummer} <span class="mono muted">{b.nummer}</span>{/if}</span>
+            {#if b.wert > 0}<span class="num muted small bval" title={t('inventory.value')}>{euro(b.wert)}</span>{/if}
             <span class="num muted small">{b.eintraege}</span>
           </button>
         {/each}
@@ -524,7 +533,7 @@
             {#if box?.lagerort}<p class="muted small">{box.lagerort}</p>{/if}
             <h1>{sel === 0 ? t('storage.without_box') : (box?.bezeichnung ?? '')}</h1>
           {/if}
-          <p class="muted">{t('storage.entries')}: {contents.length} · {t('storage.pieces')}: {qty(contents.reduce((s, e) => s + (e.menge ?? 0), 0))}</p>
+          <p class="muted">{t('storage.entries')}: {contents.length} · {t('storage.pieces')}: {qty(contents.reduce((s, e) => s + (e.menge ?? 0), 0))}{#if boxValue.places}{' '}· {t('inventory.value')} {euro(boxValue.wert)}{#if boxValue.priced < boxValue.places}{' '}({t('storage.value_coverage', { n: boxValue.priced, of: boxValue.places })}){/if}{/if}</p>
           {#if box?.kistenart}
             <!-- the template and where to get another box like it -->
             <p class="muted small">{t('storage.box_kind')}: {box.kistenart}{#if box.bezug_lieferant || box.bezug_bestellnr || box.bezug_produkttyp} · {t('boxkind.source')}: {[box.bezug_lieferant, box.bezug_produkttyp, box.bezug_bestellnr, box.bezug_preis > 0 ? Number(box.bezug_preis).toLocaleString(undefined, { style: 'currency', currency: 'EUR' }) : ''].filter(Boolean).join(' – ')}{/if}{#if box.bezug_hersteller} · {t('boxkind.manufacturer')}: {box.bezug_hersteller}{/if}{#if /^https?:\/\//i.test(box.bezug_url ?? '')} <a href={box.bezug_url} target="_blank" rel="noopener noreferrer">{t('boxkind.shop')}</a>{/if}</p>
@@ -538,6 +547,7 @@
           <button class="btn" onclick={() => printLabel('kiste')}>{t('print.box_label')}</button>
           {#if sorter}<button class="btn" onclick={() => printLabel('inhalt')}>{t('print.contents')}</button>
             <button class="btn" onclick={() => printLabel('fach')}>{t('print.fach_labels')}</button>{/if}
+          <button class="btn" onclick={() => go('inventory', null, { kiste: sel })}>{t('inventory.title')}</button>
           <button class="btn" onclick={editBox}>{t('common.edit')}</button>
           <button class="btn quiet danger" onclick={deleteBox} disabled={contents.length > 0}>{t('common.delete')}</button>
         {/if}
@@ -556,7 +566,7 @@
                   <Photo id={pic(e)} size={26} alt={e.bauteil} />
                 </div>
               {/each}
-              {#if !c.items.length}<span class="pos mono">{c.x}/{c.y}</span>{/if}
+              {#if !c.items.length}<span class="pos mono">{c.x}/{c.y}</span>{:else if valueOf(c.items) > 0}<span class="dval mono" title={t('storage.drawer_value')}>{euro(valueOf(c.items))}</span>{/if}
             </div>
           {/each}
         </div>
@@ -574,7 +584,7 @@
               {#if c.blocked}
                 <button type="button" class="dhead" onclick={(ev) => openMenu(ev, c)} title={t('storage.blocked')}><span class="dnr mono">{c.nr}</span></button>
               {:else}
-                <button type="button" class="dhead" onclick={() => openDrawer(c)} title={drawerTitle(c)}><span class="dnr mono">{c.nr}</span>{#if c.label}<span class="dlabel">{c.label}</span>{/if}</button>
+                <button type="button" class="dhead" onclick={() => openDrawer(c)} title={drawerTitle(c)}><span class="dnr mono">{c.nr}</span>{#if c.label}<span class="dlabel">{c.label}</span>{/if}{#if valueOf(c.items) > 0}<span class="dval mono" title={t('storage.drawer_value')}>{euro(valueOf(c.items))}</span>{/if}</button>
                 {#each c.halves ?? [{ half: '', items: c.items }] as x (x.half)}
                   <div class:half={x.half}>
                     {#if x.half}<span class="hnr small">{x.half === 'v' ? t('storage.front') : t('storage.back')}{#if x.label} – {x.label}{/if}</span>{/if}
@@ -596,7 +606,7 @@
 
       {#if contents.length}
         <table class="data">
-          <thead><tr><th>{t('storage.compartment')}</th><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th></th></tr></thead>
+          <thead><tr><th>{t('storage.compartment')}</th><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th class="num">{t('inventory.value')}</th><th></th></tr></thead>
           <tbody>
             {#each contents as e (e.id)}
               <tr class:low={low(e)} class:hl={e.id === hover} onmouseenter={() => (hover = e.id)} onmouseleave={() => (hover = null)}>
@@ -605,6 +615,7 @@
                 <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
                 <td class="num mono strong">{qty(e.menge)}</td>
                 <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
+                <td class="num mono" class:muted={e.preis_stueck == null} title={priceTitle(e)}>{e.preis_stueck != null ? euro(e.wert) : '–'}</td>
                 <td class="num rowbtns">
                   <button class="btn small" onclick={() => stock('in', e)} title={t('storage.book_in')}>+</button>
                   <button class="btn small" onclick={() => stock('out', e)} title={t('storage.book_out')}>−</button>
@@ -653,7 +664,7 @@
     </div>
     {#if drawer.items.length}
       <table class="data">
-        <thead><tr><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th></th></tr></thead>
+        <thead><tr><th>{t('parts.title')}</th><th>{t('variant.name')}</th><th class="num">{t('storage.quantity')}</th><th class="num">{t('storage.minimum')}</th><th class="num">{t('inventory.value')}</th><th></th></tr></thead>
         <tbody>
           {#each drawer.items as e (e.id)}
             <tr class:low={low(e)}>
@@ -662,6 +673,7 @@
               <td>{e.variante ?? ''} <span class="muted">{e.gehause ?? ''}</span>{#if e.artikelnr}<div class="mono muted small">{e.artikelnr}</div>{/if}</td>
               <td class="num mono strong">{qty(e.menge)}</td>
               <td class="num mono">{e.mengemin ? qty(e.mengemin) : ''}</td>
+              <td class="num mono" class:muted={e.preis_stueck == null} title={priceTitle(e)}>{e.preis_stueck != null ? euro(e.wert) : '–'}</td>
               <td class="num rowbtns">
                 <button class="btn small" onclick={() => stock('in', e)} title={t('storage.book_in')}>+</button>
                 <button class="btn small" onclick={() => stock('out', e)} title={t('storage.book_out')}>−</button>
@@ -765,6 +777,8 @@
   .dhead:hover .dnr { color: var(--copper-2); }
   .dhead:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
   .dnr { font-size: 0.95rem; font-weight: 700; color: var(--ink-3); }
+  .dval { margin-left: auto; font-size: 0.72rem; color: var(--ink-3); white-space: nowrap; }
+  .bval { white-space: nowrap; }
   .cell:not(.filled) .dnr { color: #9fb0ab; }
   .dlabel { font-size: 0.78rem; font-weight: 700; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .cell a.ditem { display: flex; min-width: 0; justify-content: space-between; gap: 4px; align-items: baseline; }

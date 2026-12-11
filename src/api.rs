@@ -262,6 +262,8 @@ pub fn router(state: Shared) -> Router {
         .route("/stock/transfer", post(transfer))
         .route("/stock/movements", get(movements))
         .route("/stock/below-min", get(below_min))
+        .route("/stock/value", get(stock_value))
+        .route("/stock/value.csv", get(stock_value_csv))
         .route("/stock/entries", post(create_stock_entry))
         .route("/stock/{id}", put(update_stock_entry).delete(delete_stock_entry))
         .route("/orders", get(list_orders).post(create_order))
@@ -579,6 +581,38 @@ async fn movements(State(st): State<Shared>, Query(q): Query<LimitQ>) -> R<Vec<c
 
 async fn below_min(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
     Ok(Json(stock::below_minimum(&st.db).await?))
+}
+
+/// Inventory list: `kiste` (0 = places without box), `filter` (`ohne_preis`,
+/// `nicht_gezaehlt`), `seit` (cutoff date `YYYY-MM-DD` for `nicht_gezaehlt`).
+#[derive(Deserialize)]
+struct InventoryQ {
+    kiste: Option<i64>,
+    filter: Option<String>,
+    seit: Option<String>,
+}
+
+async fn load_inventory(db: &Db, q: &InventoryQ) -> anyhow::Result<domain::stockvalue::Inventory> {
+    use domain::stockvalue as sv;
+    let since = sv::parse_since(q.seit.as_deref())?;
+    sv::inventory(db, sv::Scope::from_box(q.kiste), sv::Filter::parse(q.filter.as_deref())?, since.as_deref()).await
+}
+
+async fn stock_value(State(st): State<Shared>, Query(q): Query<InventoryQ>) -> R<domain::stockvalue::Inventory> {
+    Ok(Json(load_inventory(&st.db, &q).await?))
+}
+
+async fn stock_value_csv(State(st): State<Shared>, Query(q): Query<InventoryQ>) -> Result<Response, ApiError> {
+    let inv = load_inventory(&st.db, &q).await?;
+    let name = format!("inventur-{}.csv", chrono::Local::now().format("%Y-%m-%d"));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        ],
+        domain::stockvalue::inventory_csv(&inv),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]

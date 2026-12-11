@@ -42,7 +42,12 @@ pub struct Overview {
     pub varianten: i64,
     pub lagerplaetze: i64,
     pub stueck_gesamt: f64,
+    /// value of all places: variant price, else the cheapest supplier offer
+    /// per piece (see [`super::stockvalue`])
     pub lagerwert: f64,
+    /// share of the pieces in stock that have a price (0..1)
+    pub lagerwert_abdeckung: f64,
+    pub stueck_bepreist: f64,
     pub unter_mindestmenge: i64,
     pub bestellungen_offen: i64,
     pub projekte: i64,
@@ -52,13 +57,15 @@ pub struct Overview {
 
 pub async fn overview(db: &Db) -> Result<Overview> {
     let n = |sql: &'static str| async move { db.scalar(sql, &[]).await.map(|v| v.as_f64().unwrap_or(0.0)) };
+    let wert = super::stockvalue::Totals::of(&super::stockvalue::place_values(db, super::stockvalue::Scope::All).await?);
     Ok(Overview {
         bauteile: n("SELECT COUNT(*) FROM bauteil").await? as i64,
         varianten: n("SELECT COUNT(*) FROM bauteilvariante").await? as i64,
         lagerplaetze: n("SELECT COUNT(*) FROM bauteilkiste").await? as i64,
         stueck_gesamt: n("SELECT COALESCE(SUM(Menge), 0) FROM bauteilkiste").await?,
-        // Same formula as EleLa's statistics parameter (param ParNr 20).
-        lagerwert: n("SELECT COALESCE(SUM(v.EPreis * k.Menge), 0) FROM bauteilkiste k JOIN bauteilvariante v ON v.ID = k.BauteilVariante_ID").await?,
+        lagerwert: wert.wert,
+        lagerwert_abdeckung: wert.abdeckung,
+        stueck_bepreist: wert.stueck_bepreist,
         unter_mindestmenge: n("SELECT COUNT(*) FROM bauteilkiste WHERE MengeMin > 0 AND MengeMin >= COALESCE(Menge, 0)").await? as i64,
         bestellungen_offen: n("SELECT COUNT(*) FROM bestellen WHERE Status IN (0,1,2,5) AND (Archiv = 0 OR Archiv IS NULL)").await? as i64,
         projekte: n("SELECT COUNT(*) FROM projekt WHERE ID_ID_Version IS NULL").await? as i64,
@@ -141,7 +148,7 @@ pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
             }
         }
     }
-    db.query(
+    let mut rows = db.query(
         &format!(
             "SELECT x.ID, x.ID_ID, x.Bezeichnung, x.Nummer, x.Lagerort, x.Groesse, x.Barcode, x.Status, x.Foto_ID, x.PosX, x.PosY, x.Info{cols}, \
              (SELECT COUNT(*) FROM bauteilkiste k WHERE k.Kiste_ID = x.ID) AS eintraege, \
@@ -150,16 +157,29 @@ pub async fn boxes(db: &Db) -> Result<Vec<Row>> {
         ),
         &[],
     )
-    .await
+    .await?;
+    // value of each box and how many of its places with stock have a price
+    let values = super::stockvalue::place_values(db, super::stockvalue::Scope::All).await?;
+    let totals: std::collections::HashMap<Option<i64>, super::stockvalue::Totals> =
+        super::stockvalue::box_totals(&values).into_iter().map(|b| (b.kiste_id, b.summe)).collect();
+    for r in rows.iter_mut() {
+        let t = totals.get(&r.int("id")).cloned().unwrap_or_default();
+        r.insert("wert".into(), Value::Float(t.wert));
+        r.insert("plaetze_bestand".into(), Value::Int(t.plaetze));
+        r.insert("plaetze_bepreist".into(), Value::Int(t.plaetze_bepreist));
+    }
+    Ok(rows)
 }
 
-/// Contents of one box (or of entries without a box when `id` is None).
+/// Contents of one box (or of entries without a box when `id` is None), each
+/// entry with its price per piece, price source, supplier and value
+/// (`preis_stueck`, `preis_quelle`, `lieferant`, `wert`, see [`super::stockvalue`]).
 pub async fn box_contents(db: &Db, id: Option<i64>) -> Result<Vec<Row>> {
     let (cond, params) = match id {
         Some(i) => ("k.Kiste_ID = ?", vec![Value::Int(i)]),
         None => ("k.Kiste_ID IS NULL", vec![]),
     };
-    db.query(
+    let mut rows = db.query(
         &format!(
             "SELECT k.*, b.Bezeichnung AS bauteil, v.Bezeichnung AS variante, g.Bezeichnung AS gehause, v.ArtikelNr AS artikelnr, \
              b.Foto_ID AS bauteil_foto_id, v.Foto_ID AS variante_foto_id, g.Foto_ID AS gehause_foto_id \
@@ -171,7 +191,22 @@ pub async fn box_contents(db: &Db, id: Option<i64>) -> Result<Vec<Row>> {
         ),
         &params,
     )
-    .await
+    .await?;
+    let mut values: std::collections::HashMap<i64, super::stockvalue::PlaceValue> =
+        super::stockvalue::place_values(db, super::stockvalue::Scope::Box(id.unwrap_or(0)))
+            .await?
+            .into_iter()
+            .map(|p| (p.bauteilkiste_id, p))
+            .collect();
+    for r in rows.iter_mut() {
+        let Some(p) = r.int("id").and_then(|i| values.remove(&i)) else { continue };
+        r.insert("preis_stueck".into(), Value::from(p.preis_stueck));
+        r.insert("preis_quelle".into(), Value::from(p.preis_quelle));
+        r.insert("lieferant".into(), Value::from(p.lieferant));
+        r.insert("wert".into(), Value::Float(p.wert));
+        r.insert("inventur".into(), Value::from(p.inventur));
+    }
+    Ok(rows)
 }
 
 /// Family path of a package type: EleLa writes families into `gehause.Typ`
