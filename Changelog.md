@@ -4,6 +4,12 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Anmeldung: Bremse je Konto, Server-Proben nur mit `benutzer` (PR `feat/anmeldung-bremse`)
+
+- **Bremse je Konto (a·xⁿ):** Neben den Grenzen je Adresse bremst jetzt jeder Benutzername für sich, über alle Adressen zusammen. Nach 3 Fehlversuchen wartet der nächste Versuch 1 s, dann 2, 4, 8 … Sekunden nach dem letzten, höchstens 15 Minuten. Ein Versuch in der Wartezeit bekommt 429 mit der Restzeit, auch mit richtigem Kennwort. Eine gelungene Anmeldung beendet die Bremse, nach 24 Stunden ohne Versuch ist sie vergessen. Prüfung der Grenzen und Zählen des Versuchs geschehen jetzt in einem Schritt (gleichzeitige Anfragen schlüpfen nicht mehr durch).
+- **Server-Proben brauchen `benutzer`:** KI-Verbindungstest, Modellabfrage und Bildtest, Druckerstatus und Druckersuche, die Prüfung eines nicht eingerichteten Druckers sowie Anschluss und Adresse eines Druckers ändern. Mit all dem kann der Server eine frei gewählte Adresse ansprechen; mit nur `einstellungen` gibt es 403. Drucker und Etikettenmedien sonst bearbeiten bleibt bei `einstellungen`.
+- README angepasst. Tests: Wartezeiten 1, 2, 4 …, höchstens 15 Minuten, ohne Überlauf; Bremse über mehrere Adressen, auch mit richtigem Kennwort, andere Namen unberührt, nach der Wartezeit kommt der Besitzer hinein und die Bremse endet; Rechte der Proben-Routen.
+
 ### 2026-12-11 – Anmeldung mit Benutzern und Rollen, Backend (PR `feat/anmeldung-rollen`)
 
 - **Eigene Benutzer und Rollen:** neue Tabellen `elager_benutzer` (Name, Hash des Kennworts, Rolle, Aktiv, letzte Anmeldung, Info) und `elager_rolle` (Name, Rechte, Info), ElageR-Erweiterung v14 für SQLite, PostgreSQL und MySQL. Beim Anlegen kommen die Rollen `admin`, `lager`, `entwickler`, `buchhaltung` und `lesen`. Rechte: `bestand`, `teile`, `bestellungen`, `projekte`, `drucken`, `einstellungen`, `benutzer`; lesen darf jede Rolle.

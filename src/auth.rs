@@ -39,6 +39,26 @@ const FAIL_WINDOW: Duration = Duration::from_secs(15 * 60);
 const FAIL_PER_NAME: u32 = 5;
 /// … and this many per client address.
 const FAIL_PER_IP: u32 = 20;
+/// Brake per account, from every address together: after `BRAKE_FREE` failed
+/// logins of a name the next one waits `BRAKE_BASE · BRAKE_FACTOR^(n − BRAKE_FREE)`
+/// seconds after the last (a·xⁿ), at most `BRAKE_MAX`; a good login ends it, and it
+/// is forgotten `BRAKE_FORGET` after the last attempt. Slows guessing spread over
+/// many addresses without locking the owner out for long.
+const BRAKE_FREE: u32 = 3;
+const BRAKE_BASE: u64 = 1;
+const BRAKE_FACTOR: u64 = 2;
+const BRAKE_MAX: Duration = Duration::from_secs(15 * 60);
+const BRAKE_FORGET: Duration = Duration::from_secs(24 * 3600);
+
+/// The wait after `n` counted attempts of one name (see `BRAKE_FREE`).
+fn brake_delay(n: u32) -> Duration {
+    if n < BRAKE_FREE {
+        return Duration::ZERO;
+    }
+    let secs = BRAKE_FACTOR.checked_pow(n - BRAKE_FREE).and_then(|p| p.checked_mul(BRAKE_BASE)).unwrap_or(u64::MAX);
+    Duration::from_secs(secs).min(BRAKE_MAX)
+}
+
 /// Password checks running at the same time (argon2 takes ~19 MiB and a CPU each) …
 const VERIFY_PARALLEL: usize = 3;
 /// … and waiting for one; more get 429 at once.
@@ -638,6 +658,8 @@ impl Default for Verifier {
 pub struct Auth {
     sessions: Mutex<HashMap<[u8; 32], Session>>,
     fails: Mutex<Fails>,
+    /// per account name (all addresses): attempts and time of the last one
+    brake: Mutex<HashMap<String, (u32, Instant)>>,
     verifier: Verifier,
     login: Mutex<Option<(Instant, bool)>>,
     /// bumped by every change of users or roles: sessions re-read their user
@@ -756,18 +778,31 @@ impl Auth {
         (format!("n:{}|{ip}", name.trim().to_lowercase()), format!("ip:{ip}"))
     }
 
-    fn locked(&self, name: &str, ip: &str) -> bool {
+    /// Checks the limits and counts the attempt before the password check, in one
+    /// step (concurrent attempts cannot slip past a limit).
+    fn admit(&self, name: &str, ip: &str) -> std::result::Result<(), LoginError> {
         let (n, i) = Self::keys(name, ip);
         let mut f = self.fails.lock().unwrap();
-        f.count(&n) >= FAIL_PER_NAME || f.count(&i) >= FAIL_PER_IP
-    }
-
-    /// Counts an attempt before the check (concurrent attempts cannot slip past the limit).
-    fn attempt(&self, name: &str, ip: &str) {
-        let (n, i) = Self::keys(name, ip);
-        let mut f = self.fails.lock().unwrap();
+        if f.count(&n) >= FAIL_PER_NAME || f.count(&i) >= FAIL_PER_IP {
+            return Err(LoginError::TooMany);
+        }
+        let mut b = self.brake.lock().unwrap();
+        if b.len() > 10_000 {
+            b.retain(|_, (_, t)| t.elapsed() < BRAKE_FORGET);
+        }
+        let account = name.trim().to_lowercase();
+        let e = b.entry(account).or_insert((0, Instant::now()));
+        if e.1.elapsed() >= BRAKE_FORGET {
+            *e = (0, Instant::now());
+        }
+        let wait = brake_delay(e.0).saturating_sub(e.1.elapsed());
+        if !wait.is_zero() {
+            return Err(LoginError::Wait(wait.as_millis().div_ceil(1000).max(1) as u64));
+        }
+        *e = (e.0 + 1, Instant::now());
         f.add(n);
         f.add(i);
+        Ok(())
     }
 
     /// A good password: the attempt does not count, the name's failures from this address are forgotten.
@@ -776,6 +811,7 @@ impl Auth {
         let mut f = self.fails.lock().unwrap();
         f.map.remove(&n);
         f.undo(&i);
+        self.brake.lock().unwrap().remove(&name.trim().to_lowercase());
     }
 
     /// Runs one argon2 check with a permit: at most [`VERIFY_PARALLEL`] at once,
@@ -818,10 +854,7 @@ impl Auth {
         }
         // no user has a longer name: never a long map key, never a database lookup
         let name: String = name.trim().chars().take(MAX_NAME + 1).collect();
-        if self.locked(&name, ip) {
-            return Err(LoginError::TooMany);
-        }
-        self.attempt(&name, ip);
+        self.admit(&name, ip)?;
         if name.chars().count() > MAX_NAME || password.is_empty() || password.len() > 4 * MAX_PASSWORD {
             return Err(LoginError::Failed);
         }
@@ -858,6 +891,8 @@ impl Auth {
 pub enum LoginError {
     NotSetUp,
     TooMany,
+    /// the account brake: seconds until the next attempt of this name
+    Wait(u64),
     Failed,
     Db(String),
 }
@@ -1182,10 +1217,14 @@ mod tests {
 
         // five failures for one name lock it from that address, also with the right
         // password; from another address the right password still works
+        // (the account brake is left out here: see `the_account_brake_grows_and_ends`)
         for _ in 0..5 {
+            auth.brake.lock().unwrap().clear();
             let _ = auth.login(&db, "Anna", "falsch!!", "5.5.5.5").await;
         }
+        auth.brake.lock().unwrap().clear();
         assert!(matches!(auth.login(&db, "Anna", "geheim123", "5.5.5.5").await, Err(LoginError::TooMany)));
+        auth.brake.lock().unwrap().clear();
         assert!(auth.login(&db, "Anna", "geheim123", "5.5.5.6").await.is_ok());
         // an absurdly long name: refused without a lookup, counted for the address
         assert!(matches!(auth.login(&db, &"x".repeat(10_000), "geheim123", "7.7.7.7").await, Err(LoginError::Failed)));
@@ -1194,7 +1233,47 @@ mod tests {
         for i in 0..20 {
             let _ = auth.login(&db, &format!("x{i}"), "falsch!!", "9.9.9.9").await;
         }
+        auth.brake.lock().unwrap().clear();
         assert!(matches!(auth.login(&db, "Carl", "irgendwas", "9.9.9.9").await, Err(LoginError::TooMany)));
+    }
+
+    #[test]
+    fn brake_delay_grows_as_a_power() {
+        let d: Vec<u64> = (0..8).map(|n| brake_delay(n).as_secs()).collect();
+        assert_eq!(d, vec![0, 0, 0, 1, 2, 4, 8, 16]);
+        assert_eq!(brake_delay(30), BRAKE_MAX);
+        assert_eq!(brake_delay(u32::MAX), BRAKE_MAX, "no overflow");
+    }
+
+    /// Guessing one account from many addresses: after the free attempts each next
+    /// one must wait a·xⁿ; the owner's good login ends the brake.
+    #[tokio::test]
+    async fn the_account_brake_grows_and_ends() {
+        let (_d, db) = setup().await;
+        let auth = Auth::new(false, false);
+        let a = Actor::new("t");
+        create_user(&db, &a, &NewUser { name: "Anna".into(), rolle: Some(json!("admin")), ..Default::default() }, hash_password("geheim123").unwrap()).await.unwrap();
+        auth.changed();
+        for i in 0..BRAKE_FREE {
+            assert!(matches!(auth.login(&db, "Anna", "falsch!!", &format!("10.1.0.{i}")).await, Err(LoginError::Failed)));
+        }
+        // another address, the same name (any case): wait
+        assert!(matches!(auth.login(&db, "ANNA", "falsch!!", "10.2.0.1").await, Err(LoginError::Wait(1))));
+        assert!(matches!(auth.login(&db, "Anna", "geheim123", "10.2.0.2").await, Err(LoginError::Wait(_))), "also with the right password");
+        // other names are not slowed
+        assert!(matches!(auth.login(&db, "Bert", "falsch!!", "10.2.0.3").await, Err(LoginError::Failed)));
+        // the wait has passed: one more try, then 2 s
+        let back = |auth: &Auth, s: u64| {
+            let mut b = auth.brake.lock().unwrap();
+            let e = b.get_mut("anna").unwrap();
+            e.1 = Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+        };
+        back(&auth, 1);
+        assert!(matches!(auth.login(&db, "Anna", "falsch!!", "10.3.0.1").await, Err(LoginError::Failed)));
+        assert!(matches!(auth.login(&db, "Anna", "falsch!!", "10.3.0.2").await, Err(LoginError::Wait(1..=2))), "the next wait is 2 s from the last attempt");
+        back(&auth, 2);
+        assert!(auth.login(&db, "Anna", "geheim123", "10.4.0.1").await.is_ok(), "the owner gets in after the wait");
+        assert!(auth.brake.lock().unwrap().get("anna").is_none(), "a good login ends the brake");
     }
 
     #[tokio::test]
