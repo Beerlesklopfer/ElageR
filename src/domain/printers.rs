@@ -1088,6 +1088,51 @@ pub(crate) async fn check_usage(tx: &mut crate::db::Tx, id: Option<i64>, data: &
     Ok(())
 }
 
+/// The fixed choices of a printer or medium as the settings offer them, for
+/// the fields given: Serie QL/PT/A4 (a medium needs one), Anschluss
+/// usb/seriell/netz/cups, Kraeftig 0–3, Breite/Laenge a size in mm (0 or
+/// empty: not set, as older entries have it). Stored in their usual spelling.
+/// Druckfarben stays free text: the catalogue has weiß, blau, gold, rot …
+pub(crate) fn check_values(table: &str, data: &mut crate::db::crud::Data) -> Result<()> {
+    let text = |v: &Value| v.to_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    if let Some(v) = data.get("serie") {
+        let val = match text(v).map(|t| t.to_uppercase()) {
+            Some(s) if matches!(s.as_str(), "QL" | "PT" | "A4") => Value::Text(s),
+            None if table == "elager_drucker" => Value::Null,
+            Some(s) => return Err(invalid(format!("Serie „{s}“: QL, PT oder A4 (Papier)"))),
+            None => return Err(invalid("Serie fehlt: QL, PT oder A4 (Papier)")),
+        };
+        data.insert("serie".into(), val);
+    }
+    if table == "elager_drucker" {
+        if let Some(v) = data.get("anschluss") {
+            let val = match text(v).map(|t| t.to_lowercase()) {
+                Some(s) if matches!(s.as_str(), "usb" | "seriell" | "netz" | "cups") => Value::Text(s),
+                Some(s) => return Err(invalid(format!("Anschluss „{s}“: usb, seriell, netz oder cups"))),
+                None => return Err(invalid("Anschluss fehlt: usb, seriell, netz oder cups")),
+            };
+            data.insert("anschluss".into(), val);
+        }
+        if data.get("adresse").is_some_and(|v| text(v).is_none()) {
+            return Err(invalid("Adresse fehlt"));
+        }
+        return Ok(());
+    }
+    if let Some(v) = data.get("kraeftig") {
+        if text(v).is_some() && !v.as_f64().is_some_and(|k| k.fract() == 0.0 && (0.0..=3.0).contains(&k)) {
+            return Err(invalid("Kräftig: Stufe 0–3 (leer = automatisch)"));
+        }
+    }
+    for col in ["breite", "laenge"] {
+        if let Some(v) = data.get(col) {
+            if text(v).is_some() && !v.as_f64().is_some_and(|x| x.is_finite() && (0.0..1000.0).contains(&x)) {
+                return Err(invalid(format!("{}: ein Maß in mm (0 bis 999)", if col == "breite" { "Breite" } else { "Länge" })));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `Vorschub` (v9) as entered: empty is the nominal feed, else a percentage in
 /// [`super::render::FEED_RANGE`], stored as a number.
 pub(crate) fn check_feed(data: &mut crate::db::crud::Data) -> Result<()> {
@@ -1584,7 +1629,8 @@ pub async fn print(db: &Db, req: &PrintRequest) -> Result<PrintReport> {
     if s.medium.art.starts_with("schrumpfschlauch") || text(&check.erwartet, "art").is_some_and(|a| a.eq_ignore_ascii_case("hse")) {
         return Err(invalid("Schrumpfschlauch druckt ElageR noch nicht (andere Druckfläche als TZe-Band)"));
     }
-    if text(&check.erwartet, "druckfarben").is_some_and(|f| f.contains("rot")) {
+    // a two-colour roll only: tapes printing red alone (TZe-222) print as usual
+    if text(&check.erwartet, "druckfarben").is_some_and(|f| f.trim().eq_ignore_ascii_case("schwarz-rot")) {
         return Err(invalid("Zweifarbige Rollen (schwarz-rot) druckt ElageR noch nicht"));
     }
     let g = raster::geometry(&s.serie, s.medium.breite as f64, s.medium.laenge as f64).map_err(|e| invalid(format!("{e:#}")))?;
@@ -2041,6 +2087,37 @@ mod tests {
         assert_eq!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "kein"}), "PT", 0x68).unwrap(), Cut { every: 1, at_end: false, half: true });
         // one strip per job: "every N" would be ignored, so it is refused
         assert!(cut(serde_json::json!({"halbschnitt": true, "schnitt": "alle", "schnitt_alle": 3}), "PT", 0x68).is_err());
+    }
+
+    /// The whole catalogue goes into a database, and a medium saved as the
+    /// settings send it (whole row, empty texts, numbers as text, an older
+    /// endless length 0, a name that is a duplicate already) stays editable.
+    #[tokio::test]
+    async fn catalogue_imports_and_gui_rows_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let actor = super::super::Actor::new("test");
+        let r = import_media(&db, &actor, None, false).await.unwrap();
+        assert!(r.neu.len() > 100 && r.vorhanden.is_empty(), "{} neu", r.neu.len());
+        let all = media(&db).await.unwrap();
+        let blau = all.iter().find(|m| m.text("druckfarben").as_deref() == Some("blau")).expect("a tape printing blue");
+        let id = blau.int("id").unwrap();
+        // an old duplicate of its name, saved before names were checked
+        let mut tx = db.begin("t").await.unwrap();
+        let name = blau.text("bezeichnung").unwrap();
+        let dup = crate::db::crud::insert(&mut tx, "elager_medium", &crate::data! {"bezeichnung" => name.clone(), "serie" => "PT", "laenge" => 0}).await.unwrap();
+        tx.commit().await.unwrap();
+        for (rid, mut row) in [(id, blau.clone()), (dup, crate::db::crud::get(&db, "elager_medium", dup).await.unwrap().unwrap())] {
+            row.insert("info".into(), Value::Text("geändert".into()));
+            row.insert("material".into(), Value::Text(String::new()));
+            row.insert("breite".into(), Value::Text("12".into()));
+            let json = serde_json::to_value(&row).unwrap();
+            let r = super::super::misc::generic_save(&db, &actor, "elager_medium", Some(rid), crate::db::crud::data_from_json(&json).unwrap()).await;
+            assert!(r.is_ok(), "#{rid}: {r:?}");
+        }
+        // a new name that is taken is refused
+        let r = super::super::misc::generic_save(&db, &actor, "elager_medium", Some(dup), crate::data! {"bezeichnung" => "DK-22205"}).await;
+        assert!(r.err().is_some_and(|e| e.to_string().contains("existiert bereits")));
     }
 
     #[test]

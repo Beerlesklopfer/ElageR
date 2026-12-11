@@ -556,6 +556,9 @@ pub async fn generic_save_tx(tx: &mut crate::db::Tx, table: &str, id: Option<i64
     if table == super::fachraster::KINDS {
         super::fachraster::check_template(tx, id, data).await?;
     }
+    if table == "elager_drucker" || table == "elager_medium" {
+        super::printers::check_values(table, data)?;
+    }
     if table == "elager_drucker" {
         super::printers::check_usage(tx, id, data).await?;
         super::printers::check_feed(data)?;
@@ -635,7 +638,7 @@ fn is_unique_violation(e: &anyhow::Error) -> bool {
 async fn check_unique_name(tx: &mut crate::db::Tx, table: &str, required: &str, id: Option<i64>, data: &Data) -> Result<()> {
     let is_adr = table == "adr";
     let per_parent = matches!(table, "adr" | "tree_typ");
-    if !matches!(table, "kiste" | "gehause" | "bauteilverwandt" | "adr" | "tree_typ") {
+    if !matches!(table, "kiste" | "gehause" | "bauteilverwandt" | "adr" | "tree_typ" | "elager_medium") {
         return Ok(());
     }
     if !data.contains_key(required) && !(per_parent && data.contains_key("id_id")) {
@@ -653,6 +656,11 @@ async fn check_unique_name(tx: &mut crate::db::Tx, table: &str, required: &str, 
         return Ok(());
     };
     let key = name.trim().to_lowercase();
+    // label media: only a new name is checked, so rows that are duplicates
+    // already (no unique index before) stay editable
+    if table == "elager_medium" && stored.as_ref().and_then(|r| r.text(required)).is_some_and(|b| b.trim().to_lowercase() == key) {
+        return Ok(());
+    }
     let mut sql = format!("SELECT ID, Bezeichnung FROM {table} WHERE ID <> ?");
     let mut p = vec![Value::Int(id.unwrap_or(-1))];
     if per_parent {

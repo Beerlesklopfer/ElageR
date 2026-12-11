@@ -67,6 +67,12 @@ fn tools() -> Vec<Tool> {
         Tool { name: "print_label", description: "Draw and print any label on the server: art kiste (title, subtitle), inhalt (title, cols, rows, cells [{nr, text, col, row, w, h, blocked}]), projekt (name, subtitle, version), kanban (title, rows [[label, value, short]], note, code) or fach (cells [{nr, text}], fw, fh in mm, turn). umriss: frame/cut line; laenge: mm along an endless tape (13–300); half_cut on a PT with a half cutter keeps the labels on one strip; ausrichtung quer|laengs; breite, hoehe: size in mm on a sheet of paper (office printer). Prints on printer_id with medium_id (else the printer's own), after checking the medium loaded. preview=true prints nothing and returns the label as image(s) (medium_id or the printer's medium needed). For a variant's Kanban card prefer print_kanban.", schema: || obj(json!({"printer_id": {"type": "integer"}, "medium_id": {"type": "integer"}, "label": {"type": "object", "properties": {"art": {"type": "string", "enum": ["kiste", "inhalt", "projekt", "kanban", "fach"]}}, "required": ["art"]}, "copies": {"type": "integer", "minimum": 1, "maximum": 50}, "cut": {"type": "string", "enum": ["jedes", "alle", "ende", "kein"]}, "half_cut": {"type": "boolean", "description": "PT with a half cutter (PT-E550W, P750W, P710BT): the labels of the job stay on one strip, half cuts between them, the last one cut fully (cut: ende) or left in the printer (cut: kein)"}, "preview": {"type": "boolean", "default": false}}), &["label"]), read_only: false, destructive: false },
         Tool { name: "printer_status", description: "Ask a Brother QL/PT printer for its status (an office printer, connection cups: only whether its queue takes jobs): model, loaded medium (width, length, kind, tape/print colour), errors (no medium, cover open …) and matching media of the table. Give printer_id, or connection + address (e.g. netz + 192.168.24.174, usb + /dev/usb/lp0, seriell + /dev/ttyUSB0@9600; free connections only when ElageR runs locally or with a token). With medium_id, or box_id / project_id + label_kind, it also checks that the medium needed is loaded (ok, meldung, erwartet). Sends only the status request, prints nothing.", schema: || obj(json!({"printer_id": {"type": "integer"}, "connection": {"type": "string", "enum": ["usb", "seriell", "netz"]}, "address": {"type": "string"}, "medium_id": {"type": "integer"}, "box_id": {"type": "integer"}, "project_id": {"type": "integer"}, "label_kind": {"type": "string", "enum": ["inhalt", "kiste", "fach", "projekt", "geraet"]}}), &[]), read_only: false, destructive: false },
         Tool { name: "import_label_media", description: "Import label media (rolls/tapes) into elager_medium: without csv the Brother QL/PT catalogue shipped with ElageR, or a CSV text (semicolon separated, header bezeichnung;serie;art;material;breite;laenge;druckfarben;farbe;klebend;abloesbar;ausschneiden;umriss;info). Media already there (same name) are left alone. dry_run (default true) only lists what would be created.", schema: || obj(json!({"csv": {"type": "string"}, "dry_run": {"type": "boolean", "default": true}}), &[]), read_only: false, destructive: false },
+        Tool { name: "create_printer", description: "Set up a label printer (table elager_drucker): connection usb, seriell, netz or cups (an office printer for labels on sheets of paper, address = CUPS queue), address, series QL/PT/A4, model, loaded medium, the label kinds it prints (usage: each kind on one printer at most), active. Found printers (list_printers discover=true) give connection, address, model and series. The server talks to the address when printing: in the network only locally or with a token. Ask the user before calling.", schema: || obj(printer_props(None), &["name", "connection", "address"]), read_only: false, destructive: false },
+        Tool { name: "update_printer", description: "Change fields of a label printer by id; only the given fields change (null clears a field; name, connection and address cannot be cleared). usage replaces the list of label kinds ([] or null: none). Changing connection or address: in the network only locally or with a token. Ask the user before calling.", schema: || obj(printer_props(Some("printer_id")), &["printer_id"]), read_only: false, destructive: false },
+        Tool { name: "delete_printer", description: "Delete a label printer by id. Labels saved for it go back to the printer meant for their kind. Ask the user before calling.", schema: || obj(json!({"printer_id": {"type": "integer"}}), &["printer_id"]), read_only: false, destructive: true },
+        Tool { name: "create_label_medium", description: "Create a label roll or tape (table elager_medium) by hand; the Brother catalogue comes with import_label_media. Name (unique) and series are required. Ask the user before calling.", schema: || obj(field_props(MEDIUM_FIELDS, None), &["name", "series"]), read_only: false, destructive: false },
+        Tool { name: "update_label_medium", description: "Change fields of a label medium by id; only the given fields change (null clears a field; name and series cannot be cleared). Ask the user before calling.", schema: || obj(field_props(MEDIUM_FIELDS, Some("medium_id")), &["medium_id"]), read_only: false, destructive: false },
+        Tool { name: "delete_label_medium", description: "Delete a label medium by id. Refused while a printer has it loaded or a label is printed on it. Ask the user before calling.", schema: || obj(json!({"medium_id": {"type": "integer"}}), &["medium_id"]), read_only: false, destructive: true },
         Tool { name: "list_labels", description: "Labels set up for a box (kinds inhalt = contents grid, kiste = box label, fach = compartment labels), a project (projekt, geraet = device plate) or a variant (kanban): printer it goes to (drucker_id, null = the one meant for its kind), medium (elager_medium) the label is printed on, outline yes/no (null = the medium's default), label size in mm. Give box_id, project_id or variant_id.", schema: || obj(json!({"box_id": {"type": "integer"}, "project_id": {"type": "integer"}, "variant_id": {"type": "integer"}}), &[]), read_only: true, destructive: false },
         Tool { name: "set_label", description: "Set a label of a box, project or variant (Kanban card): which printer it goes to (printer_id of list_printers; null = the printer meant for its kind), which medium (tape/roll of list_label_media) it is printed on, outline (umriss), size in mm, note. Creates it or changes only the fields given (null clears). remove=true deletes the label. Kinds: box inhalt/kiste/fach, project projekt/geraet, variant kanban.", schema: || obj(json!({"box_id": {"type": "integer"}, "project_id": {"type": "integer"}, "variant_id": {"type": "integer"}, "label_kind": {"type": "string", "enum": ["inhalt", "kiste", "fach", "projekt", "geraet", "kanban"]}, "printer_id": {"type": ["integer", "null"]}, "medium_id": {"type": ["integer", "null"]}, "umriss": {"type": ["boolean", "null"]}, "breite": {"type": ["number", "null"], "description": "label width in mm"}, "hoehe": {"type": ["number", "null"], "description": "label height in mm"}, "info": {"type": ["string", "null"]}, "remove": {"type": "boolean"}}), &["label_kind"]), read_only: false, destructive: false },
         Tool { name: "box_contents", description: "What lies in a box (0 = entries without box).", schema: || obj(json!({"box_id": {"type": "integer"}}), &["box_id"]), read_only: true, destructive: false },
@@ -315,6 +321,73 @@ const PACKAGE_FIELDS: &[Field] = &[
     ("photo_id", "foto_id", F::Ref("foto", "Bild"), "main picture (add_photo, list_photos); a picture of another entry is copied"),
 ];
 
+const PRINTER_FIELDS: &[Field] = &[
+    ("name", "bezeichnung", F::Text, "name, unique"),
+    ("connection", "anschluss", F::Text, "usb, seriell, netz or cups"),
+    ("address", "adresse", F::Text, "usb: serial number or device (/dev/usb/lp0); seriell: port[@baud] (/dev/ttyUSB0@9600); netz: host[:port]; cups: queue name"),
+    ("series", "serie", F::Text, "QL, PT or A4 (office printer, sheets of paper)"),
+    ("model", "modell", F::Text, "e.g. PT-P750W"),
+    ("medium_id", "medium_id", F::Ref("elager_medium", "Medium"), "medium loaded (list_label_media)"),
+    ("feed", "vorschub", F::Float, "tape the printer really feeds, in percent of the nominal length (null = 100)"),
+    ("active", "aktiv", F::Flag, "inactive printers are never picked for a label"),
+    ("info", "info", F::Text, ""),
+];
+
+const MEDIUM_FIELDS: &[Field] = &[
+    ("name", "bezeichnung", F::Text, "name, unique, e.g. 'TZe-231'"),
+    ("series", "serie", F::Text, "QL, PT or A4 (sheets of paper)"),
+    ("kind", "art", F::Text, "endlos, gestanzt, tze, hse …"),
+    ("material", "material", F::Text, "Papier, Karton, Film, laminiert, Textil, Schrumpfschlauch …"),
+    ("width", "breite", F::Float, "width in mm"),
+    ("length", "laenge", F::Float, "length in mm of a die-cut label; null = endless"),
+    ("print_colours", "druckfarben", F::Text, "colour of the print: schwarz, schwarz-rot (two-colour roll), weiß, blau, gold, rot …"),
+    ("colour", "farbe", F::Text, "text on background, e.g. 'schwarz auf weiß'"),
+    ("adhesive", "klebend", F::Flag, ""),
+    ("removable", "abloesbar", F::Flag, ""),
+    ("cut_out", "ausschneiden", F::Flag, "labels to be cut out by hand"),
+    ("outline", "umriss", F::Flag, "print the outline by default"),
+    ("dense", "kraeftig", F::Int, "0 normal … 3 heat every spot twice (cardboard); null = automatic"),
+    ("info", "info", F::Text, ""),
+];
+
+/// Schema of the printer tools: the fields plus `usage`.
+fn printer_props(id: Option<&str>) -> J {
+    let mut p = field_props(PRINTER_FIELDS, id);
+    let kinds: Vec<&str> = domain::printers::label_kinds().collect();
+    p["usage"] = json!({"type": ["array", "null"], "items": {"type": "string", "enum": kinds}, "description": "label kinds this printer prints when a label names no printer; each kind on one printer at most"});
+    p
+}
+
+/// Fields of the printer tools as columns: `usage` (a list or a comma
+/// separated text) becomes Verwendung, checked by the save.
+async fn printer_data(db: &crate::db::Db, a: &J) -> Result<crate::db::crud::Data> {
+    let mut d = field_data(db, "elager_drucker", PRINTER_FIELDS, a).await?;
+    match a.get("usage") {
+        None => {}
+        Some(J::Null) => {
+            d.insert("verwendung".into(), Value::Null);
+        }
+        Some(J::String(t)) => {
+            d.insert("verwendung".into(), Value::Text(t.clone()));
+        }
+        Some(J::Array(v)) => {
+            let kinds = v.iter().map(|k| k.as_str().map(str::to_string)).collect::<Option<Vec<_>>>().ok_or_else(|| domain::invalid("Parameter usage: Liste von Etikettenarten (Text)"))?;
+            d.insert("verwendung".into(), Value::Text(kinds.join(",")));
+        }
+        Some(_) => return Err(domain::invalid("Parameter usage: Liste von Etikettenarten")),
+    }
+    Ok(d)
+}
+
+/// The server connects to a printer's address when printing: setting it is
+/// a free connection by another name (as printer_status and the settings).
+fn printer_target_allowed(st: &crate::api::AppState, d: &crate::db::crud::Data) -> Result<()> {
+    if (d.contains_key("anschluss") || d.contains_key("adresse")) && !st.loopback_only && st.token.is_none() {
+        return Err(domain::conflict("Im Netzwerk ohne --token: Anschluss und Adresse eines Druckers nur lokal oder mit Token"));
+    }
+    Ok(())
+}
+
 fn photo_kinds() -> Vec<&'static str> {
     domain::photos::KINDS.iter().map(|k| k.0).collect()
 }
@@ -441,6 +514,11 @@ const NOT_NULL: &[(&str, &str)] = &[
     ("bauteilvariante", "status"),
     ("gehause", "bezeichnung"),
     ("gehause", "status"),
+    ("elager_drucker", "bezeichnung"),
+    ("elager_drucker", "anschluss"),
+    ("elager_drucker", "adresse"),
+    ("elager_medium", "bezeichnung"),
+    ("elager_medium", "serie"),
 ];
 
 /// Number argument: finite, `None` if missing or not a number.
@@ -1280,6 +1358,62 @@ async fn call_tool(st: &Shared, sess: &Session, name: &str, a: &J) -> Result<J> 
         "delete_part" => {
             let id = need_i(a, "part_id")?;
             parts::delete_part(db, &actor, id).await?;
+            json!({"deleted": id})
+        }
+        "create_printer" => {
+            let d = printer_data(db, a).await?;
+            for (k, col) in [("name", "bezeichnung"), ("connection", "anschluss"), ("address", "adresse")] {
+                if !matches!(d.get(col), Some(Value::Text(_))) {
+                    return Err(domain::invalid(format!("Parameter {k} fehlt")));
+                }
+            }
+            printer_target_allowed(st, &d)?;
+            let id = misc::generic_save(db, &actor, "elager_drucker", None, d).await?;
+            json!({"id": id, "printer": misc::generic_get(db, "elager_drucker", id).await?})
+        }
+        "update_printer" => {
+            let id = need_i(a, "printer_id")?;
+            if crate::db::crud::get(db, "elager_drucker", id).await?.is_none() {
+                return Err(domain::not_found(format!("Drucker #{id} nicht gefunden")));
+            }
+            let d = printer_data(db, a).await?;
+            if d.is_empty() {
+                return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
+            }
+            printer_target_allowed(st, &d)?;
+            misc::generic_save(db, &actor, "elager_drucker", Some(id), d).await?;
+            json!({"id": id, "printer": misc::generic_get(db, "elager_drucker", id).await?})
+        }
+        "delete_printer" => {
+            let id = need_i(a, "printer_id")?;
+            misc::generic_delete(db, &actor, "elager_drucker", id).await?;
+            json!({"deleted": id})
+        }
+        "create_label_medium" => {
+            let d = field_data(db, "elager_medium", MEDIUM_FIELDS, a).await?;
+            for (k, col) in [("name", "bezeichnung"), ("series", "serie")] {
+                if !matches!(d.get(col), Some(Value::Text(_))) {
+                    return Err(domain::invalid(format!("Parameter {k} fehlt")));
+                }
+            }
+            let id = misc::generic_save(db, &actor, "elager_medium", None, d).await?;
+            json!({"id": id, "medium": misc::generic_get(db, "elager_medium", id).await?})
+        }
+        "update_label_medium" => {
+            let id = need_i(a, "medium_id")?;
+            let d = field_data(db, "elager_medium", MEDIUM_FIELDS, a).await?;
+            if d.is_empty() {
+                return Err(domain::invalid("Keine Felder zum Ändern angegeben"));
+            }
+            if crate::db::crud::get(db, "elager_medium", id).await?.is_none() {
+                return Err(domain::not_found(format!("Medium #{id} nicht gefunden")));
+            }
+            misc::generic_save(db, &actor, "elager_medium", Some(id), d).await?;
+            json!({"id": id, "medium": misc::generic_get(db, "elager_medium", id).await?})
+        }
+        "delete_label_medium" => {
+            let id = need_i(a, "medium_id")?;
+            misc::generic_delete(db, &actor, "elager_medium", id).await?;
             json!({"deleted": id})
         }
         "delete_supplier_offer" => {
@@ -2451,5 +2585,80 @@ mod tests {
         let st = Arc::new(s);
         let (err, v) = call(&st, "ui_status", json!({})).await;
         assert!(err && v.as_str().unwrap().contains("nur mit --token"), "{v}");
+    }
+
+    /// Printers and label media: created, changed and deleted through the
+    /// tools with the checks of the settings; a printer's address in the
+    /// network only with a token.
+    #[tokio::test]
+    async fn printers_and_media_crud() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(crate::db::test_db(dir.path()).await, false);
+        let (err, v) = call(&st, "create_label_medium", json!({"name": "TZe-231", "series": "pt", "kind": "tze", "width": 12, "print_colours": "schwarz", "adhesive": true})).await;
+        assert!(!err, "{v}");
+        let m = v["id"].as_i64().unwrap();
+        assert_eq!(v["medium"]["serie"], "PT");
+        for (args, msg) in [
+            (json!({"name": "X"}), "series fehlt"),
+            (json!({"name": "X", "series": "DK"}), "QL, PT oder A4"),
+            (json!({"name": "X", "series": "QL", "width": -3}), "Maß in mm"),
+            (json!({"name": "X", "series": "QL", "dense": 7}), "Stufe 0–3"),
+            (json!({"name": "tze-231", "series": "PT"}), "existiert bereits"),
+        ] {
+            let (err, v) = call(&st, "create_label_medium", args.clone()).await;
+            assert!(err && v.to_string().contains(msg), "{args}: {v}");
+        }
+        let (err, v) = call(&st, "update_label_medium", json!({"medium_id": m, "length": null, "series": null})).await;
+        assert!(err && v.to_string().contains("darf nicht leer"), "{v}");
+        let (err, v) = call(&st, "update_label_medium", json!({"medium_id": m, "info": "Bürobedarf"})).await;
+        assert!(!err && v["medium"]["info"] == "Bürobedarf", "{v}");
+
+        let (err, v) = call(&st, "create_printer", json!({"name": "PT-P750W", "connection": "Netz", "address": "192.0.2.7", "series": "PT", "medium_id": m, "usage": ["fach", "kiste"], "active": true})).await;
+        assert!(!err, "{v}");
+        let p = v["id"].as_i64().unwrap();
+        assert_eq!(v["printer"]["anschluss"], "netz");
+        assert_eq!(v["printer"]["verwendung"], "kiste,fach");
+        let (err, v) = call(&st, "create_printer", json!({"name": "QL", "connection": "fax", "address": "x"})).await;
+        assert!(err && v.to_string().contains("usb, seriell, netz oder cups"), "{v}");
+        let (err, v) = call(&st, "create_printer", json!({"name": "QL", "connection": "usb"})).await;
+        assert!(err && v.to_string().contains("address fehlt"), "{v}");
+        let (err, v) = call(&st, "create_printer", json!({"name": "QL", "connection": "usb", "address": "/dev/usb/lp0", "usage": ["fach"]})).await;
+        assert!(err && v.to_string().contains("PT-P750W"), "a kind on one printer only: {v}");
+        // two printers of the same model may share a name
+        let (err, v) = call(&st, "create_printer", json!({"name": "PT-P750W", "connection": "usb", "address": "/dev/usb/lp0"})).await;
+        assert!(!err, "{v}");
+        let (err, v) = call(&st, "create_printer", json!({"name": "QL", "connection": "usb", "address": "/dev/usb/lp0", "medium_id": 999})).await;
+        assert!(err && v.to_string().contains("Medium #999"), "{v}");
+        let (err, v) = call(&st, "update_printer", json!({"printer_id": p, "usage": null, "feed": 98.5})).await;
+        assert!(!err && v["printer"]["verwendung"].is_null() && v["printer"]["vorschub"] == 98.5, "{v}");
+        let (err, v) = call(&st, "update_printer", json!({"printer_id": p, "address": ""})).await;
+        assert!(err && v.to_string().contains("darf nicht leer"), "{v}");
+
+        // the medium is loaded: not deleted
+        let (err, v) = call(&st, "delete_label_medium", json!({"medium_id": m})).await;
+        assert!(err && v.to_string().contains("Drucker"), "{v}");
+
+        // in the network without a token: the rest, but not the address
+        let mut s = (*st).clone();
+        s.loopback_only = false;
+        let net = Arc::new(s);
+        let (err, v) = call(&net, "update_printer", json!({"printer_id": p, "address": "198.51.100.1"})).await;
+        assert!(err && v.to_string().contains("nur lokal oder mit Token"), "{v}");
+        let (err, v) = call(&net, "create_printer", json!({"name": "Fremd", "connection": "netz", "address": "198.51.100.1"})).await;
+        assert!(err && v.to_string().contains("nur lokal oder mit Token"), "{v}");
+        let (err, v) = call(&net, "update_printer", json!({"printer_id": p, "info": "Werkbank"})).await;
+        assert!(!err, "{v}");
+        let mut s = (*net).clone();
+        s.token = Some("geheim".into());
+        let net_token = Arc::new(s);
+        let (err, v) = call(&net_token, "update_printer", json!({"printer_id": p, "address": "192.0.2.8"})).await;
+        assert!(!err && v["printer"]["adresse"] == "192.0.2.8", "with a token: {v}");
+
+        let (err, v) = call(&st, "delete_printer", json!({"printer_id": p})).await;
+        assert!(!err, "{v}");
+        let (err, v) = call(&st, "delete_label_medium", json!({"medium_id": m})).await;
+        assert!(!err, "{v}");
+        let (err, v) = call(&st, "delete_printer", json!({"printer_id": p})).await;
+        assert!(err && v.to_string().contains("nicht gefunden"), "{v}");
     }
 }
