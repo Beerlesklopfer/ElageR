@@ -4,7 +4,10 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
-### 2026-12-11 – Eine Etikettenart auf mehreren Druckern (PR `feat/drucker-mehrfach-verwendung`)
+### 2026-12-11 – MCP-Seite: Token-Platzhalter im Netzwerk (PR `fix/mcp-snippet-token`)
+
+- **Bearer-Token in den MCP-Befehlen auch ohne Token im Browser:** Läuft die Seite nicht an einem ElageR, das nur auf Loopback hört (im Netzwerk, hinter nginx, oder `/api/info` ohne Token abgewiesen), enthält der Befehl `claude mcp add --transport http …` immer eine Authorization-Kopfzeile: in der `.mcp.json` (Bereich „Projekt“) `Bearer ${ELAGER_TOKEN}`, das Claude Code aus der Umgebung einsetzt; für „lokal“ und „Benutzer“ der Token aus dem Browser oder, solange keiner eingetragen ist, ein sichtbarer Platzhalter `<TOKEN>` (dort setzt Claude Code keine Variablen ein). Bisher fehlte die Kopfzeile ohne Token im Browser, und der kopierte Befehl scheiterte am Server. Dazu ein Hinweis, den Token unter Einstellungen → Allgemein einzutragen (bis dahin bleibt die Werkzeugliste leer).
+- **Hinweis bei „Lokal (stdio)“:** gilt nur auf dem Rechner, auf dem ElageR läuft, unter demselben Benutzer (dann verbindet sich `elager --mcp` per IPC mit dem laufenden ElageR); von einem anderen Rechner oder für den System-Dienst die Netzwerk-Variante. Neue Texte in allen fünf Sprachen.
 
 - **Verwendung nicht mehr exklusiv:** Eine Etikettenart (Kanban-Karte, Fachetiketten, Kistenetikett …) darf bei mehreren Druckern eingetragen sein, z. B. Kanban auf dem QL-720NW und auf dem PT-P750W. Bisher lehnte das Speichern das ab („dort zuerst abwählen“).
 - **Welcher Drucker ohne eigene Wahl druckt:** der beim Etikett gemerkte, sonst der einzige für die Art eingetragene. Stehen mehrere da, der mit dem Medium des Etiketts (angegeben oder gemerkt) eingerichtet. Passt keiner eindeutig, gibt es eine Fehlermeldung mit den Druckern zur Auswahl (und dem Hinweis auf `printer_id`/`medium_id`), nie einen geratenen Drucker. Gilt für die serverseitigen Ausdrucke (MCP `print_kanban`, `print_box_label`, Kanban nach dem Anlegen); `print_label` und `/printers/print` nennen den Drucker ohnehin ausdrücklich.

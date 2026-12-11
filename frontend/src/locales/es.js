@@ -740,6 +740,8 @@ export default {
   'ai.scope.local_hint': "Disponible solo cuando Claude Code se ejecuta en la carpeta actual. Guardado solo para ti.",
   'ai.scope.user_hint': "Disponible en todas tus carpetas y proyectos.",
   'ai.scope.project_hint': "Se escribe en .mcp.json de la carpeta del proyecto: todos los que trabajan en el repositorio lo obtienen. Las rutas al programa y a EleLa.ini deben ser válidas para todos.",
+  'ai.stdio_same_machine': "Solo en el equipo donde se ejecuta ElageR y con el mismo usuario: elager --mcp se conecta entonces al ElageR en marcha. Desde otro equipo o para el servicio del sistema (usuario elager), usa la variante de red de arriba.",
+  'ai.token_missing': "Este servidor requiere un token que este navegador aún no conoce: introdúcelo en Ajustes → General. Mientras tanto, los comandos usan ${ELAGER_TOKEN} (variable de entorno con el token) y la lista de herramientas queda vacía.",
   'ai.scope.project_token': "El token no se escribe en .mcp.json: define la variable de entorno ELAGER_TOKEN antes de iniciar Claude Code.",
   'ai.scope.project_json': "O pon este contenido en .mcp.json de la carpeta del proyecto (sirve con cualquier shell). Claude Code pide aprobación una vez para servidores de proyecto.",
 
