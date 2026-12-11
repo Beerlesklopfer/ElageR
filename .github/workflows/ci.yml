@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Build the GUI and run the Rust tests on every pull request and on pushes
+# to development.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [development]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Oberfläche bauen, cargo test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # the binary embeds frontend/dist at compile time (rust-embed)
+      - name: Oberfläche bauen
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # tests/einzelinstanz.rs starts ElageR in its own PID namespace
+      # (unshare -rpf) and skips those cases when that is not allowed; Ubuntu
+      # 24.04 restricts unprivileged user namespaces through AppArmor.
+      - name: Benutzer-Namensräume erlauben
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: cargo test
+        run: cargo test --locked

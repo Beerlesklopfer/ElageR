@@ -1,0 +1,80 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Project website (Hugo, site/) plus the signed apt and dnf repositories
+# (packaging/repo/build-repos.sh) on GitHub Pages, elager.bernau.family.
+# Runs on changes to the site, after a release (release.yml starts it by
+# workflow_dispatch, because events of the workflow token start no other
+# workflow) and by hand.
+#
+# Without the secret ELAGER_REPO_GPG_PRIVATE_KEY the site is published without
+# /apt and /rpm and the run shows a warning: repositories are never published
+# unsigned.
+name: Website
+
+on:
+  push:
+    branches: [development]
+    paths:
+      - 'site/**'
+      - 'packaging/repo/**'
+      - '.github/workflows/pages.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Website und Paketquellen bauen
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: peaceiris/actions-hugo@v3
+        with:
+          hugo-version: '0.168.0'
+
+      - name: Hugo
+        run: hugo --source site --minify --destination "$GITHUB_WORKSPACE/public"
+
+      - name: Paketquellen (apt, dnf)
+        env:
+          ELAGER_REPO_GPG_PRIVATE_KEY: ${{ secrets.ELAGER_REPO_GPG_PRIVATE_KEY }}
+          ELAGER_REPO_GPG_PASSPHRASE: ${{ secrets.ELAGER_REPO_GPG_PASSPHRASE }}
+          ELAGER_REPO_URL: https://elager.bernau.family
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$ELAGER_REPO_GPG_PRIVATE_KEY" ]; then
+            echo "::warning::Secret ELAGER_REPO_GPG_PRIVATE_KEY fehlt – Website ohne Paketquellen (/apt, /rpm) veröffentlicht"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm gnupg
+          packaging/repo/build-repos.sh "$GITHUB_WORKSPACE/public"
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    name: Veröffentlichen
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 ElageR contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Project website, published by .github/workflows/pages.yml.
+# Local preview: hugo server --source site
+baseURL = "https://elager.bernau.family/"
+locale = "de"
+defaultContentLanguage = "de"
+title = "ElageR"
+disableKinds = ["taxonomy", "term", "RSS", "section"]
+enableRobotsTXT = true
+
+[params]
+description = "ElageR – Elektronik-Lagerverwaltung, drop-in kompatibel zu EleLa, mit Web-Oberfläche und KI-Schnittstelle (MCP). Freie Software unter AGPL-3.0."
+repo = "https://github.com/Beerlesklopfer/ElageR"
+releases = "https://github.com/Beerlesklopfer/ElageR/releases/latest"
+
+[markup.highlight]
+codeFences = false
+
+[markup.goldmark.renderer]
+unsafe = false

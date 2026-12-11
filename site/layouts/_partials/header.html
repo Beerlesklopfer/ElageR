@@ -1,0 +1,14 @@
+{{- /* SPDX-FileCopyrightText: 2026 ElageR contributors */ -}}
+{{- /* SPDX-License-Identifier: AGPL-3.0-only */ -}}
+<header class="kopf">
+  <a class="marke" href="{{ "" | relURL }}" aria-label="ElageR, Startseite">
+    <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="6" fill="#0F4F46"/><rect x="6" y="13" width="20" height="6" rx="3" fill="#B8692E"/><rect x="11" y="13" width="2" height="6" fill="#F7F9F8"/><rect x="16" y="13" width="2" height="6" fill="#F7F9F8"/></svg>
+    ElageR
+  </a>
+  <nav aria-label="Seiten">
+    <a href="{{ "#funktionen" | relURL }}">Funktionen</a>
+    <a href="{{ "#installation" | relURL }}">Installation</a>
+    <a href="{{ site.Params.releases }}">Download</a>
+    <a href="{{ site.Params.repo }}">GitHub</a>
+  </nav>
+</header>

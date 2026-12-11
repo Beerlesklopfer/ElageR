@@ -1,0 +1,54 @@
+{{- /* SPDX-FileCopyrightText: 2026 ElageR contributors */ -}}
+{{- /* SPDX-License-Identifier: AGPL-3.0-only */ -}}
+{{ define "main" }}
+<main id="inhalt" class="platine">
+  <section class="held" aria-labelledby="titel">
+    <div class="held-text">
+      <h1 id="titel">ElageR</h1>
+      <p class="unterzeile">Elektronik-Lagerverwaltung für EleLa-Datenbanken</p>
+      <p class="lead">
+        ElageR arbeitet direkt auf Ihrer bestehenden EleLa-Datenbank, mit einer Web-Oberfläche
+        für Lager, Bestellungen und Projekte und einer KI-Schnittstelle, über die ein Sprachmodell
+        Bauteile sucht, Bestand bucht und Etiketten druckt.
+      </p>
+      <div class="aktionen">
+        <a class="knopf knopf-voll" href="{{ site.Params.releases }}">Neueste Version herunterladen</a>
+        <a class="knopf" href="{{ site.Params.repo }}">Quelltext auf GitHub</a>
+      </div>
+      <p class="hinweis">Für Linux (.deb, .rpm, tar.gz) und Windows (Setup, .zip), freie Software unter AGPL-3.0.</p>
+    </div>
+    <figure class="bauteil" aria-hidden="true">
+      <svg viewBox="0 0 240 120" width="240" height="120">
+        <g fill="none" stroke="#d8e6e2" stroke-width="1.5">
+          <rect x="44" y="34" width="152" height="52" rx="4"/>
+        </g>
+        <text x="44" y="24" fill="#d8e6e2" font-size="13" font-family="inherit">R1</text>
+        <rect x="8" y="48" width="32" height="24" rx="3" fill="#b8692e"/>
+        <rect x="200" y="48" width="32" height="24" rx="3" fill="#b8692e"/>
+        <rect x="56" y="44" width="128" height="32" rx="16" fill="#b8692e"/>
+        <rect x="92" y="44" width="10" height="32" fill="#f7f9f8"/>
+        <rect x="124" y="44" width="10" height="32" fill="#f7f9f8"/>
+      </svg>
+    </figure>
+  </section>
+
+  <section id="funktionen" class="abschnitt" aria-labelledby="funktionen-titel">
+    <h2 id="funktionen-titel">Was ElageR kann</h2>
+    <div class="funktionen">
+      {{- range hugo.Data.funktionen.eintrag }}
+      <article class="funktion">
+        <h3>{{ .titel }}</h3>
+        <p>{{ .text }}</p>
+      </article>
+      {{- end }}
+    </div>
+  </section>
+
+  <section id="installation" class="abschnitt" aria-labelledby="installation-titel">
+    <h2 id="installation-titel">Installation</h2>
+    <div class="text">
+      {{ .Content }}
+    </div>
+  </section>
+</main>
+{{ end }}

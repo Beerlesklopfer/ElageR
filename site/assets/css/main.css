@@ -1,0 +1,272 @@
+/* SPDX-FileCopyrightText: 2026 ElageR contributors */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* Colours of the ElageR GUI (frontend): solder mask, silkscreen, copper,
+   workbench. The page is a board: one copper trace runs down the left edge
+   from the title pad through a via at every section. */
+
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  src: url("../fonts/atkinson-hyperlegible-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  src: url("../fonts/atkinson-hyperlegible-latin-700-normal.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  --mask: #0f4f46;
+  --mask-deep: #0b3d36;
+  --mask-ink: #d8e6e2;
+  --silk: #f7f9f8;
+  --copper: #b8692e;
+  --copper-light: #d98a4c;
+  --bench: #e6ebe9;
+  --ink: #17201e;
+  --ink-soft: #46524f;
+  --line: #cfd8d5;
+
+  --sans: "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", monospace;
+
+  /* type scale 1.25 on 18px */
+  --s-1: 0.85rem;
+  --s0: 1.125rem;
+  --s1: 1.4rem;
+  --s2: 1.75rem;
+  --s3: 2.2rem;
+
+  --gutter: 4.5rem;      /* room for the trace */
+  --trace-x: 1.75rem;    /* trace position inside the gutter */
+  --trace-w: 4px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}
+
+body {
+  margin: 0;
+  background: var(--bench);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: var(--s0);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: var(--mask); text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+a:hover { color: var(--copper); }
+:focus-visible { outline: 3px solid var(--copper); outline-offset: 3px; border-radius: 2px; }
+
+.skip {
+  position: absolute; left: 1rem; top: -4rem;
+  background: var(--silk); color: var(--ink); padding: 0.5rem 1rem; z-index: 10;
+}
+.skip:focus { top: 1rem; }
+
+/* --- header ----------------------------------------------------------- */
+
+.kopf {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  flex-wrap: wrap;
+  padding: 1rem 1.5rem 1rem var(--gutter);
+  background: var(--mask);
+  color: var(--silk);
+}
+.marke {
+  display: inline-flex; align-items: center; gap: 0.6rem;
+  color: var(--silk); text-decoration: none; font-weight: 700; font-size: var(--s1);
+}
+.marke svg { outline: 1px solid var(--mask-ink); outline-offset: -1px; border-radius: 6px; }
+.kopf nav { display: flex; gap: 1.5rem; flex-wrap: wrap; }
+.kopf nav a { color: var(--mask-ink); text-decoration: none; }
+.kopf nav a:hover { color: var(--silk); text-decoration: underline; }
+
+/* --- the board and its trace ------------------------------------------ */
+
+.platine { position: relative; }
+.platine::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--trace-x) - var(--trace-w) / 2);
+  top: 3.4rem;            /* starts at the title pad */
+  bottom: 4rem;
+  width: var(--trace-w);
+  background: var(--copper);
+  border-radius: 2px;
+}
+
+/* --- hero -------------------------------------------------------------- */
+
+.held {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2rem 3rem;
+  padding: 2.5rem 1.5rem 4.5rem var(--gutter);
+  background: var(--mask);
+  color: var(--silk);
+}
+.held-text { max-width: 40rem; }
+
+.held h1 {
+  position: relative;
+  margin: 0;
+  font-size: clamp(3.5rem, 11vw, 7.5rem);
+  line-height: 0.95;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+}
+/* the pad the trace leaves from */
+.held h1::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--trace-x) - var(--gutter) - 0.7rem);
+  top: 0.55rem;
+  width: 1.4rem; height: 1.4rem;
+  background: var(--copper);
+  border-radius: 3px;
+}
+
+.unterzeile {
+  margin: 0.75rem 0 0;
+  font-size: var(--s1);
+  color: var(--mask-ink);
+}
+.lead {
+  margin: 1.5rem 0 0;
+  max-width: 34em;
+  font-size: var(--s0);
+  line-height: 1.6;
+}
+.aktionen { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 2rem; }
+.knopf {
+  display: inline-block;
+  padding: 0.7rem 1.2rem;
+  border: 2px solid var(--mask-ink);
+  border-radius: 4px;
+  color: var(--silk);
+  text-decoration: none;
+  font-weight: 700;
+}
+.knopf:hover { border-color: var(--silk); color: var(--silk); background: var(--mask-deep); }
+.knopf-voll { background: var(--copper); border-color: var(--copper); color: var(--silk); }
+.knopf-voll:hover { background: var(--copper-light); border-color: var(--copper-light); }
+.hinweis { margin: 1rem 0 0; font-size: var(--s-1); color: var(--mask-ink); }
+
+.bauteil { margin: 0; }
+.bauteil svg { display: block; width: clamp(12rem, 24vw, 18rem); height: auto; }
+
+/* --- sections ---------------------------------------------------------- */
+
+.abschnitt {
+  padding: 4rem 1.5rem 1rem var(--gutter);
+  max-width: 78rem;
+}
+.abschnitt h2 {
+  position: relative;
+  margin: 0 0 2rem;
+  font-size: var(--s3);
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+/* a via on the trace */
+.abschnitt h2::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--trace-x) - var(--gutter) - 0.7rem);
+  top: 50%;
+  width: 1.4rem; height: 1.4rem;
+  margin-top: -0.7rem;
+  border-radius: 50%;
+  background: var(--bench);
+  border: 4px solid var(--copper);
+}
+
+.funktionen {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: 0 2.5rem;
+}
+.funktion {
+  padding: 1.25rem 0 1.75rem;
+  border-top: 2px solid var(--line);
+}
+.funktion h3 { margin: 0 0 0.5rem; font-size: var(--s1); line-height: 1.25; }
+.funktion p { margin: 0; color: var(--ink-soft); max-width: 36em; }
+
+/* --- installation text (Markdown) ------------------------------------- */
+
+.text { max-width: 46rem; }
+.text h3 {
+  margin: 2.75rem 0 0.75rem;
+  font-size: var(--s2);
+  line-height: 1.2;
+}
+.text h3:first-child { margin-top: 0; }
+.text p, .text ul { margin: 0 0 1rem; }
+.text li { margin-bottom: 0.35rem; }
+.text code {
+  font-family: var(--mono);
+  font-size: 0.86em;
+  background: var(--silk);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0.05em 0.3em;
+  overflow-wrap: anywhere;
+}
+.text pre {
+  margin: 0 0 1.25rem;
+  padding: 1rem 1.25rem;
+  background: var(--mask);
+  color: var(--silk);
+  border-radius: 4px;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+.text pre code {
+  background: none; border: 0; padding: 0; color: inherit;
+  font-size: 0.82rem; overflow-wrap: normal;
+}
+
+/* --- footer ------------------------------------------------------------ */
+
+.fuss {
+  margin-top: 4rem;
+  padding: 2.5rem 1.5rem 3rem var(--gutter);
+  background: var(--mask);
+  color: var(--mask-ink);
+  font-size: var(--s-1);
+}
+.fuss-innen { max-width: 46rem; }
+.fuss p { margin: 0 0 1rem; }
+.fuss a { color: var(--silk); }
+.fuss a:hover { color: var(--copper-light); }
+.fuss-links { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; list-style: none; margin: 0 0 1rem; padding: 0; }
+.leise { opacity: 0.8; }
+
+/* --- small screens ----------------------------------------------------- */
+
+@media (max-width: 44rem) {
+  :root { --gutter: 2.75rem; --trace-x: 1rem; --trace-w: 3px; }
+  .held { grid-template-columns: 1fr; padding-bottom: 3rem; }
+  .bauteil { display: none; }
+  .held h1::before { width: 1.1rem; height: 1.1rem; left: calc(var(--trace-x) - var(--gutter) - 0.55rem); }
+  .abschnitt h2::before { width: 1.1rem; height: 1.1rem; margin-top: -0.55rem; left: calc(var(--trace-x) - var(--gutter) - 0.55rem); border-width: 3px; }
+  .abschnitt { padding-top: 3rem; padding-right: 1rem; }
+  .kopf { padding-right: 1rem; }
+}
