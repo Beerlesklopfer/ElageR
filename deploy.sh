@@ -121,13 +121,13 @@ install_desktop() {
 }
 
 # Server pieces below root $1 (Debian package only): system service, its system
-# user, nginx site (a conffile, not enabled) and the example ElageR.ini.
+# user, nginx site (a conffile, not enabled) and the example elager.ini.
 install_server() {
     local root=$1
     install -Dm644 packaging/linux/elager-server.service "$root/usr/lib/systemd/system/elager-server.service"
     install -Dm644 packaging/linux/elager.sysusers "$root/usr/lib/sysusers.d/elager.conf"
     install -Dm644 packaging/linux/nginx-elager.conf "$root/etc/nginx/sites-available/elager.conf"
-    install -Dm644 packaging/linux/ElageR-server.ini "$root/usr/share/doc/elager/examples/ElageR-server.ini"
+    install -Dm644 packaging/linux/elager-server.ini "$root/usr/share/doc/elager/examples/elager-server.ini"
     install -Dm644 packaging/linux/sudoers-elager "$root/usr/share/doc/elager/examples/sudoers-elager"
     install -Dm755 packaging/linux/elager-install-deb "$root/usr/sbin/elager-install-deb"
 }
@@ -178,8 +178,8 @@ if [[ $build -eq 1 ]]; then
     # Desktop launcher, icon and systemd user service.
     install -d -m755 "$work/$tarname/linux"
     install -m644 packaging/linux/elager.desktop packaging/linux/elager.svg packaging/linux/elager.service "$work/$tarname/linux/"
-    # server: system service, system user, nginx site, example ElageR.ini
-    install -m644 packaging/linux/elager-server.service packaging/linux/elager.sysusers packaging/linux/nginx-elager.conf packaging/linux/ElageR-server.ini packaging/linux/sudoers-elager "$work/$tarname/linux/"
+    # server: system service, system user, nginx site, example elager.ini
+    install -m644 packaging/linux/elager-server.service packaging/linux/elager.sysusers packaging/linux/nginx-elager.conf packaging/linux/elager-server.ini packaging/linux/sudoers-elager "$work/$tarname/linux/"
     install -m755 packaging/linux/elager-install-deb "$work/$tarname/linux/"
     tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$dist/$tarname.tar.gz" "$tarname"
     echo "  $dist/$tarname.tar.gz"

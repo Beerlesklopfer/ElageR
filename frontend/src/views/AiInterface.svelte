@@ -32,18 +32,25 @@
   const installed = (p) => !p || /^\/usr\//.test(p) || /^[A-Za-z]:\\/.test(p) ? p : '/usr/bin/elager';
   const exe = $derived(session.exe.trim() || installed(app.info?.exe_path) || 'elager');
   const iniKnown = $derived(Boolean(session.ini.trim() || app.info?.ini_path));
+  // Not a loopback ElageR without proxy (network, behind nginx, or /api/info
+  // refused without a token): MCP over HTTP needs the token, and stdio only
+  // works on the machine ElageR runs on, under the same user (IPC).
+  const foreign = $derived(!app.info?.local);
   // Project scope goes into .mcp.json in the repository: never put the token there,
   // Claude Code expands ${ELAGER_TOKEN} from the environment instead.
   const scopes = ['local', 'user', 'project'];
   // Double quotes work in cmd, PowerShell and bash; only a token with " $ ` needs POSIX quoting.
   const headerArg = (v) => (/["$`]/.test(v) ? shellQuote(v) : `"${v}"`);
-  const authHeader = $derived(!session.token ? ''
+  // Only .mcp.json (project) expands ${ELAGER_TOKEN}; for local/user scope without
+  // a token in this browser a visible placeholder to replace, never one stored literally.
+  const authHeader = $derived(!session.token && !foreign ? ''
     : session.scope === 'project' ? ` --header 'Authorization: Bearer \${ELAGER_TOKEN}'`
+    : !session.token ? ` --header "Authorization: Bearer <TOKEN>"`
     : ` --header ${headerArg(`Authorization: Bearer ${session.token}`)}`);
   // For the shared .mcp.json: the file content itself, independent of any shell.
   const mcpJson = $derived(JSON.stringify({ mcpServers: { elager: {
     type: 'http', url,
-    ...(session.token ? { headers: { Authorization: 'Bearer ${ELAGER_TOKEN}' } } : {}),
+    ...(session.token || foreign ? { headers: { Authorization: 'Bearer ${ELAGER_TOKEN}' } } : {}),
   } } }, null, 2));
   const claudeCode = $derived(`claude mcp add --transport http --scope ${session.scope} elager ${url}${authHeader}`);
   const desktop = $derived(JSON.stringify({ mcpServers: { elager: { command: exe, args: ['--mcp', '--ini', ini] } } }, null, 2));
@@ -69,7 +76,8 @@
       {/each}
     </div>
     <p class="muted small">{t(`ai.scope.${session.scope}_hint`)}</p>
-    {#if session.scope === 'project' && session.token}<p class="small warnline">{t('ai.scope.project_token')}</p>{/if}
+    {#if foreign && !session.token}<p class="small warnline">{t('ai.token_missing')} <a href="#/settings">{t('nav.settings')}</a></p>{/if}
+    {#if session.scope === 'project' && (session.token || foreign)}<p class="small warnline">{t('ai.scope.project_token')}</p>{/if}
     {#if session.scope === 'project'}
       <p class="muted small">{t('ai.scope.project_json')}</p>
       <div class="code"><pre>{mcpJson}</pre><button class="btn small" onclick={() => copy(mcpJson)}>{t('ai.copy')}</button></div>
@@ -85,6 +93,7 @@
 
   <section class="panel">
     <h2>{t('ai.stdio')}</h2>
+    {#if foreign}<p class="muted small">{t('ai.stdio_same_machine')}</p>{/if}
     {#if !iniKnown}<p class="small warnline">{t('ai.ini_missing')} <a href="#/settings">{t('nav.settings')}</a></p>{/if}
     <p class="muted small">Claude Code</p>
     <div class="code"><code>{claudeStdio}</code><button class="btn small" onclick={() => copy(claudeStdio)}>{t('ai.copy')}</button></div>

@@ -178,19 +178,6 @@ fn dummy_hash() -> &'static str {
     H.get_or_init(|| hash_password("elager-dummy-password-never-valid").unwrap_or_default())
 }
 
-/// [`verify_password`] on a blocking thread.
-pub async fn verify_blocking(pw: String, hash: Option<String>) -> bool {
-    tokio::task::spawn_blocking(move || match hash {
-        Some(h) => verify_password(&pw, &h),
-        None => {
-            let _ = verify_password(&pw, dummy_hash());
-            false
-        }
-    })
-    .await
-    .unwrap_or(false)
-}
-
 /// [`hash_password`] on a blocking thread.
 pub async fn hash_blocking(pw: String) -> Result<String> {
     tokio::task::spawn_blocking(move || hash_password(&pw)).await?
@@ -551,6 +538,8 @@ pub async fn update_role(db: &Db, actor: &Actor, id: i64, r: &RoleInput) -> Resu
 pub async fn delete_role(db: &Db, actor: &Actor, id: i64) -> Result<()> {
     require_tables(db).await?;
     let mut tx = db.begin(&actor.user).await?;
+    // like the changes of users: nobody gets this role while it is deleted
+    lock_users(&mut tx).await?;
     let n = tx.scalar(&format!("SELECT COUNT(*) AS n FROM {USERS} WHERE Rolle_ID = ?"), &[Value::Int(id)]).await?.as_i64().unwrap_or(0);
     if n > 0 {
         return Err(conflict(format!("Die Rolle hat noch {n} Benutzer – erst diesen eine andere Rolle geben")));
@@ -634,13 +623,13 @@ impl Fails {
 
 /// The password checks running and waiting (see [`VERIFY_PARALLEL`]).
 struct Verifier {
-    permits: tokio::sync::Semaphore,
+    permits: std::sync::Arc<tokio::sync::Semaphore>,
     waiting: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for Verifier {
     fn default() -> Self {
-        Verifier { permits: tokio::sync::Semaphore::new(VERIFY_PARALLEL), waiting: Default::default() }
+        Verifier { permits: std::sync::Arc::new(tokio::sync::Semaphore::new(VERIFY_PARALLEL)), waiting: Default::default() }
     }
 }
 
@@ -792,15 +781,34 @@ impl Auth {
     /// Runs one argon2 check with a permit: at most [`VERIFY_PARALLEL`] at once,
     /// [`VERIFY_QUEUE`] waiting; None when too many (429).
     async fn verify_limited(&self, pw: String, hash: Option<String>) -> Option<bool> {
+        /// Counts one waiting check and takes it back however the wait ends
+        /// (also when the request is dropped: the client closed the connection).
+        struct Waiting<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
         let v = &self.verifier;
+        let waiting = Waiting(&v.waiting);
         if v.waiting.fetch_add(1, Ordering::SeqCst) >= VERIFY_QUEUE {
-            v.waiting.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
-        let permit = tokio::time::timeout(VERIFY_WAIT, v.permits.acquire()).await;
-        v.waiting.fetch_sub(1, Ordering::SeqCst);
-        let _permit = permit.ok()?.ok()?;
-        Some(verify_blocking(pw, hash).await)
+        let permit = tokio::time::timeout(VERIFY_WAIT, v.permits.clone().acquire_owned()).await.ok()?.ok()?;
+        drop(waiting);
+        // the permit goes with the blocking check: a dropped request frees it only when argon2 is done
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            match hash {
+                Some(h) => verify_password(&pw, &h),
+                None => {
+                    let _ = verify_password(&pw, dummy_hash());
+                    false
+                }
+            }
+        })
+        .await
+        .ok()
     }
 
     /// Checks name and password under the rate limit (no session yet).
@@ -1020,6 +1028,27 @@ pub fn me_json(via: &str, user: Option<&SessionUser>, login: bool) -> J {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn dropped_logins_do_not_block_the_queue() {
+        let auth = Auth::new(false, false);
+        let hash = hash_blocking("richtig-1234".into()).await.unwrap();
+        // hold every permit, queue many checks, then drop them (clients closed the connection)
+        let held: Vec<_> = (0..VERIFY_PARALLEL).map(|_| auth.verifier.permits.clone().try_acquire_owned().unwrap()).collect();
+        let mut waiting = Vec::new();
+        for _ in 0..VERIFY_QUEUE {
+            let a = &auth;
+            let h = hash.clone();
+            waiting.push(Box::pin(async move { a.verify_limited("x".into(), Some(h)).await }));
+        }
+        for w in waiting.iter_mut() {
+            assert!(tokio::time::timeout(Duration::from_millis(5), w.as_mut()).await.is_err(), "still waiting");
+        }
+        drop(waiting);
+        drop(held);
+        assert_eq!(auth.verifier.waiting.load(Ordering::SeqCst), 0, "dropped waits are taken back");
+        assert_eq!(auth.verify_limited("richtig-1234".into(), Some(hash)).await, Some(true), "a login works again");
+    }
     use super::*;
 
     #[test]

@@ -740,6 +740,8 @@ export default {
   'ai.scope.local_hint': "Disponível apenas quando o Claude Code roda na pasta atual. Salvo só para você.",
   'ai.scope.user_hint': "Disponível em todas as suas pastas e projetos.",
   'ai.scope.project_hint': "Gravado em .mcp.json na pasta do projeto: todos que trabalham no repositório o recebem. Os caminhos do programa e do EleLa.ini precisam valer para todos.",
+  'ai.stdio_same_machine': "Apenas no computador onde o ElageR corre e com o mesmo utilizador: o elager --mcp liga-se então ao ElageR em execução. A partir de outro computador ou para o serviço de sistema (utilizador elager), use a variante de rede acima.",
+  'ai.token_missing': "Este servidor exige um token que este navegador ainda não conhece: introduza-o em Definições → Geral. Até lá, os comandos usam ${ELAGER_TOKEN} (variável de ambiente com o token) e a lista de ferramentas fica vazia.",
   'ai.scope.project_token': "O token não vai para o .mcp.json: defina a variável de ambiente ELAGER_TOKEN antes de iniciar o Claude Code.",
   'ai.scope.project_json': "Ou coloque este conteúdo no .mcp.json da pasta do projeto (funciona com qualquer shell). O Claude Code pede aprovação uma vez para servidores de projeto.",
 
@@ -966,7 +968,7 @@ export default {
   'labels.kind_geraet': "Placa do aparelho",
   'labels.kind_kanban': "Cartão Kanban",
   'labels.use': "Utilização",
-  'labels.use_hint': "Tipos de etiqueta enviados a esta impressora salvo outra escolha. Cada tipo numa só impressora.",
+  'labels.use_hint': "Tipos de etiqueta que vão para esta impressora sem escolha própria. Se um tipo estiver em várias impressoras, o ElageR usa a que tem o suporte da etiqueta; caso contrário, escolhe-se no diálogo de impressão.",
   'labels.feed': "Correção de avanço (%)",
   'labels.feed_hint': "Só P-touch (PT), sem efeito no QL. Fita que a impressora avança realmente, em percentagem do comprimento nominal (vazio = 100). Medir: imprimir uma tira de várias etiquetas, medi-la de corte a corte sem o avanço antes da primeira; novo valor = medida ÷ pedida × valor atual (vazio = 100). O ElageR estica as etiquetas em conformidade.",
   'labels.active': "Ativa",
