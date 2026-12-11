@@ -341,6 +341,7 @@ pub fn router(state: Shared) -> Router {
         .route("/ai/endpoints", get(ai_endpoints))
         .route("/ai/test", post(ai_test))
         .route("/ai/models", post(ai_models))
+        .route("/ai/vision-test", post(ai_vision_test))
         .route("/ai/chat", post(ai_chat).layer(axum::extract::DefaultBodyLimit::max(24 * 1024 * 1024)))
         .route("/ui/frame", post(ui_frame).layer(axum::extract::DefaultBodyLimit::max(crate::uihub::FRAME_MAX + 64 * 1024)))
         .route("/files/upload", post(files_upload).layer(axum::extract::DefaultBodyLimit::max(crate::files::UPLOAD_MAX + 64 * 1024)))
@@ -955,12 +956,10 @@ async fn boxes(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
 /// Codes in a camera frame (PNG or PGM as body) with what they are in the inventory.
 /// At most two pictures are decoded at the same time (CPU); the rest wait.
 async fn scan(State(st): State<Shared>, body: axum::body::Bytes) -> R<Vec<domain::scan::ScanHit>> {
-    // shared, so the decoding thread can own its permit beyond this request
-    static GATE: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
     if body.is_empty() {
         return Err(DomainError::Invalid("Kein Bild geschickt".into()).into());
     }
-    let permit = GATE.clone().acquire_owned().await.map_err(anyhow::Error::from)?;
+    let permit = domain::scan::GATE.clone().acquire_owned().await.map_err(anyhow::Error::from)?;
     Ok(Json(domain::scan::scan(&st.db, body, permit).await?))
 }
 
@@ -990,12 +989,28 @@ async fn scan_resolve(State(st): State<Shared>, Json(b): Json<ScanResolveB>) -> 
 
 async fn ai_endpoints(State(st): State<Shared>) -> R<Vec<crate::aichat::Endpoint>> {
     let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
-    Ok(Json(crate::aichat::endpoints(&ini)))
+    // asks each stored server once per session which models read images
+    Ok(Json(crate::aichat::endpoints_checked(&ini).await))
 }
 
 #[derive(Deserialize)]
 struct AiTest {
     name: String,
+}
+
+#[derive(Deserialize)]
+struct AiVisionTest {
+    name: String,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// Image test of a model of a stored AI endpoint (button in the settings: sends a
+/// tiny picture, which may load the model). Locally or with a token, like the test.
+async fn ai_vision_test(State(st): State<Shared>, Json(b): Json<AiVisionTest>) -> R<crate::aichat::TestResult> {
+    server_tools_allowed(&st)?;
+    let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
+    Ok(Json(crate::aichat::vision_test(&ini, &b.name, b.model.as_deref()).await))
 }
 
 /// Connection test of a stored AI endpoint (probes a host: like the database test,

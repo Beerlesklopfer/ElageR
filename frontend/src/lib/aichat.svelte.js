@@ -11,6 +11,9 @@ export const chat = $state({
   busy: false,
   endpoints: [],
   endpoint: '',
+  /** chat model chosen in the chat window for this session ('' = the server's chat model);
+   * remembered in localStorage only (works with a read-only ElageR.ini) */
+  model: '',
   loaded: false,
   /** the list of endpoints could not be loaded (not the same as "none set up") */
   loadError: '',
@@ -27,13 +30,66 @@ export function prefill(text) {
 // the pictures of the latest user message as data URLs (outside the state, large)
 let lastImages = [];
 
+const CHOICE_KEY = 'elager.aichat.choice';
+function readChoice() {
+  try { return JSON.parse(localStorage.getItem(CHOICE_KEY) || '{}') || {}; } catch { return {}; }
+}
+/** Remembers the server and model chosen in the chat window (this browser only). */
+export function saveChoice() {
+  try { localStorage.setItem(CHOICE_KEY, JSON.stringify({ endpoint: chat.endpoint, model: chat.model })); } catch { /* private mode */ }
+}
+
+/** The endpoint chosen in the chat window. */
+export const currentEndpoint = () => chat.endpoints.find((e) => e.name === chat.endpoint) ?? chat.endpoints[0] ?? null;
+/** The chat model in use: the one chosen in the window, else the server's chat model. */
+export const currentModel = () => chat.model || currentEndpoint()?.model || '';
+/** Does the model in use read images: true, false or null (unknown). */
+export function currentVision() {
+  const ep = currentEndpoint();
+  if (!ep) return null;
+  const id = currentModel();
+  if (id === ep.model) return ep.model_vision ?? null;
+  const m = ep.models?.find((x) => x.id === id);
+  return m?.caps ? !!m.caps.bild : null;
+}
+
 export async function loadEndpoints() {
   chat.loadError = '';
   try {
     chat.endpoints = await api.get('/ai/endpoints');
-    if (!chat.endpoints.some((e) => e.name === chat.endpoint)) chat.endpoint = chat.endpoints[0]?.name ?? '';
+    if (!chat.loaded) {
+      const c = readChoice();
+      if (c.endpoint) chat.endpoint = c.endpoint;
+      if (c.model) chat.model = c.model;
+    }
+    if (!chat.endpoints.some((e) => e.name === chat.endpoint)) { chat.endpoint = chat.endpoints[0]?.name ?? ''; chat.model = ''; }
+    const ep = currentEndpoint();
+    if (chat.model && !ep?.models?.some((m) => m.id === chat.model)) chat.model = '';
   } catch (e) { chat.endpoints = []; chat.loadError = e.message || String(e); }
   chat.loaded = true;
+}
+
+/**
+ * Codes in a picture (JPEG blob): drawn in grey and read by the server like "read code"
+ * (POST /api/scan). They go along as text when the model cannot read images. null = not read.
+ */
+async function codesOf(blob) {
+  try {
+    const bmp = await createImageBitmap(blob);
+    const w = bmp.width, h = bmp.height;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0);
+    bmp.close?.();
+    const d = ctx.getImageData(0, 0, w, h).data;
+    const gray = new Uint8Array(w * h);
+    for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+    const pgm = new Blob([`P5\n${w} ${h}\n255\n`, gray], { type: 'image/x-portable-graymap' });
+    const hits = await api.upload('/scan', pgm);
+    return (hits ?? []).map((x) => ({ format: x.format ?? '', text: x.text ?? '' })).filter((x) => x.text);
+  } catch { return null; }
 }
 
 export function resetChat() {
@@ -56,15 +112,23 @@ export async function send(text, blobs = []) {
   chat.busy = true;
   let last = -1;
   try {
-    lastImages = await Promise.all(blobs.map(toDataUrl));
+    // the codes are read unless the model is known to read images (fallback text)
+    const [imgs, codeLists] = await Promise.all([
+      Promise.all(blobs.map(toDataUrl)),
+      blobs.length && currentVision() !== true ? Promise.all(blobs.map(codesOf)) : Promise.resolve(null),
+    ]);
+    lastImages = imgs;
+    const codes = codeLists && codeLists.some((c) => c) ? codeLists.flatMap((c) => c ?? []) : null;
     chat.messages.push({ role: 'user', content: text, pics: blobs.map((b) => URL.createObjectURL(b)) });
     last = chat.messages.length - 1;
     // earlier pictures stay out (the model only looks at the latest ones)
     const messages = chat.messages
       .filter((m) => !m.error)
       .map((m, i, all) => ({ role: m.role, content: m.content, images: i === all.length - 1 && m.role === 'user' ? lastImages : [] }));
-    const r = await api.post('/ai/chat', { endpoint: chat.endpoint || null, messages });
-    chat.messages.push({ role: 'assistant', content: r.reply, steps: r.steps, putaway: r.putaway, question: r.question, model: r.model });
+    const r = await api.post('/ai/chat', { endpoint: chat.endpoint || null, model: chat.model || null, messages, codes });
+    chat.messages.push({ role: 'assistant', content: r.reply, steps: r.steps, putaway: r.putaway, question: r.question, model: r.model, notice: r.notice });
+    // learned "no pictures" on the server: the checkbox shows it from now on
+    if (r.image_dropped) loadEndpoints();
   } catch (e) {
     chat.messages.push({ role: 'assistant', content: e.message, error: true, about: last });
   } finally {

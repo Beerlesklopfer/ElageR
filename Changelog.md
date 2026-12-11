@@ -4,6 +4,22 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – KI-Chat: Modelle ohne Bildeingabe (PR `feat/ki-ohne-bild`)
+
+- Kann das Chat-Modell keine Bilder lesen (z. B. `qwen/qwen4-35b-a3b`), scheitert die Frage mit „Kamerabild mitsenden“ nicht mehr an „HTTP 400: Model does not support image input“. Das Kamerabild geht der Reihe nach an: das Chat-Modell, wenn es Bilder liest; sonst ein eigenes Bildmodell des Servers; sonst liest ein OCR-Modell den Aufdruck und das Chat-Modell bekommt diesen Text; sonst gehen nur die mit rxing erkannten Codes als Text mit. Im Chat steht, was passiert ist, z. B. „Dieses Modell kann keine Bilder lesen – Frage ohne Bild gesendet (erkannte Codes: …)“ bzw. „Aufdruck (OCR): …“. Fehler des OCR-Modells werden gemeldet, die Frage geht dann mit den Codes weiter.
+- Lehnt ein Server ein Bild ab, fragt ElageR einmal ohne Bild nach und merkt sich das für dieses Modell 30 Minuten lang. Fähigkeiten werden außerdem beim Server erfragt (LM Studio `/api/v0/models`, Ollama `/api/show`; kurzer Timeout, Fehler werden übergangen).
+- KI-Einstellungen: jeder Server hat jetzt eine Modellliste (anlegen, bearbeiten, löschen mit eigener Rückfrage) mit Modell-ID (Auswahl aus der Abfrage mit „– Bild“/„– nur Text“ oder frei), Anzeigename, Fähigkeiten Text/Bild/OCR (automatisch oder von Hand) und Rollen Chat/Bild/OCR/Suche (je Rolle ein Modell). „Bildeingabe testen“ schickt nur auf Knopfdruck ein winziges Testbild. Kann das Chat-Modell keine Bilder, erscheint eine Warnung mit den Bild- und OCR-Modellen des Servers als Vorschlag.
+- Gespeichert als nummerierte Schlüssel im Abschnitt `[KI <Name>]`: `Modell<N>`, `Modell<N>.Name`, `Modell<N>.Kann` (`text,bild,ocr`; fehlt = automatisch), `Modell<N>.Rollen` (`chat,bild,ocr,suche`). Das alte `Modell=` bleibt lesbar (Chat-Modell) und wird beim Speichern auf das Chat-Modell gehalten.
+- Server lassen sich jetzt umbenennen (Schlüssel und Modelle ziehen mit, der Standard-Server folgt); oben steht „KI-Chat verwendet: Server / Modell“. Ist die ElageR.ini schreibgeschützt, sagt ein Hinweis warum (Datei bzw. Ordner, Eigentümer, Rechte, Benutzer) und wie man es behebt; die Knöpfe bleiben sichtbar, aber gesperrt.
+- Im Kopf des Chats lassen sich Server und Modell für die Sitzung wählen (nur im Browser gemerkt, ohne die Einstellungen zu ändern). Kann das gewählte Modell keine Bilder, sagt ein Hinweis unter „Kamerabild mitsenden“, was stattdessen gesendet wird.
+- Nach dem Review:
+  - Als „kann keine Bilder“ gilt nur noch eine passende Ablehnung mit HTTP 4xx (nicht 500) und engen Formulierungen; gemerkt wird das 30 Minuten lang.
+  - Ein Server gilt erst als abgefragt, wenn er geantwortet hat; bei Ollama beendet ein unbekanntes Modell (404) die Abfrage der übrigen nicht mehr.
+  - Codes aus Bildern im KI-Chat teilen sich die Begrenzung (zwei Bilder gleichzeitig) mit „Code lesen“; je Code höchstens 500 Zeichen.
+  - Eine Frage endet spätestens nach 10 Minuten mit einer verständlichen Meldung; das OCR-Modell liest nur das erste Bild.
+  - Neue Modelle bekommen eine Nummer hinter allen benutzten Schlüsseln (auch übrig gebliebenen wie `Modell7.Name`), und alle vier Schlüssel werden geschrieben.
+  - KI-Server, die sich nur in Groß-/Kleinschreibung oder mehrfachen Leerzeichen unterscheiden, gelten beim Umbenennen und Speichern als derselbe; doppelte Leerzeichen im neuen Namen werden abgelehnt.
+
 ### 2026-12-11 – Fehler aus der Browser-Prüfung, Teil 1 (PR `fix/audit-teil1`)
 
 - **Einbuchen mit Variantenwahl:** „Einbuchen“ im Kopf des Bauteil-Fensters buchte immer auf die erste Variante, ohne sie zu zeigen. Der Buchungsdialog hat jetzt eine Variantenauswahl, sobald das Bauteil mehr als eine Variante hat; ohne Wahl wird nicht gebucht („Bitte zuerst die Variante wählen …“). Mit nur einer Variante ist sie vorgewählt und wird genannt. „Einbuchen“ in einer Variantenzeile wählt diese Variante vor, sie lässt sich im Dialog noch ändern.
