@@ -1088,6 +1088,58 @@ pub(crate) async fn check_usage(tx: &mut crate::db::Tx, id: Option<i64>, data: &
     Ok(())
 }
 
+/// The fixed choices of a printer or medium as the settings offer them, for
+/// the fields given: Serie QL/PT/A4 (a medium needs one), Anschluss
+/// usb/seriell/netz/cups, Druckfarben schwarz/schwarz-rot, Kraeftig 0–3,
+/// Breite/Laenge a size in mm. Stored in their usual spelling.
+pub(crate) fn check_values(table: &str, data: &mut crate::db::crud::Data) -> Result<()> {
+    let text = |v: &Value| v.to_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    if let Some(v) = data.get("serie") {
+        let val = match text(v).map(|t| t.to_uppercase()) {
+            Some(s) if matches!(s.as_str(), "QL" | "PT" | "A4") => Value::Text(s),
+            None if table == "elager_drucker" => Value::Null,
+            Some(s) => return Err(invalid(format!("Serie „{s}“: QL, PT oder A4 (Papier)"))),
+            None => return Err(invalid("Serie fehlt: QL, PT oder A4 (Papier)")),
+        };
+        data.insert("serie".into(), val);
+    }
+    if table == "elager_drucker" {
+        if let Some(v) = data.get("anschluss") {
+            let val = match text(v).map(|t| t.to_lowercase()) {
+                Some(s) if matches!(s.as_str(), "usb" | "seriell" | "netz" | "cups") => Value::Text(s),
+                Some(s) => return Err(invalid(format!("Anschluss „{s}“: usb, seriell, netz oder cups"))),
+                None => return Err(invalid("Anschluss fehlt: usb, seriell, netz oder cups")),
+            };
+            data.insert("anschluss".into(), val);
+        }
+        if data.get("adresse").is_some_and(|v| text(v).is_none()) {
+            return Err(invalid("Adresse fehlt"));
+        }
+        return Ok(());
+    }
+    if let Some(v) = data.get("druckfarben") {
+        let val = match text(v).map(|t| t.to_lowercase()) {
+            Some(s) if matches!(s.as_str(), "schwarz" | "schwarz-rot") => Value::Text(s),
+            None => Value::Null,
+            Some(s) => return Err(invalid(format!("Druckfarben „{s}“: schwarz oder schwarz-rot"))),
+        };
+        data.insert("druckfarben".into(), val);
+    }
+    if let Some(v) = data.get("kraeftig") {
+        if text(v).is_some() && !v.as_f64().is_some_and(|k| k.fract() == 0.0 && (0.0..=3.0).contains(&k)) {
+            return Err(invalid("Kräftig: Stufe 0–3 (leer = automatisch)"));
+        }
+    }
+    for col in ["breite", "laenge"] {
+        if let Some(v) = data.get(col) {
+            if text(v).is_some() && !v.as_f64().is_some_and(|x| x.is_finite() && x > 0.0 && x < 1000.0) {
+                return Err(invalid(format!("{}: ein Maß in mm (größer 0)", if col == "breite" { "Breite" } else { "Länge" })));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `Vorschub` (v9) as entered: empty is the nominal feed, else a percentage in
 /// [`super::render::FEED_RANGE`], stored as a number.
 pub(crate) fn check_feed(data: &mut crate::db::crud::Data) -> Result<()> {

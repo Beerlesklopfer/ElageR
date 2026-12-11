@@ -4,6 +4,14 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – Drucker und Etikettenmedien über MCP verwalten (PR `feat/mcp-drucker-medien`)
+
+- **Neue MCP-Werkzeuge:** `create_printer`, `update_printer`, `delete_printer`, `create_label_medium`, `update_label_medium`, `delete_label_medium`. Bisher konnte eine KI Drucker und Medien nur lesen (`list_printers`, `list_label_media`), drucken und den Brother-Katalog importieren. Die Werkzeuge speichern über dieselbe Funktion wie Einstellungen → Etiketten. Verwendung (`usage`) als Liste von Etikettenarten, jede Art nur bei einem Drucker. Ein Medium, das ein Drucker geladen hat oder auf dem ein Etikett gedruckt wird, lässt sich nicht löschen. Gespeicherte Etiketten eines gelöschten Druckers gehen zurück an den Drucker, der für ihre Art eingetragen ist.
+- **Anschluss und Adresse eines Druckers** setzt das MCP-Werkzeug im Netzwerk nur lokal oder mit Token, wie schon die REST-Schnittstelle und `printer_status`: Beim Drucken verbindet sich der Server mit dieser Adresse.
+- **Feste Auswahlwerte geprüft** (auch für die REST-Schnittstelle und die Einstellungsseite): Serie QL/PT/A4, Anschluss usb/seriell/netz/cups, Druckfarben schwarz/schwarz-rot, Kräftig 0–3, Breite und Länge als Maß in mm. Gespeichert wird in der üblichen Schreibweise (`pt` → `PT`, `Netz` → `netz`). Ein Medium braucht eine Serie, ein Drucker Anschluss und Adresse.
+- **Namen von Druckern und Medien sind eindeutig** (ohne Rücksicht auf Groß-/Kleinschreibung und Leerzeichen am Rand), wie bei Kisten und Gehäusen. Der Katalog-Import erkennt vorhandene Medien am Namen.
+- Test: Anlegen, Ändern und Löschen mit den Fehlerfällen (falsche Serie, falscher Anschluss, fehlende Adresse, doppelte Verwendung, unbekanntes Medium, doppelter Name, Pflichtfeld leeren, geladenes Medium löschen) sowie die Adress-Sperre im Netzwerk ohne Token.
+
 ### 2026-12-11 – Server hinter nginx (PR `feat/server-nginx`)
 
 - **Proxy-Modus:** neue Option `--behind-proxy` (Umgebung `ELAGER_BEHIND_PROXY`, ElageR.ini `[Server] Proxy=1`, auch auf der Einstellungsseite). Hinter nginx kommt jede Anfrage von 127.0.0.1. Mit der Option gilt sie trotzdem als aus dem Netz: Token nötig, Server-Werkzeuge (Verbindungstests, Import, KI-Fernsteuerung) nur mit Token, und die Origin eines Browsers muss zum weitergereichten Host passen statt zu einer Loopback-Adresse. Ohne die Option hielte ElageR jeden Rechner, den nginx durchlässt, für „lokal“. Ohne Token warnt das Log.

@@ -556,6 +556,9 @@ pub async fn generic_save_tx(tx: &mut crate::db::Tx, table: &str, id: Option<i64
     if table == super::fachraster::KINDS {
         super::fachraster::check_template(tx, id, data).await?;
     }
+    if table == "elager_drucker" || table == "elager_medium" {
+        super::printers::check_values(table, data)?;
+    }
     if table == "elager_drucker" {
         super::printers::check_usage(tx, id, data).await?;
         super::printers::check_feed(data)?;
@@ -635,7 +638,7 @@ fn is_unique_violation(e: &anyhow::Error) -> bool {
 async fn check_unique_name(tx: &mut crate::db::Tx, table: &str, required: &str, id: Option<i64>, data: &Data) -> Result<()> {
     let is_adr = table == "adr";
     let per_parent = matches!(table, "adr" | "tree_typ");
-    if !matches!(table, "kiste" | "gehause" | "bauteilverwandt" | "adr" | "tree_typ") {
+    if !matches!(table, "kiste" | "gehause" | "bauteilverwandt" | "adr" | "tree_typ" | "elager_medium" | "elager_drucker") {
         return Ok(());
     }
     if !data.contains_key(required) && !(per_parent && data.contains_key("id_id")) {
