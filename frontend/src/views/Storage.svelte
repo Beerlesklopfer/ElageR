@@ -520,7 +520,7 @@
           <p class="muted">{t('storage.entries')}: {contents.length} · {t('storage.pieces')}: {qty(contents.reduce((s, e) => s + (e.menge ?? 0), 0))}</p>
           {#if box?.kistenart}
             <!-- the template and where to get another box like it -->
-            <p class="muted small">{t('storage.box_kind')}: {box.kistenart}{#if box.bezug_lieferant || box.bezug_bestellnr || box.bezug_produkttyp} · {t('boxkind.source')}: {[box.bezug_lieferant, box.bezug_produkttyp, box.bezug_bestellnr, box.bezug_preis > 0 ? Number(box.bezug_preis).toLocaleString(undefined, { style: 'currency', currency: 'EUR' }) : ''].filter(Boolean).join(' – ')}{/if}{#if /^https?:\/\//i.test(box.bezug_url ?? '')} <a href={box.bezug_url} target="_blank" rel="noopener noreferrer">{t('boxkind.shop')}</a>{/if}</p>
+            <p class="muted small">{t('storage.box_kind')}: {box.kistenart}{#if box.bezug_lieferant || box.bezug_bestellnr || box.bezug_produkttyp} · {t('boxkind.source')}: {[box.bezug_lieferant, box.bezug_produkttyp, box.bezug_bestellnr, box.bezug_preis > 0 ? Number(box.bezug_preis).toLocaleString(undefined, { style: 'currency', currency: 'EUR' }) : ''].filter(Boolean).join(' – ')}{/if}{#if box.bezug_hersteller} · {t('boxkind.manufacturer')}: {box.bezug_hersteller}{/if}{#if /^https?:\/\//i.test(box.bezug_url ?? '')} <a href={box.bezug_url} target="_blank" rel="noopener noreferrer">{t('boxkind.shop')}</a>{/if}</p>
           {/if}
         </form>
         {#if dirty}
