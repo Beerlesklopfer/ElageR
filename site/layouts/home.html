@@ -81,11 +81,58 @@
 
   <section id="download" class="abschnitt" aria-labelledby="download-titel">
     <h2 id="download-titel">Download</h2>
+    {{- with site.Params.version }}
+    {{- $v := . }}
+    {{- $base := printf "%s/releases/download/v%s/" site.Params.repo $v }}
+    <p>Aktuelle Version: <strong>{{ $v }}</strong>, alles für 64-Bit-Systeme (x86_64).</p>
+    <div class="tabelle">
+    <table class="downloads">
+      <thead><tr><th scope="col">System</th><th scope="col">Datei</th><th scope="col">Hinweis</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Windows 10 und 11</td>
+          <td><a href="{{ $base }}elager-{{ $v }}-windows-x86_64-setup.exe">Installationsprogramm (.exe)</a></td>
+          <td>empfohlen, siehe <a href="#windows">Windows</a></td>
+        </tr>
+        <tr>
+          <td>Windows ohne Installation</td>
+          <td><a href="{{ $base }}elager-{{ $v }}-windows-x86_64.zip">Programm als .zip</a></td>
+          <td>Inhalt neben die <code>EleLa.ini</code> kopieren, siehe <a href="#windows">Windows</a></td>
+        </tr>
+        <tr>
+          <td>Debian, Ubuntu</td>
+          <td><a href="{{ $base }}elager_{{ $v }}_amd64.deb">Paket (.deb)</a></td>
+          <td>besser über die <a href="#debian-und-ubuntu-apt">apt-Quelle</a>, dann kommen Updates mit <code>apt upgrade</code></td>
+        </tr>
+        <tr>
+          <td>Fedora, RHEL</td>
+          <td><a href="{{ $base }}elager-{{ $v }}-1.x86_64.rpm">Paket (.rpm)</a></td>
+          <td>besser über die <a href="#fedora-und-rhel-dnf">dnf-Quelle</a></td>
+        </tr>
+        <tr>
+          <td>andere Linux-Systeme</td>
+          <td><a href="{{ $base }}elager-{{ $v }}-linux-x86_64.tar.gz">Archiv (.tar.gz)</a></td>
+          <td>siehe <a href="#archiv-tar-gz">Archiv</a></td>
+        </tr>
+        <tr>
+          <td>Prüfsummen</td>
+          <td><a href="{{ $base }}SHA256SUMS">SHA256SUMS</a></td>
+          <td>siehe <a href="#download-pruefen">Download prüfen</a></td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+    <p>
+      Versionshinweise und Zwischenstände stehen beim <a href="{{ site.Params.releases }}">Release auf GitHub</a>,
+      frühere Versionen unter <a href="{{ site.Params.repo }}/releases">alle Releases</a>.
+    </p>
+    {{- else }}
     <p>
       Alle Pakete liegen bei den <a href="{{ site.Params.releases }}">Releases auf GitHub</a>
       (<a href="{{ site.Params.repo }}/releases">ältere Versionen</a>). Unter Debian, Ubuntu, Fedora
       und RHEL geht es bequemer über die Paketquellen, siehe Installation.
     </p>
+    {{- end }}
   </section>
 
   <section id="installation" class="abschnitt" aria-labelledby="installation-titel">

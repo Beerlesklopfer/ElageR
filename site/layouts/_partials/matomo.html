@@ -1,0 +1,22 @@
+{{- /* SPDX-FileCopyrightText: 2026 ElageR contributors */ -}}
+{{- /* SPDX-License-Identifier: AGPL-3.0-only */ -}}
+{{- /* Visitor statistics (Matomo on stats.forgeiec.io), only in the published
+       site, not in "hugo server". Without cookies: no consent banner needed,
+       visits are counted per day only. */ -}}
+{{- with site.Params.matomo }}
+{{- if hugo.IsProduction }}
+<script>
+  var _paq = window._paq = window._paq || [];
+  _paq.push(['disableCookies']);
+  _paq.push(['trackPageView']);
+  _paq.push(['enableLinkTracking']);
+  (function() {
+    var u = {{ .url }};
+    _paq.push(['setTrackerUrl', u + 'matomo.php']);
+    _paq.push(['setSiteId', {{ .site_id }}]);
+    var d = document, g = d.createElement('script'), s = d.getElementsByTagName('script')[0];
+    g.async = true; g.src = u + 'matomo.js'; s.parentNode.insertBefore(g, s);
+  })();
+</script>
+{{- end }}
+{{- end }}

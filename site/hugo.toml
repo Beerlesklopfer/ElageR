@@ -15,6 +15,11 @@ description = "ElageR – Elektronik-Lagerverwaltung, drop-in kompatibel zu EleL
 repo = "https://github.com/Beerlesklopfer/ElageR"
 releases = "https://github.com/Beerlesklopfer/ElageR/releases/latest"
 
+# visitor statistics, see layouts/_partials/matomo.html; remove to switch off
+[params.matomo]
+url = "https://stats.forgeiec.io/"
+site_id = "7"
+
 [markup.highlight]
 codeFences = false
 

@@ -41,6 +41,25 @@ jobs:
         with:
           hugo-version: '0.168.0'
 
+      # direct download links on the page; without a release the page links
+      # to the releases list instead
+      - name: Version des neuesten Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # only a release whose files are complete (SHA256SUMS is uploaded
+          # together with them) gets direct links
+          if ! tag=$(gh release view --json tagName,assets \
+              --jq 'select(any(.assets[]; .name == "SHA256SUMS")) | .tagName' 2>"$RUNNER_TEMP/gh.err"); then
+            echo "::warning::Neuestes Release nicht lesbar – Website ohne direkte Download-Links: $(head -c 300 "$RUNNER_TEMP/gh.err")"
+            exit 0
+          fi
+          case "$tag" in
+            v[0-9]*) echo "HUGO_PARAMS_VERSION=${tag#v}" >>"$GITHUB_ENV"; echo "Neuestes Release: $tag" ;;
+            *) echo "::warning::Neuestes Release ohne vollständige Dateien – Website ohne direkte Download-Links" ;;
+          esac
+
       - name: Hugo
         run: hugo --source site --minify --destination "$GITHUB_WORKSPACE/public"
 
