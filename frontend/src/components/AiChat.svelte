@@ -7,7 +7,7 @@
   import { onMount, tick } from 'svelte';
   import { t } from '../lib/i18n.svelte.js';
   import { qty } from '../lib/format.js';
-  import { chat, loadEndpoints, resetChat, send, saveChoice, currentEndpoint, currentModel, currentVision } from '../lib/aichat.svelte.js';
+  import { chat, loadEndpoints, resetChat, send, readPrint, saveChoice, currentEndpoint, currentModel, currentVision } from '../lib/aichat.svelte.js';
   import { camera, takePictures, heldPictures, held, currentIndex } from '../lib/camera.svelte.js';
   import PutAway from './PutAway.svelte';
 
@@ -57,24 +57,47 @@
     tick().then(() => { if (log) log.scrollTop = log.scrollHeight; });
   });
 
+  // the picture of the camera shown big in the window; a snapshot held by the user wins
+  // over live pictures (one held automatically for an earlier question to the external AI is not meant)
+  async function pictures() {
+    const i = currentIndex();
+    const kept = held.auto ? null : await heldPictures(i, 1280);
+    return (kept?.pics ?? (await takePictures(i, 1280))).map((p) => p.blob);
+  }
+
+  // a picture is being taken (before the chat is busy): both buttons wait
+  let grabbing = $state(false);
+  async function grab() {
+    grabbing = true;
+    try { return await pictures(); } finally { grabbing = false; }
+  }
+
   async function submit(e) {
     e?.preventDefault();
     const q = text.trim();
-    if (chat.busy || (!q && !(withPics && canPics))) return;
+    if (chat.busy || grabbing || (!q && !(withPics && canPics))) return;
     error = '';
     let blobs = [];
     if (withPics && canPics) {
-      try {
-        // a snapshot held by the user wins over live pictures
-        // (one held automatically for an earlier question to the external AI is not meant);
-        // only the camera shown big in the window
-        const i = currentIndex();
-        const kept = held.auto ? null : await heldPictures(i, 1280);
-        blobs = (kept?.pics ?? (await takePictures(i, 1280))).map((p) => p.blob);
-      } catch (err) { error = err.message; return; }
+      try { blobs = await grab(); } catch (err) { error = err.message; return; }
     }
     text = '';
     await send(q || t('camera.ask_ai_default'), blobs);
+  }
+
+  // OCR button: the server's OCR model reads the print, the text goes to the chat as a question
+  // (with what the user typed); the picture itself does not go to the chat model
+  const canOcr = $derived(canPics && !!ep?.ocr_model);
+  async function ocr() {
+    if (chat.busy || grabbing || !canOcr) return;
+    error = '';
+    try {
+      const [blob] = await grab();
+      if (!blob) throw new Error(t('aichat.ocr_no_picture'));
+      const q = text.trim();
+      // null: the chat got busy meanwhile, nothing done
+      if ((await readPrint(blob, q, () => { text = ''; })) === false) error = t('aichat.ocr_empty');
+    } catch (err) { error = err.message; }
   }
 
   // the model writes a little Markdown: bold only, the rest stays text (escaped first)
@@ -124,14 +147,15 @@
             {/each}
           </div>
         {/each}
-        {#if chat.busy}<div class="msg assistant muted">{t('aichat.thinking')}</div>{/if}
+        {#if chat.busy}<div class="msg assistant muted">{chat.reading ? t('aichat.ocr_reading') : t('aichat.thinking')}</div>{/if}
       </div>
     {:else}
       <p class="muted small">{t('aichat.intro')}</p>
     {/if}
     <form class="ask" onsubmit={submit}>
       <input type="text" bind:this={input} bind:value={text} maxlength="1000" placeholder={t('aichat.placeholder')} aria-label={t('aichat.placeholder')} readonly={chat.busy} aria-busy={chat.busy} />
-      <button type="submit" class="btn primary" disabled={chat.busy || (!text.trim() && !(withPics && canPics))}>{t('aichat.send')}</button>
+      <button type="submit" class="btn primary" disabled={chat.busy || grabbing || (!text.trim() && !(withPics && canPics))}>{t('aichat.send')}</button>
+      {#if canOcr}<button type="button" class="btn" disabled={chat.busy || grabbing} aria-busy={chat.reading} title={t('aichat.ocr_hint', { model: ep.ocr_model })} onclick={ocr}>{t('aichat.ocr')}</button>{/if}
     </form>
     {#if canPics}
       <label class="check small" title={picHint}><input type="checkbox" bind:checked={withPics} /> {t('aichat.with_pictures')}</label>

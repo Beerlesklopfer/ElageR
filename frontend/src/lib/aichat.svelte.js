@@ -4,11 +4,14 @@
 // The AI chat of the camera window: the conversation stays in this tab (closing the
 // window keeps it, "new conversation" clears it); ElageR asks the model on the server.
 import { api } from './api.js';
+import { t } from './i18n.svelte.js';
 
 export const chat = $state({
   /** [{role: 'user'|'assistant', content, pics: [objectURL], steps, putaway, question, error}] */
   messages: [],
   busy: false,
+  /** the OCR model is reading a picture (OCR button) */
+  reading: false,
   endpoints: [],
   endpoint: '',
   /** chat model chosen in the chat window for this session ('' = the server's chat model);
@@ -106,10 +109,51 @@ const toDataUrl = (blob) => new Promise((ok, bad) => {
   r.readAsDataURL(blob);
 });
 
-/** Sends a question with the pictures `blobs` (may be empty); the answer is appended. */
-export async function send(text, blobs = []) {
+/**
+ * Reads the print on the picture `blob` with the OCR model of the chosen server and
+ * sends the text to the chat as a question (`extra`: the user's own words, after it).
+ * The picture shows with the question but does not go to the chat model. The chat
+ * stays busy from the OCR request to the answer. `onsend` runs once the text goes out.
+ * Returns null when the chat is busy (nothing done), false when nothing was readable
+ * (nothing sent), true when sent; OCR errors are thrown.
+ */
+export async function readPrint(blob, extra = '', onsend = null) {
+  if (chat.busy) return null;
+  chat.busy = true;
+  try {
+    let r;
+    chat.reading = true;
+    try {
+      r = await api.post('/ai/ocr', { endpoint: chat.endpoint || null, image: await toDataUrl(blob) });
+    } finally {
+      chat.reading = false;
+    }
+    const read = (r?.text ?? '').trim();
+    if (!read) return false;
+    onsend?.();
+    await turn(`${t('aichat.ocr_text')}\n${read}${extra ? `\n\n${extra}` : ''}`, [], [blob]);
+    return true;
+  } finally {
+    chat.busy = false;
+  }
+}
+
+/**
+ * Sends a question with the pictures `blobs` (may be empty); the answer is appended.
+ * `shown`: pictures shown with the question instead (not sent to the model).
+ */
+export async function send(text, blobs = [], shown = null) {
   if (chat.busy) return;
   chat.busy = true;
+  try {
+    await turn(text, blobs, shown);
+  } finally {
+    chat.busy = false;
+  }
+}
+
+/** One question and its answer (the caller holds `chat.busy`); errors land in the log. */
+async function turn(text, blobs, shown) {
   let last = -1;
   try {
     // the codes are read unless the model is known to read images (fallback text)
@@ -119,7 +163,7 @@ export async function send(text, blobs = []) {
     ]);
     lastImages = imgs;
     const codes = codeLists && codeLists.some((c) => c) ? codeLists.flatMap((c) => c ?? []) : null;
-    chat.messages.push({ role: 'user', content: text, pics: blobs.map((b) => URL.createObjectURL(b)) });
+    chat.messages.push({ role: 'user', content: text, pics: (shown ?? blobs).map((b) => URL.createObjectURL(b)) });
     last = chat.messages.length - 1;
     // earlier pictures stay out (the model only looks at the latest ones)
     const messages = chat.messages
@@ -131,7 +175,5 @@ export async function send(text, blobs = []) {
     if (r.image_dropped) loadEndpoints();
   } catch (e) {
     chat.messages.push({ role: 'assistant', content: e.message, error: true, about: last });
-  } finally {
-    chat.busy = false;
   }
 }
