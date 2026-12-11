@@ -24,6 +24,7 @@
 //! * `elager_kistenart` – (ab v7) Kistenvorlagen (z. B. WORKZONE-Koffer) mit
 //!   Fächern und Innenmaß des Deckels, für die Inhaltsliste in echter Größe;
 //!   ab v10 mit ganzem Raster und Bezugsweg (Lieferant, Bestellnummer, URL, Preis)
+//! * `elager_kistenart_angebot` – (ab v12) Lieferanten (Angebote) einer Kistenvorlage
 //! * `elager_datenblatt` – (ab v11) Datenblätter eines Bauteils (gelten für alle
 //!   Varianten) oder einer Variante: hochgeladene Datei in der Datenbank oder
 //!   Verweis (URL, Pfad); Trigger an `bauteil`/`bauteilvariante` entfernen sie mit
@@ -39,7 +40,9 @@
 //! (`Gesperrt`, `Verbunden`, `Geteilt`) und Bezugsweg (`Lieferant_ID`, `Bestellnr`,
 //! `Url`, `Preis`) der Kistenvorlagen (`elager_kistenart`); v11 `elager_datenblatt` mit
 //! Aufräum-Triggern an `bauteil` und `bauteilvariante`, dazu der `Produkttyp` einer
-//! Kistenvorlage (Typbezeichnung des Herstellers). Eine ältere Datenbank wird beim Start (nicht
+//! Kistenvorlage (Typbezeichnung des Herstellers); v12 der `Hersteller_ID` einer
+//! Kistenvorlage (`adr`, wie `Lieferant_ID`) mit `Hersteller_Url` (Produktseite) und
+//! `elager_kistenart_angebot` (mehrere Lieferanten je Kistenvorlage). Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -50,7 +53,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 11;
+pub const DDL_VERSION: i64 = 12;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -170,7 +173,8 @@ pub async fn install(db: &Db) -> Result<usize> {
 /// v6 → v7: `elager_kistenart`, `elager_fachraster.Kistenart_ID`; v7 → v8:
 /// `elager_etikett.Drucker_ID`; v8 → v9: `elager_drucker.Vorschub`; v9 → v10: grid and
 /// procurement columns of `elager_kistenart`; v10 → v11: `elager_datenblatt` with its
-/// cleanup triggers). Does nothing in read-only mode or without
+/// cleanup triggers; v11 → v12: `elager_kistenart.Hersteller_ID`/`Hersteller_Url`,
+/// `elager_kistenart_angebot` with the old procurement fields taken over). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -392,7 +396,8 @@ pub fn label_statements(backend: Backend) -> Vec<String> {
 /// stamp/audit triggers. v10: a kind is a box template: its whole grid
 /// (Gesperrt, Verbunden, Geteilt as in `elager_fachraster`, copied to a box the
 /// template is assigned to) and where to get the box (Lieferant_ID = `adr`,
-/// Bestellnr, Url, Preis).
+/// Bestellnr, Url, Preis); v11 the maker's type designation (Produkttyp), v12
+/// the maker (Hersteller_ID = `adr`).
 pub fn raster_statements(backend: Backend) -> Vec<String> {
     let (id, real, ts) = match backend {
         Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME"),
@@ -430,13 +435,69 @@ pub fn raster_statements(backend: Backend) -> Vec<String> {
         ("Preis", real),
         // v11: the maker's type designation, to reorder the very same box
         ("Produkttyp", "VARCHAR(100)"),
+        // v12: the maker of the box (address, like Lieferant_ID) and its product page
+        ("Hersteller_ID", "INTEGER"),
+        ("Hersteller_Url", "VARCHAR(500)"),
     ] {
         v.push(match backend {
             Backend::Postgres => format!("ALTER TABLE elager_kistenart ADD COLUMN IF NOT EXISTS {col} {ty}"),
             _ => format!("{TRY}ALTER TABLE elager_kistenart ADD COLUMN {col} {ty}"),
         });
     }
+    v.extend(box_offer_statements(backend));
     v
+}
+
+/// Name of the `elager_meta` row set once the single procurement fields of the
+/// templates were taken over into `elager_kistenart_angebot` (v12).
+pub const BOX_OFFERS_MIGRATED: &str = "kistenart_angebot";
+
+/// `elager_kistenart_angebot` (v12): the suppliers of a box template, 1:n like
+/// the supplier offers of a variant (`bauteiladr`): Lieferant_ID (`adr`),
+/// Bestellnr, Url (order link), Preis (per pack), VPE (pieces per pack), Info.
+/// Removed with its template (foreign key ON DELETE CASCADE where enforced,
+/// and by `domain::boxoffers`). Like the label tables without stamp/audit
+/// triggers. Once (marker [`BOX_OFFERS_MIGRATED`]) the old single fields of
+/// `elager_kistenart` are taken over: with a supplier, Url/Bestellnr/Preis
+/// become its offer; without a supplier the Url is the maker's product page
+/// (Hersteller_Url) and Bestellnr/Preis, if any, an offer without supplier.
+/// The old columns stay for older readers.
+pub fn box_offer_statements(backend: Backend) -> Vec<String> {
+    let (id, real, ts, big) = match backend {
+        Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME", "INTEGER"),
+        Backend::Postgres => ("ID BIGSERIAL PRIMARY KEY", "DOUBLE PRECISION", "TIMESTAMP(3)", "BIGINT"),
+        Backend::MySql => ("ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", "DOUBLE", "DATETIME(3)", "BIGINT"),
+    };
+    let cs = if backend == Backend::MySql { " DEFAULT CHARSET=utf8mb4" } else { "" };
+    let m = BOX_OFFERS_MIGRATED;
+    let todo = format!("NOT EXISTS (SELECT 1 FROM elager_meta WHERE name = '{m}')");
+    let has_supplier = "COALESCE(a.Lieferant_ID, 0) > 0";
+    vec![
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_kistenart_angebot ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
+             Kistenart_ID {big} NOT NULL, Lieferant_ID INTEGER, Bestellnr VARCHAR(100), Url VARCHAR(500), Preis {real}, VPE {real}, Info VARCHAR(255), \
+             FOREIGN KEY (Kistenart_ID) REFERENCES elager_kistenart (ID) ON DELETE CASCADE){cs}"
+        ),
+        match backend {
+            // MySQL indexes a foreign key column itself
+            Backend::MySql => format!("{TRY}CREATE INDEX elager_kistenart_angebot_ix ON elager_kistenart_angebot (Kistenart_ID)"),
+            _ => "CREATE INDEX IF NOT EXISTS elager_kistenart_angebot_ix ON elager_kistenart_angebot (Kistenart_ID)".into(),
+        },
+        // once: the single fields become the first offer (Url only with a supplier) ...
+        format!(
+            "INSERT INTO elager_kistenart_angebot (Kistenart_ID, Lieferant_ID, Bestellnr, Url, Preis) \
+             SELECT a.ID, CASE WHEN {has_supplier} THEN a.Lieferant_ID END, NULLIF(TRIM(a.Bestellnr), ''), \
+             CASE WHEN {has_supplier} THEN NULLIF(TRIM(a.Url), '') END, CASE WHEN a.Preis > 0 THEN a.Preis END \
+             FROM elager_kistenart a WHERE ({has_supplier} OR TRIM(a.Bestellnr) <> '' OR a.Preis > 0) AND {todo} \
+             AND NOT EXISTS (SELECT 1 FROM elager_kistenart_angebot o WHERE o.Kistenart_ID = a.ID)"
+        ),
+        // ... and without a supplier the Url is the maker's product page
+        format!(
+            "UPDATE elager_kistenart SET Hersteller_Url = TRIM(Url) \
+             WHERE COALESCE(Lieferant_ID, 0) <= 0 AND TRIM(Url) <> '' AND Hersteller_Url IS NULL AND {todo}"
+        ),
+        format!("INSERT INTO elager_meta (name, val, txt) SELECT '{m}', 1, 'Bezug der Kistenvorlagen übernommen' FROM (SELECT 1 AS x) d WHERE {todo}"),
+    ]
 }
 
 // ---------------------------------------------------------------------------

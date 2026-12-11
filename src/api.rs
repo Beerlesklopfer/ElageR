@@ -296,6 +296,8 @@ pub fn router(state: Shared) -> Router {
         .route("/scan", post(scan).layer(axum::extract::DefaultBodyLimit::max(domain::scan::MAX_BYTES)))
         .route("/boxes", get(boxes))
         .route("/boxes/kinds", get(box_kinds))
+        .route("/boxes/kinds/{id}/offers", get(box_offers).post(box_offer_create))
+        .route("/boxes/kinds/offers/{id}", put(box_offer_update).delete(box_offer_delete))
         .route("/boxes/{id}/contents", get(box_contents))
         .route("/boxes/{id}/raster", put(box_raster))
         .route("/packages", get(packages))
@@ -924,6 +926,26 @@ async fn label_delete(State(st): State<Shared>, User(a): User, Path((t, id, art)
 /// Kinds of boxes (extension v7) with how many boxes are of each.
 async fn box_kinds(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
     Ok(Json(misc::box_kinds(&st.db).await?))
+}
+
+/// Supplier offers of a box template (extension v12).
+async fn box_offers(State(st): State<Shared>, Path(id): Path<i64>) -> R<Vec<crate::db::Row>> {
+    Ok(Json(domain::boxoffers::list(&st.db, id).await?))
+}
+
+async fn box_offer_create(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    let oid = domain::boxoffers::create(&st.db, &a, id, data_from_json(&b)?).await?;
+    Ok(Json(serde_json::to_value(domain::boxoffers::get(&st.db, oid).await?)?))
+}
+
+async fn box_offer_update(State(st): State<Shared>, User(a): User, Path(id): Path<i64>, Json(b): Json<J>) -> R<J> {
+    domain::boxoffers::update(&st.db, &a, id, data_from_json(&b)?).await?;
+    Ok(Json(serde_json::to_value(domain::boxoffers::get(&st.db, id).await?)?))
+}
+
+async fn box_offer_delete(State(st): State<Shared>, User(a): User, Path(id): Path<i64>) -> R<J> {
+    domain::boxoffers::delete(&st.db, &a, id).await?;
+    Ok(ok())
 }
 
 async fn boxes(State(st): State<Shared>) -> R<Vec<crate::db::Row>> {
@@ -1895,6 +1917,72 @@ mod stock_place_tests {
         assert_eq!(n[0].int("n"), Some(2));
         // gone: not found
         assert_eq!(http(addr, "DELETE", &path, &[auth]).await.0, 404);
+    }
+}
+
+#[cfg(test)]
+mod box_offer_tests {
+    use super::*;
+
+    /// The REST endpoints of the supplier offers of a box template: add, list,
+    /// change, refuse, delete; the routes fit into the router.
+    #[tokio::test]
+    async fn offers_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let a = Actor::new("t");
+        let save = |t: &'static str, v: J| {
+            let (db, a) = (db.clone(), a.clone());
+            async move { misc::generic_save(&db, &a, t, None, data_from_json(&v).unwrap()).await.unwrap() }
+        };
+        let sup = save("adr", json!({"bezeichnung": "Reichelt", "lieferant": 1})).await;
+        let tpl = save("elager_kistenart", json!({"bezeichnung": "Sortimentsbox"})).await;
+        let st: Shared = Arc::new(AppState {
+            db,
+            loopback_only: true,
+            ini_path: None,
+            files: Default::default(),
+            default_user: "tester".into(),
+            ai_user: "KI-Test".into(),
+            ai_readonly: false,
+            token: None,
+            read_token: "x".into(),
+            elager_ini: std::path::PathBuf::from("/nonexistent/ElageR.ini"),
+            settings_locked: None,
+            ui: Default::default(),
+        });
+        let _ = router(st.clone());
+        let err = |e: ApiError| e.message().to_string();
+        let user = || User(Actor::new("tester"));
+
+        let Json(o) = box_offer_create(State(st.clone()), user(), Path(tpl), Json(json!({"lieferant_id": sup, "bestellnr": "SK 1", "url": "https://example.org/sk", "preis": 3.5})))
+            .await
+            .unwrap_or_else(|e| panic!("{}", err(e)));
+        let id = o["id"].as_i64().unwrap();
+        assert_eq!((o["lieferant"].as_str(), o["bestellnr"].as_str()), (Some("Reichelt"), Some("SK 1")));
+        let Json(o) = box_offer_update(State(st.clone()), user(), Path(id), Json(json!({"preis": 2.0, "vpe": 4})))
+            .await
+            .unwrap_or_else(|e| panic!("{}", err(e)));
+        assert_eq!((o["preis"].as_f64(), o["vpe"].as_f64(), o["url"].as_str()), (Some(2.0), Some(4.0), Some("https://example.org/sk")));
+        let Json(l) = box_offers(State(st.clone()), Path(tpl)).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert_eq!(l.len(), 1);
+        // the template list carries the offers
+        let Json(k) = box_kinds(State(st.clone())).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert_eq!(serde_json::to_value(&k[0]).unwrap()["angebote"][0]["bestellnr"], "SK 1");
+
+        // unknown template, unknown offer: 404; a bad price: 400
+        let e = box_offer_create(State(st.clone()), user(), Path(9999), Json(json!({}))).await.err().unwrap();
+        assert_eq!(e.into_response().status(), StatusCode::NOT_FOUND);
+        let e = box_offer_update(State(st.clone()), user(), Path(9999), Json(json!({"preis": 1}))).await.err().unwrap();
+        assert_eq!(e.into_response().status(), StatusCode::NOT_FOUND);
+        let e = box_offer_update(State(st.clone()), user(), Path(id), Json(json!({"preis": -1}))).await.err().unwrap();
+        assert_eq!(e.into_response().status(), StatusCode::BAD_REQUEST);
+
+        box_offer_delete(State(st.clone()), user(), Path(id)).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        let Json(l) = box_offers(State(st.clone()), Path(tpl)).await.unwrap_or_else(|e| panic!("{}", err(e)));
+        assert!(l.is_empty());
+        let e = box_offer_delete(State(st), user(), Path(id)).await.err().unwrap();
+        assert_eq!(e.into_response().status(), StatusCode::NOT_FOUND);
     }
 }
 
