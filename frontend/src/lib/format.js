@@ -16,6 +16,18 @@ export function money(v) {
   return n.toLocaleString(loc(), { minimumFractionDigits: n < 1 ? 3 : 2, maximumFractionDigits: 4 });
 }
 
+/** An amount in euros with two decimals and the currency sign ("1.234,56 €"). */
+export function euro(v) {
+  if (v === null || v === undefined || v === '') return '';
+  return Number(v).toLocaleString(loc(), { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** A share 0..1 as whole percent ("78 %"), rounded down (99.6 % is no 100 %). */
+export function percent(v) {
+  if (v === null || v === undefined || v === '') return '';
+  return (Math.floor(Number(v) * 100) / 100).toLocaleString(loc(), { style: 'percent', maximumFractionDigits: 0 });
+}
+
 export function date(v) {
   if (!v) return '';
   const d = new Date(String(v).replace(' ', 'T'));
