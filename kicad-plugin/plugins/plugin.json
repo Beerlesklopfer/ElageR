@@ -1,0 +1,52 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "family.bernau.elager.kicad-sync",
+  "name": "ElageR-Abgleich",
+  "description": "KiCad-Projekte über WebDAV mit ElageR abgleichen: holen, speichern, aktualisieren – mit Konfliktschutz über ETags.",
+  "runtime": {
+    "type": "python",
+    "min_version": "3.9"
+  },
+  "actions": [
+    {
+      "identifier": "pull",
+      "name": "Aus ElageR holen",
+      "description": "Projektordner auf dem ElageR-Server wählen und in den lokalen Arbeitsordner herunterladen",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "action_pull.py",
+      "icons-light": ["icons/pull-light.png", "icons/pull-light@2x.png"],
+      "icons-dark": ["icons/pull-dark.png", "icons/pull-dark@2x.png"]
+    },
+    {
+      "identifier": "push",
+      "name": "Nach ElageR speichern",
+      "description": "Geänderte und neue Dateien des offenen Projekts auf den ElageR-Server hochladen",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "action_push.py",
+      "icons-light": ["icons/push-light.png", "icons/push-light@2x.png"],
+      "icons-dark": ["icons/push-dark.png", "icons/push-dark@2x.png"]
+    },
+    {
+      "identifier": "update",
+      "name": "Vom Server aktualisieren",
+      "description": "Änderungen vom ElageR-Server in das offene Projekt holen, ohne lokale Änderungen zu überschreiben",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "action_update.py",
+      "icons-light": ["icons/update-light.png", "icons/update-light@2x.png"],
+      "icons-dark": ["icons/update-dark.png", "icons/update-dark@2x.png"]
+    },
+    {
+      "identifier": "settings",
+      "name": "ElageR-Einstellungen",
+      "description": "Server-Adresse, Benutzer, Arbeitsordner und TLS für das ElageR-Plugin einstellen",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "action_settings.py",
+      "icons-light": ["icons/settings-light.png", "icons/settings-light@2x.png"],
+      "icons-dark": ["icons/settings-dark.png", "icons/settings-dark@2x.png"]
+    }
+  ]
+}

@@ -4,6 +4,15 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-11 – KiCad-Plugin: Projekte mit ElageR abgleichen (PR `feat/kicad-dav-plugin`)
+
+- Neues KiCad-Plugin in `kicad-plugin/` (IPC-API, KiCad 9.0.1+ und 10, als ZIP über den Plugin- und Inhaltsmanager installierbar; `kicad-plugin/build.sh` baut `dist/elager-kicad-plugin-<Version>.zip`). Knöpfe im Platineneditor: „Aus ElageR holen“, „Nach ElageR speichern“, „Vom Server aktualisieren“, „ElageR-Einstellungen“.
+- Abgleich statt Netzlaufwerk: Das Plugin durchsucht `/dav/` (PROPFIND), holt einen Projektordner Byte für Byte in einen lokalen Arbeitsordner (Vorgabe `~/ElageR-Projekte/<Ordner>/…`) und merkt sich in `.elager-sync.json` je Datei ETag, Größe, Zeit und SHA-256. Hochladen mit `If-Match` bzw. `If-None-Match: *`, fehlende Ordner per MKCOL, lokal gelöschte Dateien erst nach Rückfrage per DELETE.
+- Konflikte: Bei einer Änderung auf beiden Seiten (abweichendes ETag oder 412) wird nichts überschrieben, die Serverfassung landet lokal als `*.server-<Zeit>.*` daneben; nach dem Zusammenführen ersetzt das nächste Speichern genau die gesehene Serverfassung. Vom Server abgelehnte Dateien (403) stehen in der Übersicht, der Rest läuft weiter.
+- Nie abgeglichen: versteckte Dateien, `*-backups/`, `~*.lck`, `fp-info-cache`, `_autosave-*`, `#auto_saved_files#`, `*.kicad_prl` (einstellbar). Anmeldung mit ElageR-Benutzer per HTTP Basic nur über HTTPS (http nur für localhost), Zertifikat wird geprüft, eigene CA-Datei möglich; Passwort nur im Schlüsselbund des Betriebssystems, falls `keyring` vorhanden, sonst je Aktion abgefragt.
+- Nur Python-Standardbibliothek plus `kicad-python`; Dialoge mit wxPython, tkinter, zenity oder im Terminal – je nachdem, was das Python von KiCad mitbringt. Tests (`python3 -m unittest` in `kicad-plugin/`) gegen einen WebDAV-Testserver im Prozess, auch in der CI.
+- Oberfläche: Die WebDAV-Adresse eines Projekts nennt das Plugin als Alternative zum Einbinden (EN/DE/FR/ES/PT). README: Abschnitt „KiCad-Plugin: abgleichen statt einbinden“.
+
 ### 2026-12-11 – WebDAV für Projektordner (PR `feat/webdav`)
 
 - Neuer Endpunkt `/dav/`: Die freigegebenen Ordner (`--doc-root`) lassen sich per WebDAV einbinden (Linux `davs://`, Windows-Netzlaufwerk, macOS Finder), KiCad öffnet und speichert die Projekte direkt auf dem Server. Lesen und Schreiben (PROPFIND, GET/HEAD, PUT, DELETE, MKCOL, COPY, MOVE, LOCK/UNLOCK, OPTIONS), eingebaut in ElageR über die Bibliothek `dav-server` (Apache-2.0); Sperren sind vorgetäuscht.

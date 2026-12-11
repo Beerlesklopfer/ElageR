@@ -704,6 +704,7 @@ export default {
   'dav.hint': "Ordner über das Netz einbinden und das Projekt von dort in KiCad öffnen: Linux – Dateien → Andere Orte → Mit Server verbinden; Windows – Explorer → Netzlaufwerk verbinden; macOS – Finder → Gehe zu → Mit Server verbinden. Anmeldung mit ElageR-Benutzername und Passwort.",
   'dav.https_needed': "Benutzername und Passwort werden nur über HTTPS angenommen: ElageR über https:// aufrufen, um den Ordner von einem anderen Rechner einzubinden.",
   'dav.readonly': "Nur lesbar: Dieser Ordner steht auf dem Server nicht unter [Dateien] DavSchreibbar, KiCad kann hier öffnen, aber nicht speichern.",
+  'dav.plugin': "Alternative ohne Einbinden: Das ElageR-Plugin für KiCad 9/10 (kicad-plugin/ im ElageR-Repository) holt das Projekt in einen lokalen Ordner und gleicht Änderungen mit Konfliktschutz ab.",
   'files.disabled': "Der Server liefert noch keine Dateien aus. Starte ihn mit --doc-root (und --path-map für Windows-Pfade), um PDFs, KiCad- und Gerber-Dateien hier zu öffnen.",
   'files.view3d': "3D",
   'model3d.size': "{x} × {y} × {z} mm",

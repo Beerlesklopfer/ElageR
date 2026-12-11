@@ -50,6 +50,7 @@
           </div>
         {/each}
         <p class="muted small">{t('dav.hint')}</p>
+        <p class="muted small">{t('dav.plugin')}</p>
         {#if !writable}<p class="warn small">{t('dav.readonly')}</p>{/if}
         {#if !https && !local}<p class="warn small">{t('dav.https_needed')}</p>{/if}
       </div>
