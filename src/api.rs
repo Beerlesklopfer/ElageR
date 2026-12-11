@@ -42,6 +42,8 @@ pub struct AppState {
     pub settings_locked: Option<String>,
     /// Open GUI tabs the AI may steer (`/api/ui/ws`, `ui_*` tools).
     pub ui: Arc<crate::uihub::UiHub>,
+    /// Login of browser users: sessions, failed logins (`auth`).
+    pub auth: Arc<crate::auth::Auth>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -76,6 +78,7 @@ impl IntoResponse for ApiError {
             Some(DomainError::NotFound(_)) => StatusCode::NOT_FOUND,
             Some(DomainError::Invalid(_)) => StatusCode::BAD_REQUEST,
             Some(DomainError::Conflict(_)) => StatusCode::CONFLICT,
+            Some(DomainError::Forbidden(_)) => StatusCode::FORBIDDEN,
             None => StatusCode::INTERNAL_SERVER_ERROR,
         };
         if status == StatusCode::INTERNAL_SERVER_ERROR {
@@ -95,12 +98,48 @@ fn ok() -> Json<J> {
 // Acting user and auth
 // ---------------------------------------------------------------------------
 
-/// The user on whose behalf a request acts (header `X-ElageR-User`).
+/// How a request got in (set by the `auth` middleware on every /api request).
+#[derive(Clone, Debug)]
+pub enum Access {
+    /// loopback server without proxy and without token: this computer
+    Local,
+    /// valid bearer token (MCP clients, scripts, a browser with the token)
+    Token,
+    /// session cookie of a logged-in user
+    Session(crate::auth::SessionUser),
+    /// network server without token and without users (as before the login)
+    Open,
+}
+
+impl Access {
+    pub fn via(&self) -> &'static str {
+        match self {
+            Access::Local => "local",
+            Access::Token => "token",
+            Access::Session(_) => "session",
+            Access::Open => "open",
+        }
+    }
+}
+
+impl FromRequestParts<Shared> for Access {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(parts: &mut Parts, _: &Shared) -> Result<Self, Self::Rejection> {
+        // without the middleware (direct calls in tests): the most restricted non-session access
+        Ok(parts.extensions.get::<Access>().cloned().unwrap_or(Access::Open))
+    }
+}
+
+/// The user on whose behalf a request acts: the logged-in user, else the
+/// header `X-ElageR-User` (ignored for sessions), else the default user.
 pub struct User(pub Actor);
 
 impl FromRequestParts<Shared> for User {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, state: &Shared) -> Result<Self, Self::Rejection> {
+        if let Some(Access::Session(u)) = parts.extensions.get::<Access>() {
+            return Ok(User(Actor::new(u.name.clone())));
+        }
         let name = parts
             .headers
             .get("x-elager-user")
@@ -119,6 +158,42 @@ impl FromRequestParts<Shared> for User {
     }
 }
 
+/// A configured token was sent as `Authorization: Bearer`.
+fn bearer_ok(state: &AppState, headers: &HeaderMap) -> bool {
+    state.token.is_some() && check_token(state, headers)
+}
+
+/// Who sends this request (None: nobody we let in). `cookie`: a session cookie
+/// counts (never on /mcp).
+pub async fn resolve_access(st: &AppState, headers: &HeaderMap, cookie: bool) -> Option<Access> {
+    if bearer_ok(st, headers) {
+        return Some(Access::Token);
+    }
+    if cookie {
+        if let Some(id) = crate::auth::cookie_value(headers) {
+            if let Some(u) = st.auth.lookup(&st.db, &id).await {
+                return Some(Access::Session(u));
+            }
+        }
+    }
+    if st.token.is_none() {
+        if st.loopback_only {
+            return Some(Access::Local);
+        }
+        if !st.auth.login_enabled(&st.db).await {
+            return Some(Access::Open);
+        }
+    }
+    None
+}
+
+/// 401 for /api: with `login: true` the GUI shows its login page.
+async fn unauthorized(st: &AppState) -> Response {
+    let login = st.auth.login_enabled(&st.db).await;
+    let msg = if login { "Anmeldung erforderlich" } else { "Anmeldung erforderlich (Bearer-Token)" };
+    (StatusCode::UNAUTHORIZED, Json(json!({"error": msg, "login": login}))).into_response()
+}
+
 pub fn check_token(state: &AppState, headers: &HeaderMap) -> bool {
     match &state.token {
         None => true,
@@ -134,8 +209,9 @@ pub fn check_token(state: &AppState, headers: &HeaderMap) -> bool {
 /// `<img>` and links cannot send an Authorization header: pictures and files may carry
 /// the read-only key as `?token=` instead (never the API token).
 fn photo_token_ok(state: &AppState, req: &axum::extract::Request) -> bool {
+    // the read key exists only next to a token (/api/info hands it out then)
     if state.token.is_none() {
-        return true;
+        return false;
     }
     let t = &state.read_token;
     let path = req.uri().path();
@@ -218,14 +294,144 @@ pub fn constant_eq(a: &[u8], b: &[u8]) -> bool {
 
 async fn auth(
     State(st): State<Shared>,
-    req: axum::extract::Request,
+    mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if !check_token(&st, req.headers()) && !photo_token_ok(&st, &req) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Anmeldung erforderlich (Bearer-Token)"}))).into_response();
+    let Some(access) = resolve_access(&st, req.headers(), true).await else {
+        if photo_token_ok(&st, &req) {
+            req.extensions_mut().insert(Access::Open);
+            return next.run(req).await;
+        }
+        return unauthorized(&st).await;
+    };
+    if let Access::Session(u) = &access {
+        let method = req.method().clone();
+        let full = req.uri().path().to_string();
+        let path = full.strip_prefix("/api").unwrap_or(&full);
+        // CSRF: the cookie comes along by itself, a write needs our own page as Origin
+        if !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD)
+            && !(req.headers().contains_key(header::ORIGIN) && origin_allowed(req.headers(), st.loopback_only))
+        {
+            return (StatusCode::FORBIDDEN, Json(json!({"error": "Änderung ohne passende Herkunft (Origin) abgelehnt"}))).into_response();
+        }
+        if let Some(r) = route_right(&method, path) {
+            if !u.may(r) {
+                return forbidden(u, r);
+            }
+        }
     }
+    req.extensions_mut().insert(access);
     next.run(req).await
 }
+
+fn forbidden(u: &crate::auth::SessionUser, r: crate::auth::Right) -> Response {
+    let role = u.rolle.as_deref().unwrap_or("keine");
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({"error": format!("Keine Berechtigung: dafür fehlt das Recht „{}“ (Rolle {role})", r.label()), "right": r.as_str()})),
+    )
+        .into_response()
+}
+
+/// The right a request needs beyond reading, for logged-in users: the one
+/// place that maps endpoints to rights. A write route missing here needs
+/// `einstellungen`, never nothing.
+pub fn route_right(method: &axum::http::Method, path: &str) -> Option<crate::auth::Right> {
+    match mapped_right(method, path) {
+        Some(r) => r,
+        None => Some(crate::auth::Right::Einstellungen),
+    }
+}
+
+/// Some(None): reading is enough; Some(Some(r)): right r; None: not mapped.
+fn mapped_right(method: &axum::http::Method, path: &str) -> Option<Option<crate::auth::Right>> {
+    use crate::auth::Right::*;
+    use axum::http::Method;
+    let seg: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let num = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if matches!(*method, Method::GET | Method::HEAD) {
+        // reading; settings and administration lists need their right
+        return Some(match seg.as_slice() {
+            ["settings"] | ["printers", "discover"] => Some(Einstellungen),
+            ["users", ..] | ["roles", ..] => Some(Benutzer),
+            _ => None,
+        });
+    }
+    let r = match seg.as_slice() {
+        // read-only POSTs: scans, previews, the read-only AI chat, the own password
+        ["scan"] | ["scan", "resolve"] | ["knowledge", "preview"] | ["ai", "chat"] | ["ai", "ocr"] | ["ui", "frame"] => None,
+        ["printers", "media", id, "preview"] | ["printers", id, "preview"] if num(id) => None,
+        ["me", "password"] => None,
+        // parts and master data
+        ["parts"] | ["parts", _] | ["parts", _, "merge"] => Some(Teile),
+        ["variants", _, "cad-files"] => Some(Projekte),
+        ["variants"] | ["variants", _] | ["variants", _, "move"] => Some(Teile),
+        ["datasheets", ..] | ["files", "upload"] => Some(Teile),
+        ["packages", "families", "rename"] | ["packages", "family"] => Some(Teile),
+        ["knowledge", "topics", "rename"] | ["knowledge", "topic"] => Some(Teile),
+        ["photos", ..] => Some(Teile),
+        ["t", table] | ["t", table, _] => Some(generic_right(table)),
+        // stock
+        ["stock", ..] => Some(Bestand),
+        ["orders", _, "receive"] => Some(Bestand),
+        ["boxes", id, "raster"] if num(id) => Some(Bestand),
+        // orders, supplier offers, prices
+        ["orders"] | ["orders", _] | ["orders", _, "status"] | ["orders", _, "archive"] => Some(Bestellungen),
+        ["suppliers"] | ["suppliers", _] => Some(Bestellungen),
+        ["boxes", "kinds", _, "offers"] | ["boxes", "kinds", "offers", _] => Some(Bestellungen),
+        ["projects", _, "order-missing"] => Some(Bestellungen),
+        // projects
+        ["projects", ..] | ["positions"] | ["positions", _] => Some(Projekte),
+        ["cad-files", _] => Some(Projekte),
+        ["open-kicad"] | ["open-gerbview"] | ["open-solidcraft"] => Some(Projekte),
+        // printing
+        ["printers", "print"] | ["printers", "check"] | ["labels", ..] => Some(Drucken),
+        // settings and server tools
+        ["printers", "status"] | ["printers", "media", "import"] => Some(Einstellungen),
+        ["ai", "test"] | ["ai", "models"] | ["ai", "vision-test"] => Some(Einstellungen),
+        ["settings", ..] => Some(Einstellungen),
+        // users and roles
+        ["users", ..] | ["roles", ..] => Some(Benutzer),
+        _ => return None,
+    };
+    Some(r)
+}
+
+/// Right for the generic table endpoints (`/t/{table}`); unknown tables need `einstellungen`.
+fn generic_right(table: &str) -> crate::auth::Right {
+    use crate::auth::Right::*;
+    match table {
+        "kiste" | "elager_kistenart" => Bestand,
+        "gehause" | "adr" | "wissen" | "tree_typ" | "bauteilverwandt" => Teile,
+        "projektdoku" => Projekte,
+        _ => Einstellungen,
+    }
+}
+
+/// Server tools (settings, folder chooser, connection tests, printer address):
+/// locally, with the token, or for a logged-in user with one of `rights`; never
+/// on an open network server.
+fn server_tools_allowed(st: &AppState, access: &Access, rights: &[crate::auth::Right]) -> Result<(), ApiError> {
+    match access {
+        Access::Session(u) => match rights.iter().any(|r| u.may(*r)) {
+            true => Ok(()),
+            false => Err(DomainError::Forbidden(format!(
+                "Keine Berechtigung: dafür fehlt das Recht „{}“ (Rolle {})",
+                rights.iter().map(|r| r.label()).collect::<Vec<_>>().join("“ oder „"),
+                u.rolle.as_deref().unwrap_or("keine")
+            ))
+            .into()),
+        },
+        _ if !st.loopback_only && st.token.is_none() => {
+            Err(DomainError::Conflict("Im Netzwerk ohne --token gesperrt: Einstellungen, Ordnerauswahl und Verbindungstest nur lokal oder mit Token".into()).into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Rights that open the folder chooser and the stored-path helpers.
+const PATH_RIGHTS: &[crate::auth::Right] = &[crate::auth::Right::Teile, crate::auth::Right::Projekte, crate::auth::Right::Einstellungen];
+const SETTINGS: &[crate::auth::Right] = &[crate::auth::Right::Einstellungen];
 
 // ---------------------------------------------------------------------------
 // Router
@@ -356,11 +562,21 @@ pub fn router(state: Shared) -> Router {
         .route("/settings/{file}", put(settings_put))
         .route("/settings/test-db", post(settings_test_db))
         .route("/fs", get(fs_list))
+        .route("/me/password", post(me_password))
+        .route("/users", get(users_list).post(users_create))
+        .route("/users/{id}", put(users_update))
+        .route("/users/{id}/password", post(users_password))
+        .route("/roles", get(roles_list).post(roles_create))
+        .route("/roles/{id}", put(roles_update).delete(roles_delete))
         // Unknown API paths answer as JSON, not with the GUI page.
         .fallback(|| async {
             (axum::http::StatusCode::NOT_FOUND, Json(json!({"error": "Unbekannter API-Pfad"})))
         })
-        .layer(axum::middleware::from_fn_with_state(state.clone(), auth));
+        .layer(axum::middleware::from_fn_with_state(state.clone(), auth))
+        // before any login: these check the session themselves
+        .route("/login", post(login))
+        .route("/logout", post(logout))
+        .route("/me", get(me));
     Router::new()
         .nest("/api", api)
         // add_photo sends pictures as base64 (10 MiB → about 13.4 MiB)
@@ -387,7 +603,12 @@ async fn ui_ws(State(st): State<Shared>, headers: HeaderMap, ws: axum::extract::
     if !same_origin(&headers) {
         return (StatusCode::FORBIDDEN, Json(json!({"error": "Fernsteuerung nur von der eigenen Oberfläche"}))).into_response();
     }
-    ws.max_message_size(64 * 1024).on_upgrade(move |socket| crate::uihub::serve_tab(st, socket))
+    // a logged-in tab needs no token in its hello and is its user's tab
+    let session = match crate::auth::cookie_value(&headers) {
+        Some(id) => st.auth.lookup(&st.db, &id).await,
+        None => None,
+    };
+    ws.max_message_size(64 * 1024).on_upgrade(move |socket| crate::uihub::serve_tab(st, socket, session))
 }
 
 #[derive(Deserialize)]
@@ -412,7 +633,7 @@ async fn ui_frame(State(st): State<Shared>, Query(q): Query<FrameQ>, body: axum:
     Ok(ok())
 }
 
-async fn info(State(st): State<Shared>) -> R<J> {
+async fn info(State(st): State<Shared>, access: Access) -> R<J> {
     let s = st.db.schema().await;
     Ok(Json(json!({
         "app": "ElageR",
@@ -432,7 +653,7 @@ async fn info(State(st): State<Shared>) -> R<J> {
         "files_enabled": st.files.enabled(),
         "manuals_enabled": st.files.handbuch.is_some(),
         // the upload writes onto the server: locally or with a token, not read-only
-        "upload_enabled": st.files.handbuch.is_some() && !st.db.readonly && (st.loopback_only || st.token.is_some()),
+        "upload_enabled": st.files.handbuch.is_some() && !st.db.readonly && server_tools_allowed(&st, &access, &[crate::auth::Right::Teile]).is_ok(),
         // ElageR runs on this machine: desktop actions (open in KiCad) make sense
         "local": st.loopback_only,
         "read_token": st.token.as_ref().map(|_| st.read_token.clone()),
@@ -458,8 +679,8 @@ async fn get_part(State(st): State<Shared>, Path(id): Path<i64>) -> R<parts::Par
 
 /// ECAD data per variant (symbol, footprints of its package, 3D models). The
 /// local KiCad libraries are only consulted where server tools are allowed.
-async fn get_part_cad(State(st): State<Shared>, Path(id): Path<i64>) -> R<crate::domain::ecad::PartCad> {
-    let resolve = server_tools_allowed(&st).is_ok();
+async fn get_part_cad(State(st): State<Shared>, access: Access, Path(id): Path<i64>) -> R<crate::domain::ecad::PartCad> {
+    let resolve = server_tools_allowed(&st, &access, PATH_RIGHTS).is_ok();
     Ok(Json(crate::domain::ecad::part_cad(&st.db, &st.files, id, resolve).await?))
 }
 
@@ -877,8 +1098,8 @@ struct DiscoverQ {
     wait: Option<u64>,
 }
 
-async fn printers_discover(State(st): State<Shared>, Query(q): Query<DiscoverQ>) -> R<Vec<domain::printers::Found>> {
-    server_tools_allowed(&st)?;
+async fn printers_discover(State(st): State<Shared>, access: Access, Query(q): Query<DiscoverQ>) -> R<Vec<domain::printers::Found>> {
+    server_tools_allowed(&st, &access, SETTINGS)?;
     let wait = std::time::Duration::from_millis(q.wait.unwrap_or(2500).min(10_000));
     Ok(Json(domain::printers::discover(&st.db, wait).await?))
 }
@@ -889,16 +1110,16 @@ struct PrinterAddr {
     adresse: String,
 }
 
-async fn printers_status(State(st): State<Shared>, Json(b): Json<PrinterAddr>) -> R<domain::printers::StatusReport> {
-    server_tools_allowed(&st)?;
+async fn printers_status(State(st): State<Shared>, access: Access, Json(b): Json<PrinterAddr>) -> R<domain::printers::StatusReport> {
+    server_tools_allowed(&st, &access, SETTINGS)?;
     Ok(Json(domain::printers::status(&st.db, &b.anschluss, &b.adresse).await?))
 }
 
 /// Is the medium needed loaded? (before a print)
-async fn printers_check(State(st): State<Shared>, Json(b): Json<domain::printers::CheckRequest>) -> R<domain::printers::CheckReport> {
+async fn printers_check(State(st): State<Shared>, access: Access, Json(b): Json<domain::printers::CheckRequest>) -> R<domain::printers::CheckReport> {
     // a printer set up may be asked from anywhere, a free connection only locally
     if b.drucker_id.is_none() {
-        server_tools_allowed(&st)?;
+        server_tools_allowed(&st, &access, SETTINGS)?;
     }
     Ok(Json(domain::printers::check_loaded(&st.db, &b).await?))
 }
@@ -1045,16 +1266,16 @@ struct AiVisionTest {
 
 /// Image test of a model of a stored AI endpoint (button in the settings: sends a
 /// tiny picture, which may load the model). Locally or with a token, like the test.
-async fn ai_vision_test(State(st): State<Shared>, Json(b): Json<AiVisionTest>) -> R<crate::aichat::TestResult> {
-    server_tools_allowed(&st)?;
+async fn ai_vision_test(State(st): State<Shared>, access: Access, Json(b): Json<AiVisionTest>) -> R<crate::aichat::TestResult> {
+    server_tools_allowed(&st, &access, SETTINGS)?;
     let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
     Ok(Json(crate::aichat::vision_test(&ini, &b.name, b.model.as_deref()).await))
 }
 
 /// Connection test of a stored AI endpoint (probes a host: like the database test,
 /// only locally or with a token).
-async fn ai_test(State(st): State<Shared>, Json(b): Json<AiTest>) -> R<crate::aichat::TestResult> {
-    server_tools_allowed(&st)?;
+async fn ai_test(State(st): State<Shared>, access: Access, Json(b): Json<AiTest>) -> R<crate::aichat::TestResult> {
+    server_tools_allowed(&st, &access, SETTINGS)?;
     let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
     Ok(Json(crate::aichat::test_endpoint(&ini, &b.name).await))
 }
@@ -1064,8 +1285,8 @@ async fn ai_test(State(st): State<Shared>, Json(b): Json<AiTest>) -> R<crate::ai
 /// Accepted by design: whoever may use these tools (this computer, or a token holder)
 /// can make the server ask any http(s) address, like the database test; the stored
 /// key only goes to the stored address (see `aichat::list_models`).
-async fn ai_models(State(st): State<Shared>, Json(b): Json<crate::aichat::ModelsReq>) -> R<crate::aichat::TestResult> {
-    server_tools_allowed(&st)?;
+async fn ai_models(State(st): State<Shared>, access: Access, Json(b): Json<crate::aichat::ModelsReq>) -> R<crate::aichat::TestResult> {
+    server_tools_allowed(&st, &access, SETTINGS)?;
     let ini = crate::settings::ElagerIni::load(st.elager_ini.clone())?;
     Ok(Json(crate::aichat::list_models(&ini, &b).await))
 }
@@ -1191,21 +1412,21 @@ async fn generic_get(State(st): State<Shared>, Path((t, id)): Path<(String, i64)
 
 /// Connection and address of a printer decide where ElageR sends data: set
 /// only locally or with a token (the status request trusts the table).
-fn printer_target_allowed(st: &AppState, t: &str, b: &J) -> Result<(), ApiError> {
+fn printer_target_allowed(st: &AppState, access: &Access, t: &str, b: &J) -> Result<(), ApiError> {
     if t.eq_ignore_ascii_case("elager_drucker") && b.as_object().is_some_and(|o| o.keys().any(|k| k.eq_ignore_ascii_case("anschluss") || k.eq_ignore_ascii_case("adresse"))) {
-        server_tools_allowed(st)?;
+        server_tools_allowed(st, access, SETTINGS)?;
     }
     Ok(())
 }
 
-async fn generic_create(State(st): State<Shared>, User(a): User, Path(t): Path<String>, Json(b): Json<J>) -> R<J> {
-    printer_target_allowed(&st, &t, &b)?;
+async fn generic_create(State(st): State<Shared>, access: Access, User(a): User, Path(t): Path<String>, Json(b): Json<J>) -> R<J> {
+    printer_target_allowed(&st, &access, &t, &b)?;
     let id = misc::generic_save(&st.db, &a, &t, None, data_from_json(&b)?).await?;
     Ok(Json(json!({"id": id})))
 }
 
-async fn generic_update(State(st): State<Shared>, User(a): User, Path((t, id)): Path<(String, i64)>, Json(b): Json<J>) -> R<J> {
-    printer_target_allowed(&st, &t, &b)?;
+async fn generic_update(State(st): State<Shared>, access: Access, User(a): User, Path((t, id)): Path<(String, i64)>, Json(b): Json<J>) -> R<J> {
+    printer_target_allowed(&st, &access, &t, &b)?;
     misc::generic_save(&st.db, &a, &t, Some(id), data_from_json(&b)?).await?;
     Ok(ok())
 }
@@ -1279,8 +1500,8 @@ struct StoredQ {
 }
 
 /// EleLa form of a path chosen on the server (`($H)\…`, `\\PDC\…`), for the database.
-async fn files_stored(State(st): State<Shared>, Query(q): Query<StoredQ>) -> R<J> {
-    server_tools_allowed(&st)?;
+async fn files_stored(State(st): State<Shared>, access: Access, Query(q): Query<StoredQ>) -> R<J> {
+    server_tools_allowed(&st, &access, PATH_RIGHTS)?;
     let ph = projects::placeholders(&st.db).await?;
     let fa = st.files.clone();
     let stored = tokio::task::spawn_blocking(move || {
@@ -1295,8 +1516,8 @@ async fn files_stored(State(st): State<Shared>, Query(q): Query<StoredQ>) -> R<J
 
 /// Local path of a stored EleLa path (`($H)\…`, `\\PDC\…`), where the folder chooser
 /// opens; the path as given when nothing translates it.
-async fn files_local(State(st): State<Shared>, Query(q): Query<StoredQ>) -> R<J> {
-    server_tools_allowed(&st)?;
+async fn files_local(State(st): State<Shared>, access: Access, Query(q): Query<StoredQ>) -> R<J> {
+    server_tools_allowed(&st, &access, PATH_RIGHTS)?;
     let ph = projects::placeholders(&st.db).await?;
     let local = st.files.translate(&q.path, &ph).map(|p| p.to_string_lossy().into_owned()).unwrap_or(q.path);
     Ok(Json(json!({ "local": local })))
@@ -1320,7 +1541,7 @@ struct UploadQ {
 /// Stores a document in the manuals folder below the part's type path
 /// (`($H)\Aktive Bauteile\Transceiver\…`) and links it as datasheet of the part or
 /// variant. Never overwrites a file; the same content is reused.
-async fn files_upload(State(st): State<Shared>, User(a): User, Query(q): Query<UploadQ>, body: axum::body::Bytes) -> R<J> {
+async fn files_upload(State(st): State<Shared>, access: Access, User(a): User, Query(q): Query<UploadQ>, body: axum::body::Bytes) -> R<J> {
     use crate::db::RowExt;
     let Some(dir) = st.files.handbuch.clone() else {
         return Err(DomainError::Conflict(
@@ -1332,7 +1553,7 @@ async fn files_upload(State(st): State<Shared>, User(a): User, Query(q): Query<U
         return Err(DomainError::Conflict("Datenbank ist schreibgeschützt geöffnet – es wird nichts abgelegt".into()).into());
     }
     // writes bytes onto the server: only locally or with a token, like the folder chooser
-    server_tools_allowed(&st)?;
+    server_tools_allowed(&st, &access, &[crate::auth::Right::Teile])?;
     if q.part_id.is_some() == q.variant_id.is_some() {
         return Err(domain::invalid("Genau eines von part_id oder variant_id angeben – die Datei wird dort als Datenblatt eingetragen").into());
     }
@@ -1828,6 +2049,164 @@ async fn audit(State(st): State<Shared>, Query(q): Query<AuditQ>) -> R<Vec<crate
     Ok(Json(misc::audit(&st.db, q.table.as_deref(), q.row_id, q.limit.unwrap_or(200)).await?))
 }
 
+// ---------------------------------------------------------------------------
+// Login, users and roles
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct LoginB {
+    name: String,
+    password: String,
+}
+
+/// `POST /api/login {name, password}`: session cookie for the GUI.
+async fn login(State(st): State<Shared>, req: axum::extract::Request) -> Response {
+    let peer = req.extensions().get::<axum::extract::ConnectInfo<crate::auth::Peer>>().map(|c| c.0 .0);
+    let headers = req.headers().clone();
+    let ip = crate::auth::client_ip(&st.auth, &headers, peer);
+    let Ok(body) = axum::body::to_bytes(req.into_body(), 16 * 1024).await else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Anfrage zu groß"}))).into_response();
+    };
+    let Ok(b) = serde_json::from_slice::<LoginB>(&body) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Name und Kennwort erwartet"}))).into_response();
+    };
+    use crate::auth::LoginError;
+    match st.auth.login(&st.db, &b.name, &b.password, &ip).await {
+        Ok((sid, user)) => {
+            tracing::info!("Anmeldung: {} ({ip})", user.name);
+            let cookie = crate::auth::set_cookie(&st.auth, &headers, Some(&sid));
+            ([(header::SET_COOKIE, cookie)], Json(crate::auth::me_json("session", Some(&user), true))).into_response()
+        }
+        Err(e) => {
+            let (code, msg) = match e {
+                LoginError::NotSetUp => (StatusCode::CONFLICT, "Anmeldung ist nicht eingerichtet (ElageR-Erweiterung v14 fehlt)".to_string()),
+                LoginError::TooMany => (StatusCode::TOO_MANY_REQUESTS, crate::auth::TOO_MANY.to_string()),
+                LoginError::Failed => (StatusCode::UNAUTHORIZED, crate::auth::LOGIN_FAILED.to_string()),
+                LoginError::Db(e) => {
+                    tracing::error!("Anmeldung: {e}");
+                    (StatusCode::INTERNAL_SERVER_ERROR, "Anmeldung gerade nicht möglich (Datenbank)".to_string())
+                }
+            };
+            if code == StatusCode::UNAUTHORIZED || code == StatusCode::TOO_MANY_REQUESTS {
+                tracing::warn!("Anmeldung fehlgeschlagen ({ip})");
+            }
+            (code, Json(json!({"error": msg, "login": true}))).into_response()
+        }
+    }
+}
+
+/// `POST /api/logout`: ends the session and removes the cookie.
+async fn logout(State(st): State<Shared>, headers: HeaderMap) -> Response {
+    if let Some(id) = crate::auth::cookie_value(&headers) {
+        st.auth.remove(&id);
+    }
+    let cookie = crate::auth::set_cookie(&st.auth, &headers, None);
+    ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response()
+}
+
+/// `GET /api/me`: who the browser is (always 200; `authenticated: false` and
+/// `login: true` when the login page is needed).
+async fn me(State(st): State<Shared>, headers: HeaderMap) -> Json<J> {
+    let login = st.auth.login_enabled(&st.db).await;
+    Json(match resolve_access(&st, &headers, true).await {
+        Some(Access::Session(u)) => crate::auth::me_json("session", Some(&u), login),
+        Some(a) => crate::auth::me_json(a.via(), None, login),
+        None => crate::auth::me_json("none", None, login),
+    })
+}
+
+#[derive(Deserialize)]
+struct OwnPasswordB {
+    old: String,
+    new: String,
+}
+
+/// `POST /api/me/password`: a logged-in user changes the own password; other sessions end.
+async fn me_password(State(st): State<Shared>, access: Access, headers: HeaderMap, Json(b): Json<OwnPasswordB>) -> Result<Response, ApiError> {
+    let Access::Session(u) = access else {
+        return Err(DomainError::Conflict("Nur für angemeldete Benutzer".into()).into());
+    };
+    crate::auth::check_password(&b.new)?;
+    // the old password like a login: counted against the rate limit
+    if !st.auth.check_own_password(&st.db, &u, &b.old).await {
+        return Err(DomainError::Invalid("Das bisherige Kennwort stimmt nicht".into()).into());
+    }
+    let hash = crate::auth::hash_blocking(b.new).await?;
+    crate::auth::set_password(&st.db, &Actor::new(u.name.clone()), u.id, hash).await?;
+    st.auth.end_user(u.id);
+    // a fresh session for this browser
+    let sid = st.auth.create(u.clone());
+    let cookie = crate::auth::set_cookie(&st.auth, &headers, Some(&sid));
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response())
+}
+
+/// Users and roles: a logged-in user with the right `benutzer`, locally or with the token.
+fn users_allowed(st: &AppState, access: &Access) -> Result<(), ApiError> {
+    server_tools_allowed(st, access, &[crate::auth::Right::Benutzer])
+}
+
+async fn users_list(State(st): State<Shared>, access: Access) -> R<Vec<crate::auth::UserInfo>> {
+    users_allowed(&st, &access)?;
+    Ok(Json(crate::auth::list_users(&st.db).await?))
+}
+
+async fn users_create(State(st): State<Shared>, access: Access, User(a): User, Json(b): Json<crate::auth::NewUser>) -> R<crate::auth::UserInfo> {
+    users_allowed(&st, &access)?;
+    let pw = b.password.clone().ok_or_else(|| domain::invalid("Benutzer: Kennwort fehlt"))?;
+    let hash = crate::auth::hash_blocking(pw).await?;
+    let u = crate::auth::create_user(&st.db, &a, &b, hash).await?;
+    st.auth.changed();
+    Ok(Json(u))
+}
+
+async fn users_update(State(st): State<Shared>, access: Access, User(a): User, Path(id): Path<i64>, Json(b): Json<crate::auth::UserPatch>) -> R<crate::auth::UserInfo> {
+    users_allowed(&st, &access)?;
+    let u = crate::auth::update_user(&st.db, &a, id, &b).await?;
+    if !u.aktiv {
+        st.auth.end_user(id);
+    }
+    st.auth.changed();
+    Ok(Json(u))
+}
+
+#[derive(Deserialize)]
+struct PasswordB {
+    password: String,
+}
+
+/// An admin sets a new password; the user's sessions end.
+async fn users_password(State(st): State<Shared>, access: Access, User(a): User, Path(id): Path<i64>, Json(b): Json<PasswordB>) -> R<J> {
+    users_allowed(&st, &access)?;
+    let hash = crate::auth::hash_blocking(b.password).await?;
+    crate::auth::set_password(&st.db, &a, id, hash).await?;
+    st.auth.end_user(id);
+    Ok(ok())
+}
+
+async fn roles_list(State(st): State<Shared>, access: Access) -> R<Vec<crate::auth::RoleInfo>> {
+    users_allowed(&st, &access)?;
+    Ok(Json(crate::auth::list_roles(&st.db).await?))
+}
+
+async fn roles_create(State(st): State<Shared>, access: Access, User(a): User, Json(b): Json<crate::auth::RoleInput>) -> R<crate::auth::RoleInfo> {
+    users_allowed(&st, &access)?;
+    Ok(Json(crate::auth::create_role(&st.db, &a, &b).await?))
+}
+
+async fn roles_update(State(st): State<Shared>, access: Access, User(a): User, Path(id): Path<i64>, Json(b): Json<crate::auth::RoleInput>) -> R<crate::auth::RoleInfo> {
+    users_allowed(&st, &access)?;
+    let r = crate::auth::update_role(&st.db, &a, id, &b).await?;
+    st.auth.changed();
+    Ok(Json(r))
+}
+
+async fn roles_delete(State(st): State<Shared>, access: Access, User(a): User, Path(id): Path<i64>) -> R<J> {
+    users_allowed(&st, &access)?;
+    crate::auth::delete_role(&st.db, &a, id).await?;
+    st.auth.changed();
+    Ok(ok())
+}
+
 #[cfg(test)]
 mod scan_tests {
     use super::*;
@@ -1855,6 +2234,7 @@ mod scan_tests {
             elager_ini: std::path::PathBuf::from("/nonexistent/ElageR.ini"),
             settings_locked: None,
             ui: Default::default(),
+            auth: Default::default(),
         });
         let m = rxing::MultiFormatWriter.encode(&format!("EL-K{k}"), &rxing::BarcodeFormat::QR_CODE, 240, 240).unwrap();
         let (w, h) = (m.getWidth() + 40, m.getHeight() + 40);
@@ -1935,6 +2315,7 @@ mod stock_place_tests {
             elager_ini: std::path::PathBuf::from("/nonexistent/ElageR.ini"),
             settings_locked: None,
             ui: Default::default(),
+            auth: Default::default(),
         });
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp.local_addr().unwrap();
@@ -2008,6 +2389,7 @@ mod box_offer_tests {
             elager_ini: std::path::PathBuf::from("/nonexistent/ElageR.ini"),
             settings_locked: None,
             ui: Default::default(),
+            auth: Default::default(),
         });
         let _ = router(st.clone());
         let err = |e: ApiError| e.message().to_string();
@@ -2315,8 +2697,8 @@ fn yes() -> bool {
 
 /// Copies the files named by EleLa's `Handbuch` fields into the database (the
 /// fields stay unchanged). Reads files on the server: only locally or with a token.
-async fn datasheets_import(State(st): State<Shared>, User(a): User, Json(b): Json<DatasheetImportB>) -> R<J> {
-    server_tools_allowed(&st)?;
+async fn datasheets_import(State(st): State<Shared>, access: Access, User(a): User, Json(b): Json<DatasheetImportB>) -> R<J> {
+    server_tools_allowed(&st, &access, &[crate::auth::Right::Teile])?;
     // a dry run only reads: allowed on a read-only database too
     datasheets_ready(&st, !b.dry_run).await?;
     let _slot = UPLOADS.acquire().await.map_err(anyhow::Error::from)?;
@@ -2326,13 +2708,6 @@ async fn datasheets_import(State(st): State<Shared>, User(a): User, Json(b): Jso
 /// Settings, folder browser and connection test only for this computer, or with a
 /// token: otherwise anyone in the network could rewrite the settings, look around
 /// the server or probe hosts.
-fn server_tools_allowed(st: &AppState) -> Result<(), ApiError> {
-    if !st.loopback_only && st.token.is_none() {
-        return Err(DomainError::Conflict("Im Netzwerk ohne --token gesperrt: Einstellungen, Ordnerauswahl und Verbindungstest nur lokal oder mit Token".into()).into());
-    }
-    Ok(())
-}
-
 fn settings_file(st: &AppState, id: &str) -> Result<(Option<std::path::PathBuf>, &'static [crate::settings::Param], bool), ApiError> {
     match id {
         "elela" => Ok((st.ini_path.as_ref().map(std::path::PathBuf::from), crate::settings::ELELA, false)),
@@ -2341,8 +2716,8 @@ fn settings_file(st: &AppState, id: &str) -> Result<(Option<std::path::PathBuf>,
     }
 }
 
-async fn settings_get(State(st): State<Shared>) -> R<J> {
-    server_tools_allowed(&st)?;
+async fn settings_get(State(st): State<Shared>, access: Access) -> R<J> {
+    server_tools_allowed(&st, &access, SETTINGS)?;
     let st2 = st.clone();
     let (elela, elager) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let (p, schema, _) = settings_file(&st2, "elela").map_err(|e| e.0)?;
@@ -2358,8 +2733,8 @@ async fn settings_get(State(st): State<Shared>) -> R<J> {
     Ok(Json(json!({ "elela": elela, "elager": elager, "path_maps": maps })))
 }
 
-async fn settings_put(State(st): State<Shared>, User(a): User, Path(id): Path<String>, Json(b): Json<crate::settings::Save>) -> R<J> {
-    server_tools_allowed(&st)?;
+async fn settings_put(State(st): State<Shared>, access: Access, User(a): User, Path(id): Path<String>, Json(b): Json<crate::settings::Save>) -> R<J> {
+    server_tools_allowed(&st, &access, SETTINGS)?;
     if let Some(why) = &st.settings_locked {
         return Err(DomainError::Conflict(why.clone()).into());
     }
@@ -2387,8 +2762,8 @@ struct TestDb {
 }
 
 /// Tries a read-only connection with the values from the form (nothing is saved).
-async fn settings_test_db(State(st): State<Shared>, Json(b): Json<TestDb>) -> R<J> {
-    server_tools_allowed(&st)?;
+async fn settings_test_db(State(st): State<Shared>, access: Access, Json(b): Json<TestDb>) -> R<J> {
+    server_tools_allowed(&st, &access, SETTINGS)?;
     let mut ini = match &st.ini_path {
         Some(p) => crate::config::EleLaIni::load(std::path::Path::new(p)).unwrap_or_else(|_| crate::config::EleLaIni { path: p.into(), ..Default::default() }),
         None => crate::config::EleLaIni::default(),
@@ -2434,8 +2809,279 @@ struct FsQ {
     ext: String,
 }
 
-async fn fs_list(State(st): State<Shared>, Query(q): Query<FsQ>) -> R<crate::settings::FsListing> {
-    server_tools_allowed(&st)?;
+async fn fs_list(State(st): State<Shared>, access: Access, Query(q): Query<FsQ>) -> R<crate::settings::FsListing> {
+    server_tools_allowed(&st, &access, PATH_RIGHTS)?;
     let l = tokio::task::spawn_blocking(move || crate::settings::list_dir(q.path.as_deref(), q.files, &q.ext)).await??;
     Ok(Json(l))
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+    use crate::auth::{hash_password, NewUser};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct Resp {
+        status: u16,
+        head: String,
+        body: String,
+    }
+
+    impl Resp {
+        fn json(&self) -> J {
+            serde_json::from_str(&self.body).unwrap_or(J::Null)
+        }
+        fn cookie(&self) -> Option<String> {
+            self.head
+                .lines()
+                .find_map(|l| l.strip_prefix("set-cookie: ").or_else(|| l.strip_prefix("Set-Cookie: ")))
+                .map(String::from)
+        }
+    }
+
+    async fn http(addr: std::net::SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Resp {
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
+        if !body.is_empty() {
+            req.push_str("Content-Type: application/json\r\n");
+        }
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str("\r\n");
+        req.push_str(body);
+        tcp.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        tcp.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status = text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        // chunked answers: take the JSON between the first '{' or '[' and the end
+        let body = match body.find(['{', '[']) {
+            Some(i) if !body.starts_with(['{', '[']) => body[i..].lines().next().unwrap_or("").to_string(),
+            _ => body.to_string(),
+        };
+        Resp { status, head: head.to_string(), body }
+    }
+
+    fn state(db: Db, loopback_only: bool, token: Option<&str>) -> Shared {
+        Arc::new(AppState {
+            db,
+            loopback_only,
+            ini_path: None,
+            files: Default::default(),
+            default_user: "tester".into(),
+            ai_user: "KI-Test".into(),
+            ai_readonly: false,
+            token: token.map(String::from),
+            read_token: "lesekey".into(),
+            elager_ini: std::path::PathBuf::from("/nonexistent/ElageR.ini"),
+            settings_locked: None,
+            ui: Default::default(),
+            auth: Arc::new(crate::auth::Auth::new(true, false)),
+        })
+    }
+
+    async fn serve(st: Shared) -> std::net::SocketAddr {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(tcp, router(st)).await });
+        addr
+    }
+
+    async fn add_user(db: &Db, name: &str, role: &str) {
+        let h = hash_password("geheim123").unwrap();
+        crate::auth::create_user(db, &Actor::new("t"), &NewUser { name: name.into(), rolle: Some(json!(role)), ..Default::default() }, h).await.unwrap();
+    }
+
+    async fn login(addr: std::net::SocketAddr, name: &str) -> String {
+        let r = http(addr, "POST", "/api/login", &[], &json!({"name": name, "password": "geheim123"}).to_string()).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let c = r.cookie().unwrap();
+        c.split(';').next().unwrap().to_string()
+    }
+
+    /// Behind a proxy without a token: login, rights per role, CSRF, logout;
+    /// the hash never goes out; the cookie does not open /mcp.
+    #[tokio::test]
+    async fn login_roles_and_cookie_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        let st = state(db.clone(), false, None);
+        let addr = serve(st.clone()).await;
+        // no users yet: open as before
+        assert_eq!(http(addr, "GET", "/api/overview", &[], "").await.status, 200);
+        add_user(&db, "Anna", "admin").await;
+        add_user(&db, "Lea", "lesen").await;
+        add_user(&db, "Lars", "lager").await;
+        st.auth.changed();
+
+        // now the login is needed, and the answer says so
+        let r = http(addr, "GET", "/api/overview", &[], "").await;
+        assert_eq!(r.status, 401, "{}", r.body);
+        assert_eq!(r.json()["login"], true);
+        let me = http(addr, "GET", "/api/me", &[], "").await.json();
+        assert_eq!((me["authenticated"].as_bool(), me["login"].as_bool()), (Some(false), Some(true)), "{me}");
+
+        // wrong password and unknown user: the same message
+        let wrong = http(addr, "POST", "/api/login", &[], r#"{"name":"Anna","password":"falsch123"}"#).await;
+        let unknown = http(addr, "POST", "/api/login", &[], r#"{"name":"Otto","password":"geheim123"}"#).await;
+        assert_eq!((wrong.status, unknown.status), (401, 401));
+        assert_eq!(wrong.json()["error"], unknown.json()["error"]);
+
+        // login: cookie with the right flags (Secure behind the proxy), no hash in the answer
+        let r = http(addr, "POST", "/api/login", &[], r#"{"name":"lea","password":"geheim123"}"#).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let set = r.cookie().unwrap();
+        for flag in ["HttpOnly", "SameSite=Strict", "Path=/", "Secure"] {
+            assert!(set.contains(flag), "{set}");
+        }
+        assert!(!r.body.contains("argon2"), "{}", r.body);
+        assert_eq!(r.json()["user"]["name"], "Lea");
+        let lea = set.split(';').next().unwrap().to_string();
+        let origin = format!("http://{addr}");
+        let lea_hdr: Vec<(&str, &str)> = vec![("Cookie", lea.as_str()), ("Origin", origin.as_str())];
+        assert_eq!(http(addr, "GET", "/api/overview", &lea_hdr, "").await.status, 200);
+        for (m, p) in [("POST", "/api/stock/book"), ("PUT", "/api/parts/1"), ("POST", "/api/orders"), ("POST", "/api/printers/print"), ("PUT", "/api/settings/elager")] {
+            let r = http(addr, m, p, &lea_hdr, "{}").await;
+            assert_eq!(r.status, 403, "{m} {p}: {}", r.body);
+            assert!(r.json()["error"].as_str().unwrap().contains("Keine Berechtigung"), "{}", r.body);
+        }
+        let me = http(addr, "GET", "/api/me", &lea_hdr, "").await.json();
+        assert_eq!((me["via"].as_str(), me["user"]["name"].as_str()), (Some("session"), Some("Lea")), "{me}");
+        assert_eq!(me["rechte"], json!([]));
+
+        // lager: books, but no server tools, no settings, no users
+        let lars = login(addr, "Lars").await;
+        let lars_hdr: Vec<(&str, &str)> = vec![("Cookie", lars.as_str()), ("Origin", origin.as_str())];
+        let r = http(addr, "POST", "/api/stock/book", &lars_hdr, "{}").await;
+        assert!(r.status != 401 && r.status != 403, "{} {}", r.status, r.body);
+        for (m, p) in [("GET", "/api/settings"), ("POST", "/api/settings/test-db"), ("GET", "/api/users"), ("POST", "/api/ai/test"), ("POST", "/api/t/elager_drucker")] {
+            let r = http(addr, m, p, &lars_hdr, "{}").await;
+            assert_eq!(r.status, 403, "{m} {p}: {}", r.body);
+        }
+        // server tools checked in the handler too (fs: needs teile, projekte or einstellungen: lager has teile)
+        assert_ne!(http(addr, "GET", "/api/fs", &lars_hdr, "").await.status, 403);
+
+        // CSRF: a cookie POST without Origin, or from a foreign page, is refused
+        let r = http(addr, "POST", "/api/stock/book", &[("Cookie", lars.as_str())], "{}").await;
+        assert_eq!(r.status, 403, "{}", r.body);
+        assert!(r.body.contains("Origin"), "{}", r.body);
+        let r = http(addr, "POST", "/api/stock/book", &[("Cookie", lars.as_str()), ("Origin", "http://evil.example")], "{}").await;
+        assert_eq!(r.status, 403);
+
+        // the cookie never opens /mcp
+        let rpc = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        assert_eq!(http(addr, "POST", "/mcp", &[("Cookie", lars.as_str())], rpc).await.status, 401);
+        assert_eq!(http(addr, "POST", "/mcp", &[], rpc).await.status, 401);
+
+        // admin: users without hash, a new one, password reset
+        let anna = login(addr, "Anna").await;
+        let anna_hdr: Vec<(&str, &str)> = vec![("Cookie", anna.as_str()), ("Origin", origin.as_str())];
+        let r = http(addr, "GET", "/api/users", &anna_hdr, "").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(r.body.contains("Lars") && !r.body.contains("argon2") && !r.body.to_lowercase().contains("passwort"), "{}", r.body);
+        let r = http(addr, "POST", "/api/users", &anna_hdr, r#"{"name":"Erik","password":"erik12345","rolle":"entwickler"}"#).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(!r.body.contains("argon2"));
+        let erik = r.json()["id"].as_i64().unwrap();
+        let r = http(addr, "GET", "/api/roles", &anna_hdr, "").await;
+        assert!(r.status == 200 && r.body.contains("buchhaltung"), "{}", r.body);
+        // disabling Lars ends his session at once
+        let lars_id = crate::auth::list_users(&db).await.unwrap().into_iter().find(|u| u.name == "Lars").unwrap().id;
+        let r = http(addr, "PUT", &format!("/api/users/{lars_id}"), &anna_hdr, r#"{"aktiv":false}"#).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(http(addr, "GET", "/api/overview", &lars_hdr, "").await.status, 401);
+        let r = http(addr, "POST", &format!("/api/users/{erik}/password"), &anna_hdr, r#"{"password":"kurz"}"#).await;
+        assert_eq!(r.status, 400, "{}", r.body);
+
+        // the own password: the old one is checked, other sessions end, this browser stays in
+        let r = http(addr, "POST", "/api/login", &[], r#"{"name":"Erik","password":"erik12345"}"#).await;
+        let erik_old = r.cookie().unwrap().split(';').next().unwrap().to_string();
+        let erik_hdr: Vec<(&str, &str)> = vec![("Cookie", erik_old.as_str()), ("Origin", origin.as_str())];
+        let r = http(addr, "POST", "/api/me/password", &erik_hdr, r#"{"old":"falsch123","new":"neu123456"}"#).await;
+        assert_eq!(r.status, 400, "{}", r.body);
+        let r = http(addr, "POST", "/api/me/password", &erik_hdr, r#"{"old":"erik12345","new":"neu123456"}"#).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let erik_new = r.cookie().unwrap().split(';').next().unwrap().to_string();
+        assert_eq!(http(addr, "GET", "/api/overview", &erik_hdr, "").await.status, 401);
+        assert_eq!(http(addr, "GET", "/api/overview", &[("Cookie", erik_new.as_str())], "").await.status, 200);
+
+        // logout: the cookie is cleared and the session is gone
+        let r = http(addr, "POST", "/api/logout", &anna_hdr, "").await;
+        assert!(r.cookie().unwrap().contains("Max-Age=0"));
+        assert_eq!(http(addr, "GET", "/api/overview", &anna_hdr, "").await.status, 401);
+    }
+
+    /// With a token: the token works as before (also next to users), and the
+    /// cookie is no way around it for /mcp.
+    #[tokio::test]
+    async fn token_path_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db(dir.path()).await;
+        add_user(&db, "Anna", "admin").await;
+        let st = state(db, true, Some("geheim"));
+        let addr = serve(st).await;
+        let bearer = ("Authorization", "Bearer geheim");
+        assert_eq!(http(addr, "GET", "/api/overview", &[], "").await.status, 401);
+        assert_eq!(http(addr, "GET", "/api/overview", &[bearer], "").await.status, 200);
+        assert_eq!(http(addr, "GET", "/api/settings", &[bearer], "").await.status, 200);
+        let rpc = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        assert_eq!(http(addr, "POST", "/mcp", &[bearer], rpc).await.status, 200);
+        let anna = login(addr, "Anna").await;
+        assert_eq!(http(addr, "GET", "/api/overview", &[("Cookie", anna.as_str())], "").await.status, 200);
+        assert_eq!(http(addr, "POST", "/mcp", &[("Cookie", anna.as_str())], rpc).await.status, 401);
+        // the read key still opens pictures only
+        assert_eq!(http(addr, "GET", "/api/overview?token=lesekey", &[], "").await.status, 401);
+    }
+
+    /// The logged-in user acts; the header X-ElageR-User is ignored then.
+    #[tokio::test]
+    async fn session_user_wins_over_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(crate::db::test_db(dir.path()).await, false, None);
+        let (mut parts, _) = axum::http::Request::builder().header("x-elager-user", "Mallory").body(()).unwrap().into_parts();
+        let User(a) = User::from_request_parts(&mut parts, &st).await.unwrap_or_else(|_| panic!());
+        assert_eq!(a.user, "Mallory");
+        parts.extensions.insert(Access::Session(crate::auth::SessionUser { id: 1, name: "Anna".into(), rolle: None, rechte: vec![] }));
+        let User(a) = User::from_request_parts(&mut parts, &st).await.unwrap_or_else(|_| panic!());
+        assert_eq!(a.user, "Anna");
+    }
+
+    /// Every write route of the router has an explicit right (or is read-only
+    /// on purpose); an unknown write route needs `einstellungen`.
+    #[test]
+    fn every_write_route_is_mapped() {
+        use axum::http::Method;
+        let src = include_str!("api.rs");
+        let start = src.find("pub fn router(").unwrap();
+        let end = start + src[start..].find("\n}\n").unwrap();
+        let mut n = 0;
+        // a route's path and methods may span lines: join the router body first
+        let body = src[start..end].replace('\n', " ");
+        for chunk in body.split(".route(").skip(1) {
+            let Some(path) = chunk.split('"').nth(1) else { continue };
+            let Some(rel) = path.strip_prefix('/') else { continue };
+            if path.starts_with("/api/") || path.starts_with("/mcp") || ["login", "logout", "me"].contains(&rel) {
+                continue; // outside the auth layer
+            }
+            let concrete = path.replace("{table}", "kiste").replace(|c: char| c == '{' || c == '}', "");
+            let concrete: String = concrete.split('/').map(|s| if ["id", "vid", "kind", "art", "file"].contains(&s) { "1" } else { s }).collect::<Vec<_>>().join("/");
+            let methods = chunk.split(".route(").next().unwrap();
+            for (m, name) in [(Method::POST, "post("), (Method::PUT, "put("), (Method::DELETE, "delete(")] {
+                if methods.contains(name) {
+                    n += 1;
+                    assert!(mapped_right(&m, &concrete).is_some(), "{m} {path} has no right in mapped_right");
+                }
+            }
+        }
+        assert!(n > 80, "only {n} write routes found");
+        assert_eq!(route_right(&Method::POST, "/unbekannt"), Some(crate::auth::Right::Einstellungen));
+        assert_eq!(route_right(&Method::DELETE, "/t/geheim/1"), Some(crate::auth::Right::Einstellungen));
+        assert_eq!(route_right(&Method::GET, "/parts"), None);
+        assert_eq!(route_right(&Method::POST, "/stock/book"), Some(crate::auth::Right::Bestand));
+        assert_eq!(route_right(&Method::POST, "/variants/3/cad-files"), Some(crate::auth::Right::Projekte));
+        assert_eq!(route_right(&Method::POST, "/orders/3/receive"), Some(crate::auth::Right::Bestand));
+        assert_eq!(route_right(&Method::PUT, "/t/elager_drucker/2"), Some(crate::auth::Right::Einstellungen));
+    }
 }

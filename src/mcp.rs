@@ -10,7 +10,7 @@
 //! so an AI agent sees and changes exactly what a user would – with its own
 //! user name in movements and audit trail.
 
-use crate::api::{check_token, Shared};
+use crate::api::Shared;
 use crate::db::crud::data_from_json;
 use crate::db::{Row, RowExt, Value};
 use crate::domain::{self, codes, misc, orders, parts, projects, search, stock, Actor};
@@ -1755,8 +1755,9 @@ pub async fn handle_in(st: &Shared, sess: &Session, msg: &J) -> Option<J> {
 }
 
 pub async fn http_handler(State(st): State<Shared>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
-    // token first: a client without it does not get up to 16 MiB parsed
-    if !check_token(&st, &headers) {
+    // token first: a client without it does not get up to 16 MiB parsed. A
+    // session cookie never counts here (MCP is for AI clients and scripts).
+    if crate::api::resolve_access(&st, &headers, false).await.is_none() {
         return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Anmeldung erforderlich (Bearer-Token)"}))).into_response();
     }
     let body: J = match serde_json::from_slice(&raw) {
@@ -1817,7 +1818,7 @@ pub async fn ws_handler(State(st): State<Shared>, headers: HeaderMap, ws: axum::
     if let Err(e) = crate::uihub::allowed(&st) {
         return (StatusCode::FORBIDDEN, Json(json!({"error": e}))).into_response();
     }
-    if !check_token(&st, &headers) {
+    if crate::api::resolve_access(&st, &headers, false).await.is_none() {
         return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Anmeldung erforderlich (Bearer-Token)"}))).into_response();
     }
     ws.max_message_size(LINE_LIMIT as usize).on_upgrade(move |mut sock| async move {
@@ -1900,6 +1901,7 @@ mod tests {
             elager_ini: std::path::PathBuf::from("/nonexistent/ElageR.ini"),
             settings_locked: None,
             ui: Default::default(),
+            auth: Default::default(),
         })
     }
 

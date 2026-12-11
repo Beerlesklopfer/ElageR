@@ -6,6 +6,7 @@
 
 mod aichat;
 mod api;
+mod auth;
 mod buildinfo;
 mod config;
 mod daemon;
@@ -120,6 +121,30 @@ enum Cmd {
     NewDb { path: PathBuf },
     /// List the running ElageR instances of this user.
     Status,
+    /// Users of the GUI login (ElageR's own users with a role each).
+    User {
+        #[command(subcommand)]
+        cmd: UserCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum UserCmd {
+    /// Create a user; the password is read from the terminal (or the first line of stdin).
+    Add {
+        name: String,
+        /// Role (name), e.g. admin, lager, entwickler, buchhaltung, lesen.
+        #[arg(long, default_value = "lesen")]
+        role: String,
+    },
+    /// Set a new password (read from the terminal or stdin); open sessions end.
+    Passwd { name: String },
+    /// List the users with role, state and last login.
+    List,
+    /// Lock a user out; open sessions end.
+    Disable { name: String },
+    /// Let a locked user in again.
+    Enable { name: String },
 }
 
 #[derive(Subcommand)]
@@ -311,6 +336,20 @@ async fn run(mut cli: Cli) -> Result<()> {
     let (url, ini_path) = db_url(&cli)?;
     let display_url = db::redact_url(&url);
     let kind = instance::Kind::db(&url)?;
+    // `elager user …`: through the running instance of this database (IPC), else here
+    let mut user_op = None;
+    if let Some(Cmd::User { cmd }) = &cli.cmd {
+        let op = user_op_from(cmd).await?;
+        match instance::probe(&kind).await {
+            instance::Probe::Running(h) => {
+                eprintln!("Über die laufende ElageR-Instanz ({}):", h.describe());
+                println!("{}", instance::user_request(&kind, &op).await?);
+                return Ok(());
+            }
+            instance::Probe::Busy => return Err(daemon::Lasting::taken(db_taken(&display_url, None))),
+            instance::Probe::Absent => user_op = Some(op),
+        }
+    }
     let standalone = std::env::var_os(instance::STANDALONE_ENV).is_some_and(|v| v == "1");
     if stdio_mcp && !standalone {
         // never open the database next to a running instance: proxy to it
@@ -352,7 +391,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             let hello = instance::Hello::new(&display_url, None, "mcp", cli.readonly, cli.ai_readonly);
             ipc.extend(claim(&kind, hello, state_rx.clone(), true, |h| db_taken(&display_url, h)).await?);
         }
-        Some(Cmd::Db { cmd: DbCmd::Install | DbCmd::Uninstall { .. } }) => {
+        Some(Cmd::Db { cmd: DbCmd::Install | DbCmd::Uninstall { .. } }) | Some(Cmd::User { .. }) => {
             let hello = instance::Hello::new(&display_url, None, "admin", cli.readonly, true);
             ipc.extend(
                 claim(&kind, hello, state_rx.clone(), false, |h| match h {
@@ -445,11 +484,16 @@ async fn run(mut cli: Cli) -> Result<()> {
             };
             daemon::set_tls(tls.is_some());
             let loopback_only = local_only(bind, cli.behind_proxy);
-            if !loopback_only && token.is_none() {
+            let login = Arc::new(auth::Auth::new(cli.behind_proxy, tls.is_some()));
+            let users = login.login_enabled(&db).await;
+            if !loopback_only && token.is_none() && users {
+                tracing::info!("Anmeldung mit ElageR-Benutzern; MCP-Clients aus dem Netz brauchen --token");
+            }
+            if !loopback_only && token.is_none() && !users {
                 if cli.behind_proxy {
-                    tracing::warn!("Server hinter einem Proxy ({bind}) ohne --token – jeder, den der Proxy durchlässt, kann lesen und buchen; KI-Fernsteuerung ist gesperrt");
+                    tracing::warn!("Server hinter einem Proxy ({bind}) ohne --token und ohne Benutzer – jeder, den der Proxy durchlässt, kann lesen und buchen; KI-Fernsteuerung ist gesperrt (elager user add <name> --role admin)");
                 } else {
-                    tracing::warn!("Server lauscht im Netzwerk ({bind}) ohne --token – jeder im Netz kann lesen und buchen; KI-Fernsteuerung ist gesperrt");
+                    tracing::warn!("Server lauscht im Netzwerk ({bind}) ohne --token und ohne Benutzer – jeder im Netz kann lesen und buchen; KI-Fernsteuerung ist gesperrt (elager user add <name> --role admin)");
                 }
             }
             if !bind.ip().is_loopback() && tls.is_none() {
@@ -467,6 +511,7 @@ async fn run(mut cli: Cli) -> Result<()> {
                 elager_ini: elager_ini.path.clone(),
                 settings_locked: settings_locked.clone(),
                 ui: Default::default(),
+                auth: login,
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             // No CORS: the GUI is served from the same origin; foreign pages get no access.
@@ -527,8 +572,11 @@ async fn run(mut cli: Cli) -> Result<()> {
                         let _ = open::that_detached(&url);
                     }
                     match tls {
-                        Some(cfg) => axum::serve(tls::TlsListener::new(listener, cfg), app).with_graceful_shutdown(shutdown_announced()).await?,
-                        None => axum::serve(listener, app).with_graceful_shutdown(shutdown_announced()).await?,
+                        // the peer address counts failed logins (not behind a proxy)
+                        Some(cfg) => axum::serve(tls::TlsListener::new(listener, cfg), app.into_make_service_with_connect_info::<auth::Peer>())
+                            .with_graceful_shutdown(shutdown_announced())
+                            .await?,
+                        None => axum::serve(listener, app.into_make_service_with_connect_info::<auth::Peer>()).with_graceful_shutdown(shutdown_announced()).await?,
                     }
                 }
                 None => {
@@ -560,6 +608,7 @@ async fn run(mut cli: Cli) -> Result<()> {
                 elager_ini: elager_ini.path.clone(),
                 settings_locked: Some("MCP über stdio".into()),
                 ui: Default::default(),
+                auth: Default::default(),
                 read_token: uuid::Uuid::new_v4().simple().to_string(),
             });
             let _ = state_tx.send(instance::State::Ready(state.clone()));
@@ -603,11 +652,89 @@ async fn run(mut cli: Cli) -> Result<()> {
                 );
             }
         },
+        Cmd::User { .. } => {
+            let op = user_op.expect("set above");
+            if !matches!(op, auth::UserOp::List) {
+                // the tables come with extension v14: raise an older one first (as a server start would)
+                if let Some(old) = db::guard::upgrade(&db, &waiting).await? {
+                    eprintln!("ElageR-Erweiterung v{old} → v{} aktualisiert", db::ddl::DDL_VERSION);
+                }
+            }
+            println!("{}", auth::run_op(&db, None, op).await.map_err(db::user_error)?);
+        }
         Cmd::NewDb { .. } | Cmd::Status => unreachable!(),
     }
     drop(ipc);
     drop(lock);
     Ok(())
+}
+
+/// The user command with its password read and hashed here (it never goes over IPC).
+async fn user_op_from(cmd: &UserCmd) -> Result<auth::UserOp> {
+    Ok(match cmd {
+        UserCmd::Add { name, role } => {
+            let pw = read_password(true)?;
+            auth::UserOp::Add { name: name.clone(), role: role.clone(), hash: auth::hash_blocking(pw).await.map_err(db::user_error)? }
+        }
+        UserCmd::Passwd { name } => {
+            let pw = read_password(true)?;
+            auth::UserOp::Passwd { name: name.clone(), hash: auth::hash_blocking(pw).await.map_err(db::user_error)? }
+        }
+        UserCmd::List => auth::UserOp::List,
+        UserCmd::Disable { name } => auth::UserOp::Disable { name: name.clone() },
+        UserCmd::Enable { name } => auth::UserOp::Enable { name: name.clone() },
+    })
+}
+
+/// Password from the terminal without echo (asked twice), else the first line of stdin.
+fn read_password(confirm: bool) -> Result<String> {
+    use std::io::{BufRead, IsTerminal};
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        let mut line = String::new();
+        stdin.lock().read_line(&mut line)?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_string());
+    }
+    let first = prompt_hidden(&format!("Kennwort (mindestens {} Zeichen): ", auth::MIN_PASSWORD))?;
+    if confirm && prompt_hidden("Kennwort wiederholen: ")? != first {
+        bail!("Die beiden Kennwörter stimmen nicht überein");
+    }
+    Ok(first)
+}
+
+#[cfg(unix)]
+fn prompt_hidden(prompt: &str) -> Result<String> {
+    use std::io::Write;
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let fd = libc::STDIN_FILENO;
+    // SAFETY: termios is plain data; tcgetattr fills it, tcsetattr reads it.
+    let mut t: libc::termios = unsafe { std::mem::zeroed() };
+    let have = unsafe { libc::tcgetattr(fd, &mut t) } == 0;
+    let old = t;
+    if have {
+        t.c_lflag &= !libc::ECHO;
+        t.c_lflag |= libc::ECHONL;
+        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) };
+    }
+    let mut line = String::new();
+    let r = std::io::stdin().read_line(&mut line);
+    if have {
+        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &old) };
+    }
+    r?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+#[cfg(not(unix))]
+fn prompt_hidden(prompt: &str) -> Result<String> {
+    use std::io::Write;
+    // no echo control here: the input is visible
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
 /// Arguments for the `elager serve` that `elager --mcp` starts when no instance

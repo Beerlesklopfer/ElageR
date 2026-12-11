@@ -32,6 +32,21 @@ elager \- EleLa-kompatibler Server für die Elektronik-Lagerverwaltung mit Web-O
 .B status
 .YS
 .SY elager
+.RI [ Optionen ]
+.B user
+.BR add " " \fIName\fP " [" \-\-role " " \fIRolle\fP ]
+.YS
+.SY elager
+.RI [ Optionen ]
+.B user
+.BR passwd " | " disable " | " enable
+.I Name
+.YS
+.SY elager
+.RI [ Optionen ]
+.B user list
+.YS
+.SY elager
 .BR \-h " | " \-\-help " | " \-V " | " \-\-version
 .YS
 .SH BESCHREIBUNG
@@ -178,6 +193,45 @@ auf sie zeigen.
 .B status
 Listet die laufenden ElageR-Instanzen dieses Benutzers mit PID, Adresse,
 Modus, Datenbank, Zustand und IPC-Endpunkt.
+.TP
+.BI "user add " Name " \fR[\fP\-\-role " Rolle \fR]\fP
+Legt einen Benutzer für die Anmeldung an der Oberfläche mit der angegebenen Rolle an (Standard
+.BR lesen ;
+die Datenbank bringt
+.BR admin ,
+.BR lager ,
+.BR entwickler ,
+.B buchhaltung
+und
+.B lesen
+mit).
+Das Kennwort (mindestens 8 Zeichen) wird ohne Echo vom Terminal gelesen und zweimal abgefragt; ohne Terminal gilt die erste Zeile der Standardeingabe.
+Auf der Kommandozeile wird es nie übergeben.
+So entsteht der erste Administrator eines neuen Servers:
+.BR "elager user add anna \-\-role admin" .
+.TP
+.BI "user passwd " Name
+Setzt ein neues Kennwort (Eingabe wie oben); offene Anmeldungen des Benutzers enden.
+.TP
+.B user list
+Listet die Benutzer mit Rolle, Zustand und letzter Anmeldung.
+.TP
+.BI "user disable " Name
+Sperrt einen Benutzer; offene Anmeldungen enden sofort.
+Der letzte aktive Benutzer, der Benutzer verwalten darf, lässt sich nicht sperren.
+.TP
+.BI "user enable " Name
+Gibt einen gesperrten Benutzer wieder frei.
+.IP
+Die Benutzerbefehle laufen über die laufende ElageR-Instanz der Datenbank (IPC, derselbe OS-Benutzer: beim System-Dienst also als dessen Benutzer, z.\~B.
+.BR "sudo \-u elager elager user list \-\-config /var/lib/elager/ElageR.ini" );
+läuft keine, öffnen sie die Datenbank selbst, wie
+.BR "db install" ,
+und heben eine ältere ElageR-Erweiterung vorher auf v14.
+Das Kennwort verschlüsselt der Befehl selbst (argon2id); im Klartext wird es nicht weitergegeben.
+Benutzer melden sich an der Oberfläche mit Name und Kennwort an und bekommen ein Sitzungs-Cookie; MCP-Clients und Skripte behalten den Bearer-Token
+.RB ( \-\-token ).
+Ein Server im Netz ohne Token bleibt wie bisher offen, solange kein aktiver Benutzer existiert.
 .PP
 .BR mcp ,
 .B db

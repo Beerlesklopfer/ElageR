@@ -32,6 +32,21 @@ elager \- serveur d'inventaire de composants électroniques compatible avec EleL
 .B status
 .YS
 .SY elager
+.RI [ options ]
+.B user
+.BR add " " \fInom\fP " [" \-\-role " " \fIrôle\fP ]
+.YS
+.SY elager
+.RI [ options ]
+.B user
+.BR passwd " | " disable " | " enable
+.I nom
+.YS
+.SY elager
+.RI [ options ]
+.B user list
+.YS
+.SY elager
 .BR \-h " | " \-\-help " | " \-V " | " \-\-version
 .YS
 .SH DESCRIPTION
@@ -176,6 +191,44 @@ vers elle.
 .B status
 Liste les instances ElageR en cours de cet utilisateur avec PID, adresse,
 mode, base, état et point de terminaison IPC.
+.TP
+.BI "user add " nom " \fR[\fP\-\-role " rôle \fR]\fP
+Crée un utilisateur pour la connexion à l'interface avec le rôle indiqué (par défaut
+.BR lesen ;
+la base fournit
+.BR admin ,
+.BR lager ,
+.BR entwickler ,
+.B buchhaltung
+et
+.BR lesen ).
+Le mot de passe (au moins 8 caractères) est lu depuis le terminal sans écho et demandé deux fois ; sans terminal, la première ligne de l'entrée standard est utilisée.
+Il n'est jamais passé sur la ligne de commande.
+C'est ainsi qu'on crée le premier administrateur d'un nouveau serveur :
+.BR "elager user add anna \-\-role admin" .
+.TP
+.BI "user passwd " nom
+Définit un nouveau mot de passe (lu comme ci-dessus) ; les sessions ouvertes de l'utilisateur prennent fin.
+.TP
+.B user list
+Liste les utilisateurs avec rôle, état et dernière connexion.
+.TP
+.BI "user disable " nom
+Bloque un utilisateur ; les sessions ouvertes prennent fin immédiatement.
+Le dernier utilisateur actif autorisé à gérer les utilisateurs ne peut pas être bloqué.
+.TP
+.BI "user enable " nom
+Débloque un utilisateur.
+.IP
+Les commandes utilisateur passent par l'instance ElageR en cours de la base (IPC, même utilisateur du système : pour le service système, les lancer sous son utilisateur, p.\~ex.
+.BR "sudo \-u elager elager user list \-\-config /var/lib/elager/ElageR.ini" ) ;
+sans instance en cours, elles ouvrent la base elles-mêmes, comme
+.BR "db install" ,
+et mettent d'abord à niveau une extension ElageR plus ancienne vers la v14.
+La commande chiffre elle-même le mot de passe (argon2id) ; il n'est jamais transmis en clair.
+Les utilisateurs se connectent à l'interface avec nom et mot de passe et reçoivent un cookie de session ; les clients MCP et les scripts gardent le jeton Bearer
+.RB ( \-\-token ).
+Un serveur réseau sans jeton reste ouvert comme avant tant qu'aucun utilisateur actif n'existe.
 .PP
 .BR mcp ,
 .B db

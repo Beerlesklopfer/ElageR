@@ -33,6 +33,9 @@ open = "5"
 csv = "1"
 percent-encoding = "2"
 sha2 = "0.10"
+# Passwords of the ElageR users (argon2id); OsRng for salts and session ids
+argon2 = { version = "0.5", features = ["std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 # HTTPS/WSS for the server (--tls-cert/--tls-key); ring as provider, like sqlx

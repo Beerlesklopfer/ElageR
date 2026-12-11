@@ -450,7 +450,9 @@ pub fn allowed(st: &crate::api::AppState) -> Result<(), &'static str> {
 /// One GUI tab. First message: `{"type":"hello","token":…,"user":…,"state":{…}}`
 /// (browsers cannot send an Authorization header on a WebSocket, and the token
 /// does not belong into the URL). Then `state` reports and `result` answers.
-pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
+/// `session`: the tab's browser is logged in (cookie of the upgrade request):
+/// no token needed, and the tab belongs to that user, whatever `user` says.
+pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket, session: Option<crate::auth::SessionUser>) {
     let first_text = async {
         loop {
             match ws.recv().await {
@@ -467,14 +469,18 @@ pub async fn serve_tab(st: crate::api::Shared, mut ws: WebSocket) {
     if let Err(e) = allowed(&st) {
         return close(ws, "network", e).await;
     }
-    if let Some(t) = &st.token {
+    if let (Some(t), None) = (&st.token, &session) {
         let given = hello["token"].as_str().unwrap_or("");
         if !crate::api::constant_eq(given.as_bytes(), t.as_bytes()) {
             return close(ws, "token", "Anmeldung erforderlich (Token)").await;
         }
     }
     let user: String = hello["user"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(50).collect();
-    let user = if user.is_empty() { st.default_user.clone() } else { user };
+    let user = match &session {
+        Some(s) => s.name.clone(),
+        None if user.is_empty() => st.default_user.clone(),
+        None => user,
+    };
     let Some((id, mut rx)) = st.ui.register(&user, clean(&hello["state"])) else {
         return close(ws, "busy", "Zu viele Oberflächen verbunden").await;
     };

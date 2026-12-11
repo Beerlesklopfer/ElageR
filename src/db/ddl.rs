@@ -30,6 +30,12 @@
 //!   Varianten) oder einer Variante: hochgeladene Datei in der Datenbank oder
 //!   Verweis (URL, Pfad); Trigger an `bauteil`/`bauteilvariante` entfernen sie mit
 //!   ihrem Besitzer
+//! * `elager_rolle`   – (ab v14) Rollen der ElageR-Benutzer mit ihren Rechten
+//!   (`bestand`, `teile`, `bestellungen`, `projekte`, `drucken`,
+//!   `einstellungen`, `benutzer`); beim Anlegen kommen `admin`, `lager`,
+//!   `entwickler`, `buchhaltung` und `lesen` hinein
+//! * `elager_benutzer` – (ab v14) Anmeldung an der Oberfläche: Name, Hash des
+//!   Kennworts (argon2id, verlässt den Server nie), Rolle, Aktiv
 //! * `elager_temp`    – Upgrade-Marker (siehe `db::guard`)
 //!
 //! Versionen: v1 Trigger + Audit, v2 zusätzlich `elager_cad`, v3 `path_hash`
@@ -44,7 +50,8 @@
 //! Kistenvorlage (Typbezeichnung des Herstellers); v12 der `Hersteller_ID` einer
 //! Kistenvorlage (`adr`, wie `Lieferant_ID`) mit `Hersteller_Url` (Produktseite) und
 //! `elager_kistenart_angebot` (mehrere Lieferanten je Kistenvorlage); v13 das Hauptbild `Foto_ID` einer
-//! Kistenvorlage (verweist wie bei EleLas Tabellen auf `foto.ID`). Eine ältere Datenbank wird beim Start (nicht
+//! Kistenvorlage (verweist wie bei EleLas Tabellen auf `foto.ID`); v14 `elager_rolle` und
+//! `elager_benutzer` (Anmeldung, Rollen und Rechte). Eine ältere Datenbank wird beim Start (nicht
 //! schreibgeschützt) per [`upgrade`] gehoben.
 //!
 //! Der Benutzer kommt aus der ElageR-Transaktion (PostgreSQL:
@@ -55,7 +62,7 @@
 use super::{Backend, Db, Schema};
 use anyhow::{bail, Result};
 
-pub const DDL_VERSION: i64 = 13;
+pub const DDL_VERSION: i64 = 14;
 
 /// Tabellen, die Trigger erhalten: alle EleLa-Tabellen mit ID, IDGUID,
 /// IDGUIDT und AendDatum.
@@ -177,7 +184,7 @@ pub async fn install(db: &Db) -> Result<usize> {
 /// procurement columns of `elager_kistenart`; v10 → v11: `elager_datenblatt` with its
 /// cleanup triggers; v11 → v12: `elager_kistenart.Hersteller_ID`/`Hersteller_Url`,
 /// `elager_kistenart_angebot` with the old procurement fields taken over; v12 → v13:
-/// `elager_kistenart.Foto_ID`). Does nothing in read-only mode or without
+/// `elager_kistenart.Foto_ID`; v13 → v14: `elager_rolle`, `elager_benutzer`). Does nothing in read-only mode or without
 /// installed extension. Runs under a database lock and re-reads the version
 /// there (see [`Db::locked_ddl`]), so concurrent starts are safe. Returns the
 /// previous version if it upgraded.
@@ -220,6 +227,7 @@ pub fn upgrade_statements(backend: Backend) -> Vec<String> {
     v.extend(label_statements(backend));
     v.extend(raster_statements(backend));
     v.extend(datasheet_statements(backend));
+    v.extend(user_statements(backend));
     v.push(KINDS_COLUMNS_CHECK.to_string());
     v.push(meta_upsert(backend, DDL_VERSION));
     v
@@ -517,6 +525,64 @@ pub fn box_offer_statements(backend: Backend) -> Vec<String> {
         ),
         format!("INSERT INTO elager_meta (name, val, txt) SELECT '{m}', 1, 'Bezug der Kistenvorlagen übernommen' FROM (SELECT 1 AS x) d WHERE {todo}"),
     ]);
+    v
+}
+
+// ---------------------------------------------------------------------------
+// elager_rolle, elager_benutzer (v14): login and roles
+// ---------------------------------------------------------------------------
+
+/// Name of the `elager_meta` row set once the default roles were created (v14):
+/// a default role the admin deleted does not come back with the next upgrade.
+pub const ROLES_SEEDED: &str = "rollen";
+
+/// `elager_rolle`: Name (unique, also case-insensitive: checked by `auth`),
+/// Rechte (comma separated rights, see `auth::Right`; reading needs none), Info.
+///
+/// `elager_benutzer`: the users who log in to the GUI. Name (unique like the
+/// role's), Passwort_Hash (argon2id PHC string; read only by `auth`, never
+/// sent out), Rolle_ID (`elager_rolle`), Aktiv, Letzte_Anmeldung, Info. Like the
+/// label tables without stamp/audit triggers. EleLa's own `storeuser` is
+/// unrelated. Once (marker [`ROLES_SEEDED`]) the default roles are created.
+pub fn user_statements(backend: Backend) -> Vec<String> {
+    let (id, real, ts, big) = match backend {
+        Backend::Sqlite => ("ID INTEGER NOT NULL PRIMARY KEY", "REAL", "DATETIME", "INTEGER"),
+        Backend::Postgres => ("ID BIGSERIAL PRIMARY KEY", "DOUBLE PRECISION", "TIMESTAMP(3)", "BIGINT"),
+        Backend::MySql => ("ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", "DOUBLE", "DATETIME(3)", "BIGINT"),
+    };
+    let cs = if backend == Backend::MySql { " DEFAULT CHARSET=utf8mb4" } else { "" };
+    let now = match backend {
+        Backend::Sqlite => SQ_NOW,
+        Backend::Postgres => "localtimestamp(3)",
+        Backend::MySql => "NOW(3)",
+    };
+    let unique = |table: &str| match backend {
+        Backend::MySql => format!("{TRY}CREATE UNIQUE INDEX {table}_name_ix ON {table} (Name)"),
+        _ => format!("CREATE UNIQUE INDEX IF NOT EXISTS {table}_name_ix ON {table} (Name)"),
+    };
+    let m = ROLES_SEEDED;
+    let todo = format!("NOT EXISTS (SELECT 1 FROM elager_meta WHERE name = '{m}')");
+    let mut v = vec![
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_rolle ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
+             Name VARCHAR(50) NOT NULL, Rechte VARCHAR(255), Info VARCHAR(255)){cs}"
+        ),
+        unique("elager_rolle"),
+        format!(
+            "CREATE TABLE IF NOT EXISTS elager_benutzer ({id}, IDGUID VARCHAR(38), IDGUIDT {real}, AendDatum {ts}, \
+             Name VARCHAR(50) NOT NULL, Passwort_Hash VARCHAR(255) NOT NULL, Rolle_ID {big}, Aktiv SMALLINT, \
+             Letzte_Anmeldung {ts}, Info VARCHAR(255)){cs}"
+        ),
+        unique("elager_benutzer"),
+    ];
+    for (name, rights, info) in crate::auth::DEFAULT_ROLES {
+        let rights = crate::auth::rights_text(rights);
+        v.push(format!(
+            "INSERT INTO elager_rolle (AendDatum, Name, Rechte, Info) SELECT {now}, '{name}', '{rights}', '{info}' FROM (SELECT 1 AS x) d \
+             WHERE {todo} AND NOT EXISTS (SELECT 1 FROM elager_rolle r WHERE LOWER(r.Name) = '{name}')"
+        ));
+    }
+    v.push(format!("INSERT INTO elager_meta (name, val, txt) SELECT '{m}', 1, 'Standardrollen angelegt' FROM (SELECT 1 AS x) d WHERE {todo}"));
     v
 }
 
