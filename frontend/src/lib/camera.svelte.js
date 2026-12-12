@@ -301,10 +301,10 @@ function errorText(e) {
 }
 
 /**
- * Takes one JPEG per running camera (or only camera `index`), at most
- * `maxWidth` pixels wide. Returns [{id, name, blob}].
+ * Takes one picture per running camera (or only camera `index`), at most
+ * `maxWidth` pixels wide, as JPEG or (`format` 'png') PNG. Returns [{id, name, blob}].
  */
-export async function takePictures(index, maxWidth = 1600) {
+export async function takePictures(index, maxWidth = 1600, format = 'jpeg') {
   const ids = index == null ? camera.live : [camera.live[index]].filter(Boolean);
   if (!ids.length) throw new Error(index == null ? 'Keine Kamera eingeschaltet' : `Keine Kamera Nr. ${index}`);
   const names = cameraNames();
@@ -325,7 +325,7 @@ export async function takePictures(index, maxWidth = 1600) {
       const ctx = canvas.getContext('2d', { willReadFrequently: enhanced });
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       if (enhanced) enhance(ctx, canvas.width, canvas.height);
-      blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', i ? 0.75 : 0.85));
+      blob = await new Promise((r) => format === 'png' ? canvas.toBlob(r, 'image/png') : canvas.toBlob(r, 'image/jpeg', i ? 0.75 : 0.85));
       if (!blob) throw new Error('Bild konnte nicht erzeugt werden');
       if (blob.size <= MAX_BYTES) break;
       width *= 0.7;
@@ -383,26 +383,30 @@ export function releasePictures() {
 }
 
 /**
- * The frozen pictures (or only number `index`), at most `maxWidth` wide, with the moment they
- * were taken: {at, pics}; null if none are held.
+ * The frozen pictures (or only number `index`), at most `maxWidth` wide, as JPEG or (`format`
+ * 'png') PNG, with the moment they were taken: {at, pics}; null if none are held.
  */
-export async function heldPictures(index, maxWidth = 1600) {
+export async function heldPictures(index, maxWidth = 1600, format = 'jpeg') {
   if (!heldBlobs.length) return null;
   const at = held.at;
   const pics = index == null ? heldBlobs : [heldBlobs[index]].filter(Boolean);
   if (!pics.length) throw new Error(`Kein eingefrorenes Bild Nr. ${index}`);
-  return { at, pics: await Promise.all(pics.map(async (p) => ({ ...p, blob: await shrink(p.blob, maxWidth) }))) };
+  return { at, pics: await Promise.all(pics.map(async (p) => ({ ...p, blob: await shrink(p.blob, maxWidth, format) }))) };
 }
 
-async function shrink(blob, maxWidth) {
+/** The held JPEG at most `maxWidth` wide; as PNG it is always drawn anew. */
+async function shrink(blob, maxWidth, format = 'jpeg') {
   const img = await createImageBitmap(blob);
   try {
-    if (img.width <= maxWidth) return blob;
+    if (img.width <= maxWidth && format !== 'png') return blob;
+    const width = Math.min(img.width, maxWidth);
     const canvas = document.createElement('canvas');
-    canvas.width = Math.round(maxWidth);
-    canvas.height = Math.round((img.height * maxWidth) / img.width);
+    canvas.width = Math.round(width);
+    canvas.height = Math.round((img.height * width) / img.width);
     canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    return (await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.85))) || blob;
+    const out = await new Promise((r) => format === 'png' ? canvas.toBlob(r, 'image/png') : canvas.toBlob(r, 'image/jpeg', 0.85));
+    if (!out) throw new Error('Bild konnte nicht erzeugt werden');
+    return out;
   } finally { img.close(); }
 }
 

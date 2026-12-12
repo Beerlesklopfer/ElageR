@@ -11,7 +11,7 @@
 //!
 //! Cameras: a tab can share the cameras of the workstation it runs on (the user
 //! switches them on there). `snapshot` asks the tab for one picture per camera;
-//! the tab posts the JPEGs to `/api/ui/frame` (too large for a WebSocket message)
+//! the tab posts the pictures (JPEG, or PNG when asked) to `/api/ui/frame` (too large for a WebSocket message)
 //! and then answers the command. Only pictures for a pending `snapshot` command
 //! of that very tab are accepted.
 //!
@@ -27,6 +27,17 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
+/// MIME type of a camera picture by its first bytes: JPEG, PNG, or None.
+pub fn frame_mime(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if b.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else {
+        None
+    }
+}
+
 /// How long a command waits for the tab's answer.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for a snapshot: several cameras, uploads over WLAN.
@@ -35,7 +46,7 @@ pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest accepted message from a tab.
 pub const MAX_MESSAGE: usize = 64 * 1024;
-/// Largest camera picture accepted (JPEG): the Claude API takes at most 5 MB of
+/// Largest camera picture accepted (JPEG or PNG): the Claude API takes at most 5 MB of
 /// base64 per image, that is 3.75 MB raw.
 pub const FRAME_MAX: usize = 5 * 1024 * 1024 / 4 * 3;
 /// Pictures per snapshot (one per camera).
@@ -150,8 +161,8 @@ impl UiHub {
         if jpeg.len() > FRAME_MAX {
             return Err("Bild zu groß");
         }
-        if !jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) {
-            return Err("kein JPEG");
+        if frame_mime(&jpeg).is_none() {
+            return Err("kein JPEG oder PNG");
         }
         let mut g = self.lock();
         match g.frames.get_mut(&cmd) {
@@ -255,7 +266,7 @@ impl UiHub {
     }
 
     /// Pictures of the cameras a tab shares (by default the visible tab used last
-    /// that has a camera on): the tab's answer and one JPEG per camera.
+    /// that has a camera on): the tab's answer and one picture (JPEG or PNG) per camera.
     pub async fn snapshot(&self, target: Option<u64>, user: Option<&str>, args: J) -> anyhow::Result<(J, Vec<Bytes>)> {
         let (answer, frames) = self.command_inner(target, user, "snapshot", args, true).await?;
         if frames.is_empty() {
@@ -646,7 +657,8 @@ mod tests {
         let jpeg = Bytes::from_static(&[0xFF, 0xD8, 0xFF, 0xE0, 1, 2]);
         assert!(hub.frame_expected(cam, cmd, &key).is_ok() && hub.frame_expected(plain, cmd, &key).is_err());
         assert!(hub.add_frame(plain, cmd, &key, jpeg.clone()).is_err(), "only the asked tab");
-        assert!(hub.add_frame(cam, cmd, &key, Bytes::from_static(b"\x89PNG")).is_err(), "JPEG only");
+        assert!(hub.add_frame(cam, cmd, &key, Bytes::from_static(b"GIF89a")).is_err(), "JPEG or PNG only");
+        assert!(hub.add_frame(cam, cmd, &key, Bytes::from_static(b"\x89PNG")).is_err(), "a whole PNG signature");
         assert!(hub.add_frame(cam, cmd + 99, &key, jpeg.clone()).is_err(), "no such command");
         assert!(hub.add_frame(cam, cmd, "0123456789abcdef0123456789abcdef", jpeg.clone()).is_err(), "wrong key");
         for _ in 0..FRAMES_MAX {
@@ -685,5 +697,14 @@ mod tests {
         hub.unregister(cam);
         assert!(call.await.unwrap().unwrap_err().to_string().contains("geschlossen"));
         assert!(hub.add_frame(cam, cmd, &key, jpeg).is_err());
+    }
+
+    #[test]
+    fn frame_mime_by_signature() {
+        assert_eq!(frame_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(frame_mime(b"\x89PNG\r\n\x1a\n\0\0"), Some("image/png"));
+        assert_eq!(frame_mime(b"\x89PNG"), None);
+        assert_eq!(frame_mime(b"GIF89a"), None);
+        assert_eq!(frame_mime(&[]), None);
     }
 }
