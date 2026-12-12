@@ -4,6 +4,13 @@ Alle relevanten Änderungen an ElageR. Jeder Pull Request ergänzt hier einen Ei
 
 ## [Unreleased]
 
+### 2026-12-12 – Kamerabild auch als PNG (PR `feat/camera-snapshot-png`)
+
+- **MCP `camera_snapshot` mit `format`:** Neues Feld `format`, entweder `jpeg` (Standard, wie bisher) oder `png`. Mit `png` erzeugt der Kamerareiter das Bild verlustfrei als PNG und schickt es mit `Content-Type: image/png`; die KI bekommt es als `image/png`. Das ist für Anzeigen gedacht, die kein JPEG lesen können, etwa ein Mikroskop-Panel in Claude Code. Andere Werte werden abgelehnt („format: jpeg oder png“).
+- `POST /api/ui/frame` nimmt jetzt JPEG oder PNG an und erkennt die Art an den ersten Bytes, nicht an der Kopfzeile; alles andere wird wie bisher abgewiesen („kein JPEG oder PNG“).
+- Für ältere Kamerareiter gilt: Bis die Seite neu geladen ist, kommt weiter JPEG, auch wenn `png` verlangt wurde.
+- Nach dem Review: Auch eingefrorene Bilder (Snapshot) werden als PNG so lange verkleinert, bis sie unter die Größengrenze passen; vorher konnte ein großes PNG mit „Bild zu groß“ scheitern. PNG beginnt bei höchstens 1600 px Breite (schneller, passt meist auf Anhieb). Verlustfrei ist PNG nur bei Live-Bildern, ein eingefrorenes Bild war schon JPEG. Die Antwort nennt in `format`, was der Reiter tatsächlich geliefert hat.
+
 ### 2026-12-11 – Bilder und Gehäuse im Fachfenster (PR `feat/fach-bilder-gehaeuse`)
 
 - **Bilder im Fachfenster:** Jede Zeile im Fenster eines Fachs hat einen Knopf „Bilder“. Er öffnet den Bildverwalter der Variante und darunter den des Bauteils: Bild hinzufügen (Datei, Ziehen, Strg+V), zum Hauptbild machen, löschen – wie im Reiter „Fotos“ des Bauteilfensters. Hat die Variante kein eigenes Bild, sagt ein Hinweis, dass das Bild des Gehäuses gezeigt wird. Danach lädt das Fach neu.

@@ -129,9 +129,10 @@ async function exec(cmd, a, id) {
       // frozen pictures (Snapshot button, or taken at the question) come first; live: true skips them
       const index = Number.isInteger(a.camera) ? a.camera : null;
       const width = Number(a.max_width) || 1600;
-      const frozen = a.live === true ? null : await heldPictures(index, width);
-      const pics = frozen?.pics ?? await takePictures(index, width);
-      const headers = { 'Content-Type': 'image/jpeg', 'X-ElageR-User': encodeURIComponent(session.user || '') };
+      const format = a.format === 'png' ? 'png' : 'jpeg';
+      const frozen = a.live === true ? null : await heldPictures(index, width, format);
+      const pics = frozen?.pics ?? await takePictures(index, width, format);
+      const headers = { 'Content-Type': `image/${format}`, 'X-ElageR-User': encodeURIComponent(session.user || '') };
       if (session.token) headers['Authorization'] = `Bearer ${session.token}`;
       const q = new URLSearchParams({ client: String(remote.clientId), cmd: String(id), key: String(a.key ?? '') });
       // one after the other: the server keeps the order, which must match `cameras`

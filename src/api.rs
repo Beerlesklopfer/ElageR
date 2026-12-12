@@ -644,7 +644,7 @@ struct FrameQ {
     key: String,
 }
 
-/// A camera picture (JPEG) a GUI tab took for the AI's `camera_snapshot`.
+/// A camera picture (JPEG, or PNG when asked) a GUI tab took for the AI's `camera_snapshot`.
 async fn ui_frame(State(st): State<Shared>, Query(q): Query<FrameQ>, body: axum::body::Body) -> R<J> {
     crate::uihub::allowed(&st).map_err(|e| DomainError::Conflict(e.into()))?;
     // the body is read only for a pending command of that tab with its key
