@@ -316,21 +316,10 @@ export async function takePictures(index, maxWidth = 1600, format = 'jpeg') {
     const w = video.videoWidth, h = video.videoHeight;
     const enhanced = camera.enhance.includes(id);
     if (!w || !h) throw new Error('Die Kamera liefert kein Bild');
-    // smaller until the picture fits the 5 MB limit
-    let width = Math.min(w, maxWidth), blob = null;
-    for (let i = 0; i < 4; i++) {
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(width);
-      canvas.height = Math.round((h * width) / w);
-      const ctx = canvas.getContext('2d', { willReadFrequently: enhanced });
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      if (enhanced) enhance(ctx, canvas.width, canvas.height);
-      blob = await new Promise((r) => format === 'png' ? canvas.toBlob(r, 'image/png') : canvas.toBlob(r, 'image/jpeg', i ? 0.75 : 0.85));
-      if (!blob) throw new Error('Bild konnte nicht erzeugt werden');
-      if (blob.size <= MAX_BYTES) break;
-      width *= 0.7;
-    }
-    if (blob.size > MAX_BYTES) throw new Error('Bild zu groß');
+    const blob = await encodeFitting(w, h, maxWidth, format, (ctx, cw, ch) => {
+      ctx.drawImage(video, 0, 0, cw, ch);
+      if (enhanced) enhance(ctx, cw, ch);
+    }, enhanced);
     const name = names[camera.live.indexOf(id)];
     out.push({ id, name: enhanced ? t('camera.enhanced_name', { name }) : name, blob });
   }
@@ -394,20 +383,35 @@ export async function heldPictures(index, maxWidth = 1600, format = 'jpeg') {
   return { at, pics: await Promise.all(pics.map(async (p) => ({ ...p, blob: await shrink(p.blob, maxWidth, format) }))) };
 }
 
-/** The held JPEG at most `maxWidth` wide; as PNG it is always drawn anew. */
+/** The held JPEG at most `maxWidth` wide; as PNG it is always drawn anew (and shrunk to fit). */
 async function shrink(blob, maxWidth, format = 'jpeg') {
   const img = await createImageBitmap(blob);
   try {
     if (img.width <= maxWidth && format !== 'png') return blob;
-    const width = Math.min(img.width, maxWidth);
+    return await encodeFitting(img.width, img.height, maxWidth, format, (ctx, cw, ch) => ctx.drawImage(img, 0, 0, cw, ch));
+  } finally { img.close(); }
+}
+
+/** PNG of a camera picture starts at most this wide: larger ones rarely fit and take long to encode. */
+const PNG_START_WIDTH = 1600;
+
+/**
+ * Draws a picture of `w`×`h` pixels with `draw(ctx, width, height)` at most `maxWidth` wide and
+ * encodes it as JPEG or PNG, smaller (0.7×, up to 4 tries) until it fits MAX_BYTES.
+ */
+async function encodeFitting(w, h, maxWidth, format, draw, readBack = false) {
+  let width = Math.min(w, maxWidth, format === 'png' ? PNG_START_WIDTH : Infinity), blob = null;
+  for (let i = 0; i < 4; i++) {
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(width);
-    canvas.height = Math.round((img.height * width) / img.width);
-    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    const out = await new Promise((r) => format === 'png' ? canvas.toBlob(r, 'image/png') : canvas.toBlob(r, 'image/jpeg', 0.85));
-    if (!out) throw new Error('Bild konnte nicht erzeugt werden');
-    return out;
-  } finally { img.close(); }
+    canvas.height = Math.round((h * width) / w);
+    draw(canvas.getContext('2d', { willReadFrequently: readBack }), canvas.width, canvas.height);
+    blob = await new Promise((r) => format === 'png' ? canvas.toBlob(r, 'image/png') : canvas.toBlob(r, 'image/jpeg', i ? 0.75 : 0.85));
+    if (!blob) throw new Error('Bild konnte nicht erzeugt werden');
+    if (blob.size <= MAX_BYTES) return blob;
+    width *= 0.7;
+  }
+  throw new Error('Bild zu groß');
 }
 
 /**
